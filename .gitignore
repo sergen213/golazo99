@@ -1,0 +1,17 @@
+build*/
+/out/
+/generated/
+*.iso
+*.zip
+# Original game files must never be committed
+/game/
+/original/
+*.BIG
+*.big
+*.FSH
+*.fsh
+*.EXE
+*.exe
+*.DLL
+*.dll
+/ghidra/
