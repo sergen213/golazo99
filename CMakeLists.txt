@@ -24,5 +24,6 @@ set(F99_GAME_DIR "" CACHE PATH "Directory containing an original FIFA 99 install
 enable_testing()
 add_subdirectory(core)
 add_subdirectory(formats)
+add_subdirectory(audio)
 add_subdirectory(tools)
 add_subdirectory(tests)
