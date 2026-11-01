@@ -1,0 +1,449 @@
+address,name,confidence,evidence
+# FIFA99.EXE v1.1 (rip, MD5 e1fb7b98c937293a22bc7e8966625616) function names applied by reverse/ghidra/ApplyNames.java.
+# confidence: confirmed = several independent evidence sources; strong = one solid source; unverified = plausible only.
+# Original EA library names recovered from assertion strings are kept verbatim (lower case, e.g. inittimer).
+00401168,Registry_readSetting,confirmed,RegOpenKeyExA(HKLM 'SOFTWARE\EA SPORTS\FIFA 99') + RegQueryValueExA with value name from table 0x401010 indexed by EDX: '3D Card' 'Thrash Driver' 'Triple Buffer' 'Hardware Acceleration' 'Group' 'Thrash Resolution'
+0040135c,Thrash_probeDriver,confirmed,sprintf '!thrash\%s.dll' (0x56c0bc) then THRASH_setdriver 0x43ed20 then calls THRASH_is pointer DAT_006300f0
+004013b0,Thrash_findMode,confirmed,Debug string 'THRASH_findmode: w=%d h=%d bpp=%d p=%d db=%d'; walks THRASH_about()->mode table (+0x3c count +0x40 array stride 0x28: w h bpp .. +0x14 +0x18)
+004014a0,Thrash_selectDriver,confirmed,Sets DAT_005a301c=1.2f; reads registry driver name and probes '%sa' (0x56c130) via Thrash_probeDriver; fallback table 0x401028 {voodoo2a:7 voodooa:6 powervra:5 d3da:4}
+00409eec,Asset_setArchiveName,confirmed,copies string EDX into archive slot EAX name at 0x57af24+EAX*0x24 and sets dir index 0x57af20 if EBX>=0; string 'rparms.dat' at 0x57af24 is only the initial value of slot 0
+00409fc8,Asset_openArchive,strong,builds "%s\%s" from dir table 0x57a720[dir*0x100] + archive name; opens via 0x42ea80; sets opened flag +0x14 handle +0x18; mode field +0x20
+0040a16c,Asset_openFileEntry,confirmed,EAX=file-table index into 0x57b3e8 (stride 0x14: name[16]+archiveIdx); EDX=name; empty name returns archive handle via 0x4567e0; e.g. 0x35->aiscript.viv 0x34->aiseqs.tbi 0x33->moai.viv 0x32->gen4tbls.t 0->rparms.dat
+0040a240,Script_loadAll,confirmed,unless DAT_0065eec8==1: loads sctable.sti (string 0x56c488) from aiscript.viv via 0x40a16c(0x35); 0x462114 copies table; loads every listed .sci (0x461f90) into 0x5aa8dc[] and registers with 0x4625e0
+0040a354,Match_loadAIData,confirmed,opens files 0x34 aiseqs.tbi 0x33 moai.viv 0x32 gen4tbls.t and passes them to 0x4544d0; then loads cut-scene scripts via 0x40a240
+0040a548,Match_shutdownScripts,strong,clears sctable ptr 0x57b8ec and frees/unregisters 0x5aa8dc[0..0x57b8f0)
+0040a664,Match_run,confirmed,match setup then outer loop: per period Match_startPeriod (DAT_005aab98=period index++) then MatchLoop_runPeriod until result!=1 ; result 7 = restart match
+0041a474,RenderParams_getRecord,confirmed,returns rparms.dat base (0x40a16c(0)) + a*0x49c + b*0xec; callers 0x402f22..0x402f7f select b 0..4 store 0x5a3ddc
+0041a49c,RenderParams_lerpColor,strong,interpolates RGB bytes between two keyed entries by (v-k0)/(k1-k0)
+0041aed0,MatchLoop_installTickTimer,confirmed,clears DAT_0057c618 DAT_005b3738 DAT_0057c620 DAT_0057c614 then Timer_addCallback(0x41b704) ; called from FUN_0040a664 before match loop
+0041b480,MatchLoop_runPeriod,confirmed,loop while !DAT_0062d4d4 && !DAT_0057c604 {MatchLoop_runPendingTicks ; FUN_0041b440 ; FUN_00435554 ; FUN_00403f90 (draw)} ; returns 2 if DAT_0065f228&0x10 (match over) 1 if &8 (period over) ; 7 restart
+0041b704,MatchLoop_tickTimerCallback,confirmed,100Hz callback: if !DAT_0057c614(pause) acc DAT_0057c610+=DAT_0057c5fc(=30) ; if acc>=100 {acc-=100 ; DAT_0057c608++ (pending game ticks) ; DAT_0057c60c=GetTickCount} => 30 game ticks/s
+0041b764,MatchLoop_runPendingTicks,confirmed,snapshots pending DAT_0057c608 and last tick time ; loop per pending tick: FUN_0042e618 then FUN_0041b8ac(EAX=0x3c0000/DAT_0057c5fc=0x20000) then FUN_0041bc5c ; subtracts consumed ; returns (now-lastTick)*0x3c0000/1000 (16.16 frames since last tick) stored in DAT_0057c620
+0041b8ac,MatchLoop_stepTick,confirmed,per game tick: mode=FUN_0041ba40 ; jump table 0x41b894 ; modes 0/4 -> Sim_advance(dt,dt,60) FUN_00454ed8 + FUN_0044dd44 + FUN_004380d0(dt/60) ; modes 1/2 replay playback (FUN_00436578) ; DAT_005b3738++ per tick
+0041ba40,MatchLoop_selectMode,strong,returns tick mode 0..5 into DAT_0057c618 from replay state FUN_00436500/FUN_00436514 and FUN_0041af54 (pause/user keys)
+00422148,MatchLoop_setFrameDeltaMs,strong,fild EAX -> float DAT_0057d4e0 ; called from runPendingTicks with ms since previous pass when <200
+0042e170,Input_registerDevices,confirmed,once (flag 0x62baa8): 0x4813d0(1 1 0 0x42e2d0) keyboard; mouse 0x4813d0(2 2 0 0x42e3e4) if 0x4577b0; each joystick (0x497630 count) type from registry name table 0x57dfac/0x57dfb0 or button count 0x57e004[n] -> 0x4813d0(3 type idx 0x42e4b4)
+0042e2d0,Input_readKeyboard,confirmed,fills device record: dpad nibble +0xa from 0x57e188 (Up 0x48=1 Down 0x50=2 Left 0x4b=8 Right 0x4d=4); buttons<<4 from 0x57e130 (A 1 S 2 D 4 Q 8 W 0x10 E 0x20 LCtrl/LShift 0x40 LAlt/Ins 0x80 Space 0x100); +2 char from 0x57e030; +4 IGT keys 0x57e1a8 (Z X C V F R) in mode 2; key state via 0x44f2ec
+0042e3e4,Input_readMouse,strong,0x457960 cursor clamped to 0x26e x 0x1d0 packed into record +6 (x 11 bits y 10 bits buttons 2 bits)
+0042e4b4,Input_readJoystick,confirmed,joystick X/Y <0x4000 / >0xc000 thresholds set dpad nibble in word +0xa of menu input struct | GameplayAI2: Joy_getPosEx(unit): Y<0x4000 up(1) Y>0xc000 down(2) X<0x4000 left(8) X>0xc000 right(4); dwButtons<<4 into word +0xa; +0xc=1
+0042e71c,Cd_checkPresent,strong,Checks the CD path DAT_0062bbe4 via 0x42e7e0; the only byte differing between the rip exe and the official v1.1 exe is the jne at 0x42e734 (rip: jmp) in this function
+0042e834,Registry_readLanguageCdDrive,confirmed,Reads HKLM 'SOFTWARE\EA SPORTS\FIFA 99' values 'Language' (matched against 8-entry table 0x57e1d8 -> DAT_0062badc) and 'CD Drive' (-> DAT_0062bbe4)
+00433e34,Speech_init,confirmed,References 'speech.str' 'speech.inf'; loads speech.inf to DAT_0062c4cc; offsets=base+0x18 groupStart=offsets+u16[+0x16]*4 flags=groupStart+u16[+0x14]*2
+00434980,Speech_playGroup,strong,stream=u16 groupStart[BX]+CL; dispatch via handler table 0x433e0c[flags[stream]&0x7f]; called by callback 0x43493c (fallback group 0x433)
+00435a20,Game_initSystems,confirmed,Called once from main; single-instance mutex 0x496920 (CreateMutexA/FindWindowA); Thrash_selectDriver 0x4014a0; inittimer(100) at 0x435a9a (mov eax 0x64); getcpuspeed 0x4a4fc0; setfont 0x45c3a0; input/joystick init calls
+00435bf0,main,confirmed,Called by Watcom_CMain with argc/argv; sprintf of "FIFA '99. PC-CD Version %d.%d.%d" (0x56dcfc); per-argument parser loop 0x42c840; Game_initSystems 0x435a20; outer frontend/match loop calling 0x43ace0/0x40a664; shutdown 0x43aa3c/0x42c828
+00435d20,Speech_readLanguageIndex,strong,Loads speech.inf and returns u32 at +0x10 into DAT_0065ef08 (selects the AUDSPC suffix in 0x46a3ac)
+00437bf8,MatchClock_toGameSeconds,confirmed,(sec*60+frames)*45/dur (*15 for type 2) +2700 for 2nd half ; caps 2700/5400/6300/7200 by period with overflow DAT_0057ec24 (injury time shown)
+0043b0e8,Options_load,strong,References 'options.sav' (0x56e028); validates two 'AFIF' magics (0x46494641) then copies fields into the options block at 0x633023
+0043b2a0,Options_loadDefaults,strong,References 'default.sav' (0x56e038); checks 'AFIF' magic at +8
+0043b43c,Options_save,strong,References 'user\options.sav' (0x56e044); writes magic 0x46494641 to 0x633023 and 0x633027 then writes the block via 0x42edd4
+0043b4c8,Options_saveDefaults,strong,References 'user\default.sav' (0x56e058) and writes via 0x42edd4
+0043e8be,Str_sprintf,strong,Varargs wrapper (passes &stack+0xc to 0x4b1d83); used with format strings such as '!thrash\%s.dll' and 'audspc.%s%c'
+0043e8e0,THRASH_opendll,confirmed,LoadLibraryA + 33 GetProcAddress('_THRASH_*@n') into DAT_00630070..DAT_006300f0; THRASH_setstate(0x1f 0x68); checks THRASH_about()->id 'XFD3'/'2FD3' (3Dfx) and ->version==0x68 else 'THRASH_opendll - DRIVER VERSION MISMATCH. LIBRARY WANTS 104'
+0043ece0,THRASH_closedll,confirmed,FreeLibrary(DAT_0057ed9c) (the module handle set by THRASH_opendll)
+0043ed20,THRASH_setdriver,strong,References 'THRASH_DRIVERNAME' (0x56ebfc); names starting with '!' skip 0x4b2196; closes any loaded driver (THRASH_closedll) then THRASH_opendll
+0043f1f0,inithal,confirmed,EA error context sets function name DAT_005832bc='inithal' (str 0x0056ec20) and source file DAT_005832b8='3rash\inithal.c' before Sys_fatalError 0x485970
+0043f280,restorehal,confirmed,EA error context sets function name DAT_005832bc='restorehal' (str 0x0056ec64) and source file DAT_005832b8='3rash\inithal.c' before Sys_fatalError 0x485970
+0044a35c,zoneflip,strong,EA error context sets function name DAT_005832bc='zoneflip' (str 0x0056f82c) and source file DAT_005832b8='win\zone.c' before Sys_fatalError 0x485970; same name string used by more than one function (one may be an inlined copy)
+0044a620,sendddrawrequest,confirmed,EA error context sets function name DAT_005832bc='sendddrawrequest' (str 0x0056edf8) and source file DAT_005832b8='win\initgrf.c' before Sys_fatalError 0x485970
+0044aa90,preinitgraphics,confirmed,EA error context sets function name DAT_005832bc='preinitgraphics' (str 0x0056ef9c) and source file DAT_005832b8='win\initgrf.c' before Sys_fatalError 0x485970
+0044b4b0,displaywindow,confirmed,EA error context sets function name DAT_005832bc='displaywindow' (str 0x0056f108) and source file DAT_005832b8='win\window.c' before Sys_fatalError 0x485970
+0044b840,Gfx_initThrash,strong,Defaults 640x480 (0x280/0x1e0); openmainwindow 0x496000; THRASH_setstate(0x12 hwnd) (0x19 ..) (0x13 callbacks 0x57f4a8); THRASH_init; THRASH_setstate(0x25 0) then addsystemtask
+0044b9c0,createwindowadra,confirmed,EA error context sets function name DAT_005832bc='createwindowadra' (str 0x0056f174) and source file DAT_005832b8='cmn\createw.c' before Sys_fatalError 0x485970
+0044bd70,writepixel,confirmed,EA error context sets function name DAT_005832bc='writepixel' (str 0x0056f33c) and source file DAT_005832b8='win\writepix.c' before Sys_fatalError 0x485970
+0044e330,Options_applyHalfLength,confirmed,byte+0x23 index 0..6 -> DAT_0065eee0 = 4 6 8 10 20 45 120 (real minutes per half; period duration = value*60 s) ; byte+0x2d -> DAT_0065eed4 0..4 (5=random)
+0044e4a4,Options_applyMatchSettings,strong,from settings block: DAT_0065eed0=byte+0xf (game speed used by Sim_advance) ; DAT_0065eef4=byte+0xe ; DAT_0065eee8 3/5/9999
+0044e980,locateshape,confirmed,EA error context sets function name DAT_005832bc='locateshape' (str 0x0056f4a8) and source file DAT_005832b8='cmn\locatshp.c' before Sys_fatalError 0x485970
+0044f2ec,Input_isKeyDown,confirmed,returns key state byte 0x57f608[scancode]
+004511d0,Players_initArrays,confirmed,memset 0x65aa60 size 0x3548 (=22*0x26c); team0 player ptrs 0x65a454[i]=0x65aa60+i*0x26c team1 0x65a81c[i]=0x65c504+i*0x26c for 11 players
+00451210,Team_initPlayers,confirmed,team struct 0x65a2d0+t*0x3c8: +0 idx +8 opponent ptr +0x348 player count; per player: +0 index +0x20 team ptr; 0x4cb47c(player+0xb8 kickoff pos 0x65f3b0+side*0xc); 0x4cc918(player+0x64); 0x4bba2c; team+0x20c from 0x58ae34[teamrec+0x6f]
+00451750,Team_setMentality,confirmed,stores clamp(EDX,0..4 default 2) into team+0x208 (0x65a4d8) then 0x4a047c; value indexes G99AT/G99DF tables
+00451860,Team_autoMentality,strong,every 0x1e frames from 0x4550c0: derives mentality 1..4 from score diff 0x65e050 time left 0x65f1c0-0x65f1c8 (<0x4b0) ball z 0x669174 and possession then 0x451750
+00451bb4,Team_applyFatigue,confirmed,called from Sim_stepFrame every DAT_0065f208 frames for both teams in play (0x65f22c==9): for each non-keeper player 0x479028 and if a rating dropped re-runs 0x4bbbf8
+004536a8,Team_updateTactics,strong,per team per tick (called x2 in 0x4550c0): timers +0x340/+0x3c0; key-player picks +0x1b0..+0x1d0 via 0x452360/0x4523e4/0x452728/0x452578; possession bit team+0x3c4 bit1 via 0x4d3dbc; dispatches 0x4d2644/0x4d39e4/0x4d2f24/0x4d35ac/0x4d2a44; per player +0x54 += dt +0x60 -= dt
+00453b5c,Team_updateSupportTargets,unverified,team in possession only: for each player compares z +0xdc to line 0x65f3ec[side]; target +0x208 via 0x4db320 else copies own pos +0xd4..+0xdc
+004544d0,Match_setupOptions,strong,clamps option globals (DAT_0065eed4<=4 DAT_0065eed8<=1) ; Pitch_setDimensions(EAX=DAT_0065eee4) ; formation/table loads | GameplayAI: named Match_initSim; called by 0x40a354 with gen4tbls/moai/aiseqs handles; calls pitch geometry 0x455930 player arrays 0x4511d0 script engine 0x464344 formations 0x4ce374 anim 0x4cc6b0
+004546f8,Match_init,strong,zeroes clock 0x65f1c0..0x65f1dc DAT_0065f208/20c ; Ball_init ; DAT_0065f27c=0x8e
+00454888,Match_buildPeriodTable,confirmed,fills 0x65dfb8[6] stride 0x10 {type duration kickoffFlag side} ; halves dur=DAT_0065eee0*60 ; extra time dur=DAT_0065eee0*20 type 2 ; shootout type 3 dur 0 ; practice dur 3000 ; type 4 golden goal dur*60
+00454b14,Match_startPeriod,confirmed,EDX=period index (DAT_0065f224) ; reads period table 0x65dfb8+i*0x10: type->DAT_0065f220 duration->DAT_0065f1c0 ; zeroes clock/frame accumulators 0x65f1c8..0x65f200 ; DAT_0065f208=(dur*60/45)*5 ; type 3 -> phase DAT_0065f22c=6
+00454cfc,Match_resetPhase,strong,DAT_0065f22c=0 DAT_0065f230=0 ; clears event state 0x65f264.. ; camera target 0x669148 ; Ball_placeAt
+00454e3c,Replay_requestSkip,unverified,outside phase 9: AL&1 -> DAT_0065f278|=0x40 ; AL&2 and 0x65f279&0x40 -> |=0x80 ; DAT_0065f280=0
+00454e74,Replay_clearSkip,unverified,AL&1 clears DAT_0065f278 bit 0x40 ; AL&2 clears 0x80
+00454e94,Sim_accumulateTotalFrames,strong,DAT_0065f1dc+=EAX ; whole part added to DAT_0065f1d8 (global frame timestamp used by FUN_00474d40)
+00454ed8,Sim_advance,confirmed,EAX=simDt(16.16 frames) EDX=clockDt ; game speed DAT_0065eed0: simDt+=simDt>>((4-speed)*2) ; low byte cleared ; normal path FUN_004ce254 then FUN_004dfed4(simDt cap EBX=0x60000) ; replay-record branches via DAT_0065f278 bits 6/7
+004550c0,Sim_frame,confirmed,EAX=simDt EDX=clockDt ; frac accumulators DAT_0065f1e4/DAT_0065f1f4 -> whole frames DAT_0065f1e0 (sim) / DAT_0065f1f0 (clock) ; DAT_0065f1d4 total frames ; calls players/AI 0x466d40 0x44c00c 0x463dd4 then Ball_update 0x476a80 then Match_updateRules 0x46f878 ... | GameplayAI: named Sim_stepFrame; per 60Hz frame: dt=DAT_0065f1e0; calls 0x466d40 input 0x44c00c 0x463dd4 cut-scene 0x476a80 ball 0x46f878 0x453b5c x2 0x455730 0x4536a8 x2 0x453a58 0x453e58 0x4d02ac 0x4560d8 0x46a7dc
+00455418,Match_setPhase,confirmed,DAT_0065f238=old ; DAT_0065f22c=EAX ; DAT_0065f24c=team ; phase 9 (in play) resets ; callers set 8 9 0xa 0xb 0xc 0xd 0x13 0x14 0x15 or DAT_0065f230
+00455930,Pitch_setDimensions,confirmed,EAX=pitch size 0..5 -> width DAT_0065f324 / length DAT_0065f328 (0:4080x5664 1:3840x5376 2:3648x5088 3:3600x4800) ; goal 456x152 post 6 ; areas 2112x864 / 960x288 ; pen spot 576 ; derived half extents 0x65f368.. | GameplayAI: named Pitch_initGeometry; case 0 writes width 0xff0 length 0x1620 pen-area 0x840x0x360 goal-area 0x3c0x0x120 goal width 0x180 height 0x98 penalty spot 0x240 into 0x65f324..; half dims 0x65f368/0x65f36c; units = 1/16 ft
+00456440,creatememclass,confirmed,EA error context sets function name DAT_005832bc='creatememclass' (str 0x0056f4fc) and source file DAT_005832b8='cmn\memstd.c' before Sys_fatalError 0x485970
+00456710,getfreememclass,confirmed,EA error context sets function name DAT_005832bc='getfreememclass' (str 0x0056f564) and source file DAT_005832b8='cmn\memstd.c' before Sys_fatalError 0x485970
+00456830,reservememadr,confirmed,EA error context sets function name DAT_005832bc='reservememadr' (str 0x0056f5a8) and source file DAT_005832b8='cmn\memstd.c' before Sys_fatalError 0x485970
+00456ab0,purgememadr,confirmed,EA error context sets function name DAT_005832bc='purgememadr' (str 0x0056f660) and source file DAT_005832b8='cmn\memstd.c' before Sys_fatalError 0x485970
+00456c20,resizememadr,confirmed,EA error context sets function name DAT_005832bc='resizememadr' (str 0x0056f6c8) and source file DAT_005832b8='cmn\resize.c' before Sys_fatalError 0x485970
+00457600,tgainversetable,confirmed,EA error context sets function name DAT_005832bc='tgainversetable' (str 0x0056f708) and source file DAT_005832b8='win\inversep.c' before Sys_fatalError 0x485970
+0045acb0,zoneinit,confirmed,EA error context sets function name DAT_005832bc='zoneinit' (str 0x0056f790) and source file DAT_005832b8='win\zone.c' before Sys_fatalError 0x485970
+0045ae20,zonenew,confirmed,EA error context sets function name DAT_005832bc='zonenew' (str 0x0056f79c) and source file DAT_005832b8='win\zone.c' before Sys_fatalError 0x485970
+0045aea0,zoneadd,confirmed,EA error context sets function name DAT_005832bc='zoneadd' (str 0x0056f7e4) and source file DAT_005832b8='win\zone.c' before Sys_fatalError 0x485970
+0045b170,zoneflip_0045b170,strong,EA error context sets function name DAT_005832bc='zoneflip' (str 0x0056f82c) and source file DAT_005832b8='win\zone.c' before Sys_fatalError 0x485970; same name string used by more than one function (one may be an inlined copy)
+0045c3a0,setfont,confirmed,EA error context sets function name DAT_005832bc='setfont' (str 0x0056f90c) and source file DAT_005832b8='font\textset.c' before Sys_fatalError 0x485970
+0045c6b0,textcolour,confirmed,EA error context sets function name DAT_005832bc='textcolour' (str 0x0056f974) and source file DAT_005832b8='font\textcol.c' before Sys_fatalError 0x485970
+0045c890,textnpixels,confirmed,EA error context sets function name DAT_005832bc='textnpixels' (str 0x0056f9ec) and source file DAT_005832b8='font\textpix.c' before Sys_fatalError 0x485970
+0045c9a0,getcharacter,confirmed,EA error context sets function name DAT_005832bc='getcharacter' (str 0x0056fa28) and source file DAT_005832b8='font\textfor.c' before Sys_fatalError 0x485970
+0045ca80,fortext,confirmed,EA error context sets function name DAT_005832bc='fortext' (str 0x0056fa6c) and source file DAT_005832b8='font\textfor.c' before Sys_fatalError 0x485970
+0045d170,Timer_threadProc,confirmed,DATA ref from 0x45d59b (thread start) ; waits FUN_00496fd0(event 0x65fa84) ; inc DAT_0065faa4 and DAT_0065faa0 (100 Hz tick counters) ; calls each non-null callback in list 0x65fa30[8] ; also 18.2Hz DOS-tick emulation into DAT_0065fa7c via imul 0x4a9
+0045d340,Timer_mmCallback,confirmed,timeSetEvent one-shot callback re-arming itself; accumulates 16.16 ms period DAT_0065fa50 into target tick DAT_0065fa54 with GetTickCount drift correction (resync if >1000 ms late); then services timer list 0x480320 | SimCore: timeSetEvent one-shot that re-arms itself with delay=(DAT_0065fa54-GetTickCount-1) where DAT_0065fa54+=period16_16>>16 ; resync if >1000ms late (DAT_0058075c++) ; SetEvent(DAT_0065fa84) to wake timer thread
+0045d470,Timer_shutdown,strong,timeKillEvent + timeEndPeriod; called first by inittimer
+0045d510,inittimer,confirmed,EA error context sets function name DAT_005832bc='inittimer' (str 0x0056fb40) and source file DAT_005832b8='win\inittmr.c' before Sys_fatalError 0x485970 | SimCore: named Timer_init; strings "win\inittmr.c"/"inittimer - ..." ; arg EAX=Hz (main calls with 100 at 0x435a95) ; period16_16=0x3e80000/Hz -> DAT_0065fa50 ; timeGetDevCaps/timeBeginPeriod(1) ; creates thread LAB_0045d170 via FUN_00496aa0 ; first FUN_0045d340
+0045d9e0,addsystemtask,confirmed,EA error context sets function name DAT_005832bc='addsystemtask' (str 0x0056fca4) and source file DAT_005832b8='cmn\systask.c' before Sys_fatalError 0x485970
+0045e980,getclutptr,confirmed,EA error context sets function name DAT_005832bc='getclutptr' (str 0x0056fce0) and source file DAT_005832b8='win\convshp.c' before Sys_fatalError 0x485970
+0045eab0,getclut16ptr,confirmed,EA error context sets function name DAT_005832bc='getclut16ptr' (str 0x0056fd18) and source file DAT_005832b8='win\convshp.c' before Sys_fatalError 0x485970
+0045ebe0,getclut16aptr,confirmed,EA error context sets function name DAT_005832bc='getclut16aptr' (str 0x0056fd54) and source file DAT_005832b8='win\convshp.c' before Sys_fatalError 0x485970
+0045ee80,convertshapetypex,confirmed,EA error context sets function name DAT_005832bc='convertshapetypex' (str 0x0056fd90) and source file DAT_005832b8='win\convshp.c' before Sys_fatalError 0x485970
+00461b00,typeofbigfile,confirmed,EA error context sets function name DAT_005832bc='typeofbigfile' (str 0x0056ff10) and source file DAT_005832b8='cmn\locatbig.c' before Sys_fatalError 0x485970
+00461e90,locatebigentry,confirmed,EA error context sets function name DAT_005832bc='locatebigentry' (str 0x0056ff78) and source file DAT_005832b8='cmn\locatbig.c' before Sys_fatalError 0x485970
+00462114,Script_copyTable,confirmed,count u32 then count x 0x30-byte records copied to 0x660d6c (count 0x660d68); matches sctable.sti 4+139*48=6676 bytes
+00462500,Script_unregister,strong,called per loaded script in 0x40a548 cleanup; touches 0x663b88 table
+004625e0,Script_register,confirmed,header u32 id (category=((id&0xff0)>>4)-1 stride 0xbc max 0x2d per category at 0x663b88); version u16 at +0xc must be 0x44; fixes up section pointers +0x1c..+0x34 from counts at +0x10/+0x12/+0x14/+0x16/+0x18/+0x1a; returns 2
+004628fc,Script_pickForCategory,confirmed,random script in category (id 0x20 special weighting by flags 0x10000/0x20000) with win/lose filter (header +4 flags 0x40/0x80) -> DAT_006648bc
+00463004,Script_execSoundEvent,strong,op 0x13: sub-id *event 1..0x1e dispatched to 0x4a31c0..0x4a38c8 0x46d314 0x4d9f10 0x4d9f38 0x4d53cc..0x4d545c 0x4d9d20
+0046312c,Script_execCameraEvent,confirmed,switch on event u16 +0xc: 9/10 camera pos 0xb/0xc camera target 0xd FOV degrees->(deg*0x10000+0xb4)/0x168 0x19/0x1b track player 0x1a clear 0x1c fixed target 0x1e offset; +0xa = glide frames (/15 in 16.16)
+004637b0,Script_execActorEvent,confirmed,event op 1 play anim (byte +5 name idx via 0x4cdb70 with mirror) 2 face degrees*1024/360 3 set +0x80 5/6 move or warp (0x4cb778) 0x16 set +0x86 0x17 give ball 0x475194 0x18 release ball 0x47533c 0x1d flag +0xb4
+00463dd4,Script_tick,strong,per frame: state machine 0x6633d8 (1 idle 2 start 4 running 8 playing); calls 0x464cd4 start 0x504348; 60Hz clock 0x663308
+00464344,Script_initEngine,confirmed,memset engine state; 0x6633d8=1; 18 categories (0x12) of 0xbc bytes at 0x663b84 count field=1; 0x6633f8=0x20000 0x6633fc=0x10000
+004643f0,CutScene_playForEvent,strong,arg id 6/0xa/0xc/0x14/0x15/phase: picks AISCRIPT mask (0xc kickoff -> 0x10 / 0x60 / 0xb0 shootout) ; gated by DAT_0065ef54&0x40 and >=6 players per team ; sets DAT_0066341c=1
+00464cd4,Script_start,strong,picks script (0x4628fc) and sets anchor/mirroring 0x6633cc/d0/d4 0x6633c2/0x6633c4 by category (0x10/0x50/0x60 corners 0xd0-0xf0 penalties etc.)
+0046520c,CutScene_isReady,unverified,returns 0 while DAT_006633d8&2 ; 1 when current script 0x6648bc has frames (starts it) ; -1 otherwise
+004664f8,Input_readPadBits,confirmed,installed into 0x580d60 by 0x40a354 (0x580d64 analog left at stub 0x466f48): controller device 0x664c0c[i]; bits0-3 dpad bits4-13 buttons bits14-15 orientation bits16-23 extra (keyboard IGT byte); Space(0x1000) moved to bit 0x20000
+00466860,Input_dirToVector,confirmed,maps 4-bit dpad via 0x580d6c to signed x/z in 0x580d79/0x580d82
+004668ac,Input_processController,confirmed,raw bits via PTR 0x580d60; dpad remap table 0x580d8e[(bits>>14&3)*16+(bits&0xf)]; analog via 0x580d64 (deadzone 0x2001; 8-way bits from angle thresholds 0xaa/0x155/0x56/0x1aa); +0x3c cur +0x48 pressed +0x4c released +0x34 hold frames (cap 0xfa); queue +0x154[4]/+0x194; calls 0x4e1690 then 0x4e330c
+00466d40,Input_updateControllers,confirmed,iterates 20 controller structs at 0x664c5c stride 0x1a4 where +0x19c (controlled player) != 0 and calls 0x4668ac(ctrl dt)
+00466f4c,Input_setDigitalReader,confirmed,stores EAX into 0x580d60 if non-null
+00466f58,Input_setAnalogReader,confirmed,stores EAX into 0x580d64 if non-null (called with 0)
+0046a3ac,AiAud_tableName,strong,sprintf 'audspc.%s%c' (suffix char from table 0x46a223[DAT_0065ef08]) or 'audsfx.%c' with 'w'
+0046f010,getshapeclut,confirmed,EA error context sets function name DAT_005832bc='getshapeclut' (str 0x00570160) and source file DAT_005832b8='win\shpclut.c' before Sys_fatalError 0x485970
+0046f630,Match_selectEventDispatcher,confirmed,sets PTR 0x58104c: DAT_0065eec8==1 -> 0x473b20 (training ; DAT_006675d0=1) ; DAT_0065ef00==1 -> 0x4741a0 (DAT_006675d0=3) ; period type 3 -> 0x4715f8 (penalty shootout ; DAT_006675d0=2) ; else Match_onEvent (0)
+0046f878,Match_updateRules,confirmed,per frame from Sim_frame: clock (MatchClock_update) ; ball-out check if phase 9 and DAT_00669250&1 ; runs current sequence handler table 0x581008[DAT_006675d8] with DAT_006675f0+=frames
+0046fb70,MatchClock_canEndPeriod,strong,keeps period running past full time while attack in progress (ball in attacking third DAT_0065f3f0) up to f1c0+f1cc+30 s
+0046fde4,Match_decidePeriodOutcome,strong,compares scores DAT_0065e050/DAT_0065e054 (shootout DAT_0065ee64/68 when type 3 ; aggregate when DAT_0065eeec==4) -> Match_requestPeriodEnd variants
+0046ff60,MatchClock_update,confirmed,if !(DAT_0065f228&0xb) : DAT_0065f1d0+=clock frames ; >59 -> seconds DAT_0065f1c4++ DAT_0065f1c8++ ; stoppage accumulation (after 600 frames) -> injury time DAT_0065f1cc (<=dur/4) ; time-up at f1c0+f1cc while phase 9 -> event 9 / FUN_00471f30
+004705b4,Rules_checkBallOut,confirmed,|x|>=DAT_0065f368+r -> event 1 (throw-in) ; DAT_00669250&2 -> event 6 (goal) ; over goal line -> event 2 (corner) or 3/0x10 (goal kick) by last toucher side ; via PTR 0x58104c
+00470efc,Match_endPeriodSuddenDeath,strong,DAT_0065f230=8 ; called from goal event when period type 2 (extra time) or golden goal reached (type 4 goals>=DAT_0065eef0)
+00470f98,Match_onEvent,confirmed,called through PTR_0x58104c ; EAX=event EDX=team ; sets restart type DAT_0065f230 (0 kickoff 1 throw 2 corner (count 0x65e208) 3 goal kick 4/5 free kick 8 period end) ; event 6 goal: score FUN_004d00a0 ; pushes sequences via MatchSeq_push
+004719bc,Rules_resolveFoul,strong,event 7 pre-check: referee strictness DAT_0065ef50 (50..80 random or option) and DAT_0065e044 decide card DAT_0065e01c (0 none 1 yellow 2 red) per foul class DAT_0065e018 (1..6) ; bookings option DAT_0065ef54&1
+00471bd4,Rules_registerFoul,strong,records fouler DAT_0065e034 / victim DAT_0065e038 / spot DAT_0065e024.. ; injury severity DAT_0065e040 (1..3 ; option DAT_0065ef54&4) ; DAT_0065e030=1 if spot in penalty box (FUN_00455d98) on fouler's defending side -> penalty
+00471f30,Match_requestPeriodEnd,strong,stores result DAT_0065f270 next phase DAT_0065f234 team DAT_0065f274 ; DAT_0065f228|=0x10 unless EDX==0xe
+00471f78,MatchSeq_push,confirmed,ring 0x6675bc[5] write idx DAT_006675b8 read idx DAT_006675b4
+00471fa8,MatchSeq_clear,confirmed,read=0 write=1 zero 0x6675bc[5]
+004720a4,MatchSeq_preKickoff,strong,Entry 3 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8; kickoff/restart setup (pushed with 4 by Match_onEvent event 0) | SimCore2: MatchSeq_handler03 (pushed before seq 4 at every kickoff incl. shootout start): waits for cut-scene FUN_0046520c (or skip flag DAT_0065f278&0x80 or 0x5dc0 frames) ; Motion_warpTo(camera 0x66764c DAT_0065f358) ; FUN_00470e70 check then next
+00472244,MatchSeq_fullTimeWhistle,strong,Entry 2 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8; sets phase 8 at 0x47230a | SimCore2: MatchSeq_handler02 (seq 2 = f270 2 from Match_decidePeriodOutcome/Match_endPeriodSuddenDeath): setPhase(8) ; whistle 0x23 ; 0x2d frames ; 0x22 ; 0x2d frames ; 0x22 ; next (seq 9)
+004722e4,MatchSeq_halfTimeWhistle,strong,Entry 1 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8; sets phase 8 at 0x4722bc | SimCore2: MatchSeq_handler01 (seq 1 = f270 1 from Match_requestPeriodEnd(1 0xe 2) at half time): setPhase(8 DAT_0065f274) ; sound FUN_004a273c(0x23) ; wait 0x3c frames ; FUN_004a273c(0x22) ; next (seq 9)
+00472344,MatchSeq_startNext,confirmed,pops next id -> DAT_006675d8 ; handler=table 0x581008[id] (17 entries) -> DAT_006675d4 ; calls it
+004723f8,MatchSeq_periodEnd,confirmed,Entry 9 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8; pushed at time up; applies next phase DAT_0065f234 at 0x47247d | SimCore2: MatchSeq_handler09 (seq 9 pushed by event 9 time-up): DAT_0065f278|=0x20 ; setPhase(DAT_0065f234 next phase 0xe/0xf/0x10/0x11) ; thunk_FUN_0046c5b8 ; trigger 9 ; cut-scene DAT_0065f234 ; phase 0xe -> FUN_0046549c (half-time) ; cut-scene 0x15 ; trigger 0x26 ; next
+004727b4,MatchSeq_shootoutMiss,strong,Entry 8 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2: MatchSeq_handler08 (seq 8 pushed by shootout dispatcher 0x4715f8 after miss/save 0x471844): setPhase(0x13) ; cut-scene 6 ; trigger 0x2a ; replay ; camera warp ; Ball_placeAt ; next kicker (seq 4)
+00472a08,MatchSeq_nearMissReaction,strong,Entry 15 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2: MatchSeq_handler15 (seq 0xf pushed by event 0x10 = goal kick after shot wide): setPhase(0x14) ; cut-scene 0x14 ; FUN_00452a90(team 0x18e 0xff) both teams ; DAT_0065f278|=0x20 ; 60 frames ; replay ; camera ; next
+00472c38,MatchSeq_goalCelebration,confirmed,Entry 7 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8; pushed after a goal (celebration, strong) | SimCore2: MatchSeq_handler07 (seq 7 pushed by event 6 goal and shootout goal): setPhase(0xd) ; trigger 2 ; cut-scene 6 (GOL*) ; replay (DAT_0065f278&0x80) ; camera warp ; Ball_placeAt(0x66919c) ; next (kickoff via seq 4)
+00472ed8,MatchSeq_takeRestart,confirmed,Entry 4 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8; restart take: Match_setPhase(DAT_0065f230) at 0x472f6e/0x4730e4 | SimCore2: MatchSeq_handler04 (pushed after every restart sequence): FUN_0046f3ec(DAT_0065f230) positions players ; Ball_placeAt(0x66919c restart spot) ; setPhase(DAT_0065f230) ; 60 frame settle ; arms trigger 0x10/0x14 ; 0xb4 frame wait ; 0x960 frame timeout re-place ; whistle 0x22 when phase 5 ; next
+004732a8,MatchSeq_foulAndBooking,confirmed,Entry 5 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2: MatchSeq_handler05 (seq 5 pushed by event 7 foul): setPhase(0xa) ; whistle ; card DAT_0065e01c (1 yellow 2 red ; second yellow via player status 0x65e270 bit 2 -> red) FUN_004d0338/FUN_004cffe4 ; cut-scene 0xa ; both teams anim 0x18f ; replay ; sending-off FUN_0049f804/FUN_00504fbc ; too few players (FUN_004d03a4) -> Match_decidePeriodOutcome + event 9 (abandon)
+004736f8,MatchSeq_offsideFreeKick,strong,Entry 6 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2: MatchSeq_handler06 (seq 6 pushed by event 8 offside): setPhase(0xb) ; FUN_004d45a0(DAT_0065e034) ; FUN_004cb7fc(-0x60) ; trigger 8 ; wait 0x78 frames ; next (seq 4 takes the free kick)
+004737fc,MatchSeq_shootoutKickTimeout,confirmed,Entry 12 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2: MatchSeq_handler12 (seq 0xc pushed by shootout dispatcher after the kick is taken (event 0xb -> setPhase 9)): after 0x168 frames (6 s) dispatches event 1 (ball dead = penalty missed)
+00473834,MatchSeq_handler13,confirmed,Entry 13 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2 (hypothesis, unverified): may be MatchSeq_setPieceSetupB: MatchSeq_handler13 (seq 0xd pushed by event 0xd): setPhase(0xb) ; FUN_004cb7fc(-0x60) ; trigger 0x27 ; wait 0x78 frames ; next
+00473938,MatchSeq_handler14,confirmed,Entry 14 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2 (hypothesis, unverified): may be MatchSeq_setPieceSetupC: MatchSeq_handler14 (seq 0xe pushed by event 0xf): wait 0x78 frames ; setPhase(0xb) ; FUN_004cb7fc(-0x60) ; next
+00473a00,MatchClock_updateAlt,strong,clock variant used when DAT_006675d0==1 (no stoppage time) ; ends via event dispatcher ; also ball-out check
+00473d5c,MatchSeq_trainingResetBall,strong,Entry 10 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2: MatchSeq_handler10 (seq 0xa pushed only by training dispatcher 0x473b20 when DAT_0065eec8==1): random ball pos from DAT_0065f324/0x65f368/0x65f36c via FUN_004bb000 ; DAT_0065f22c=DAT_0065f230 directly ; FUN_0046d7bc ; next
+00473f84,MatchSeq_trainingDrillEnd,strong,Entry 11 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2: MatchSeq_handler11 (seq 0xb training): FUN_0046da18 ; DAT_0065f228|=2 ; whistle ; setPhase(8 0) ; triggers 9 then 2 ; wait 0xf0 frames ; FUN_0046d658 ; FUN_0046d570
+00474094,MatchSeq_handler16,confirmed,Entry 16 of restart-sequence handler table 0x581008 (17 slots) called every frame by Match_updateRules 0x46f878 for the current sequence id DAT_006675d8 | SimCore2 (hypothesis, unverified): may be MatchSeq_presentationEnd: MatchSeq_handler16 (seq 0x10 pushed only by dispatcher 0x4741a0 used when DAT_0065ef00==1): waits cut-scene/skip/0x5dc0 frames ; camera warp ; Match_requestPeriodEnd(0 0x11 0) ; DAT_0065f228|=0x20
+00474a44,SeqTrigger_poll,unverified,via PTR 0x581bb4 ; runs up to 5 callbacks 0x667730[i*0x30] with elapsed frames ; returns 1 while any busy
+00474d40,SeqTrigger_arm,unverified,via PTR 0x581bb0 ; slot EAX: timestamp DAT_0065f1d8 into 0x66772c[i*0x30] active flag 0x667758
+00474dc0,Ball_setSurface,confirmed,ball+0xdbc/0xdc0/0xdc4 = tables 0x581cbc/0x581ce4/0x581d0c [DAT_0065eed8*5+EDX] (restitution 0.62 bounce-friction 0.73 roll 0.98 default)
+00474e58,Ball_init,confirmed,radius DAT_006691d4=5 ; Ball_setSurface(0x668430 EDX=DAT_0065eed4) ; called from Match_init 0x4546f8
+00474eb4,Ball_resetForPeriod,strong,clears possessor DAT_00669254/58/5c ; Ball_placeAt ; copies pos to 0x669154 0x669178 ; called from Match_startPeriod
+00474f78,Ball_placeAt,confirmed,EAX=int3* pos (EBX!=0: 16.16) -> 0x669214 (16.16) and 0x669148 (int) and history copies ; clears possession/velocity ; Ball_kick(0 0) ; 25+ callers (restarts)
+0047533c,Ball_releaseFromPossessor,strong,if EAX==DAT_00669254: prev=DAT_00669258 ; DAT_00669254=0 ; clear DAT_00669250&0x20
+004753dc,Ball_setDribblePosition,strong,if possessor==DAT_0065f2a4==DAT_00669238 set 0x669148.. from EAX int3 and DAT_00669250|=0x40 (consumed by Ball_update held branch)
+00475430,Ball_kick,confirmed,EAX=T(0x668494) EDX/EBX/ECX=vx/vy/vz 16.16 per frame stack=spin -> T+0xb98.. and mirrors DAT_00668454/58/5c and DAT_00668430 ; resets ring indices (T+0xb40=0 T+0xb48=0xb4) ; all zero -> at rest flag else Ball_integrateTrajectory | SimCore2: signature corrected: EAX=T(0x668494) EDX/EBX/ECX=vx/vy/vz 16.16 per frame ; stack1=spin -> T+0xb7c/T+0xbcc and DAT_00668430 ; stack2=frames to precompute now (-1 -> 60 (0x3c) else min(n 180)) ; ret 8 ; all 13 call sites push (spin then -1/5/0xb4/0)
+0047576c,Ball_consumeTrajectory,confirmed,EDX=frames ; per frame pops ring entry ball+0x64+idx*0x10 (idx ball+0xba4 wraps 0xb4) -> 16.16 pos ball+0xde4 and int pos ball+0xd18 (0x669148) ; vel=pos-prev ball+0x24 ; speed ball+0x30 ; entry flags -> events (out of play bits 0x10/0x20/0x80 goal stats) ; roll angle ball+0xda8 rate 0x61c8/0x46e
+004761a4,Ball_integrateTrajectory,confirmed,fixed16.16 per-frame integrator on T=ball+0x64: pos+=vel ; Ball_collideStep ; ground: vel_xz*=ball+0xdc4 stop |v|<0x1999 ; air: v-=v*0xeb>>16 ; curve vx+=s*vz*10000>>16 vz-=s*vx*10000>>16 ; s*=0xf9db ; vy-=0x2f5c (gravity) ; writes ring entries (180)
+00476a80,Ball_update,confirmed,per frame: ball obj 0x668430 ; normal: Ball_integrateTrajectory(EAX=0x668430 EDX=0x668494 EBX=frames*8) then Ball_consumeTrajectory(0x668430 frames=DAT_0065f1e0) ; held branch (DAT_00669250&0x40) Ball_kick(0 0)+FUN_004766e4 ; copies 0x669148.. to 0x6691a8
+00478520,PlayerAttr_clamp,confirmed,clamps attribute bytes +0x28..+0x35 +0x37..+0x3a +0x3c to 3..0x13
+00478b08,Team_buildMatchPlayerAttrs,confirmed,for each squad player (count 0x65f044[t*0x4d]) copies DB player bytes (ptrs 0x65ef60+t*0x134) into 0x44-byte records at 0x65e230+t*0x60c (+0x28..+0x3d) then clamps via 0x478520
+00479028,PlayerAttr_fatigueTick,confirmed,attr+4/+8 accumulators += ((0x590810[attr+0x33]+carry)*5/45)*k (k=0x18000 or 0x13334 if EDX==0; +25% if 0x65f224); attr+4>1.0 -> attr+0x3a-- (min 4) attr+0x3f++; attr+8>1.5 -> u16 attr+0x18-- (min 4) and attr+0x3e++ capped at attr+0x3d
+00479268,PlayerAttr_setInjured,confirmed,attr+0x3a=3 attr+0x3c=6 attr+0x40|=1; followed by 0x4bbbf8 in 0x4bd998 (caller 0x471bd4)
+0047927c,PlayerAttr_runSpeed,confirmed,returns 0x30000 if attr+0x40 bit0 (injured) else table 0x590590[attr+0x3a] (4.3..6.0 in 16.16)
+004792a0,Unpack_decode,confirmed,Dispatches EA pack codes by header byte when byte1 is 0xfb/0x32: 0x10 -> RefPack 0x5079a4; 0x18 -> 0x507e70; 0x30/0x32/0x34 -> 0x506450; 0x46 -> 0x507f80; 0x4a -> 0x507810
+00479360,unpack,confirmed,EA error context sets function name DAT_005832bc='unpack' (str 0x005701c4) and source file DAT_005832b8='cmn\unpack.c' before Sys_fatalError 0x485970
+00479450,unpacksize,confirmed,EA error context sets function name DAT_005832bc='unpacksize' (str 0x005701f0) and source file DAT_005832b8='cmn\unpack.c' before Sys_fatalError 0x485970
+004794d0,shapesize,confirmed,EA error context sets function name DAT_005832bc='shapesize' (str 0x00570234) and source file DAT_005832b8='cmn\shpsize.c' before Sys_fatalError 0x485970
+0047dea0,initlinpoly,confirmed,EA error context sets function name DAT_005832bc='initlinpoly' (str 0x00570310) and source file DAT_005832b8='win\linpoly.c' before Sys_fatalError 0x485970
+0047f580,pageflip,confirmed,EA error context sets function name DAT_005832bc='pageflip' (str 0x00570378) and source file DAT_005832b8='win\pageflip.c' before Sys_fatalError 0x485970
+0047fd00,addtimer,confirmed,EA error context sets function name DAT_005832bc='addtimer' (str 0x005703d4) and source file DAT_005832b8='cmn\addtimer.c' before Sys_fatalError 0x485970 | SimCore: named Timer_addCallback; string "addtimer - LIST FULL" ; inserts EAX into first empty slot of 0x65fa30[8] (stride 4)
+0047fd90,Timer_removeCallback,strong,clears matching slot in 0x65fa30[8] ; called via 0x41aefd with EAX=0x41b704
+00480060,Sys_getTickCount,confirmed,push ecx/edx ; call GetTickCount [0x56a4dc]
+00480140,wininittimer,confirmed,EA error context sets function name DAT_005832bc='wininittimer' (str 0x00570460) and source file DAT_005832b8='win\lowtimer.c' before Sys_fatalError 0x485970
+004813d0,Input_addDevice,strong,allocates 0x14-byte device node (+4 slot +0xa class +0xb type +0xc unit +0x10 reader fn); remembers keyboard 0x66b918 mouse 0x66b91c
+004820f8,Ball_bounceCrossbar,strong,vx*=0xc000 (0.75) ; |(vy vz)| via sqrt table 0x5902f0/0x590374 scaled by 0x8000 (0.5) along contact normal from FUN_00461a10/FUN_00460bd0
+004821ec,Ball_hitTestPost,strong,radius^2=(DAT_0065f350/2+ballRadius)^2 into FUN_00481d34 ; keeps earliest impact fraction
+00482290,Ball_hitTestCrossbar,strong,radius^2=(DAT_0065f354/2+ballRadius)^2 into FUN_00481d34 ; keeps earliest impact fraction
+00482744,Ball_testGoalLineCrossing,strong,interpolates crossing point ; |x|<=f350/2+f37c-r and y<=f354/2+f340-2r
+00483228,Ball_markGoal,strong,sets entry flags 0x30 and DAT_00669250|=4 when last toucher DAT_0066846c attacked that goal ; FUN_004d71e0
+004832ec,Ball_resolveCollision,strong,switch(ECX 1..10) from Ball_collideStep: 1 post 2 crossbar(FUN_004820f8) 3/4 side walls vel*0.75 clamp +-5.0 5..10 net/goal-mouth cases (net drag 0x60000 0x50000 0x78000) ; places ball at contact point params 1..3
+00483ef0,Ball_collideGoalMouth,strong,inside goal mouth: net back (7) side net (6) roof net (5) ; goal-line crossing between posts under bar (FUN_00482744) -> Ball_markGoal
+0048407c,Ball_collideStep,confirmed,height-crossing markers y=0x8e0000/0x550000 ; ground y<0 -> y=0 vy=-vy*ball+0xdbc vx/vz*=ball+0xdc0 vy<0xc000->0 ; post/bar/net tests vs DAT_0065f36c/f37c/f340/f350/f354 and radius DAT_006691d4 ; flags out-of-pitch 0x10 penalty-area 0x80 goal-area 0x100
+00485250,getshapecomment,confirmed,EA error context sets function name DAT_005832bc='getshapecomment' (str 0x00570500) and source file DAT_005832b8='cmn\shphot.c' before Sys_fatalError 0x485970
+00485390,drawline,confirmed,EA error context sets function name DAT_005832bc='drawline' (str 0x00570550) and source file DAT_005832b8='cmn\drawline.c' before Sys_fatalError 0x485970
+004856f0,readpixel,confirmed,EA error context sets function name DAT_005832bc='readpixel' (str 0x00570598) and source file DAT_005832b8='win\readpix.c' before Sys_fatalError 0x485970
+00485970,Sys_fatalError,confirmed,166 callers each preceded by stores of source file/function/line into DAT_005832b8/bc/c0; printf-style message then MessageBoxA/ShowCursor/DebugBreak/ExitProcess
+00485ba0,createshapeadr,confirmed,EA error context sets function name DAT_005832bc='createshapeadr' (str 0x00570640) and source file DAT_005832b8='cmn\creates.c' before Sys_fatalError 0x485970
+00494af0,Win_registerMessageHandler,strong,Called by openmainwindow with WM_* ids (0x1c 6 5 3 0x10 2 0xf 0x14 0x1a 0x112 0x100 0x101 0x200-0x209 0x218) and handler addresses
+00495570,Win_onKeyMessage,strong,scancode=(lParam>>16)&0x7f optional remap 0x586834; sets 0x57f608[sc]=1 (0x4956f9) or 0 (0x4957fe)
+00496000,openmainwindow,confirmed,EA error context sets function name DAT_005832bc='openmainwindow' (str 0x00571228) and source file DAT_005832b8='win\startup.c' before Sys_fatalError 0x485970
+00496480,closemainwindow,confirmed,EA error context sets function name DAT_005832bc='closemainwindow' (str 0x00571288) and source file DAT_005832b8='win\startup.c' before Sys_fatalError 0x485970
+00496aa0,createthread,confirmed,EA error context sets function name DAT_005832bc='createthread' (str 0x005713e0) and source file DAT_005832b8='win\threads.c' before Sys_fatalError 0x485970
+00496bb0,createparamthread,confirmed,EA error context sets function name DAT_005832bc='createparamthread' (str 0x0057142c) and source file DAT_005832b8='win\threads.c' before Sys_fatalError 0x485970
+00497324,iSNDverifymode,confirmed,EA error context sets function name DAT_005832bc='iSNDverifymode' (str 0x005714ac) and source file DAT_005832b8='cmn\sinit.c' before Sys_fatalError 0x485970
+00497630,Joy_countDevices,strong,Calls joyGetNumDevs and joyGetDevCapsA
+00497680,Joy_readDeviceName,strong,joyGetDevCapsA then registry 'System\CurrentControlSet\Control\MediaResources\Joystick' and '...\PrivateProperties\Joystick\OEM' (OEM product name)
+00497900,Joy_poll,confirmed,Only caller of WINMM!joyGetPosEx | GameplayAI: named Joy_getPosEx; wraps winmm joyGetPosEx(dwSize 0x34 flags 0xc00|...) returning buttons/X/Y/Z/R/U/V/POV; callers 0x42e170 (enumerate) and 0x42e4b4 (menu poll)
+00497d50,FILE_startdevice,confirmed,EA error context sets function name DAT_005832bc='FILE_startdevice' (str 0x0057164c) and source file DAT_005832b8='win\nfile.c' before Sys_fatalError 0x485970
+00497e80,FILE_allocateop,confirmed,EA error context sets function name DAT_005832bc='FILE_allocateop' (str 0x005716a4) and source file DAT_005832b8='win\nfile.c' before Sys_fatalError 0x485970
+00498050,FILE_queueop,confirmed,EA error context sets function name DAT_005832bc='FILE_queueop' (str 0x005717a4) and source file DAT_005832b8='win\nfile.c' before Sys_fatalError 0x485970
+00498b00,FILE_completeop,confirmed,EA error context sets function name DAT_005832bc='FILE_completeop' (str 0x00571840) and source file DAT_005832b8='win\nfile.c' before Sys_fatalError 0x485970
+00498de0,FILE_callbackop,confirmed,EA error context sets function name DAT_005832bc='FILE_callbackop' (str 0x0057188c) and source file DAT_005832b8='win\nfile.c' before Sys_fatalError 0x485970
+004990c0,FILE_addbig,confirmed,EA error context sets function name DAT_005832bc='FILE_addbig' (str 0x005718c0) and source file DAT_005832b8='win\nfile.c' before Sys_fatalError 0x485970
+004991e0,FILE_atomic,confirmed,EA error context sets function name DAT_005832bc='FILE_atomic' (str 0x005718cc) and source file DAT_005832b8='win\nfile.c' before Sys_fatalError 0x485970
+004996f0,SNDautovol,confirmed,EA error context sets function name DAT_005832bc='SNDautovol' (str 0x005719b0) and source file DAT_005832b8='cmn\sautovol.c' before Sys_fatalError 0x485970
+00499900,qinit,confirmed,EA error context sets function name DAT_005832bc='qinit' (str 0x005719f4) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499990,qinitpeer,confirmed,EA error context sets function name DAT_005832bc='qinitpeer' (str 0x00571a24) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499a10,qfree,confirmed,EA error context sets function name DAT_005832bc='qfree' (str 0x00571a30) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499a80,qpush,confirmed,EA error context sets function name DAT_005832bc='qpush' (str 0x00571a38) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499b00,qbottom,confirmed,EA error context sets function name DAT_005832bc='qbottom' (str 0x00571a40) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499c20,qpoplast,confirmed,EA error context sets function name DAT_005832bc='qpoplast' (str 0x00571a50) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499cd0,qinsert,confirmed,EA error context sets function name DAT_005832bc='qinsert' (str 0x00571a5c) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499d80,qremove,confirmed,EA error context sets function name DAT_005832bc='qremove' (str 0x00571a64) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499e00,qlength,confirmed,EA error context sets function name DAT_005832bc='qlength' (str 0x00571a6c) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499e50,qposition,confirmed,EA error context sets function name DAT_005832bc='qposition' (str 0x00571a74) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+00499f00,qlowpriority,confirmed,EA error context sets function name DAT_005832bc='qlowpriority' (str 0x00571a80) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a020,qfind,confirmed,EA error context sets function name DAT_005832bc='qfind' (str 0x00571aa0) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a0a0,qfindindex,confirmed,EA error context sets function name DAT_005832bc='qfindindex' (str 0x00571aa8) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a130,qfindpriority,confirmed,EA error context sets function name DAT_005832bc='qfindpriority' (str 0x00571ab4) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a1d0,qfetch,confirmed,EA error context sets function name DAT_005832bc='qfetch' (str 0x00571ac4) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a2a0,qfetchindex,confirmed,EA error context sets function name DAT_005832bc='qfetchindex' (str 0x00571b00) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a430,qfetchpriority,confirmed,EA error context sets function name DAT_005832bc='qfetchpriority' (str 0x00571b88) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a510,qiterate,confirmed,EA error context sets function name DAT_005832bc='qiterate' (str 0x00571bd4) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a5e0,qsafeiterate,confirmed,EA error context sets function name DAT_005832bc='qsafeiterate' (str 0x00571be0) and source file DAT_005832b8='cmn\queue.c' before Sys_fatalError 0x485970
+0049a760,SNDplay,confirmed,EA error context sets function name DAT_005832bc='SNDplay' (str 0x00571bfc) and source file DAT_005832b8='cmn\splay.c' before Sys_fatalError 0x485970
+0049aa00,SNDbankcreate,confirmed,EA error context sets function name DAT_005832bc='SNDbankcreate' (str 0x00571cbc) and source file DAT_005832b8='cmn\sbnkcrea.c' before Sys_fatalError 0x485970
+0049ab68,cSNDbankremove,confirmed,EA error context sets function name DAT_005832bc='cSNDbankremove' (str 0x00571d30) and source file DAT_005832b8='cmn\sbremove.c' before Sys_fatalError 0x485970
+0049ac60,SNDseqautovol,confirmed,EA error context sets function name DAT_005832bc='SNDseqautovol' (str 0x00571dbc) and source file DAT_005832b8='cmn\sseqavol.c' before Sys_fatalError 0x485970
+0049b400,initasync,confirmed,EA error context sets function name DAT_005832bc='initasync' (str 0x00572014) and source file DAT_005832b8='cmn\nasync.c' before Sys_fatalError 0x485970
+0049b760,asyncloadfileatcallback,confirmed,EA error context sets function name DAT_005832bc='asyncloadfileatcallback' (str 0x00572100) and source file DAT_005832b8='cmn\nasync.c' before Sys_fatalError 0x485970
+0049c168,SNDmidiinit,confirmed,EA error context sets function name DAT_005832bc='SNDmidiinit' (str 0x00572240) and source file DAT_005832b8='cmn\smidi.c' before Sys_fatalError 0x485970
+0049c2e8,SNDmidistopall,confirmed,EA error context sets function name DAT_005832bc='SNDmidistopall' (str 0x0057227c) and source file DAT_005832b8='cmn\smidi.c' before Sys_fatalError 0x485970
+0049c354,SNDseqadd,confirmed,EA error context sets function name DAT_005832bc='SNDseqadd' (str 0x005722bc) and source file DAT_005832b8='cmn\smidi.c' before Sys_fatalError 0x485970
+0049c50c,SNDseqremove,confirmed,EA error context sets function name DAT_005832bc='SNDseqremove' (str 0x00572370) and source file DAT_005832b8='cmn\smidi.c' before Sys_fatalError 0x485970
+0049c5d8,SNDseqplayPVB,confirmed,EA error context sets function name DAT_005832bc='SNDseqplayPVB' (str 0x005723b0) and source file DAT_005832b8='cmn\smidi.c' before Sys_fatalError 0x485970
+0049c830,SNDseqstop,confirmed,EA error context sets function name DAT_005832bc='SNDseqstop' (str 0x00572460) and source file DAT_005832b8='cmn\smidi.c' before Sys_fatalError 0x485970
+0049c9e0,SNDbankadd,confirmed,EA error context sets function name DAT_005832bc='SNDbankadd' (str 0x005724a4) and source file DAT_005832b8='cmn\sbadd.c' before Sys_fatalError 0x485970
+0049ca70,SNDseqstatus,confirmed,EA error context sets function name DAT_005832bc='SNDseqstatus' (str 0x005724e0) and source file DAT_005832b8='cmn\sseqstat.c' before Sys_fatalError 0x485970
+0049cb40,SNDseqvol,confirmed,EA error context sets function name DAT_005832bc='SNDseqvol' (str 0x00572530) and source file DAT_005832b8='cmn\sseqvol.c' before Sys_fatalError 0x485970
+0049ccc0,SNDseqgetvol,confirmed,EA error context sets function name DAT_005832bc='SNDseqgetvol' (str 0x005725a0) and source file DAT_005832b8='cmn\sseqgvol.c' before Sys_fatalError 0x485970
+0049cd30,SNDcrowdinit,confirmed,EA error context sets function name DAT_005832bc='SNDcrowdinit' (str 0x005725f0) and source file DAT_005832b8='cmn\scrowd.c' before Sys_fatalError 0x485970
+0049cebc,SNDcrowdstart,confirmed,EA error context sets function name DAT_005832bc='SNDcrowdstart' (str 0x00572684) and source file DAT_005832b8='cmn\scrowd.c' before Sys_fatalError 0x485970
+0049d000,SNDcrowdevent,confirmed,EA error context sets function name DAT_005832bc='SNDcrowdevent' (str 0x005726bc) and source file DAT_005832b8='cmn\scrowd.c' before Sys_fatalError 0x485970
+0049d12c,SNDcrowdcontrol,confirmed,EA error context sets function name DAT_005832bc='SNDcrowdcontrol' (str 0x005726fc) and source file DAT_005832b8='cmn\scrowd.c' before Sys_fatalError 0x485970
+0049d18c,SNDcrowdpause,confirmed,EA error context sets function name DAT_005832bc='SNDcrowdpause' (str 0x00572744) and source file DAT_005832b8='cmn\scrowd.c' before Sys_fatalError 0x485970
+0049d24c,SNDcrowdresume,confirmed,EA error context sets function name DAT_005832bc='SNDcrowdresume' (str 0x0057277c) and source file DAT_005832b8='cmn\scrowd.c' before Sys_fatalError 0x485970
+0049d34c,SNDcrowdvol,confirmed,EA error context sets function name DAT_005832bc='SNDcrowdvol' (str 0x005727b4) and source file DAT_005832b8='cmn\scrowd.c' before Sys_fatalError 0x485970
+0049e08c,iSNDstreamcreate,confirmed,EA error context sets function name DAT_005832bc='iSNDstreamcreate' (str 0x00572978) and source file DAT_005832b8='cmn\sst.c' before Sys_fatalError 0x485970
+0049e5e0,SNDSTRM_vol,confirmed,EA error context sets function name DAT_005832bc='SNDSTRM_vol' (str 0x00572a54) and source file DAT_005832b8='cmn\sstvol.c' before Sys_fatalError 0x485970
+0049e660,SNDSTRM_requeststatus,confirmed,EA error context sets function name DAT_005832bc='SNDSTRM_requeststatus' (str 0x00572aa0) and source file DAT_005832b8='cmn\sstrstat.c' before Sys_fatalError 0x485970
+0049e7e0,SNDSTRM_autovol,confirmed,EA error context sets function name DAT_005832bc='SNDSTRM_autovol' (str 0x00572b04) and source file DAT_005832b8='cmn\sstautov.c' before Sys_fatalError 0x485970
+004a3a00,SNDfxinitbus,confirmed,EA error context sets function name DAT_005832bc='SNDfxinitbus' (str 0x00572b68) before Sys_fatalError 0x485970
+004a3ae8,SNDfxmasterlevel,confirmed,EA error context sets function name DAT_005832bc='SNDfxmasterlevel' (str 0x00572c34) before Sys_fatalError 0x485970
+004a3c94,iSNDconvertsample,confirmed,EA error context sets function name DAT_005832bc='iSNDconvertsample' (str 0x00572cc8) and source file DAT_005832b8='win\sdriver.c' before Sys_fatalError 0x485970
+004a3f84,iSNDloaddll,confirmed,EA error context sets function name DAT_005832bc='iSNDloaddll' (str 0x00572e00) and source file DAT_005832b8='win\sdriver.c' before Sys_fatalError 0x485970
+004a42a8,SNDcaps,confirmed,EA error context sets function name DAT_005832bc='SNDcaps' (str 0x005730a0) and source file DAT_005832b8='win\sdriver.c' before Sys_fatalError 0x485970
+004a4550,iSNDinit,confirmed,EA error context sets function name DAT_005832bc='iSNDinit' (str 0x0057313c) and source file DAT_005832b8='win\sdriver.c' before Sys_fatalError 0x485970
+004a46cc,iSNDstop,confirmed,EA error context sets function name DAT_005832bc='iSNDstop' (str 0x005731e0) and source file DAT_005832b8='win\sdriver.c' before Sys_fatalError 0x485970
+004a4740,SNDsetvoices,confirmed,EA error context sets function name DAT_005832bc='SNDsetvoices' (str 0x00573228) and source file DAT_005832b8='cmn\svoices.c' before Sys_fatalError 0x485970
+004a4fc0,getcpuspeed,confirmed,EA error context sets function name DAT_005832bc='getcpuspeed' (str 0x005732f0) and source file DAT_005832b8='win\cpuspeed.c' before Sys_fatalError 0x485970
+004a5170,timerdts,confirmed,EA error context sets function name DAT_005832bc='timerdts' (str 0x00573357) and source file DAT_005832b8='win\cpuspeed.c' before Sys_fatalError 0x485970
+004a5c20,FONT_softdrawquadlist,confirmed,EA error context sets function name DAT_005832bc='FONT_softdrawquadlist' (str 0x005733f4) before Sys_fatalError 0x485970
+004a5d40,FONT_softfalloc,confirmed,EA error context sets function name DAT_005832bc='FONT_softfalloc' (str 0x0057346c) before Sys_fatalError 0x485970
+004a69ac,FCDB_checkHeader,confirmed,magic 'FCDB' and u32 version 0x1f5 (501)
+004a69d8,FCDB_bindTables,confirmed,table ptrs from header offsets +8 (+0x66f874 leagues, variable records, relative offsets fixed up once using flag word) +0xc (0x66f878 teams) +0x10 (0x66f86c players); same for string files
+004a82c0,FCDB_loadAll,confirmed,loads fcdb.dbi -> 0x66f87c fcdbpeng.dbi -> 0x66f880 and 8 x fcdb_%s.dbi (names table 0x587684) -> 0x66f884[8]; selects language 0x66f8a4
+004a83b0,RefPack_compress,confirmed,EA error context sets function name DAT_005832bc='refpack' (str 0x005734f8) and source file DAT_005832b8='cmn\ref.c' before Sys_fatalError 0x485970 | GameplayAI: named RefPack_compress; string 'cmn\ref.c'/'refpack' 0x5734ec; writes header 0xfb10 + 24-bit size; LZ hash chains 0x7fff window; 2/3/4-byte match codes
+004adcc0,FCDB_loadFile,strong,prefixes path from 0x66f8c0/c4/c8 then loads whole file (0x4943f0 or hook 0x66f8cc); counts bytes 0x66f8fc
+004b1f90,THRASH_saveDriverSlot,strong,Copies the module handle and all 34 THRASH function pointers (DAT_006300xx) into slot table 0x57eda4 (8 slots stride 0x8c) indexed by EAX
+004b3670,FONT_create,confirmed,EA error context sets function name DAT_005832bc='FONT_create' (str 0x005738d8) and source file DAT_005832b8='font\fontcrt.c' before Sys_fatalError 0x485970
+004b40e0,FONT_getcharacter,confirmed,EA error context sets function name DAT_005832bc='FONT_getcharacter' (str 0x00573944) and source file DAT_005832b8='font\fontdraw.c' before Sys_fatalError 0x485970
+004b44e0,FONT_drawtext,confirmed,EA error context sets function name DAT_005832bc='FONT_drawtext' (str 0x0057397c) and source file DAT_005832b8='font\fontdraw.c' before Sys_fatalError 0x485970
+004b4650,FONT_allocmesh,confirmed,EA error context sets function name DAT_005832bc='FONT_allocmesh' (str 0x005739f0) and source file DAT_005832b8='font\fontdraw.c' before Sys_fatalError 0x485970
+004b4900,FONT_freemesh,confirmed,EA error context sets function name DAT_005832bc='FONT_freemesh' (str 0x00573a78) and source file DAT_005832b8='font\fontdraw.c' before Sys_fatalError 0x485970
+004b5730,DDraw_create,confirmed,Only caller of DDRAW!DirectDrawCreate; logs '[DDRAW] DirectDrawCreate %x' (0x573b1c)
+004b6150,accesswindisplay,confirmed,EA error context sets function name DAT_005832bc='accesswindisplay' (str 0x00573f08) and source file DAT_005832b8='win\ddraw.c' before Sys_fatalError 0x485970
+004b64a0,configwindisplay,confirmed,EA error context sets function name DAT_005832bc='configwindisplay' (str 0x0057401c) and source file DAT_005832b8='win\ddraw.c' before Sys_fatalError 0x485970
+004b7260,setwinpalette,confirmed,EA error context sets function name DAT_005832bc='setwinpalette' (str 0x005743b4) and source file DAT_005832b8='win\ddraw.c' before Sys_fatalError 0x485970
+004b77e0,makesurface,confirmed,EA error context sets function name DAT_005832bc='makesurface' (str 0x005744b4) and source file DAT_005832b8='win\ddraw.c' before Sys_fatalError 0x485970
+004b80e0,Sys_debugLog,strong,34 callers; channel struct + level + format string; ends in OutputDebugStringA
+004b81a0,initrow,strong,EA error context sets function name DAT_005832bc='initrow' (str 0x0057462c) and source file DAT_005832b8='cmn\row.c' before Sys_fatalError 0x485970; same name string used by more than one function (one may be an inlined copy)
+004b8370,removerow,confirmed,EA error context sets function name DAT_005832bc='removerow' (str 0x00574680) and source file DAT_005832b8='cmn\row.c' before Sys_fatalError 0x485970
+004b8460,checkwindowfield,confirmed,EA error context sets function name DAT_005832bc='checkwindowfield' (str 0x005746c0) and source file DAT_005832b8='cmn\validwin.c' before Sys_fatalError 0x485970
+004b91f0,inittextdraw,confirmed,EA error context sets function name DAT_005832bc='inittextdraw' (str 0x005748b4) and source file DAT_005832b8='font\textpc.c' before Sys_fatalError 0x485970
+004b95e8,Ball_kickGroundPass,confirmed,mode 2: Ball_placeAt(x 0 z) ; Ball_solveGroundPass (vy=0) ; DAT_00668474=request lift ; spin=current DAT_00668430
+004b96c0,Ball_kickTimed,confirmed,mode 3: EBX=flight frames T (request +0x2c) -> Ball_solveTimedFlight ; spin=ECX
+004b9784,Ball_kickLofted,confirmed,mode 4: Ball_solveFlightToTarget(useHigh=request+0x30 lift=request+0x2c<<16 maxHoriz 0x1e0000 (30.0) maxVy 0x190000 (25.0)) ; spin=EBX
+004b9854,Kick_volleyLimits,confirmed,first-time (kind 4) limits: inc=|(DAT_00668460 DAT_00668458)| ; maxHoriz=(attr[+0x34]>>2)+5.5+0.65*inc (+5.0 for anim 0xf3/0xf4) cap 0x178000 (23.5) ; maxVy=3.0+0.4*inc cap 0xa0000 (10.0)
+004b9918,Ball_kickDriven,confirmed,mode 5: horizontal speed = request+0x2c capped by maxHoriz (30.0 or Kick_volleyLimits for kind 4) ; Ball_solveFlightLowArc(speed maxVy 25.0) ; spin=ECX
+004b9a1c,Ball_kickToTarget,confirmed,mode 6: maxHoriz = min(30.0 (or volley limit if kind 4) table 0x590680[attr+0x38]<<16) ; dist<16 -> zero velocity ; kind 2/0xe -> Ball_kickLob ; lift>0 -> Ball_solveFlightToTarget(0 maxHoriz 25.0) ; else Ball_solveFlightLowArc(maxHoriz 25.0)
+004b9bc0,Ball_kickLob,confirmed,mode 0 (and kind 2/0xe from mode 6): dist<=0x1e0 -> ground pass Ball_solveGroundPass ; else lob: row i = first entry of lob table 0x588f38 (12 x 16 bytes {vy maxDist apexFrames distPerUnitSpeed}) with maxDist>=dist ; vy=row.vy ; horizontal speed = dist/row.distPerUnit along atan2 direction ; flag 0x669250|=0x80 ; spin 0
+004b9dfc,Ball_kickWithVelocity,confirmed,mode 1: velocity = request target vector copied raw into 0x668454.. ; spin=EBX ; Ball_kick(spin -1)
+004b9e94,Ball_reflectOffPlayer,strong,v_unit=-v/|v| ; v'=(2(n.v_unit)n - v_unit)*(|v|*EBX) with vz scaled by ECX ; Ball_kick(spin -1) ; caller FUN_00543390 (GK/body block code) ; clears 0x669250 bit 8
+004ba0a4,Ball_pushInDirection,strong,velocity = EBX*(sin cos)(angle EDX 0..1023 via table 0x582eb4) ; vy kept clamped +-0x60000 (6.0) or 0 if height<8 ; Ball_kick(spin 5 frames) ; callers 0x5405af 0x540cfa (dribble/knock-on code)
+004ba21c,Ball_solveTimedFlight,confirmed,ECX=T frames (0..319): horiz = dist*table 0x672a24[T] cap 0x230000 (35.0) ; vy=Flight_vyForTime cap 0x190000 (25.0) ; returns clamped flag
+004ba388,Ball_solveFlightLowArc,confirmed,ECX=horizontal speed: T=Ball_findFlightTime(dist/speed) ; flag 2 if |speed-dist*tbl[T]|>0.5 ; vy=Flight_vyForTime clamped +-maxVy (flag 1)
+004ba524,Ball_solveFlightToTarget,confirmed,stack(useHigh maxHoriz maxVy out): analytic time via FUN_00506394/005062a8 (two roots; useHigh picks the late one) ; horiz=dist*tbl[T] ; if horiz^2+vy^2 > maxHoriz^2+maxVy^2 scale both by sqrt(ratio) (flag 1)
+004ba7f8,Ball_solveGroundPass,confirmed,horizontal speed = Flight_groundSpeedForDistance(dist) along atan2 ; vy=0 ; returns speed>limit
+004ba91c,Ball_buildFlightTimeTable,confirmed,table 0x672a24 u16[320]: simulates unit horizontal speed with drag 0xeb and curve spin 1000 (decay 0xf9db gain 10000) ; entry T = 1/distance travelled after T frames (16.16 capped 0xffff)
+004baa5c,Ball_buildSpinTable,unverified,table 0x672ca4 u16[320] from spin -1000 decayed by EDX factor per frame ; consumer FUN_004ba89c
+004bab90,Ball_findFlightTime,strong,binary search in table 0x672a24[1..319] for value closest to EDX/EAX (16.16) ; returns frames T
+004bac5c,Ball_buildLobTable,confirmed,called from Ball_setSurface 0x474dc0 ; for 12 vy values 0x588f38 (1.5 2.0 2.15 2.2 2.25 2.5 2.75 3.0 3.25 3.5 4.0 4.5) kicks a test ball (vx=1.0 vz=0 180 frames) and records +8 apex frame (pos y at 0x669078 +7) +0xc landing frame +4 = landing/9 range
+004badd4,Math_octDistance,confirmed,dst[1]=dx dst[2]=dz dst[0]=|dx|+|dz|-min(|dx|,|dz|)/2
+004bb8f8,Math_atan2_1024,strong,octant select via sign bits 8/0x10 and |x|<=|z| 4; jump table 0x4bb941; result angle 0..0x3ff used for facing fields
+004bba2c,Player_reset,confirmed,0x4cb904 warp; zero +0x54 +0x60 +0x1ec +0x1f0 +0x1fc +0x200 +0x228 +0x258 +0x264; +0x1e8=0xffff; +0x204=0x80000000; flags +0x22c=(v&0xff9b9f70)|0x80030; +0x30 = 0x4cf358 callback when EDX==0
+004bbb84,Player_setSpeedScale,confirmed,+0xb0 speed scale 16.16: 0x10000 if base slot +8==0 (GK) else by attr byte (+0x28)->+0x36 in 0..3 -> 0xe666/0xf777/0x10888/0x11999
+004bbbf8,Player_initMoveParams,confirmed,writes player +0x15c..+0x180 and +0xd0 +0x88 from attr record (player+0x28): +0x164=walk max 0x5908b0[attr+0x3a] (GK in own box) or 0x47927c; +0x160=+0x164+0x5905e0[attr+0x2f]; +0x170=+0x16c=0x590540[attr+0x2f]; +0x178=+0x180=2^32/accel; +0x174=bonus/2; +0x17c=2^32/(bonus/2); +0xd0=min(attr+0x2a>>2 12); +0x168=(26-attr+0x32)<<16>>5; callers 0x4bbb84 0x451bb4 0x4bd998 0x4bf788
+004bc610,Rules_checkOffside,strong,only if DAT_0065ef54&2 (offside option) and not training ; receiver vs last defender (team+0x1c0) ; FUN_004bc8f0 distance >0x20 -> Rules_registerFoul(0) + event 8 ; offside counter FUN_004d0274 (player attr+0x1c and team 0x65e218)
+004bd754,Player_switchControl,strong,EDX=1 manual switch: chooses team-mate nearest to ball/receiver using team+0x1cc +0x1e0 dist +0x11c; action 15
+004bd998,Player_injure,strong,0x479268 then 0x4bbbf8
+004bdcd8,Player_setState,strong,EDX=state id (0x300 kick 0x30a run-to-ball-and-kick 0x30d skill move 0x82 dive) with 2 stack args; used by all action handlers
+004be048,Player_isKeeperInOwnBox,strong,true if base slot player+8==0 and 0x455dd0() and team+0x204==0; selects keeper walk table 0x5908b0 in 0x4bbbf8 and skips fatigue in 0x451bb4
+004c5390,shaperowbytes,confirmed,EA error context sets function name DAT_005832bc='shaperowbytes' (str 0x005748f8) and source file DAT_005832b8='cmn\shpbytes.c' before Sys_fatalError 0x485970
+004cb1e8,Motion_applyTurnAndRootPos,strong,turn amount +0x8c and turn class +0x90 from thresholds 0x58ad6c/0x58ad70[class*8]; facing +0x78 desired +0x7c; splits 16.16 pos into int (+0x1c/+0x24) and frac (+0x28/+0x30); height +0x20 = anim y - 0x50
+004cb47c,Motion_init,confirmed,memset 0xd8 bytes of movement object (player+0xb8); +0x1c/+0x24 int pos from EBX; +4/+0xc = pos<<16 (16.16); flags +0x50|=8; facing->8-dir +0x88=((+0x78+0x40)&0x3ff)>>7; +0x70 angle to ball 0x669148
+004cb510,Motion_update,strong,per-frame movement step: root-motion branch (anim flag +0x37 bit3) via 0x4caed0/0x4cab40 or 0x4ccd80+0x4cb1e8; arrival check vs target signs; callback +0xd4; refreshes angle to ball +0x70 and dist +0x74
+004cb778,Motion_setTarget,confirmed,copies target x/z to +0x34/+0x3c; +0x4c=&target; clears flags 0x0d of +0x50; +0x58/+0x5c=dx/dz; +0x54=octagonal dist |a|+|b|-min/2
+004cb904,Motion_warpTo,confirmed,sets int pos +0x1c/+0x24 and 16.16 pos +4/+0xc from EDX vec; zero frac +0x28/+0x30; optional face ball (+0x78/+0x7c via 0x4bb8f8); zero speed +0x94..+0x9c
+004cba60,Motion_predictDistance,confirmed,uses speed +0x94 max speeds +0xa8/+0xac accel +0xb8/+0xbc/+0xc0/+0xc4 decel +0xb4 +0xc8; speed cap table 0x58ad60={0xc0000 0x50000 0x50000}; turn penalty (angdiff>>5)*(speed>>18); min speed 0x4ccc
+004cd00c,Motion_updateHeadAim,unverified,clamps anim angles +0x26/+0x2c to +-0x8e (1024/turn) with rate DAT_006757c8 (=dt*9)
+004ce0d0,Formation_flushSlotCache,strong,for both teams pops queued dirty slot (0x11 = empty) and re-evaluates callback with slot class 0x58b028
+004ce2e0,Formation_selectTeamFormation,confirmed,team formation record at team+0x16+idx*0x6e (0x65a2e6); 0x6765fc[t]=&rec+1 0x6765f4[t]=&rec+8 (17 x 6-byte slot records); dirty masks 0x675ba4/0x676364 |= 0x1fffe
+004ce374,Formation_loadTables,confirmed,memset 0x6764dc 0x118; loads G99HD then G99%s.FMT (fallback .FMM) for KO PL PK FK (ptrs 0x6764cc..0x6764d8) and AT DF (0x6764c4/0x6764c8) from gen4tbls.t; then 0x4ce4cc and 0x4ce2e0 x2
+004ce5ec,Formation_initZoneScales,confirmed,0x58b118=11/W 0x58b11c=21/L 0x58b120=W/11 0x58b124=L/21; 0x58b108=32*W'/0xb2c 0x58b10c=32*L'/0x1504 (W'/L' = dims with 3/4 excess above 0xb2c/0x1504)
+004ce7c8,Formation_lineAdjust,strong,role class player+0x1c 2/3/4 with formation counts (team+0x358 0x35c and rec bytes) returns 16.16 lateral factor e.g. 0xa666 0xc000 0x8000 -0x8000 -0xb333
+004ce9d0,Formation_bindSlot,confirmed,per slot s<17 fills 0x6763b4[s*0x10]: KO+s*4 PL+s*0x4ac FK+s*0x4ac PK+s*8 (file sizes 68/20332/20332/136 = 17 slots)
+004cf230,Formation_ballZone,confirmed,zone col=clamp(x*0x58b118+5.5+1 0..12) row=clamp(z*0x58b11c+10.5+1 0..22) zone=col+row*13; mirrored zone 0x12a-zone; hysteresis 0x50 using cell size 0x58b120 (W/11) 0x58b124 (L/21)
+004cf358,Formation_evalSlotCallback,strong,calls positioning callback table 0x58b0b0[state] for player; caches result in per-team slot cache 0x675bb4[t]+slot*0x1c with dirty masks
+004cf450,Formation_attackParticipation,strong,value = G99AT[(mentality*5)+roleClass(+0x1c)] + 0x10 - 2*attr(+0x28)->+0x2e clamped 0..0x80; caches per-slot results 0x1c-byte entries
+004cf5f8,Formation_lerpByMentality,confirmed,if no possession out = a + (b-a)*G99DF[team+0x208]/128 (DF table at 0x6764c8)
+004cf678,Formation_slotPosition,confirmed,PL entry = 0x6763b8[slot]+zone*4 int8[4]; no possession uses bytes[2],[3]; possession uses [0],[1] lerped toward [2],[3] by ECX/128; scale 0x58b108/0x58b10c; + team slot offset rec[1..2]/2; adjust 0x4ce7c8; mirror for side 1; clamp to pitch
+004d0274,Stats_countOffside,strong,increments (player->attr)+0x1c and team stat 0x65e218[team*0x60c]
+004d0770,Kick_clearPending,strong,clears request flags +0x54 bits 2|3 ; clears DAT_00669238 if it is the kicker
+004d07b0,Kick_execute,confirmed,executes pending kick request at player+0x190 (EAX=request) when flags +0x54 bit2 ; blocked in phase 0xb or if other player owns ball ; default spin for kind 1/3 = ((rand&15)+3)*500 capped 25*min(halfLen-|z| halfWidth-|x|) ; negated if flags&2 ; jump table 0x4d0794 on request+0x18 mode 0..6 -> 0x4b9bc0/0x4b9dfc/0x4b95e8/0x4b96c0/0x4b9784/0x4b9918/0x4b9a1c ; then FUN_00475194+Ball_releaseFromPossessor ; kick sound FUN_004a2f20 ; FUN_004d54f8(kind)
+004d0bb4,Kick_arm,strong,sets request flags +0x54 |=4 (pending) clears 0x10 ; FUN_004cccfc ; called from AI 0x53e0bd..
+004d0bf0,Kick_planToPoint,confirmed,wrapper: Kick_plan(target{x=EDX[1]/EBX[0] y=stack1 z=EDX[2]/EBX[2]} mode=6 coordMode=ECX? lift=caller ECX spin=stack2 kind=stack3 animClass=stack4) ; 26 callers incl. user action routines 0x4e1dac 0x4e1e14 0x4e27c0 0x4e2128 and AI code 0x535ef7..0x542bdc
+004d0c68,Kick_setRequestParams,strong,player+0x1a8=EDX(mode) +0x1ac=EBX +0x1b0..b8=ECX vec3 +0x1bc/+0x1c0/+0x1c4=stack1..3 ; +0x194 = team+0x1e0
+004d0cfc,Kick_plan,confirmed,fills kick request at player+0x190: +0x20 target xyz ; via FUN_004d0c68 mode(+0x18 = planner EBX) coordMode(+0x1c = planner ECX) lift(+0x2c) +0x30 spin(+0x34) ; kind byte +0x50 (param_5) ; anim class param_6 0..0x10 -> anim id +0x40 (tables 0x58b158/0x58b180/0x58b1a8 and immediates 0xb7..0xbb 0xf0..0xfa 0x111 0x116 0x118 0x119 0x124..0x127) ; side class +0x51 from facing vs target angle (<0x55/<199/<0x180/else) ; ret 0x20
+004d19c8,Player_tryTackle,strong,EDX type 0 standing tackle (act 21 Shoot) 1 slide (act 20 Lob) 2 foul (act 22 L1); requires not owner state 9 player+0x22d bit1 not injured attr+0x40 and player+0x60==0; picks state via 0x4d1a68
+004d9ffc,Player_cachedDistance,confirmed,octagonal distance between two objects' +0xd4/+0xdc cached in 0x676608[pair*0x10] refreshed when frame counter 0x65f1d4 advanced >10
+004db320,Player_chooseRunTarget,strong,writes vec at player+0x208; uses attack dir team+4 pitch half dims 0x65f368-0x240 0x65f36c-0x120; random 0x4bb000; clamps to pitch
+004dfed4,Sim_dispatchTimeSlice,strong,dt+=carry DAT_00677570 ; clamp to EBX (6.0 frames) ; splits slice at timed entries in list 0x677474 (stride 0xc) ; calls Sim_frame FUN_004550c0 for each part
+004e0dac,Input_bindGestureTables,confirmed,ctrl+0xf4=0x58bae8+devType*0x60 (8 button masks) ctrl+0xf8=0x58c648+devType*0xa8+ctx*0xc; resets 8 button states (0x18 each from ctrl+4)
+004e1598,Input_setGestureContext,confirmed,switch ctrl+0xf8 to context EDX (12-byte entries 0x58c648) -1 clears; per-button reset mask table 0x58cc30
+004e1690,Input_buttonGesture,confirmed,per-button state machine (states 0..12) detects press/hold(>0xb frames)/tap/double-tap; event code indexes action table [event*8+button]; returns action byte
+004e19f8,Player_inShootingZone,confirmed,state 9 and |z|>pen-line 0x65f374-|x|/2 in attacking half and team+0x1b8==0 and (player+0x34==0 or ctrl+0x1a0 bit3)
+004e1ab8,Action_sprint,strong,action 4 (table 0x58ccf8); handler 0x4e1ab8 (requires player+0x22d bit1); Sprint(W/blue) in contexts 0 1 2 4..9 11 12
+004e1ae4,Action_slideTackle,strong,action 20 (table 0x58ccf8); handler 0x4e1ae4: Player_tryTackle(1); ctx5 Lob(red) (manual Lob/Slide tackle)
+004e1af0,Action_tackle,strong,action 21 (table 0x58ccf8); handler 0x4e1af0: Player_tryTackle(0); ctx5 Shoot(green) (manual Shoot/Tackle)
+004e1af8,Action_foul,strong,action 22 (table 0x58ccf8); handler 0x4e1af8: Player_tryTackle(2); L1 in ctx4 5 7 (manual Intentional foul L1)
+004e1bf8,Action_headerOnGoal,unverified,action 13 (table 0x58ccf8); handler 0x4e1bf8: 0x4e1b54(codes 0xe/0xd); ctx4 Shoot hold/tap
+004e1c0c,Action_headerToHead,unverified,action 11 (table 0x58ccf8); handler 0x4e1c0c: 0x4e1b54(codes 0xc/0xb); ctx4 Lob hold/tap (manual header red = to mate's head)
+004e1cec,Action_volleyShot,unverified,action 19 (table 0x58ccf8); handler 0x4e1cec: 0x4e1c20(0xb or 0x13 by third line); ctx4 Shoot double press
+004e1d44,Action_volleyToHead,unverified,action 17 (table 0x58ccf8); handler 0x4e1d44: 0x4e1c20(codes 0xa/0x11); ctx4 Lob double press
+004e1d74,Action_dive,strong,action 64 (table 0x58ccf8); handler 0x4e1d74: Player_setState(0x82); ctx1/ctx2 L1 (manual skill L1 = Dive)
+004e1d8c,Action_doubleStepOver,strong,action 67 (table 0x58ccf8); handler 0x4e1d8c: +0x1e8=0x6c state 0x30d; ctx2 R1 (manual R2+R1)
+004e1dac,Action_flickOver,strong,action 68 (table 0x58ccf8); handler 0x4e1dac: 0x4d0bf0 (dist 0x244 loft 0x90 type 0xf); ctx2 (R2 held) Lob
+004e1e14,Action_rainbowKick,strong,action 66 (table 0x58ccf8); handler 0x4e1e14: 0x4d0bf0 flick ball (dist 0x168 loft 0xc0 type 3) then state 0x300; ctx1 (L2 held) Lob
+004e1e7c,Action_stepOverNutmeg,unverified,action 7 (table 0x58ccf8); handler 0x4e1e7c; ctx1 R1 (manual L2+R1 = Step over Nutmeg)
+004e1ea8,Action_shimmyLeft,confirmed,action 48 (table 0x58ccf8); handler 0x4e1ea8: +0x1e8=0x74 state 0x30d; ctx0 L2 single tap ctx1 Pass
+004e1ec8,Action_shimmyRight,confirmed,action 49 (table 0x58ccf8); handler 0x4e1ec8: +0x1e8=0x75 state 0x30d; ctx0 R2 single tap ctx2 Pass
+004e2074,Action_spinLeft,confirmed,action 55 (table 0x58ccf8); handler 0x4e2074: +0x1e8=0x7e state 0x30d; ctx0 L2 double tap ctx1 Shoot
+004e2094,Action_spinRight,confirmed,action 56 (table 0x58ccf8); handler 0x4e2094: +0x1e8=0x7f state 0x30d; ctx0 R2 double tap ctx2 Shoot
+004e2148,Action_evadeTackle,strong,action 65 (table 0x58ccf8); handler 0x4e2148: if not keeper 0x4d0bf0 touch ball 0x180 ahead (params 0x40 0xc 0xe) then state 0x300; ctx0 L1(Q) press = manual Evade tackle
+004e2244,Player_queueOneTouch,confirmed,sets team+0x1d4=player team+0x344=kick code team+0x340=100 (frames) and Player_setState; used by one-touch actions 24 26
+004e2340,Action_oneTouchLob,strong,action 24 (table 0x58ccf8); handler 0x4e2340: if shooting zone Player_queueOneTouch(0x13) else lob; ctx6/7 Lob release
+004e2378,Action_oneTouchPass,unverified,action 25 (table 0x58ccf8); handler 0x4e2378; ctx6/7 Pass
+004e23b0,Action_oneTouchShot,strong,action 26 (table 0x58ccf8); handler 0x4e23b0: Player_queueOneTouch(6); ctx6/7 Shoot
+004e23fc,Action_oneTouchThrough,unverified,action 29 (table 0x58ccf8); handler 0x4e23fc; ctx6/7 R1
+004e2488,Action_igtOffBall,strong,action 43 (table 0x58ccf8); handler 0x4e2488: 0x4bd4b8 assigns runner (0x65f29c); ctx3 L1 (manual L2+R2+L1 off-ball 1-2)
+004e2684,Action_igtPassBack,strong,action 42 (table 0x58ccf8); handler 0x4e2684: team+0x1b8=owner then code 5; ctx3 R1 (manual L2+R2+R1 pass back)
+004e26c8,Action_pass,confirmed,action 2 (table 0x58ccf8); handler 0x4e26c8: Player_requestKick(code 5); ctx0 Pass(S/yellow) press
+004e26d4,Player_setKickPowerFromHold,confirmed,+0x1ec = 0x14ccc - clamp(holdFrames/40 (0x280000) 0x4ccc..0x10000) i.e. 1.3 - clamp(t/40 0.3 1.0) in 16.16 | GameplayAI2: +0x1ec=0x14ccc-clamp(hold<<16/0x280000 0x4ccc 0x10000)
+004e2774,Action_throughPass,confirmed,action 9 (table 0x58ccf8); handler 0x4e2774: code 8; ctx0 R1(E) press; manual Through pass = R1/E
+004e2780,Action_lobOrChip,confirmed,action 1 (table 0x58ccf8); handler 0x4e2780: power from hold then code 0x13 (chip shot) if Player_inShootingZone else lob pass code 4; ctx0 Lob(A/red) on release
+004e28cc,Player_requestKick,confirmed,only in play (0x65f22c==9) and player+0x22d bit1: if no owner and dist-to-ball player+0x11c>0xa0 store code in player+0x1e8 and Player_setState(0x30a); if player owns ball 0x475194 then 0x4e3478(code ballY 0x66914c) and state 0x300
+004e2950,Action_shoot,strong,action 3 (table 0x58ccf8); handler 0x4e2950: code 0x12 if beyond third line 0x65f3ec in attacking direction else code 6; ctx0 Shoot(D/green) press
+004e2994,Action_switchPlayer,strong,action 15 (table 0x58ccf8); handler 0x4e2994: Player_switchControl(1) unless owner; ctx5 Pass(yellow) ctx4 Pass tap (manual Pass/Switch player)
+004e31c8,Action_igtOffsideTrap,unverified,action 70 (table 0x58ccf8); handler 0x4e31c8; ctx3 Lob(red)
+004e31f8,Action_igtThroughBallRun,unverified,action 71 (table 0x58ccf8); handler 0x4e31f8; ctx3 Pass(yellow)
+004e3228,Action_igtWingBackRun,unverified,action 72 (table 0x58ccf8); handler 0x4e3228; ctx3 Sprint(blue)
+004e3258,Action_igtAttackingPress,unverified,action 73 (table 0x58ccf8); handler 0x4e3258; ctx3 Shoot(green)
+004e330c,Input_dispatchAction,confirmed,calls handler table 0x58ccf8[action] (action index from 0x4e1690) unless 0x58ba24/0x58ba86 flags and player anim flag +0x9b bit2
+004e3478,Player_executeKick,confirmed,switch on kick code 0..0x19: target via 0x4e4d8c (receiver/goal) or direction kick 0x4e3d88 (table 0x58ce80); per-code min/max distance (e.g. 0x1e0..0x1680) loft (0x60 0xa0 0x13 0x8e 0x30) height bias (0x55/-0xc0); power player+0x1ec*0x16 for codes 4 7 0x13 0x14; ends in 0x4d0cfc
+004e5450,CONN_restore,confirmed,EA error context sets function name DAT_005832bc='CONN_restore' (str 0x005749d8) before Sys_fatalError 0x485970
+004e6a40,TapiSetup,confirmed,EA error context sets function name DAT_005832bc='TapiSetup' (str 0x00574bdc) and source file DAT_005832b8='win\tapipkt.c' before Sys_fatalError 0x485970
+004e6b70,TapiSelectModem,confirmed,EA error context sets function name DAT_005832bc='TapiSelectModem' (str 0x00574c30) and source file DAT_005832b8='win\tapipkt.c' before Sys_fatalError 0x485970
+004e6be0,TapiEnumerateModems,confirmed,EA error context sets function name DAT_005832bc='TapiEnumerateModems' (str 0x00574c58) and source file DAT_005832b8='win\tapipkt.c' before Sys_fatalError 0x485970
+004e7050,TapiGetDevCaps,confirmed,EA error context sets function name DAT_005832bc='TapiGetDevCaps' (str 0x00574c94) and source file DAT_005832b8='win\tapipkt.c' before Sys_fatalError 0x485970
+004e7150,TapiMakeCall,confirmed,EA error context sets function name DAT_005832bc='TapiMakeCall' (str 0x00574cb4) and source file DAT_005832b8='win\tapipkt.c' before Sys_fatalError 0x485970
+004e72d0,TapiGetModemHandle,confirmed,EA error context sets function name DAT_005832bc='TapiGetModemHandle' (str 0x00574cd8) and source file DAT_005832b8='win\tapipkt.c' before Sys_fatalError 0x485970
+004ea200,movevideowindow,confirmed,EA error context sets function name DAT_005832bc='movevideowindow' (str 0x00574d60) and source file DAT_005832b8='win\vidmov.c' before Sys_fatalError 0x485970
+004ffe40,getargb,confirmed,EA error context sets function name DAT_005832bc='getargb' (str 0x00575b24) and source file DAT_005832b8='cmn\getargb.c' before Sys_fatalError 0x485970
+00500010,movdfl,confirmed,EA error context sets function name DAT_005832bc='movdfl' (str 0x00575c60) and source file DAT_005832b8='win\movdfl.c' before Sys_fatalError 0x485970
+00500550,unpackf,confirmed,EA error context sets function name DAT_005832bc='unpackf' (str 0x00575ccc) before Sys_fatalError 0x485970
+00505cd0,Flight_dragPow,strong,returns a^x in 16.16 by base-32 digit product of table 0x58f880 (rows 0x7c bytes) ; negative x -> reciprocal
+00505d4c,Flight_dragLog,strong,inverse of Flight_dragPow via tables 0x58f9f4 downwards (base-32 digits)
+005060e8,Flight_groundSpeedForDistance,strong,dist<0.5 -> 15.0 ; else (dist*0.079987 (0x590298))/(1-a^t) >>2 using drag pow FUN_00505cd0 constant 0x590290
+0050621c,Flight_vyForTime,strong,vy(T) closed form with drag/gravity constants 0x590250 (ln a*1024=-3.678) 0x590270 0x590278 0x590254 (-51.59 = -g/(1-a) terminal velocity)
+005079a4,RefPack_decompress,confirmed,RefPack decoder: flag bit0 skips 3 bytes; 24-bit big-endian size; 1/2/3/4-byte command forms; 0xfc..0xff terminator copying (b&3) literals
+0050bc40,Watcom_winMainInit,strong,Called from Watcom_cstart; GetModuleHandleA(0) then 0x50ba15 (GetCommandLineA/GetEnvironmentStrings/GetVersion) then runtime init table calls (0x5277c7 with priorities 0x21/0xff) and the _CMain pointer
+00527644,iSNDenteraudio,confirmed,EA error context sets function name DAT_005832bc='iSNDenteraudio' (str 0x00576e80) and source file DAT_005832b8='cmn\sserver.c' before Sys_fatalError 0x485970
+005276b8,iSNDserveradd100hzclient,confirmed,EA error context sets function name DAT_005832bc='iSNDserveradd100hzclient' (str 0x00576ee8) and source file DAT_005832b8='cmn\sserver.c' before Sys_fatalError 0x485970
+00527714,iSNDserverremove100hzclient,confirmed,EA error context sets function name DAT_005832bc='iSNDserverremove100hzclient' (str 0x00576f34) and source file DAT_005832b8='cmn\sserver.c' before Sys_fatalError 0x485970
+00527e50,getdirectory,confirmed,EA error context sets function name DAT_005832bc='getdirectory' (str 0x0057701c) and source file DAT_005832b8='win\file.c' before Sys_fatalError 0x485970
+005291f4,iSNDfreechan,confirmed,EA error context sets function name DAT_005832bc='iSNDfreechan' (str 0x00577128) and source file DAT_005832b8='cmn\salloc.c' before Sys_fatalError 0x485970
+00529588,iSNDplaytaggedtimbre,confirmed,EA error context sets function name DAT_005832bc='iSNDplaytaggedtimbre' (str 0x00577174) and source file DAT_005832b8='cmn\stagpat.c' before Sys_fatalError 0x485970
+00529a0c,iSNDplaytaggedpatch,confirmed,EA error context sets function name DAT_005832bc='iSNDplaytaggedpatch' (str 0x0057725c) and source file DAT_005832b8='cmn\stagpat.c' before Sys_fatalError 0x485970
+00529dd4,iSNDresolvetaggedpatch,confirmed,EA error context sets function name DAT_005832bc='iSNDresolvetaggedpatch' (str 0x005772d8) and source file DAT_005832b8='cmn\stagpat.c' before Sys_fatalError 0x485970
+00529f60,iSNDbankremovepat,confirmed,EA error context sets function name DAT_005832bc='iSNDbankremovepat' (str 0x005773cc) and source file DAT_005832b8='cmn\sbirmpat.c' before Sys_fatalError 0x485970
+0052a0f0,SNDvol,confirmed,EA error context sets function name DAT_005832bc='SNDvol' (str 0x00577418) and source file DAT_005832b8='cmn\svol.c' before Sys_fatalError 0x485970
+0052a24c,SNDpitchbend,confirmed,EA error context sets function name DAT_005832bc='SNDpitchbend' (str 0x00577454) and source file DAT_005832b8='cmn\sbend.c' before Sys_fatalError 0x485970
+0052a2c0,SNDpan,confirmed,EA error context sets function name DAT_005832bc='SNDpan' (str 0x005774b0) and source file DAT_005832b8='cmn\span.c' before Sys_fatalError 0x485970
+0052a490,SNDrelease,confirmed,EA error context sets function name DAT_005832bc='SNDrelease' (str 0x005774ec) and source file DAT_005832b8='cmn\srelease.c' before Sys_fatalError 0x485970
+0052a690,iSNDbankalloc,confirmed,EA error context sets function name DAT_005832bc='iSNDbankalloc' (str 0x0057754c) and source file DAT_005832b8='cmn\sballoc.c' before Sys_fatalError 0x485970
+0052a700,iSNDdownloadbank,confirmed,EA error context sets function name DAT_005832bc='iSNDdownloadbank' (str 0x005775a0) and source file DAT_005832b8='cmn\sbdload.c' before Sys_fatalError 0x485970
+0052ad94,SNDPKTPLAY_purge,confirmed,EA error context sets function name DAT_005832bc='SNDPKTPLAY_purge' (str 0x00577784) and source file DAT_005832b8='cmn\spktplay.c' before Sys_fatalError 0x485970
+0052ae98,SNDPKTPLAY_stop,confirmed,EA error context sets function name DAT_005832bc='SNDPKTPLAY_stop' (str 0x005777d4) and source file DAT_005832b8='cmn\spktplay.c' before Sys_fatalError 0x485970
+0052b360,iSNDplatform3dpos,confirmed,EA error context sets function name DAT_005832bc='iSNDplatform3dpos' (str 0x00577914) and source file DAT_005832b8='win\sd3dpos.c' before Sys_fatalError 0x485970
+0052b4e0,SNDfxlevel,confirmed,EA error context sets function name DAT_005832bc='SNDfxlevel' (str 0x00577970) and source file DAT_005832b8='cmn\sfxlevel.c' before Sys_fatalError 0x485970
+0052b9c8,iSNDmixreinit,confirmed,EA error context sets function name DAT_005832bc='iSNDmixreinit' (str 0x005779ec) and source file DAT_005832b8='mix\smixer.c' before Sys_fatalError 0x485970
+0052ba78,iSNDmixstart,confirmed,EA error context sets function name DAT_005832bc='iSNDmixstart' (str 0x00577a24) and source file DAT_005832b8='mix\smixer.c' before Sys_fatalError 0x485970
+0052cab0,Watcom_cstart,confirmed,PE entry 0x4a5f4a is 'jmp 0x52cab0' immediately followed by the 'WATCOM C/C++32 Run-Time system' banner; sets up stack and calls runtime init 0x50bc40
+0052e9e0,loadpackadrz,confirmed,EA error context sets function name DAT_005832bc='loadpackadrz' (str 0x00577bb0) before Sys_fatalError 0x485970
+00531ae0,initrow_00531ae0,strong,EA error context sets function name DAT_005832bc='initrow' (str 0x0057462c) and source file DAT_005832b8='cmn\row.c' before Sys_fatalError 0x485970; same name string used by more than one function (one may be an inlined copy)
+00531c50,initvideowindow,confirmed,EA error context sets function name DAT_005832bc='initvideowindow' (str 0x00577d5c) and source file DAT_005832b8='win\vidwin.c' before Sys_fatalError 0x485970
+00531d40,makevideowindow,confirmed,EA error context sets function name DAT_005832bc='makevideowindow' (str 0x00577da4) and source file DAT_005832b8='win\vidwin.c' before Sys_fatalError 0x485970
+00531e70,updatevideowindow,confirmed,EA error context sets function name DAT_005832bc='updatevideowindow' (str 0x00577e4c) and source file DAT_005832b8='win\vidwin.c' before Sys_fatalError 0x485970
+00547d50,ipxopensocket,confirmed,References string 'ipxopensocket'; socket(AF_IPX=6 SOCK_DGRAM=2 NSPROTO_IPX=1000) + setsockopt(SO_BROADCAST) via WSOCK32 ordinals 23/21; then wsockopensocket 0x558510
+00548010,Net_wsaStartup,strong,Calls WSOCK32 ordinals 115 (WSAStartup) and 116 (WSACleanup)
+00548330,Net_ipxBind,strong,socket(6 2 1000) + setsockopt + htons(0x452) + bind (ordinal 2) + getsockname
+00548f30,serialopenhandle,confirmed,EA error context sets function name DAT_005832bc='serialopenhandle' (str 0x00578084) and source file DAT_005832b8='win\comm.c' before Sys_fatalError 0x485970
+005490c0,serialopen,confirmed,EA error context sets function name DAT_005832bc='serialopen' (str 0x005780a4) and source file DAT_005832b8='win\comm.c' before Sys_fatalError 0x485970
+00549350,serialset,confirmed,EA error context sets function name DAT_005832bc='serialset' (str 0x005780dc) and source file DAT_005832b8='win\comm.c' before Sys_fatalError 0x485970
+00549810,waitserialin,confirmed,EA error context sets function name DAT_005832bc='waitserialin' (str 0x00578134) and source file DAT_005832b8='win\comm.c' before Sys_fatalError 0x485970
+0054fee0,iSNDplatformpitch,confirmed,EA error context sets function name DAT_005832bc='iSNDplatformpitch' (str 0x005791a4) and source file DAT_005832b8='win\sdpitch.c' before Sys_fatalError 0x485970
+00550070,iSNDvol,confirmed,EA error context sets function name DAT_005832bc='iSNDvol' (str 0x00579208) and source file DAT_005832b8='win\sdvol.c' before Sys_fatalError 0x485970
+005501d0,iSNDplatformplay,confirmed,EA error context sets function name DAT_005832bc='iSNDplatformplay' (str 0x0057924c) and source file DAT_005832b8='win\sdplay.c' before Sys_fatalError 0x485970
+00550780,iSNDplatformresolve,confirmed,EA error context sets function name DAT_005832bc='iSNDplatformresolve' (str 0x0057931c) and source file DAT_005832b8='win\sdresolv.c' before Sys_fatalError 0x485970
+00550a80,iSNDpan,confirmed,EA error context sets function name DAT_005832bc='iSNDpan' (str 0x005793fc) and source file DAT_005832b8='win\sdpan.c' before Sys_fatalError 0x485970
+00554115,Watcom_CMain,confirmed,Allocates alloca stack area then calls main(EAX=[0x6b1d38] argc, EDX=[0x6b1d3c] argv)=0x435bf0 and exit 0x497462 (disasm 0x554158-0x554168)
+00558510,wsockopensocket,confirmed,EA error context sets function name DAT_005832bc='wsockopensocket' (str 0x00579850) and source file DAT_005832b8='win\wsock.c' before Sys_fatalError 0x485970
