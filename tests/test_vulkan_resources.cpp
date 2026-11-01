@@ -36,7 +36,7 @@ int main() {
     MeshId m1 = t.r->createMesh(grid(1), "g");
     CHECK(t.r->createMesh(grid(2), "g") == m1);
     CHECK_THROWS(t.r->createTexture(Image{2, 2, {1, 2, 3}}, Wrap::Clamp));
-    CHECK_THROWS(t.r->createMesh(MeshData{{Vertex{}}, {0, 0, 1}}));
+    CHECK_THROWS(t.r->createMesh(MeshData{{Vertex{}}, {0, 0, 1}, {}}));
     CHECK_THROWS(t.r->destroyMesh(0));
 
     // Churn: odd sizes (non-power-of-two mip chains), u16 meshes, renders in between.
@@ -44,7 +44,7 @@ int main() {
         TextureId tex = t.r->createTexture(solid(i * 7 % 300 + 1, i * 13 % 200 + 1, std::uint8_t(i * 6), 100, 50), i % 2 ? Wrap::Repeat : Wrap::Clamp);
         MeshId mesh = t.r->createMesh(grid(i));
         DrawItem d{mesh, {tex}, glm::mat4(1)};
-        Frame f{{}, {&d, 1}, nullptr, {0, 0, 0, 1}};
+        Frame f{{}, {&d, 1}, nullptr, {0, 0, 0, 1}, {}, nullptr, {}};
         Image img = t.r->renderOffscreen(f, 64, 48);
         CHECK(near(pixel(img, 32, 24), i * 6 % 256, 100, 50, 2));
         t.r->destroyMesh(mesh);
@@ -55,7 +55,7 @@ int main() {
     MeshId big = t.r->createMesh(grid(300));
     TextureId red = t.r->createTexture(solid(2, 2, 255, 0, 0), Wrap::Clamp, "red");
     DrawItem d{big, {red}, glm::mat4(1)};
-    Image img = t.r->renderOffscreen(Frame{{}, {&d, 1}, nullptr, {0, 0, 0, 1}}, 64, 48);
+    Image img = t.r->renderOffscreen(Frame{{}, {&d, 1}, nullptr, {0, 0, 0, 1}, {}, nullptr, {}}, 64, 48);
     CHECK(near(pixel(img, 5, 5), 255, 0, 0, 0));
     t.r->destroyMesh(big);
     t.finish();

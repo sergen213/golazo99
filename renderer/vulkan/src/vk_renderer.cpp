@@ -38,6 +38,9 @@ namespace {
 const std::uint32_t kMeshVert[] = {
 #include "mesh.vert.inc"
 };
+const std::uint32_t kSkinVert[] = {
+#include "skin.vert.inc"
+};
 const std::uint32_t kUiVert[] = {
 #include "ui.vert.inc"
 };
@@ -78,9 +81,10 @@ struct Texture {
 };
 
 struct Mesh {
-    Buffer vb, ib;
+    Buffer vb, ib, sb; // sb: SkinVertex stream for skinned meshes
     std::uint32_t indexCount = 0;
     VkIndexType indexType = VK_INDEX_TYPE_UINT16;
+    std::uint32_t maxJoint = 0; // highest joint index referenced by the skin
     std::string key;
     bool live = false;
 };
@@ -90,19 +94,22 @@ struct PerFrame {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     VkFence fence = VK_NULL_HANDLE;
     VkSemaphore acquired = VK_NULL_HANDLE;
-    Buffer ubo, ui;
+    Buffer ubo, ui, world, background, joints;
     VkDescriptorSet uboSet = VK_NULL_HANDLE;
 };
 
 struct FrameUbo {
-    glm::mat4 viewProj, uiProj;
+    glm::mat4 viewProj, uiProj, view;
+    glm::vec4 fogColor, fogRange;
 };
 struct Push {
     glm::mat4 model;
-    glm::vec4 params; // x = alpha cutoff
+    glm::vec4 params;     // x = alpha cutoff, y = colour scale
+    glm::uvec4 iparams{}; // x = first joint matrix
+    glm::vec4 light{};    // SkinVertex::light weights
 };
 
-enum class Kind { Opaque, Alpha, Ui };
+enum class Kind { Opaque, Alpha, Ui, SkinOpaque, SkinAlpha, Background };
 
 VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
                                              const VkDebugUtilsMessengerCallbackDataEXT* data, void* user) {
@@ -167,6 +174,7 @@ private:
     void destroyImage(Img& i);
     template <class F> void immediate(F&& record);
     VkPipeline pipeline(Kind k, VkSampleCountFlagBits samples);
+    void writeJointDescriptor(PerFrame& pf);
     void ensureTargets(std::uint32_t w, std::uint32_t h, VkSampleCountFlagBits samples);
     VkSampleCountFlagBits currentSamples() const {
         return settings_.mode == PresentMode::Enhanced && settings_.msaa ? maxSamples_ : VK_SAMPLE_COUNT_1_BIT;
@@ -214,7 +222,7 @@ private:
     VkDescriptorSetLayout uboLayout_ = VK_NULL_HANDLE, texLayout_ = VK_NULL_HANDLE;
     VkPipelineLayout pipeLayout_ = VK_NULL_HANDLE;
     VkDescriptorPool descPool_ = VK_NULL_HANDLE;
-    VkShaderModule meshVert_ = VK_NULL_HANDLE, uiVert_ = VK_NULL_HANDLE, frag_ = VK_NULL_HANDLE;
+    VkShaderModule meshVert_ = VK_NULL_HANDLE, skinVert_ = VK_NULL_HANDLE, uiVert_ = VK_NULL_HANDLE, frag_ = VK_NULL_HANDLE;
     std::unordered_map<std::uint32_t, VkPipeline> pipelines_;
     VkCommandPool uploadPool_ = VK_NULL_HANDLE;
     VkFence uploadFence_ = VK_NULL_HANDLE;
@@ -399,12 +407,14 @@ void VulkanRenderer::createObjects() {
             VK(vkCreateSampler(device_, &si, nullptr, &samplers_[filter * 2 + wrap]));
         }
 
-    VkDescriptorSetLayoutBinding ub{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr};
+    std::array<VkDescriptorSetLayoutBinding, 2> ub{{{0, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, nullptr},
+                                                    {1, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, 1, VK_SHADER_STAGE_VERTEX_BIT, nullptr}}};
     VkDescriptorSetLayoutCreateInfo lci{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO};
-    lci.bindingCount = 1;
-    lci.pBindings = &ub;
+    lci.bindingCount = static_cast<std::uint32_t>(ub.size());
+    lci.pBindings = ub.data();
     VK(vkCreateDescriptorSetLayout(device_, &lci, nullptr, &uboLayout_));
     VkDescriptorSetLayoutBinding tb{0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 1, VK_SHADER_STAGE_FRAGMENT_BIT, nullptr};
+    lci.bindingCount = 1;
     lci.pBindings = &tb;
     VK(vkCreateDescriptorSetLayout(device_, &lci, nullptr, &texLayout_));
 
@@ -417,8 +427,9 @@ void VulkanRenderer::createObjects() {
     plci.pPushConstantRanges = &pcr;
     VK(vkCreatePipelineLayout(device_, &plci, nullptr, &pipeLayout_));
 
-    std::array<VkDescriptorPoolSize, 2> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kMaxTextures},
-                                               {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight}}};
+    std::array<VkDescriptorPoolSize, 3> sizes{{{VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, 2 * kMaxTextures},
+                                               {VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, kFramesInFlight},
+                                               {VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, kFramesInFlight}}};
     VkDescriptorPoolCreateInfo dpci{VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO};
     dpci.flags = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
     dpci.maxSets = 2 * kMaxTextures + kFramesInFlight;
@@ -435,6 +446,7 @@ void VulkanRenderer::createObjects() {
         return m;
     };
     meshVert_ = module(kMeshVert, sizeof(kMeshVert));
+    skinVert_ = module(kSkinVert, sizeof(kSkinVert));
     uiVert_ = module(kUiVert, sizeof(kUiVert));
     frag_ = module(kTexturedFrag, sizeof(kTexturedFrag));
 
@@ -469,6 +481,8 @@ void VulkanRenderer::createObjects() {
         w.descriptorType = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
         w.pBufferInfo = &bi;
         vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
+        pf.joints = createBuffer(256 * sizeof(glm::mat4), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, true);
+        writeJointDescriptor(pf);
     }
 
     meshes_.emplace_back(); // MeshId 0 = invalid
@@ -481,11 +495,11 @@ void VulkanRenderer::destroy() {
         for (Texture& t : textures_)
             if (t.live) destroyImage(t.img); // descriptor sets die with the pool
         for (Mesh& m : meshes_)
-            if (m.live) destroyBuffer(m.vb), destroyBuffer(m.ib);
+            if (m.live) destroyBuffer(m.vb), destroyBuffer(m.ib), destroyBuffer(m.sb);
         destroyImage(targets_.color), destroyImage(targets_.resolve), destroyImage(targets_.depth);
         destroySwapchain(swapchain_);
         for (PerFrame& pf : frames_) {
-            destroyBuffer(pf.ubo), destroyBuffer(pf.ui);
+            destroyBuffer(pf.ubo), destroyBuffer(pf.ui), destroyBuffer(pf.world), destroyBuffer(pf.background), destroyBuffer(pf.joints);
             vkDestroySemaphore(device_, pf.acquired, nullptr);
             vkDestroyFence(device_, pf.fence, nullptr);
             vkDestroyCommandPool(device_, pf.pool, nullptr);
@@ -493,7 +507,7 @@ void VulkanRenderer::destroy() {
         vkDestroyFence(device_, uploadFence_, nullptr);
         vkDestroyCommandPool(device_, uploadPool_, nullptr);
         for (auto& [k, p] : pipelines_) vkDestroyPipeline(device_, p, nullptr);
-        for (VkShaderModule m : {meshVert_, uiVert_, frag_}) vkDestroyShaderModule(device_, m, nullptr);
+        for (VkShaderModule m : {meshVert_, skinVert_, uiVert_, frag_}) vkDestroyShaderModule(device_, m, nullptr);
         vkDestroyDescriptorPool(device_, descPool_, nullptr);
         vkDestroyPipelineLayout(device_, pipeLayout_, nullptr);
         vkDestroyDescriptorSetLayout(device_, uboLayout_, nullptr);
@@ -792,6 +806,7 @@ MeshId VulkanRenderer::createMesh(const MeshData& mesh, std::string_view key) {
         if (auto it = meshCache_.find(std::string(key)); it != meshCache_.end()) return it->second;
     if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0) throw std::invalid_argument("createMesh: empty or non-triangle mesh");
     if (std::ranges::max(mesh.indices) >= mesh.vertices.size()) throw std::invalid_argument("createMesh: index out of range");
+    if (!mesh.skin.empty() && mesh.skin.size() != mesh.vertices.size()) throw std::invalid_argument("createMesh: skin/vertex count mismatch");
 
     Mesh m;
     m.key = key;
@@ -800,19 +815,26 @@ MeshId VulkanRenderer::createMesh(const MeshData& mesh, std::string_view key) {
     bool small = mesh.vertices.size() <= 0x10000;
     m.indexType = small ? VK_INDEX_TYPE_UINT16 : VK_INDEX_TYPE_UINT32;
     VkDeviceSize vbytes = mesh.vertices.size() * sizeof(Vertex), ibytes = mesh.indices.size() * (small ? 2 : 4);
-    Buffer staging = createBuffer(vbytes + ibytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    VkDeviceSize sbytes = mesh.skin.size() * sizeof(SkinVertex);
+    for (const SkinVertex& s : mesh.skin)
+        for (int i = 0; i < 3; ++i)
+            if (s.weight[i] != 0) m.maxJoint = std::max(m.maxJoint, (s.joints >> (8 * i)) & 0xFFu);
+    Buffer staging = createBuffer(vbytes + ibytes + sbytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
     auto* dst = static_cast<std::uint8_t*>(staging.mapped);
     std::memcpy(dst, mesh.vertices.data(), vbytes);
+    if (sbytes) std::memcpy(dst + vbytes + ibytes, mesh.skin.data(), sbytes);
     if (small)
         for (std::size_t i = 0; i < mesh.indices.size(); ++i) reinterpret_cast<std::uint16_t*>(dst + vbytes)[i] = static_cast<std::uint16_t>(mesh.indices[i]);
     else
         std::memcpy(dst + vbytes, mesh.indices.data(), ibytes);
     m.vb = createBuffer(vbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
     m.ib = createBuffer(ibytes, VK_BUFFER_USAGE_INDEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+    if (sbytes) m.sb = createBuffer(sbytes, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
     immediate([&](VkCommandBuffer cmd) {
-        VkBufferCopy vc{0, 0, vbytes}, ic{vbytes, 0, ibytes};
+        VkBufferCopy vc{0, 0, vbytes}, ic{vbytes, 0, ibytes}, sc{vbytes + ibytes, 0, sbytes};
         vkCmdCopyBuffer(cmd, staging.buf, m.vb.buf, 1, &vc);
         vkCmdCopyBuffer(cmd, staging.buf, m.ib.buf, 1, &ic);
+        if (sbytes) vkCmdCopyBuffer(cmd, staging.buf, m.sb.buf, 1, &sc);
         VkMemoryBarrier2 mb{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
         mb.srcStageMask = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
         mb.srcAccessMask = VK_ACCESS_2_TRANSFER_WRITE_BIT;
@@ -846,7 +868,7 @@ void VulkanRenderer::destroyMesh(MeshId id) {
     if (id == 0 || id >= meshes_.size() || !meshes_[id].live) throw std::invalid_argument("destroyMesh: invalid id");
     vkDeviceWaitIdle(device_);
     Mesh& m = meshes_[id];
-    destroyBuffer(m.vb), destroyBuffer(m.ib);
+    destroyBuffer(m.vb), destroyBuffer(m.ib), destroyBuffer(m.sb);
     if (!m.key.empty()) meshCache_.erase(m.key);
     m = {};
 }
@@ -854,18 +876,29 @@ void VulkanRenderer::destroyMesh(MeshId id) {
 VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples) {
     std::uint32_t key = static_cast<std::uint32_t>(k) << 8 | samples;
     if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
+    const bool skin = k == Kind::SkinOpaque || k == Kind::SkinAlpha;
+    const bool opaque = k == Kind::Opaque || k == Kind::SkinOpaque;
 
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
-    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT, k == Kind::Ui ? uiVert_ : meshVert_, "main", nullptr};
+    stages[0] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_VERTEX_BIT,
+                 k == Kind::Ui ? uiVert_ : skin ? skinVert_ : meshVert_, "main", nullptr};
     stages[1] = {VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO, nullptr, 0, VK_SHADER_STAGE_FRAGMENT_BIT, frag_, "main", nullptr};
-    VkVertexInputBindingDescription binding{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX};
-    // The normal (location 1) stays in the vertex layout but no shader reads it yet.
-    std::array<VkVertexInputAttributeDescription, 3> attrs{{{0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)},
-                                                            {2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
-                                                            {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, rgba)}}};
+    std::array<VkVertexInputBindingDescription, 2> bindings{{{0, sizeof(Vertex), VK_VERTEX_INPUT_RATE_VERTEX},
+                                                             {1, sizeof(SkinVertex), VK_VERTEX_INPUT_RATE_VERTEX}}};
+    // The normal (location 1) stays in the vertex layout but no shader reads it (everything is prelit).
+    std::vector<VkVertexInputAttributeDescription> attrs{{2, 0, VK_FORMAT_R32G32_SFLOAT, offsetof(Vertex, uv)},
+                                                         {3, 0, VK_FORMAT_R8G8B8A8_UNORM, offsetof(Vertex, rgba)}};
+    if (skin) {
+        for (std::uint32_t i = 0; i < 3; ++i) attrs.push_back({4 + i, 1, VK_FORMAT_R32G32B32_SFLOAT, std::uint32_t(offsetof(SkinVertex, pos) + i * sizeof(glm::vec3))});
+        attrs.push_back({7, 1, VK_FORMAT_R32G32B32_SFLOAT, offsetof(SkinVertex, weight)});
+        attrs.push_back({8, 1, VK_FORMAT_R8G8B8A8_UINT, offsetof(SkinVertex, joints)});
+        for (std::uint32_t i = 0; i < 4; ++i) attrs.push_back({9 + i, 1, VK_FORMAT_R8G8B8A8_UNORM, std::uint32_t(offsetof(SkinVertex, light) + i * 4)});
+    } else {
+        attrs.push_back({0, 0, VK_FORMAT_R32G32B32_SFLOAT, offsetof(Vertex, pos)});
+    }
     VkPipelineVertexInputStateCreateInfo vi{VK_STRUCTURE_TYPE_PIPELINE_VERTEX_INPUT_STATE_CREATE_INFO};
-    vi.vertexBindingDescriptionCount = 1;
-    vi.pVertexBindingDescriptions = &binding;
+    vi.vertexBindingDescriptionCount = skin ? 2 : 1;
+    vi.pVertexBindingDescriptions = bindings.data();
     vi.vertexAttributeDescriptionCount = static_cast<std::uint32_t>(attrs.size());
     vi.pVertexAttributeDescriptions = attrs.data();
     VkPipelineInputAssemblyStateCreateInfo ia{VK_STRUCTURE_TYPE_PIPELINE_INPUT_ASSEMBLY_STATE_CREATE_INFO};
@@ -880,12 +913,12 @@ VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples) {
     VkPipelineMultisampleStateCreateInfo ms{VK_STRUCTURE_TYPE_PIPELINE_MULTISAMPLE_STATE_CREATE_INFO};
     ms.rasterizationSamples = samples;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
-    ds.depthTestEnable = k != Kind::Ui;
-    ds.depthWriteEnable = k == Kind::Opaque;
+    ds.depthTestEnable = k != Kind::Ui && k != Kind::Background;
+    ds.depthWriteEnable = opaque && k != Kind::Background;
     ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     VkPipelineColorBlendAttachmentState cb{};
     cb.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
-    if (k != Kind::Opaque) {
+    if (!opaque) {
         cb.blendEnable = VK_TRUE;
         cb.srcColorBlendFactor = VK_BLEND_FACTOR_SRC_ALPHA;
         cb.dstColorBlendFactor = VK_BLEND_FACTOR_ONE_MINUS_SRC_ALPHA;
@@ -896,7 +929,7 @@ VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples) {
     VkPipelineColorBlendStateCreateInfo cbs{VK_STRUCTURE_TYPE_PIPELINE_COLOR_BLEND_STATE_CREATE_INFO};
     cbs.attachmentCount = 1;
     cbs.pAttachments = &cb;
-    std::array<VkDynamicState, 3> dyn{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE};
+    std::array<VkDynamicState, 4> dyn{VK_DYNAMIC_STATE_VIEWPORT, VK_DYNAMIC_STATE_SCISSOR, VK_DYNAMIC_STATE_CULL_MODE, VK_DYNAMIC_STATE_FRONT_FACE};
     VkPipelineDynamicStateCreateInfo dy{VK_STRUCTURE_TYPE_PIPELINE_DYNAMIC_STATE_CREATE_INFO};
     dy.dynamicStateCount = static_cast<std::uint32_t>(dyn.size());
     dy.pDynamicStates = dyn.data();
@@ -923,6 +956,17 @@ VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples) {
     return p;
 }
 
+void VulkanRenderer::writeJointDescriptor(PerFrame& pf) {
+    VkDescriptorBufferInfo bi{pf.joints.buf, 0, VK_WHOLE_SIZE};
+    VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+    w.dstSet = pf.uboSet;
+    w.dstBinding = 1;
+    w.descriptorCount = 1;
+    w.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+    w.pBufferInfo = &bi;
+    vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
+}
+
 void VulkanRenderer::ensureTargets(std::uint32_t w, std::uint32_t h, VkSampleCountFlagBits samples) {
     if (targets_.w == w && targets_.h == h && targets_.samples == samples) return;
     vkDeviceWaitIdle(device_);
@@ -945,7 +989,12 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkEx
     for (const DrawItem& d : f.draws) {
         if (d.mesh == 0 || d.mesh >= meshes_.size() || !meshes_[d.mesh].live) throw std::invalid_argument("draw: invalid mesh id");
         if (d.material.texture >= textures_.size() || !textures_[d.material.texture].live) throw std::invalid_argument("draw: invalid texture id");
+        const Mesh& m = meshes_[d.mesh];
+        if (m.sb.buf && std::size_t(d.jointOffset) + m.maxJoint >= f.joints.size()) throw std::invalid_argument("draw: skinned mesh joints outside Frame::joints");
     }
+    for (const WorldBatch* wb : {f.world, f.background})
+        for (const WorldBatch::Run& r : wb ? wb->runs() : std::span<const WorldBatch::Run>{})
+            if (r.material.texture >= textures_.size() || !textures_[r.material.texture].live) throw std::invalid_argument("world batch: invalid texture id");
     const Layout layout = computeLayout(settings_, outExt.width, outExt.height);
     const VkSampleCountFlagBits samples = currentSamples();
     ensureTargets(layout.sceneW, layout.sceneH, samples);
@@ -955,14 +1004,28 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkEx
     const glm::mat4 flipY = glm::scale(glm::mat4(1.0f), glm::vec3(1, -1, 1)); // GL-style clip -> Vulkan (+Y down)
     ubo.viewProj = flipY * f.camera.projection(float(layout.sceneW) / float(layout.sceneH)) * f.camera.view();
     ubo.uiProj = glm::orthoRH_ZO(0.0f, SpriteBatch::kWidth, 0.0f, SpriteBatch::kHeight, -1.0f, 1.0f); // y=0 -> top
+    ubo.view = f.camera.view();
+    const bool fog = f.fog.end > f.fog.start;
+    ubo.fogColor = glm::vec4(f.fog.color, fog ? 1.0f : 0.0f);
+    ubo.fogRange = glm::vec4(f.fog.start, f.fog.end, 0, 0);
     std::memcpy(pf.ubo.mapped, &ubo, sizeof ubo);
 
+    // Host-visible per-frame streams; this frame's fence was waited on, so its buffers are idle.
+    auto stream = [&](Buffer& b, std::size_t bytes, VkBufferUsageFlags usage, const void* src) {
+        if (bytes > b.size) {
+            destroyBuffer(b);
+            b = createBuffer(std::max<VkDeviceSize>(bytes * 2, 64 * 1024), usage, true);
+            if (usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) writeJointDescriptor(pf);
+        }
+        if (bytes) std::memcpy(b.mapped, src, bytes);
+    };
     std::span<const Vertex> uiVerts = f.ui ? f.ui->vertices() : std::span<const Vertex>{};
-    if (uiVerts.size_bytes() > pf.ui.size) { // this frame's fence was waited on, so its buffer is idle
-        destroyBuffer(pf.ui);
-        pf.ui = createBuffer(std::max<VkDeviceSize>(uiVerts.size_bytes() * 2, 64 * 1024), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, true);
-    }
-    if (!uiVerts.empty()) std::memcpy(pf.ui.mapped, uiVerts.data(), uiVerts.size_bytes());
+    std::span<const Vertex> worldVerts = f.world ? f.world->vertices() : std::span<const Vertex>{};
+    std::span<const Vertex> bgVerts = f.background ? f.background->vertices() : std::span<const Vertex>{};
+    stream(pf.ui, uiVerts.size_bytes(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, uiVerts.data());
+    stream(pf.world, worldVerts.size_bytes(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, worldVerts.data());
+    stream(pf.background, bgVerts.size_bytes(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, bgVerts.data());
+    stream(pf.joints, f.joints.size_bytes(), VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, f.joints.data());
 
     // Opaque in submission order, then alpha-blended back to front.
     std::vector<const DrawItem*> order;
@@ -1029,21 +1092,53 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkEx
     VkViewport vp{0, 0, float(layout.sceneW), float(layout.sceneH), 0, 1};
     VkRect2D sc{{0, 0}, {layout.sceneW, layout.sceneH}};
     vkCmdSetViewport(cmd, 0, 1, &vp);
+    // Both clip conventions end in the same Y flip, so a left-handed view mirrors screen winding.
+    vkCmdSetFrontFace(cmd, f.camera.leftHanded ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
     vkCmdSetScissor(cmd, 0, 1, &sc);
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 0, 1, &pf.uboSet, 0, nullptr);
+    if (!bgVerts.empty()) {
+        beginLabel(cmd, "background");
+        VkDeviceSize off = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &pf.background.buf, &off);
+        vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(Kind::Background, samples));
+        vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
+        for (const WorldBatch::Run& r : f.background->runs()) {
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 1, 1, &textures_[r.material.texture].sets[filter], 0, nullptr);
+            Push push{glm::mat4(1.0f), {0, r.material.colorScale, 0, 0}};
+            vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+            vkCmdDraw(cmd, r.vertexCount, 1, r.firstVertex, 0);
+        }
+        endLabel(cmd);
+    }
     VkPipeline bound = VK_NULL_HANDLE;
     for (const DrawItem* d : order) {
-        VkPipeline p = pipeline(d->material.blend == Blend::Opaque ? Kind::Opaque : Kind::Alpha, samples);
+        const Mesh& m = meshes_[d->mesh];
+        const bool skinned = m.sb.buf != VK_NULL_HANDLE, opaque = d->material.blend == Blend::Opaque;
+        VkPipeline p = pipeline(skinned ? (opaque ? Kind::SkinOpaque : Kind::SkinAlpha) : (opaque ? Kind::Opaque : Kind::Alpha), samples);
         if (p != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = p);
         vkCmdSetCullMode(cmd, d->material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 1, 1, &textures_[d->material.texture].sets[filter], 0, nullptr);
-        Push push{d->model, {d->material.alphaCutoff, 0, 0, 0}};
+        Push push{d->model, {d->material.alphaCutoff, d->material.colorScale, 0, 0}, {d->jointOffset, 0, 0, 0}, d->lightBlend};
         vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
-        const Mesh& m = meshes_[d->mesh];
-        VkDeviceSize off = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &m.vb.buf, &off);
+        std::array<VkBuffer, 2> vbs{m.vb.buf, m.sb.buf};
+        std::array<VkDeviceSize, 2> offs{0, 0};
+        vkCmdBindVertexBuffers(cmd, 0, skinned ? 2 : 1, vbs.data(), offs.data());
         vkCmdBindIndexBuffer(cmd, m.ib.buf, 0, m.indexType);
         vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
+    }
+    if (!worldVerts.empty()) {
+        beginLabel(cmd, "world");
+        VkDeviceSize off = 0;
+        vkCmdBindVertexBuffers(cmd, 0, 1, &pf.world.buf, &off);
+        for (const WorldBatch::Run& r : f.world->runs()) {
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(r.material.blend == Blend::Opaque ? Kind::Opaque : Kind::Alpha, samples));
+            vkCmdSetCullMode(cmd, r.material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+            vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 1, 1, &textures_[r.material.texture].sets[filter], 0, nullptr);
+            Push push{glm::mat4(1.0f), {r.material.alphaCutoff, r.material.colorScale, 0, 0}};
+            vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
+            vkCmdDraw(cmd, r.vertexCount, 1, r.firstVertex, 0);
+        }
+        endLabel(cmd);
     }
     if (!uiVerts.empty()) {
         beginLabel(cmd, "ui");
@@ -1053,7 +1148,7 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkEx
         vkCmdSetScissor(cmd, 0, 1, &usc);
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(Kind::Ui, samples));
         vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
-        Push push{glm::mat4(1.0f), {0, 0, 0, 0}};
+        Push push{glm::mat4(1.0f), {0, 1, 0, 0}};
         vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
         VkDeviceSize off = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &pf.ui.buf, &off);

@@ -3,14 +3,14 @@
 # so the binary carries its shaders and needs no runtime shader files.
 find_package(Vulkan REQUIRED COMPONENTS glslc)
 
-set(F99_SHADERS mesh.vert ui.vert textured.frag)
+set(F99_SHADERS mesh.vert skin.vert ui.vert textured.frag)
 set(F99_SHADER_INCS)
 foreach(s IN LISTS F99_SHADERS)
   set(out ${CMAKE_CURRENT_BINARY_DIR}/shaders/${s}.inc)
   add_custom_command(OUTPUT ${out}
     COMMAND ${CMAKE_COMMAND} -E make_directory ${CMAKE_CURRENT_BINARY_DIR}/shaders
     COMMAND Vulkan::glslc --target-env=vulkan1.3 -O -Werror -mfmt=num -o ${out} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s}
-    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s}
+    DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/shaders/${s} ${CMAKE_CURRENT_SOURCE_DIR}/shaders/common.glsl
     COMMENT "glslc ${s}" VERBATIM)
   list(APPEND F99_SHADER_INCS ${out})
 endforeach()

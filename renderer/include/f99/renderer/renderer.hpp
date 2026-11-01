@@ -1,11 +1,13 @@
 #pragma once
 // Backend-neutral renderer interface. See docs/RENDERER.md.
 //
-// Conventions: right-handed world, +Y up, metres. Camera::projection() follows the
-// GL clip convention with depth mapped to [0,1] (GLM_FORCE_DEPTH_ZERO_TO_ONE); backends
-// apply their own clip-space Y orientation. Front faces wind counter-clockwise.
+// Conventions: right-handed world, +Y up. Units are the caller's (the match uses FIFA 99 game
+// units, 1/16 ft). Camera::projection() follows the GL clip convention with depth mapped to [0,1]
+// (GLM_FORCE_DEPTH_ZERO_TO_ONE); backends apply their own clip-space Y orientation. Front faces
+// wind counter-clockwise.
 #include <glm/glm.hpp>
 
+#include <array>
 #include <cstdint>
 #include <span>
 #include <string>
@@ -37,10 +39,25 @@ static_assert(sizeof(Vertex) == 36);
     return std::uint32_t(r) | std::uint32_t(g) << 8 | std::uint32_t(b) << 16 | std::uint32_t(a) << 24;
 }
 
+// Per-vertex skin data, parallel to MeshData::vertices (Vertex::pos is then ignored). PCMD skins
+// store every influence as a position in its joint's frame (docs/formats/PCMD.md), so the skinned
+// position is sum_i weight[i] * (joint[joint_i] * pos[i]) - up to 3 influences, as in the data.
+struct SkinVertex {
+    std::array<glm::vec3, 3> pos{};
+    glm::vec3 weight{};       // unused influences: weight 0
+    std::uint32_t joints = 0; // joint index of influence i in byte i, relative to DrawItem::jointOffset
+    // Optional 4-direction prelight (FIFA 99 player .lm colour maps): when DrawItem::lightBlend is
+    // non-zero the vertex colour is sum_i lightBlend[i] * light[i] instead of Vertex::rgba.
+    std::array<std::uint32_t, 4> light{};
+};
+static_assert(sizeof(SkinVertex) == 68);
+
 // Triangle list. Backends store 16-bit indices when every index fits, otherwise 32-bit.
+// A non-empty `skin` (same size as `vertices`) makes the mesh GPU-skinned.
 struct MeshData {
     std::vector<Vertex> vertices;
     std::vector<std::uint32_t> indices;
+    std::vector<SkinVertex> skin;
 };
 
 enum class Blend { Opaque, Alpha };
@@ -50,12 +67,16 @@ struct Material {
     Blend blend = Blend::Opaque;
     float alphaCutoff = 0.0f; // fragments with alpha below this are discarded (0 = no alpha test)
     bool doubleSided = false;
+    float colorScale = 1.0f; // output = texture * vertex colour * colorScale (2 = D3D MODULATE2X)
+    bool operator==(const Material&) const = default;
 };
 
 struct DrawItem {
     MeshId mesh = 0;
     Material material;
     glm::mat4 model{1.0f};
+    std::uint32_t jointOffset = 0; // skinned meshes: first matrix of this draw in Frame::joints
+    glm::vec4 lightBlend{0.0f};    // skinned meshes: weights of SkinVertex::light (all 0 = off)
 };
 
 // Perspective camera. The vertical FOV is fixed; a wider viewport widens the horizontal
@@ -64,10 +85,15 @@ struct Camera {
     glm::vec3 eye{0, 0, 5}, target{0, 0, 0}, up{0, 1, 0};
     float verticalFovDeg = 45.0f;
     float nearZ = 0.5f, farZ = 1000.0f;
+    // Left-handed view space like Direct3D / the 1998 game: looking along +z with +y up, +x is to the
+    // right of the screen. Front faces then wind clockwise in world space (backends flip culling).
+    bool leftHanded = false;
 
     [[nodiscard]] glm::mat4 view() const;
     [[nodiscard]] glm::mat4 projection(float aspect) const;
     [[nodiscard]] float horizontalFovDeg(float aspect) const;
+    // World-space right and up axes of the view (for billboards).
+    [[nodiscard]] std::pair<glm::vec3, glm::vec3> axes() const;
 };
 
 // 2D quads in the virtual 640x480 screen (origin top-left, +Y down), drawn after the 3D scene
@@ -89,6 +115,36 @@ public:
 private:
     std::vector<Vertex> vertices_; // 6 per quad (two triangles)
     std::vector<Run> runs_;
+};
+
+// World-space triangles rebuilt every frame (billboards, shadows, markers). Drawn after all meshes
+// in submission order, depth-tested (opaque materials also write depth); consecutive quads with an
+// equal material batch together.
+class WorldBatch {
+public:
+    struct Run {
+        Material material;
+        std::uint32_t firstVertex, vertexCount;
+    };
+    void clear() { vertices_.clear(), runs_.clear(); }
+    // c = corners top-left, bottom-left, bottom-right, top-right; uv = {u0, v0, u1, v1}.
+    void quad(const Material& m, const std::array<glm::vec3, 4>& c, glm::vec4 uv = {0, 0, 1, 1}, std::uint32_t rgba = 0xFFFFFFFFu);
+    void quad(const Material& m, const std::array<glm::vec3, 4>& c, glm::vec4 uv, const std::array<std::uint32_t, 4>& rgba); // per corner
+    // Camera-facing quad; `right`/`up` from Camera::axes().
+    void billboard(const Material& m, glm::vec3 centre, glm::vec2 halfSize, glm::vec3 right, glm::vec3 up, glm::vec4 uv = {0, 0, 1, 1},
+                   std::uint32_t rgba = 0xFFFFFFFFu);
+    [[nodiscard]] std::span<const Vertex> vertices() const { return vertices_; }
+    [[nodiscard]] std::span<const Run> runs() const { return runs_; }
+
+private:
+    std::vector<Vertex> vertices_; // 6 per quad
+    std::vector<Run> runs_;
+};
+
+// Linear fog over eye distance; disabled when end <= start.
+struct Fog {
+    glm::vec3 color{0, 0, 0};
+    float start = 0, end = 0;
 };
 
 // original: 3D at 640x480, nearest-neighbour upscale, always 4:3 pillarboxed.
@@ -122,6 +178,11 @@ struct Frame {
     std::span<const DrawItem> draws;
     const SpriteBatch* ui = nullptr;
     glm::vec4 clearColor{0, 0, 0, 1}; // scene background; the area outside Layout::dest is black
+    std::span<const glm::mat4> joints; // skin palettes (world-from-joint before DrawItem::model)
+    const WorldBatch* world = nullptr;
+    Fog fog;
+    // Drawn first, without depth test or depth write (sky gradients behind everything); unfogged.
+    const WorldBatch* background = nullptr;
 };
 
 class Renderer {

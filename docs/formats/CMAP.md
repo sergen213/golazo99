@@ -5,6 +5,11 @@ Confidence: **C** confirmed, **S** strong hypothesis, **U** unverified.
 
 ## CMAP (`DATA/PLAYER/MODELS/CMAP.BIG`: `shi/hig/med/low/slo.lm`)
 
+**Correction (C, `Model_blendCornerColours` 0x40E0C8, see ../MATCH_RENDERING.md):** the colours are
+**corner-major** — 4 RGBA per corner, one per light direction — not 4 consecutive sets. The exe blends two
+directions by the player's heading and recolours the 4 skin tones with the SKIN.SHD curves (SKIN.SHD = exe
+table 0x57C150). The "sets" wording below describes the header only.
+
 | Off | Type | Meaning | Conf |
 |---|---|---|---|
 | 0 | char[4] | `CMAP` | C |

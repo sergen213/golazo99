@@ -1,0 +1,87 @@
+#pragma once
+// Render-only view of a match moment. The simulation (fixed point, 60 Hz) fills one snapshot per
+// tick; the renderer interpolates two of them with the render alpha. Everything is float and in
+// FIFA 99 game units: 1 unit = 1/16 ft, x across the pitch, y up, z along it (docs/reverse/SIMULATION.md).
+// Angles use the game's convention: 1024 units per turn, 0 faces +z, direction = (sin a, 0, cos a).
+#include <glm/glm.hpp>
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace f99::presentation {
+
+// The eight selectable in-game cameras, ids 0..7 = F1..F8 (Match_handleKeys 0x41AF54), plus mode 8,
+// the replay orbit camera (OrbitCam_update 0x48D18C). See docs/MATCH_RENDERING.md.
+enum class CameraMode : std::uint8_t { Tele, Sideline, Action, End, Stadium, Shoulder, Ball, Tower, Replay };
+inline constexpr std::size_t kSelectableCameras = 8;
+[[nodiscard]] const char* cameraName(CameraMode m);         // "tele", "sideline", ...
+[[nodiscard]] bool parseCameraName(std::string_view s, CameraMode& out);
+
+enum class Role : std::uint8_t { Outfield, Goalkeeper, Referee, Linesman };
+enum class TimeOfDay : std::uint8_t { Day, Night };
+// Pitch condition letter of the PITCH_<c><t>.FSH / TURFS__<c>.FSH files (docs/formats/STADIUM.md).
+enum class Pitch : std::uint8_t { C, H, R, S, W };
+
+struct PlayerView {
+    glm::vec3 pos{};          // feet on the ground: y = 0 when standing
+    float facing = 0;         // game angle units
+    std::uint8_t team = 0;    // 0 / 1 (officials: ignored)
+    Role role = Role::Outfield;
+    std::uint8_t shirtNumber = 0; // 0 = the FCDB squad player's number for this slot
+    std::int8_t skinTone = -1;    // 0..3; -1 = the FCDB squad player's skin tone
+    std::int8_t lod = -1;     // forced model LOD 0..4 (shi, hig, med, low, slo); -1 = by distance
+    std::uint16_t clip = 0;   // MOAI.VIV entry index
+    float clipTime = 0;       // 60 Hz frames since the clip started (wraps over the clip length)
+    bool mirror = false;      // play the clip mirrored left/right
+    bool visible = true;
+};
+
+struct BallView {
+    glm::vec3 pos{};  // centre; radius 5 units (DAT_006691d4)
+    int rollPhase = 0; // 0..3, ball+0x94 (DAT_006691DC): (rollAcc >> 16) & 3, Ball_consumeTrajectory 0x47576C
+    float heading = 0; // travel direction, game angle units (ball+0x98, DAT_006691E0)
+    bool visible = true;
+};
+
+struct CameraView {
+    CameraMode mode = CameraMode::Tele;
+    // Replay orbit camera (mode 8) around the ball; defaults of Cam_init 0x45A128 (cam+0x6c..0x74).
+    int orbitYaw = 0;       // 65536 per turn
+    int orbitDist = 1120;   // game units
+    int orbitElev = 0x500;  // 65536 per turn (7.03 deg)
+};
+
+struct HudView {
+    std::array<int, 2> score{};
+    float clockSeconds = 0;               // game clock shown on the scoreboard
+    int period = 0;                       // 0/1 halves ("%d" of period + 1), 2/3 extra time ("ET (1)"/"ET (2)")
+    std::array<std::string, 2> teamNames; // short names / abbreviations
+    std::array<int, 2> controlled{-1, -1}; // player index controlled by user 1 / 2 (indicator arrows)
+    bool radar = true, scoreboard = true, names = true;
+};
+
+struct MatchSnapshot {
+    std::array<PlayerView, 22> players{}; // 0..10 team 0, 11..21 team 1
+    std::array<PlayerView, 3> officials{};
+    std::uint8_t officialCount = 1;
+    BallView ball;
+    int possessor = -1;                    // player index holding the ball (cameras lead ahead of him)
+    std::array<std::int8_t, 2> attackDir{1, -1}; // +1: team attacks +z (DAT_0065F3E4)
+    CameraView camera;
+    TimeOfDay time = TimeOfDay::Day;
+    Pitch pitch = Pitch::C;
+    std::uint8_t pitchSize = 2; // Pitch_setDimensions index (0..3; 4 = 2)
+    HudView hud;
+};
+
+// Game pitch dimensions for a size index (Pitch_setDimensions 0x455930): {width (x), length (z)}.
+[[nodiscard]] glm::vec2 pitchDimensions(std::uint8_t sizeIndex);
+
+// Positions, angles (shortest arc), clip times (same clip) and the camera target are interpolated;
+// discrete fields come from `b`, the newer snapshot. alpha 0 = a, 1 = b.
+[[nodiscard]] MatchSnapshot interpolate(const MatchSnapshot& a, const MatchSnapshot& b, float alpha);
+[[nodiscard]] float lerpAngle(float a, float b, float alpha); // game angle units, result in [0, 1024)
+
+} // namespace f99::presentation

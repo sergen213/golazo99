@@ -1,9 +1,11 @@
 // fifa99: native FIFA 99 front end. Currently renders the asset demo scenes.
 //   fifa99 --scene pitch                       window (F11 / Alt+Enter fullscreen, ESC quits)
 //   fifa99 --screenshot out.png --scene ui     offscreen render to PNG, no window
+#include "match_demo.hpp"
 #include "scenes.hpp"
 
 #include "f99/file.hpp"
+#include "f99/config/settings.hpp"
 #include "f99/formats/png.hpp"
 #include "f99/log.hpp"
 #include "f99/platform/window.hpp"
@@ -12,6 +14,7 @@
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_vulkan.h>
 
+#include <cctype>
 #include <charconv>
 #include <cstdio>
 #include <cstdlib>
@@ -24,10 +27,13 @@ using namespace f99;
 namespace {
 
 constexpr const char* kUsage =
-    "usage: fifa99 [--scene pitch|ui] [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa]\n"
+    "usage: fifa99 [--scene pitch|ui|match-demo] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
+    "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
+    "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa]\n"
     "              [--screenshot out.png --width W --height H] [--fullscreen] [--frames N] [--smoke]\n"
-    "              [--pitch NM|CD|...] [--game-dir DIR] [--vk-validation]\n"
-    "  The original game directory comes from --game-dir or F99_GAME_DIR.\n"
+    "              [--pitch NM|CD|...] [--game-dir DIR] [--vk-validation] [--windowed]\n"
+    "  Defaults come from settings.ini (fifa99-launcher; $F99_CONFIG overrides its path); the\n"
+    "  game directory from [game] data, F99_GAME_DIR or --game-dir (later wins), as do flags.\n"
     "  Validation is also enabled by F99_VK_VALIDATION=1. --smoke resizes and toggles\n"
     "  fullscreen during the first 90 frames (swapchain recreation check).\n";
 
@@ -39,14 +45,28 @@ std::uint32_t parseUint(std::string_view s) {
 }
 
 int run(int argc, char** argv) {
-    std::string scene = "pitch", screenshot, pitch = "NM", gameDir;
+    std::string scene = "pitch", screenshot, pitch = "NM", gameDir, feScript, feStart = "LEGALSCR";
+    presentation::MatchSetup match;
+    presentation::CameraMode camera = presentation::CameraMode::Tele;
     std::uint32_t width = 1280, height = 960, frames = 0;
     bool fullscreen = false, smoke = false;
     render::RenderSettings settings;
     render::VulkanConfig cfg;
     cfg.validation = render::validationRequestedByEnv();
     cfg.validationCounter = std::make_shared<std::atomic<std::uint32_t>>(0);
-    if (const char* g = std::getenv("F99_GAME_DIR")) gameDir = g;
+    // settings.ini < F99_GAME_DIR < command-line flags
+    auto loaded = config::load(config::defaultPath());
+    for (auto& w : loaded.warnings) log::warn("settings: {}", w);
+    const auto& gs = loaded.settings.graphics;
+    for (auto& d : loaded.settings.game.data)
+        if (std::filesystem::is_directory(d)) { gameDir = d.string(); break; }
+    if (gs.width) width = gs.width, height = gs.height;
+    fullscreen = gs.window != config::WindowMode::Windowed;
+    settings.mode = gs.presentation == config::Presentation::Enhanced ? render::PresentMode::Enhanced : render::PresentMode::Original;
+    settings.aspect = gs.aspect == config::Aspect::R4x3 ? render::Aspect::Pillarbox4x3 : render::Aspect::Widescreen;
+    settings.msaa = gs.msaa > 1;
+    cfg.validation = cfg.validation || gs.validation;
+    if (const char* g = std::getenv("F99_GAME_DIR"); g && *g) gameDir = g;
 
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
@@ -60,8 +80,21 @@ int run(int argc, char** argv) {
         else if (a == "--height") height = parseUint(next());
         else if (a == "--frames") frames = parseUint(next());
         else if (a == "--pitch") pitch = next();
+        else if (a == "--camera") {
+            if (!presentation::parseCameraName(next(), camera)) throw std::invalid_argument("--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay");
+        } else if (a == "--stadium") match.stadium = next();
+        else if (a == "--night") match.time = presentation::TimeOfDay::Night;
+        else if (a == "--weather") {
+            auto w = next();
+            static constexpr std::string_view kW = "chrsw";
+            if (w.size() != 1 || kW.find(char(std::tolower(w[0]))) == std::string_view::npos) throw std::invalid_argument("--weather c|h|r|s|w");
+            match.pitch = presentation::Pitch(kW.find(char(std::tolower(w[0]))));
+        }
         else if (a == "--game-dir") gameDir = next();
         else if (a == "--fullscreen") fullscreen = true;
+        else if (a == "--windowed") fullscreen = false;
+        else if (a == "--fe-script") feScript = next();
+        else if (a == "--fe-start") feStart = next();
         else if (a == "--smoke") smoke = true;
         else if (a == "--no-msaa") settings.msaa = false;
         else if (a == "--vk-validation") cfg.validation = true;
@@ -82,10 +115,26 @@ int run(int argc, char** argv) {
     }
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
 
+    // Frame source: the asset demo scenes are static; match-demo ticks at 30 Hz (F1..F8 cameras, F9 replay orbit).
+    auto makeSource = [&](render::Renderer& r) {
+        struct Source {
+            std::unique_ptr<app::Scene> still;
+            std::unique_ptr<app::MatchDemo> demo;
+        } src;
+        if (scene == "match-demo") {
+            src.demo = std::make_unique<app::MatchDemo>(r, gameDir, match, camera);
+            src.demo->settle(150); // 5 s: the cameras' follow filters converge from the kick-off snap
+        } else {
+            src.still = std::make_unique<app::Scene>(app::buildScene(scene, r, gameDir, pitch));
+        }
+        return src;
+    };
+    const bool enhanced = settings.mode == render::PresentMode::Enhanced;
+
     if (!screenshot.empty()) {
         auto renderer = render::createVulkanRenderer(cfg, settings);
-        app::Scene s = app::buildScene(scene, *renderer, gameDir, pitch);
-        render::Image img = renderer->renderOffscreen(s.frame(), width, height);
+        auto src = makeSource(*renderer);
+        render::Image img = renderer->renderOffscreen(src.demo ? src.demo->frame(enhanced) : src.still->frame(), width, height);
         writeFile(screenshot, formats::encodePng(img.width, img.height, img.rgba));
         log::info("wrote {} ({}x{}, {})", screenshot, width, height, renderer->deviceName());
         renderer.reset(); // shutdown messages count too
@@ -102,11 +151,19 @@ int run(int argc, char** argv) {
     };
     cfg.drawableSize = [&] { return window.pixelSize(); };
     auto renderer = render::createVulkanRenderer(cfg, settings);
-    app::Scene s = app::buildScene(scene, *renderer, gameDir, pitch);
+    auto src = makeSource(*renderer);
     std::uint32_t presented = 0;
+    std::uint64_t lastTick = SDL_GetTicks(), tickAcc = 0;
     while (!frames || presented < frames) {
-        if (window.poll().quit) break;
-        if (window.minimized() || !renderer->present(s.frame())) {
+        auto ev = window.poll();
+        if (ev.quit) break;
+        if (src.demo) {
+            if (ev.functionKey >= 1 && ev.functionKey <= 9) src.demo->camera.setMode(presentation::CameraMode(ev.functionKey - 1));
+            std::uint64_t now = SDL_GetTicks();
+            for (tickAcc += (now - lastTick) * 30; tickAcc >= 1000; tickAcc -= 1000) src.demo->tick(); // 30 Hz game ticks
+            lastTick = now;
+        }
+        if (window.minimized() || !renderer->present(src.demo ? src.demo->frame(enhanced) : src.still->frame())) {
             SDL_Delay(16);
             continue;
         }

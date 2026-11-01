@@ -1,0 +1,101 @@
+# Match rendering
+
+Module `presentation/` (`f99_presentation`) rebuilds FIFA 99's in-match picture on the backend-neutral
+renderer. RE evidence with addresses and confidence: [reverse/MATCH_CAMERAS.md](reverse/MATCH_CAMERAS.md),
+[reverse/MATCH_STADIUM.md](reverse/MATCH_STADIUM.md), [reverse/MATCH_KITS.md](reverse/MATCH_KITS.md),
+[reverse/MATCH_ANIM_HUD.md](reverse/MATCH_ANIM_HUD.md) (function names merged into `reverse/ghidra/names.csv`).
+Confidence: **C** confirmed in code/data, **S** strong, **H** hypothesis.
+
+## Pieces
+
+| File | Contents |
+|---|---|
+| `snapshot.hpp` | `MatchSnapshot`: 22 players + officials {pos, facing (1024/turn), team, role, shirt number, skin tone, LOD override, MOAI clip + time in 60 Hz frames, mirror}, ball {pos, roll phase, heading}, possessor, attack directions, camera mode, time of day, pitch condition/size, HUD {score, clock, period, names, controlled players}. `interpolate(a, b, alpha)` (positions, shortest-arc angles, same-clip times, clock). |
+| `camera.hpp` | `MatchCamera`: the 8 user cameras + replay orbit cam, stepped per 30 Hz tick in integer game units and 16-bit angles. |
+| `model.hpp` | PCMD → meshes (static; skinned with per-influence joint-frame positions), pose sampling (16-step quantisation, mirroring, root travel), joint palettes. |
+| `kits.hpp` | Kit selection from FCDB and the per-player 256-colour palette compositing. |
+| `match_scene.hpp` | `MatchScene`: loads stadium/pitch/props/players/HUD art once; `build(snapshot, camera, enhanced, yaw)` → `render::Frame`. |
+| `data.hpp` | Case-insensitive game files and BIG/VIV/PAK members. |
+| `src/exe_tables.inc` | Exe data tables (kit clash/contrast/GK/referee colours, camera height tables, FOV table, ball frame table, HUD colours), generated once by `reverse/tables/gen_presentation_tables.py` — the exe is never read at run time. |
+
+## Units and handedness
+World = game units (1/16 ft; the exe draws in game units × 4). x across, y up, z along. The exe's view
+space is left-handed (C, `View_buildRotation` 0x40ACA4, `Proj_setFocal` 0x47F8B0): `render::Camera::leftHanded`
+uses `lookAtLH/perspectiveLH` and the backend flips the front face. SOFTIMAGE-exported models (bowl, pitch,
+boards, nets) are right-handed with v pointing up: they are placed with x mirrored and v flipped — the only
+combination under which every board and the stadium name sign reads correctly, and it puts the main stand
+(and the TV cameras' +x side) together (**H**: the exe code doing it was not located). STADEX models (players,
+corner flag) are used as stored.
+
+## Stadium and pitch (C unless noted)
+* Bowl `<S>___D/N.PC`, pitch `PITCH__D/N.PC`, boards `ADBD_(S|_)D/N.PC` (S for GEN2/GEN6), all × 415 render
+  units = 103.75 game units, at the origin, never resized with the pitch size. Textures: `<S>__HF.FSH`, other
+  stadiums' `__HF.FSH` as a shared pool, `PITCH_<chrsw><dn>.FSH` (patch `pitchm*` was Voodoo2-only), `ADBOARDH.FSH`.
+  `*drawl*` floodlight-glow nodes are alpha-blended and drawn last.
+* Everything is prelit vertex colour × texture, 1× modulate, alpha test > 0 (D3DA defaults); no dynamic lighting.
+* Lines are runtime geometry (`FUN_0040803C`, 105 points: circle/arcs R 384, arc centre L/2−572, corner arcs 48,
+  boxes, halfway line, corner marks), ~2 game units wide with a 0.6 px minimum half-width (alpha halved), colour
+  rparms +0x6C. Built as ground quads 1 unit above the pitch (the exe draws screen-space quads with z off).
+* Goals `net.pc` scaled to 152 high at ±L/2 (far end turned 180°), net shadows `netshado.pc` + `NETSHADO.FSH`,
+  corner flags `cflag.pc` 96 high at (±W/2, ±L/2), all coloured from the 33×65 pitch-brightness grid through
+  rparms lerp records (+0x9C goals, +0xC0 flags, +0x24 ball).
+* Lights: day one sun (10800, {1440,1840,750,1440,750}[weather]·16, 8000), night four floodlights (±2160, 2400,
+  ±1600). Planar shadows (shear ≤ 2) for players (`shmed`/`shhig`), flags and nets, colour rparms +0x1C.
+* RPARMS.DAT record `(night?2:0)·0x49C + weather·0xEC`: sky +0xE0→+0xE4 gradient (`Frame::background`), ground
+  +0xE8 clear colour, fog +0x8C (linear approximation of the 64-entry table; it starts near the far plane and is
+  practically invisible, as in the original).
+
+## Ball
+`B08_90.FSH` frames; frame/mirror = table 0x581D34[roll phase][octant of heading + camera yaw]; billboard
+half-size 8/9/10 game units by camera distance (> 1750 / > 2500), raised by 9–11; ground shadow `bsha` from the
+first light, colour rparms +0x40.
+
+## Players
+* LODs slo/low/med/shi (3D path renames hig→shi) by projected height of a 112-unit object with hysteresis
+  (0,50)(40,80)(70,150)(140,1000) and budgets ≤ 4 shi, ≤ 8 med. Scale 0.25, head joint × 1.03.
+* GPU skinning: `render::SkinVertex` carries every influence's position in its joint frame (PCMD layout) — exact
+  against `formats::skinMesh` (test). Parts: torso, hair group mesh per style, closed hands (GK open/gk hands).
+* Colour: `.lm` files are corner-major (4 light directions per corner, `docs/formats/CMAP.md` corrected); 4 skin
+  tone variants through the SKIN.SHD HSV curves (gamma 235 day / 205 night); per frame two directions blended by
+  heading (`SkinVertex::light` × `DrawItem::lightBlend`), × texture.
+* Textures: per player palette rows 0..14 from `paljer.fsh` 16xx ramps (face skin, hair, jersey ×3, shorts ×2,
+  socks ×2, body skin, crest, number contrast); shorts/socks/cleat aliases; face composite fa+hr+fh(+hr);
+  jersey back + shirt number (mirrored for h/m). Home/away by the clash table, GK kits GK01/GK02 with team
+  shorts/socks, referee RK01/02 with black shorts/socks.
+* Animation: MOAI clips, 1 key per 4 sim frames (ANIM.BIG 2), 16-step key interpolation in original mode, nlerp;
+  mirrored clips per 0x501B58. The renderer places the clip's root at the snapshot position (root travel is the
+  simulation's job). `facing` is the clip's base yaw (Anim ctrl +0x50).
+
+## Cameras (C)
+F1..F8 = Tele, Sideline, Action, Goal(End), Stadium, Shoulder, Ball, Tower; mode 8 replay orbit. Modes 0–5/7:
+smoothed ball (half-average), eye = ball + offset in a box with half-average velocity, height tables, look-at
+with possession lead, yaw/pitch windows by ball zone, loose-ball overrides, velocity follow `(diff/div+vel)/2`.
+Ball cam 960 behind the ball toward a goal point (0,240,±3200), pitch −8.4°. FOV = horizontal half-angle
+(e.g. 3200/65536 turn → 26.7° vertical at 4:3); mode changes snap and glide the FOV over 1.5 s. Original 4:3
+framing; widescreen keeps the vertical FOV (Hor+). Not interpolated between ticks (as the exe).
+Provisional: Ball cam side-switch orbit/timers not reproduced; replay orbit parameters fixed at the exe defaults.
+
+## HUD (C)
+PUCONSCR layout rectangles/colours with TRIP8B.FFN (period "%d" / ET (1)(2), mm:ss, names, scores); radar
+`rpit` at (447,11) 180×120 with kit-ramp recoloured `rpl0/1` dots and `rsp` controller dots; controlled-player
+`sb00` ground diamond (half-diagonal 40) tinted per controller; shirt number above the ball holder.
+
+## match-demo and verification
+Kick-off line-up 4-4-2 (G99KO.FMT positions computed with `Formation_kickoffSlotPosition` 0x4CFA18, both sides),
+idle FSTNDA1 + two jogging LLJOGA3, referee, ball on the spot, Manchester Utd v AC Milan at MANC.
+```sh
+cmake -S . -B build-matchrender -G Ninja -DF99_GAME_DIR=/path/to/cd && ninja -C build-matchrender
+ctest --test-dir build-matchrender -R 'matchrender|vulkan|renderer|platform'
+export F99_GAME_DIR=/path/to/cd F99_VK_VALIDATION=1
+build-matchrender/app/fifa99 --scene match-demo --camera tele --mode original --screenshot tele.png --width 1280 --height 960
+build-matchrender/app/fifa99 --scene match-demo --camera ball --mode enhanced --aspect wide --screenshot ball.png --width 1920 --height 1080
+build-matchrender/app/fifa99 --scene match-demo --stadium GEN1 --night --weather r   # window: F1..F8 cameras, F9 replay orbit
+```
+Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips), `test_matchrender_math` (interpolation, angle
+helpers, camera conventions/state machine), `test_matchrender_demo` (all cameras, original + wide, zero
+validation messages, scoreboard pixel).
+
+## Not done / open
+Weather particles (`FUN_004221A4`), animated crowd textures (`FUN_0041E954`), player tint from the brightness
+grid, shadow levels 0/1 (quad/feet) drawn with `shmed`, cut-scene camera scripts, set-piece aiming arrow,
+off-screen indicator arrows, linesmen, automatic presentation cameras 12–24.

@@ -1,0 +1,919 @@
+// MatchScene: the original match presentation rebuilt on the backend-neutral renderer.
+// Coordinates are FIFA 99 game units (the exe's render space is game units x 4; every value from
+// the exe below is converted). Addresses: docs/MATCH_RENDERING.md.
+#include "f99/presentation/match_scene.hpp"
+
+#include "f99/formats/big.hpp"
+#include "f99/formats/fcdb.hpp"
+#include "f99/log.hpp"
+#include "f99/presentation/kits.hpp"
+#include "f99/presentation/model.hpp"
+
+#include "exe_tables.inc"
+
+#include <glm/gtc/matrix_transform.hpp>
+
+#include <algorithm>
+#include <cmath>
+#include <cstdlib>
+#include <cstring>
+#include <format>
+#include <numbers>
+#include <stdexcept>
+
+namespace f99::presentation {
+
+using namespace f99::formats;
+using render::Image;
+using render::Material;
+using render::MeshId;
+using render::TextureId;
+
+namespace {
+
+constexpr float kStadiumScale = 415.0f / 4.0f; // stadium table 0x57C688 +4/+8 (render) -> game units
+// SOFTIMAGE-exported models (bowl, pitch, boards, nets) are right-handed with v pointing up: in the
+// game's left-handed view (Cameras: x right, y up, z forward) every text texture (boards, stadium
+// sign) only reads correctly with x mirrored and v flipped, which also puts the main stand and its TV
+// camera on +x. Mirror placement: hypothesis from the assets; the exe code doing it was not located.
+constexpr float kPlayerScale = 0.25f;          // FUN_0040FB98(1.0) in render units
+constexpr float kAlphaTest = 0.5f / 255.0f;    // D3DA default ALPHATEST GREATER 0
+constexpr std::array<const char*, 11> kStadiums = {"GEN1", "GEN2", "GEN3", "GEN4", "GEN5", "GEN6", "MANC", "MILA", "MUNI", "PARI", "PRAC"};
+
+std::string lower(std::string s) {
+    for (char& c : s) c = char(std::tolower(std::uint8_t(c)));
+    return s;
+}
+std::string trimTag(std::string t) {
+    while (!t.empty() && (t.back() == ' ' || t.back() == '\0')) t.pop_back();
+    return t;
+}
+// Model_normalizeNodeName 0x40FBDC: lowercase, strip trailing digits and underscores.
+std::string nodeKey(const std::string& n) {
+    std::string s = lower(n);
+    while (!s.empty() && (std::isdigit(std::uint8_t(s.back())) || s.back() == '_')) s.pop_back();
+    return s;
+}
+std::uint32_t argbToRgba(std::uint32_t c) {
+    return render::packRgba(std::uint8_t(c >> 16), std::uint8_t(c >> 8), std::uint8_t(c), std::uint8_t(c >> 24));
+}
+glm::vec4 argbVec(std::uint32_t c) { return {float((c >> 16) & 255) / 255, float((c >> 8) & 255) / 255, float(c & 255) / 255, float(c >> 24) / 255}; }
+
+enum class Alpha { None, Binary, Blend };
+Alpha alphaKind(const Image& img) {
+    Alpha k = Alpha::None;
+    for (std::size_t i = 3; i < img.rgba.size(); i += 4) {
+        std::uint8_t a = img.rgba[i];
+        if (a != 255 && a != 0) return Alpha::Blend;
+        if (a == 0) k = Alpha::Binary;
+    }
+    return k;
+}
+
+// RPARMS.DAT record (RenderParams_getRecord 0x41A474): base + a*0x49C + b*0xEC.
+struct Rparms {
+    std::vector<std::uint8_t> rec;
+    std::uint32_t u32(std::size_t off) const {
+        std::uint32_t v;
+        std::memcpy(&v, rec.data() + off, 4);
+        return v;
+    }
+    // RenderParams_lerpColor 0x41A49C: {k0, k1, c0, c1} at off; per-byte lerp (alpha included).
+    std::uint32_t lerp(std::size_t off, int b) const {
+        int k0 = int(u32(off)), k1 = int(u32(off + 4));
+        std::uint32_t c0 = u32(off + 8), c1 = u32(off + 12);
+        if (b <= k0) return c0;
+        if (b >= k1) return c1;
+        std::uint32_t r = 0;
+        for (int s = 0; s < 32; s += 8) {
+            int a = int((c0 >> s) & 255), z = int((c1 >> s) & 255);
+            r |= std::uint32_t(a + (z - a) * (b - k0) / (k1 - k0)) << s;
+        }
+        return r;
+    }
+};
+
+struct Light {
+    glm::vec3 pos; // game units
+};
+
+// Planar shadow shear onto y = 0 (Shadow_buildProjMatrix 0x4147F0): k = |obj - light|_xz / Ly <= 2.
+glm::mat4 shadowMatrix(glm::vec3 obj, const Light& l, float lift) {
+    glm::vec2 d{obj.x - l.pos.x, obj.z - l.pos.z};
+    float len = glm::length(d);
+    float k = std::min(len / l.pos.y, 2.0f);
+    glm::vec2 dir = len > 0 ? d / len : glm::vec2(0);
+    glm::mat4 m(1.0f);
+    m[1] = glm::vec4(k * dir.x, 0, k * dir.y, 0);
+    m[3] = glm::vec4(0, lift, 0, 1);
+    return m;
+}
+
+// One player model LOD: per mesh node, per material skinned meshes, built per skin tone on demand.
+struct PlayerLod {
+    PcmdModel model;
+    PlayerRig rig;
+    std::vector<std::array<std::uint8_t, 4>> lm; // corner-major, 4 light directions per corner
+    std::map<int, std::map<std::size_t, std::vector<std::pair<std::uint32_t, MeshId>>>> meshes; // skin -> node -> parts
+    std::map<std::string, std::size_t> nodes; // normalized name -> node index (first)
+};
+
+// SKIN.SHD curves (identical to exe table 0x57C150): {hueShift, vGamma, vLo, vHi, sGamma, sLo, sHi} per tone.
+using SkinCurve = std::array<int, 7>;
+
+std::array<std::uint8_t, 256> curve(int g, int lo, int hi) { // Lm_buildCurve 0x40D8D4
+    std::array<std::uint8_t, 256> c{};
+    for (int i = 0; i < 256; ++i)
+        c[std::size_t(i)] = std::uint8_t(std::clamp(int(std::lround(std::pow(i / 255.0, g / 255.0) * (hi - lo) + lo)), 0, 255));
+    return c;
+}
+
+// Lm_adjustColourHsv 0x40DC0C with Rgb_toHsv 0x40D9E0 / Hsv_toRgb 0x40DB28 (h 0..255, sextants of 0x55).
+std::array<std::uint8_t, 4> adjustLm(std::array<std::uint8_t, 4> c, const SkinCurve& k, int gamma) {
+    int r = c[0], g = c[1], b = c[2];
+    int mx = std::max({r, g, b}), mn = std::min({r, g, b});
+    int v = mx, s = mx ? 255 * (mx - mn) / mx : 0, h = 0;
+    if (mx != mn) {
+        int d = mx - mn;
+        if (mx == r) h = (0x55 * (g - b) / d) / 2;
+        else if (mx == g) h = 0x55 + (0x55 * (b - r) / d) / 2;
+        else h = 0xAA + (0x55 * (r - g) / d) / 2;
+        h &= 255;
+    }
+    if (((h - 220) & 255) < ((h - 50) & 255) && s >= 40) {
+        h = (h + k[0]) & 255;
+        s = curve(k[4], k[5], k[6])[std::size_t(s)];
+        v = curve(k[1], k[2], k[3])[std::size_t(v)];
+    }
+    v = curve(gamma, 0, 255)[std::size_t(v)];
+    // HSV -> RGB with hue 0..255 split into six sectors of 42.5.
+    double hf = h / 256.0 * 6.0, sf = s / 255.0, vf = v;
+    int sector = int(hf) % 6;
+    double f = hf - std::floor(hf), p = vf * (1 - sf), q = vf * (1 - sf * f), t = vf * (1 - sf * (1 - f));
+    double rr, gg, bb;
+    switch (sector) {
+    case 0: rr = vf, gg = t, bb = p; break;
+    case 1: rr = q, gg = vf, bb = p; break;
+    case 2: rr = p, gg = vf, bb = t; break;
+    case 3: rr = p, gg = q, bb = vf; break;
+    case 4: rr = t, gg = p, bb = vf; break;
+    default: rr = vf, gg = p, bb = q; break;
+    }
+    return {std::uint8_t(std::lround(rr)), std::uint8_t(std::lround(gg)), std::uint8_t(std::lround(bb)), 255};
+}
+
+} // namespace
+
+struct MatchScene::Impl {
+    render::Renderer& r;
+    const GameData& data;
+    MatchSetup setup;
+    Rparms rp;
+    std::vector<Light> lights;
+    glm::vec2 dims;
+    int weather = 0;
+    bool night = false;
+
+    // static scene
+    std::vector<render::DrawItem> statics, glows;
+    TextureId netShadowTex = 0;
+    std::map<std::string, TextureId> misc; // MISC16.FSH
+    std::array<TextureId, 12> ball{};
+    TextureId white = 0, dark = 0;
+    std::vector<glm::vec3> linePts;
+    std::vector<std::pair<int, int>> lineRuns; // [first, last] point indices of each polyline
+
+    // brightness grid (FUN_004060C0)
+    std::array<std::array<std::uint32_t, 65>, 33> grid{};
+
+    // players
+    std::array<PlayerLod, 4> lods; // 0 slo, 1 low, 2 med, 3 shi
+    PcmdModel shmed, shhig;
+    std::vector<std::pair<std::uint32_t, MeshId>> shmedParts, shhigBody, shhigArms;
+    PlayerRig shRigMed, shRigHig;
+    std::array<SkinCurve, 4> skinCurves{};
+    std::unique_ptr<KitTextures> kits;
+    std::array<Kit, 2> teamKits{};
+    std::array<Kit, 2> gkKits{};
+    Kit refKit;
+    std::map<std::string, std::map<std::string, TextureId>> playerTex; // key -> tag -> texture
+    std::array<std::array<Look, 11>, 2> looks{};
+    Look refLook;
+    std::array<int, 26> lodState{};
+    std::array<int, 26> shadowState{};
+
+    // animation
+    std::vector<AnimClip> clips;
+    std::vector<std::string> clipNames;
+
+    // HUD
+    FfnFont font;
+    TextureId fontTex = 0;
+    std::array<std::string, 2> names;
+    std::string halfLabel[2];
+    std::array<TextureId, 2> radarDot{};
+
+    // per frame
+    std::vector<render::DrawItem> draws;
+    std::vector<glm::mat4> joints;
+    render::WorldBatch world, background;
+    render::SpriteBatch ui;
+    render::Frame frame;
+
+    Impl(render::Renderer& rr, const GameData& d, const MatchSetup& s) : r(rr), data(d), setup(s) {}
+
+    TextureId texture(const Image& img, render::Wrap wrap, const std::string& key) { return r.createTexture(img, wrap, key); }
+    Material materialFor(TextureId t, const Image* img) {
+        Material m{t};
+        m.alphaCutoff = kAlphaTest;
+        if (img && alphaKind(*img) == Alpha::Blend) m.blend = render::Blend::Alpha;
+        return m;
+    }
+
+    void loadRparms();
+    void loadStadium();
+    void loadProps();
+    void buildLines();
+    void loadPlayers();
+    void loadHud();
+    std::uint32_t brightnessColour(glm::vec2 xz) const;
+    int brightness(glm::vec2 xz) const;
+    const std::map<std::string, TextureId>& texturesFor(KitKind kind, int team, const Kit& kit, const Look& look);
+    const std::vector<std::pair<std::uint32_t, MeshId>>& lodNode(int lod, int skin, std::size_t node);
+    float lodMetric(const PlayerView& p, const render::Camera& cam, float focal) const;
+    void drawPlayer(const PlayerView& p, int slot, int lod, float metric, bool enhanced);
+    void drawBall(const BallView& b, const render::Camera& cam, int camYaw16);
+    void drawLines(const render::Camera& cam, float focal);
+    void drawHud(const MatchSnapshot& s, const render::Camera& cam);
+    void drawText(const std::string& text, float x, float y, std::uint32_t rgba, float boxW = -1);
+};
+
+// ------------------------------------------------------------------------------------------- load
+
+void MatchScene::Impl::loadRparms() {
+    auto f = data.file("DATA/BE/RPARMS.DAT");
+    std::size_t off = std::size_t(night ? 2 : 0) * 0x49C + std::size_t(weather) * 0xEC; // FUN_00402ED4
+    if (off + 0xEC > f.size()) throw std::runtime_error("RPARMS.DAT too small");
+    rp.rec.assign(f.begin() + std::ptrdiff_t(off), f.begin() + std::ptrdiff_t(off + 0xEC));
+    // Shadow lights (Shadow_init 0x4145B4), render units / 4.
+    if (setup.time == TimeOfDay::Night) {
+        for (int sx : {-1, 1})
+            for (int sz : {-1, 1}) lights.push_back({{sx * 8640.0f / 4, 9600.0f / 4, sz * 6400.0f / 4}});
+    } else {
+        static constexpr int kSunY[5] = {1440, 1840, 750, 1440, 750}; // 0x41459C, << 6
+        lights.push_back({{43200.0f / 4, float(kSunY[weather] << 6) / 4, 32000.0f / 4}});
+    }
+}
+
+void MatchScene::Impl::loadStadium() {
+    const std::string stad = setup.stadium;
+    const char t = night ? 'N' : 'D';
+    // Texture pool: the stadium's own __HF.FSH first, then every other stadium's (shared tags,
+    // docs/formats/STADIUM.md), then the pitch grass for the sw_grid surround.
+    std::vector<std::pair<std::string, FshFile>> pool;
+    auto addFsh = [&](const std::string& rel) {
+        if (data.exists(rel)) pool.emplace_back(rel, FshFile::parse(data.file(rel)));
+    };
+    addFsh(std::format("DATA/STADIUM/{0}/{0}__HF.FSH", stad));
+    for (const char* s : kStadiums)
+        if (s != stad) addFsh(std::format("DATA/STADIUM/{0}/{0}__HF.FSH", s));
+    const std::string pitchFsh = std::format("DATA/STADIUM/PITCH_{}{}.FSH", "CHRSW"[weather], t); // Stadium_selectFiles 0x41C3C8
+    addFsh(pitchFsh);
+    addFsh("DATA/STADIUM/ADBOARDH.FSH");
+    auto lookup = [&](const std::string& tag) -> std::pair<TextureId, std::optional<Image>> {
+        for (const auto& [rel, f] : pool)
+            if (auto img = fshImage(f, tag)) return {texture(*img, render::Wrap::Repeat, rel + ":" + tag), img};
+        return {0, std::nullopt};
+    };
+    auto addModel = [&](const std::string& rel, std::vector<render::DrawItem>* glowOut) {
+        PcmdModel m = PcmdModel::parse(data.file(rel));
+        glm::mat4 xf = glm::scale(glm::mat4(1.0f), glm::vec3(-kStadiumScale, kStadiumScale, kStadiumScale)); // see kSoftimageMirror
+        for (std::size_t ni = 0; ni < m.nodes.size(); ++ni) {
+            if (m.nodes[ni].type != PcmdNodeType::Mesh || m.nodes[ni].polygons.empty()) continue;
+            bool glow = lower(m.nodes[ni].name).find("drawl") != std::string::npos; // drawn last (FUN_0041BDA0)
+            for (auto& part : buildStaticParts(m, [&](std::size_t n) { return n == ni; })) {
+                const PcmdMaterial& mat = m.materials[part.material];
+                auto [tex, img] = lookup(trimTag(mat.texture));
+                if (!tex) log::warn("{}: texture '{}' not found", rel, mat.texture);
+                MeshId mesh = r.createMesh(part.mesh, std::format("{}#{}#{}", rel, ni, part.material));
+                Material mm = materialFor(tex, img ? &*img : nullptr);
+                mm.doubleSided = true; // the THRASH cull state (setstate 2) is not enabled for the bowl
+                ((glow && glowOut) ? *glowOut : statics).push_back({mesh, mm, xf, 0});
+            }
+        }
+        return m;
+    };
+    // Pitch first (drawn before everything, FUN_004039B0), then boards and bowl.
+    {
+        std::string tex = pitchFsh;
+        PcmdModel pm = addModel(std::format("DATA/STADIUM/PITCH__{}.PC", t), nullptr);
+        // Brightness grid: 33 x 65 samples, each the colour of the nearest pitch-mesh vertex (FUN_004060C0).
+        const auto& node = *std::ranges::find_if(pm.nodes, [](const PcmdNode& n) { return !n.polygons.empty(); });
+        std::vector<std::uint32_t> vcol(node.vertices.size(), 0xFFFFFFFFu);
+        for (const auto& p : node.polygons)
+            for (const auto& c : p.corners) vcol[c.vertex] = 0xFF000000u | std::uint32_t(c.color[0]) << 16 | std::uint32_t(c.color[1]) << 8 | c.color[2];
+        for (int ix = 0; ix < 33; ++ix)
+            for (int iz = 0; iz < 65; ++iz) {
+                glm::vec2 p{-dims.x / 2 + float(ix) * dims.x / 32, -dims.y / 2 + float(iz) * dims.y / 64};
+                float best = 1e30f;
+                for (std::size_t v = 0; v < node.vertices.size(); ++v) {
+                    glm::vec2 q = glm::vec2(-node.vertices[v][0], node.vertices[v][2]) * kStadiumScale;
+                    float d = glm::dot(q - p, q - p);
+                    if (d < best) best = d, grid[std::size_t(ix)][std::size_t(iz)] = vcol[v];
+                }
+            }
+    }
+    const char board = (stad == "GEN6" || stad == "GEN2") ? 'S' : '_'; // table +0x24 == 4
+    addModel(std::format("DATA/STADIUM/ADBD__{}{}.PC", board, t), nullptr);
+    addModel(std::format("DATA/STADIUM/{0}/{0}___{1}.PC", stad, t), &glows);
+    for (auto& g : glows) g.material.blend = render::Blend::Alpha;
+}
+
+std::uint32_t MatchScene::Impl::brightnessColour(glm::vec2 p) const {
+    float fx = std::clamp((p.x + dims.x / 2) / (dims.x / 32), 0.0f, 32.0f), fz = std::clamp((p.y + dims.y / 2) / (dims.y / 64), 0.0f, 64.0f);
+    int x0 = std::min(int(fx), 31), z0 = std::min(int(fz), 63);
+    float tx = fx - float(x0), tz = fz - float(z0);
+    std::uint32_t out = 0xFF000000u;
+    for (int s = 0; s < 24; s += 8) {
+        auto c = [&](int x, int z) { return float((grid[std::size_t(x)][std::size_t(z)] >> s) & 255); };
+        float v = (c(x0, z0) * (1 - tx) + c(x0 + 1, z0) * tx) * (1 - tz) + (c(x0, z0 + 1) * (1 - tx) + c(x0 + 1, z0 + 1) * tx) * tz;
+        out |= std::uint32_t(v) << s;
+    }
+    return out;
+}
+
+int MatchScene::Impl::brightness(glm::vec2 p) const {
+    std::uint32_t c = brightnessColour(p);
+    return int(std::max({(c >> 16) & 255, (c >> 8) & 255, c & 255}));
+}
+
+void MatchScene::Impl::loadProps() {
+    // MISC16.FSH: props, ball discs, radar, markers (3D-card path, FUN_0040336C).
+    FshFile m16 = FshFile::parse(data.file("DATA/BE/MISC16.FSH"));
+    for (const auto& e : m16.entries)
+        if (e.bitmap) {
+            std::string t = trimTag(e.tag);
+            if (!misc.contains(t)) misc[t] = texture(toImage(*e.bitmap), render::Wrap::Clamp, "be/misc16:" + t);
+        }
+    // Ball pattern: B08_90.FSH (FUN_004023D0, '9' by default).
+    FshFile b08 = FshFile::parse(data.file("DATA/BE/B08_90.FSH"));
+    for (int i = 0; i < 12; ++i) {
+        auto img = fshImage(b08, std::format("bl{:02}", i));
+        if (!img) throw std::runtime_error("B08_90.FSH: frame missing");
+        ball[std::size_t(i)] = texture(*img, render::Wrap::Clamp, std::format("be/b08_90:{}", i));
+    }
+    white = texture(Image{1, 1, {255, 255, 255, 255}}, render::Wrap::Clamp, "white");
+    dark = texture(Image{1, 1, {0x20, 0x20, 0x20, 255}}, render::Wrap::Clamp, "player:z4"); // 0xFF202020 (Kit_buildPlayerClut)
+
+    // Goals, net shadows and corner flags never move: build them once with their colours baked.
+    constexpr std::string_view pak = "DATA/BE/MODELS2.PAK";
+    auto yRange = [](const PcmdModel& m) {
+        float lo = 1e30f, hi = -1e30f;
+        for (const auto& n : m.nodes)
+            for (const auto& v : n.vertices) lo = std::min(lo, v[1]), hi = std::max(hi, v[1]);
+        return std::pair{lo, hi};
+    };
+    auto place = [&](const PcmdModel& m, const glm::mat4& xf, std::uint32_t rgba, bool shadowTex, const std::string& key) {
+        for (auto& part : buildStaticParts(m)) {
+            for (auto& v : part.mesh.vertices) v.rgba = rgba;
+            const std::string tag = trimTag(m.materials[part.material].texture);
+            Material mm{shadowTex ? netShadowTex : misc.contains(tag) ? misc.at(tag) : white, render::Blend::Alpha};
+            mm.alphaCutoff = kAlphaTest;
+            mm.doubleSided = true;
+            statics.push_back({r.createMesh(part.mesh, std::format("{}#{}#{:08x}", key, part.material, rgba)), mm, xf, 0});
+        }
+    };
+    const std::uint32_t shadowCol = argbToRgba(rp.u32(0x1C));
+    // Goals (FUN_0040B88C): net.pc scaled to the goal height 152 (DAT_0065F340); end 0 at +L/2, end 1 at
+    // -L/2 turned 180 degrees; vertex colour from the brightness grid through rparms +0x9C.
+    PcmdModel net = PcmdModel::parse(data.member(pak, "net.pc"));
+    auto [nlo, nhi] = yRange(net);
+    PcmdModel netShadow = PcmdModel::parse(data.member(pak, "netshado.pc"));
+    auto [slo, shi] = yRange(netShadow);
+    netShadowTex = texture(toImage(*FshFile::parse(data.file("DATA/BE/NETSHADO.FSH")).entries.at(0).bitmap), render::Wrap::Clamp, "be/netshado");
+    for (int end = 0; end < 2; ++end) {
+        float z = (end ? -1.0f : 1.0f) * dims.y / 2;
+        glm::mat4 xf = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, z)) * glm::rotate(glm::mat4(1.0f), end ? std::numbers::pi_v<float> : 0.0f, glm::vec3(0, 1, 0));
+        place(net, xf * glm::scale(glm::mat4(1.0f), glm::vec3(152.0f / (nhi - nlo))), argbToRgba(rp.lerp(0x9C, brightness({0, z}))), false, "net.pc");
+        // Net shadow (FUN_0040CA70): netshado.pc with NETSHADO.FSH, sheared onto the ground per light.
+        for (const Light& l : lights)
+            place(netShadow, shadowMatrix(glm::vec3(0, 0, z), l, 0.3f) * xf * glm::scale(glm::mat4(1.0f), glm::vec3(152.0f / (shi - slo))), 0xFFFFFFFFu, true,
+                  "netshado.pc");
+    }
+    // Corner flags (FUN_00406F70): 384 render units tall at (+-W/2, +-L/2), colour rparms +0xC0; planar
+    // shadows (FUN_00407344) in the flat colour +0x1C.
+    PcmdModel flag = PcmdModel::parse(data.member(pak, "cflag.pc"));
+    auto [flo, fhi] = yRange(flag);
+    const float fs = 96.0f / (fhi - flo);
+    for (int i = 0; i < 4; ++i) {
+        glm::vec3 pos{(i & 1 ? -1.0f : 1.0f) * dims.x / 2, -flo * fs, (i & 2 ? -1.0f : 1.0f) * dims.y / 2};
+        glm::mat4 xf = glm::translate(glm::mat4(1.0f), pos) * glm::scale(glm::mat4(1.0f), glm::vec3(fs));
+        place(flag, xf, argbToRgba(rp.lerp(0xC0, brightness({pos.x, pos.z}))), false, "cflag.pc");
+        if (shadowCol >> 24)
+            for (const Light& l : lights) {
+                for (auto& part : buildStaticParts(flag)) {
+                    for (auto& v : part.mesh.vertices) v.rgba = shadowCol;
+                    Material sm{white, render::Blend::Alpha};
+                    sm.doubleSided = true;
+                    statics.push_back({r.createMesh(part.mesh, std::format("cflag.shadow#{}#{:08x}", part.material, shadowCol)), sm,
+                                       shadowMatrix(glm::vec3(pos.x, 0, pos.z), l, 0.3f) * xf, 0});
+                }
+            }
+    }
+}
+
+void MatchScene::Impl::buildLines() {
+    // FUN_0040803C point list (game units, y = 0); R = 384 (0x5A3DAC), arc centre L/2 - 572.
+    const float W = dims.x / 2, L = dims.y / 2, R = 384.0f;
+    auto ang = [](int a16) { return double(a16) * 2 * std::numbers::pi / 65536.0; };
+    auto pt = [](double x, double z) { return glm::vec3(float(x), 0, float(z)); };
+    auto& p = linePts;
+    for (int k = 0; k <= 32; ++k) p.push_back(pt(R * std::sin(ang((k % 32) * 0x800)), R * std::cos(ang((k % 32) * 0x800))));
+    for (int k = 0; k <= 10; ++k) {
+        double a = ang(0x63B0 + k * 0x5AA);
+        p.push_back(pt(R * std::sin(a), L - 572 + R * std::cos(a)));
+    }
+    for (int k = 0; k <= 10; ++k) p.push_back(-p[std::size_t(33 + k)]);
+    const glm::vec2 corners[4] = {{-W, -L}, {-W, L}, {W, L}, {W, -L}};
+    for (int c = 0; c < 4; ++c)
+        for (int k = 0; k < 4; ++k) {
+            double a = ang(c * 0x4000 + k * 0x1555);
+            p.push_back(pt(corners[c].x + 48 * std::sin(a), corners[c].y + 48 * std::cos(a)));
+        }
+    for (glm::vec2 q : {glm::vec2{W, L}, {W, 0}, {W, -L}, {-W, -L}, {-W, 0}, {-W, L}, {W, L}}) p.push_back(pt(q.x, q.y));
+    for (float s : {1.0f, -1.0f}) { // boxes, +z then -z
+        for (glm::vec2 q : {glm::vec2{1056, L}, {1056, L - 864}, {-1056, L - 864}, {-1056, L}}) p.push_back(pt(q.x, s * q.y));
+        for (glm::vec2 q : {glm::vec2{480, L}, {480, L - 288}, {-480, L - 288}, {-480, L}}) p.push_back(pt(q.x, s * q.y));
+    }
+    // Reorder to the exe's index layout: boxes at +z 78..85, -z 86..93.
+    for (glm::vec2 q : {glm::vec2{W, 0}, {0, 0}, {-W, 0}}) p.push_back(pt(q.x, q.y));
+    for (float sx : {1.0f, -1.0f})
+        for (float sz : {1.0f, -1.0f}) p.push_back(pt(sx * (W - 480), sz * (L + 48))), p.push_back(pt(sx * (W - 480), sz * L));
+    // Polylines: curves {0,33,44,55,59,63,67,71} (0x57A65C), straights from 71 (0x57A61C).
+    static constexpr int kCurves[] = {0, 33, 44, 55, 59, 63, 67, 71};
+    for (int i = 0; i + 1 < 8; ++i) lineRuns.push_back({kCurves[i], kCurves[i + 1] - 1});
+    static constexpr int kStraight[] = {0, 7, 11, 15, 19, 23, 26, 26, 28, 28, 30, 30, 32, 32, 34};
+    for (int i = 0; i + 1 < 15; i += 2) lineRuns.push_back({71 + kStraight[i], 71 + kStraight[i + 1] - 1});
+    // The 7-point boundary, the 4-point boxes and the halfway line follow from the pairs above;
+    // the exe's pair list is {0,7},{11,15},{19,23},{26,26},{28,28},{30,30},{32,32}: rebuild explicitly.
+    lineRuns.resize(7);
+    lineRuns.push_back({71, 77});                                // boundary
+    lineRuns.push_back({78, 81}), lineRuns.push_back({82, 85});  // +z boxes
+    lineRuns.push_back({86, 89}), lineRuns.push_back({90, 93});  // -z boxes
+    lineRuns.push_back({94, 96});                                // halfway line
+    for (int i = 0; i < 4; ++i) lineRuns.push_back({97 + 2 * i, 98 + 2 * i}); // corner-distance marks
+}
+
+void MatchScene::Impl::loadPlayers() {
+    constexpr std::string_view models = "DATA/PLAYER/MODELS/HMLSH.BIG", cmap = "DATA/PLAYER/MODELS/CMAP.BIG";
+    static constexpr std::array<const char*, 4> kNames = {"slo", "low", "med", "shi"}; // Player_loadModels 0x41621C (3D: hig -> shi)
+    // SKIN.SHD: 28 ints from offset 1 = 4 x {hue, vGamma, vLo, vHi, sGamma, sLo, sHi} (exe table 0x57C150).
+    auto shd = data.file("DATA/PLAYER/MODELS/SKIN.SHD");
+    for (int k = 0; k < 4; ++k)
+        for (int i = 0; i < 7; ++i) std::memcpy(&skinCurves[std::size_t(k)][std::size_t(i)], shd.data() + 1 + (k * 7 + i) * 4, 4);
+    for (std::size_t l = 0; l < 4; ++l) {
+        PlayerLod& lod = lods[l];
+        lod.model = PcmdModel::parse(data.member(models, std::string(kNames[l]) + ".xxx"));
+        lod.rig = PlayerRig::fromModel(lod.model);
+        CmapFile cm = CmapFile::parse(data.member(cmap, std::string(kNames[l]) + ".lm"));
+        if (cm.colors.size() != lod.model.cornerCount() * 4) throw std::runtime_error("lm/model corner mismatch");
+        lod.lm = cm.colors; // corner-major (Model_blendCornerColours 0x40E0C8)
+        for (std::size_t n = 0; n < lod.model.nodes.size(); ++n)
+            if (lod.model.nodes[n].type == PcmdNodeType::Mesh) lod.nodes.try_emplace(nodeKey(lod.model.nodes[n].name), n);
+    }
+    auto shadowModel = [&](const char* name, PcmdModel& m, PlayerRig& rig) {
+        m = PcmdModel::parse(data.member(models, name));
+        rig = PlayerRig::fromModel(m);
+    };
+    shadowModel("shmed.xxx", shmed, shRigMed);
+    shadowModel("shhig.xxx", shhig, shRigHig);
+    auto parts = [&](const PcmdModel& m, const PlayerRig& rig, const NodeFilter& f, const std::string& key) {
+        std::vector<std::pair<std::uint32_t, MeshId>> out;
+        const std::uint32_t sc = argbToRgba(rp.u32(0x1C)); // flat shadow colour (FUN_004157E0)
+        for (auto& p : buildSkinnedParts(m, rig, f)) {
+            for (auto& v : p.mesh.vertices) v.rgba = sc;
+            out.emplace_back(p.material, r.createMesh(p.mesh, std::format("{}{}#{:08x}", key, p.material, sc)));
+        }
+        return out;
+    };
+    shmedParts = parts(shmed, shRigMed, {}, "shmed#");
+    shhigBody = parts(shhig, shRigHig, [&](std::size_t n) { return nodeKey(shhig.nodes[n].name) == "obj"; }, "shhig.body#");
+    shhigArms = parts(shhig, shRigHig, [&](std::size_t n) { return nodeKey(shhig.nodes[n].name) == "arms"; }, "shhig.arms#");
+
+    // Teams: FCDB (patch 1.1 file when installed) -> kits, looks, names.
+    auto db = FcdbDatabase::parse(data.file("DATA/CMN/FE/FCDB.DBI"));
+    auto teamNames = FcdbNames::parse(data.file("DATA/CMN/FE/FCDB_ENG.DBI"));
+    std::array<const FcdbTeam*, 2> teams{};
+    for (int t = 0; t < 2; ++t) {
+        int idx = setup.teamIndex[std::size_t(t)];
+        if (idx < 0 || std::size_t(idx) >= db.teams.size()) throw std::invalid_argument("team index out of range");
+        teams[std::size_t(t)] = &db.teams[std::size_t(idx)];
+        names[std::size_t(t)] = std::size_t(idx) < teamNames.teams.size() ? teamNames.teams[std::size_t(idx)].shortName : "";
+    }
+    teamKits = selectMatchKits(*teams[0], *teams[1]);
+    gkKits = {goalkeeperKit(0, teamKits[0]), goalkeeperKit(1, teamKits[1])}; // Kit_selectGoalkeepers 0x474788, first fixture
+    int ref = coloursClash(exe::kRefereeColours[0][2], teamKits[0].col[2]) || coloursClash(exe::kRefereeColours[0][2], teamKits[1].col[2]) ? 1 : 0;
+    refKit = refereeKit(ref); // Kit_selectReferee 0x474880 (deterministic first try instead of rand()&1)
+    for (int t = 0; t < 2; ++t) {
+        // Starting eleven: the squad's first goalkeeper, then outfield players in squad order.
+        std::vector<const FcdbPlayer*> squad;
+        for (auto id : teams[std::size_t(t)]->roster) {
+            auto it = std::ranges::lower_bound(db.players, id, {}, &FcdbPlayer::id);
+            if (it != db.players.end() && it->id == id) squad.push_back(&*it);
+        }
+        auto gk = std::ranges::find_if(squad, [](const FcdbPlayer* p) { return p->position == 0; });
+        std::vector<const FcdbPlayer*> eleven;
+        if (gk != squad.end()) eleven.push_back(*gk);
+        for (const auto* p : squad)
+            if (eleven.size() < 11 && (gk == squad.end() || p != *gk)) eleven.push_back(p);
+        std::stable_sort(eleven.begin() + 1, eleven.end(), [](auto* a, auto* b) { return a->position < b->position; });
+        for (std::size_t i = 0; i < 11 && i < eleven.size(); ++i) looks[std::size_t(t)][i] = lookOf(*eleven[i]);
+    }
+    refLook = looks[0][0]; // Referee_selectLookSource 0x4179F0: copies render slot 0 or 11
+    refLook.number = 0;
+    kits = std::make_unique<KitTextures>(data);
+
+    // MOAI.VIV clips.
+    auto viv = data.file("DATA/CMN/AI/MOAI.VIV");
+    auto dir = BigArchive::parse(viv);
+    for (const auto& e : dir.entries) {
+        clipNames.push_back(e.name);
+        clips.push_back(AnimClip::parse(BigArchive::payload(viv, e)));
+    }
+}
+
+void MatchScene::Impl::loadHud() {
+    font = FfnFont::parse(data.file("DATA/FE/TRIP8B.FFN")); // popup font slot 0 (0x57EB78)
+    fontTex = texture(toImage(font.atlas), render::Wrap::Clamp, "fe/trip8b");
+    auto strings = FclgStrings::parse(data.file("DATA/CMN/FE/FCENG.BIN"));
+    for (int h = 0; h < 2; ++h) halfLabel[h] = std::size_t(0x309 + h) < strings.strings.size() ? strings.strings[std::size_t(0x309 + h)] : "";
+    // Radar team dots rpl0/rpl1 recoloured to the jersey colour ramp (Radar_load 0x4173B0, 0x413724).
+    FshFile m16 = FshFile::parse(data.file("DATA/BE/MISC16.FSH"));
+    for (int t = 0; t < 2; ++t) {
+        auto dot = std::ranges::find_if(m16.entries, [&](const FshEntry& e) { return trimTag(e.tag) == std::format("rpl{}", t); });
+        if (dot == m16.entries.end() || !dot->bitmap) continue;
+        Image img = toImage(*dot->bitmap);
+        if (!dot->bitmap->indices.empty())
+            for (std::size_t i = 0; i < dot->bitmap->indices.size(); ++i) {
+                std::uint8_t ix = dot->bitmap->indices[i];
+                if (img.rgba[i * 4 + 3] == 0) continue;
+                auto c = kits->rampColour(teamKits[std::size_t(t)].col[2], ix & 15);
+                std::copy(c.begin(), c.begin() + 3, img.rgba.begin() + std::ptrdiff_t(i * 4));
+            }
+        radarDot[std::size_t(t)] = texture(img, render::Wrap::Clamp, std::format("radar:dot{}:{}", t, teamKits[std::size_t(t)].col[2]));
+    }
+}
+
+const std::map<std::string, TextureId>& MatchScene::Impl::texturesFor(KitKind kind, int team, const Kit& kit, const Look& look) {
+    std::string key = std::format("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", int(kind), team, kit.file, kit.col[2], kit.col[5], look.skin, look.hairColour,
+                                  look.hairStyle, look.facialHair * 16 + look.face, look.number);
+    auto it = playerTex.find(key);
+    if (it != playerTex.end()) return it->second;
+    std::map<std::string, TextureId> out;
+    for (auto& [tag, img] : kits->build(kind, kit, look)) out[tag] = texture(img, render::Wrap::Repeat, "player:" + key + ":" + tag);
+    return playerTex.emplace(key, std::move(out)).first->second;
+}
+
+const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::lodNode(int l, int skin, std::size_t node) {
+    PlayerLod& lod = lods[std::size_t(l)];
+    auto& perSkin = lod.meshes[skin];
+    auto it = perSkin.find(node);
+    if (it != perSkin.end()) return it->second;
+    // Skin-tone variant of the .lm colours (Lm_convertColours 0x40DF3C), 4 directions per corner.
+    std::vector<std::array<std::uint32_t, 4>> light(lod.model.cornerCount());
+    const int gamma = night ? 205 : 235;
+    for (std::size_t c = 0; c < light.size(); ++c)
+        for (std::size_t s = 0; s < 4; ++s) {
+            auto v = adjustLm(lod.lm[c * 4 + s], skinCurves[std::size_t(skin)], gamma);
+            light[c][s] = render::packRgba(v[0], v[1], v[2]);
+        }
+    std::vector<std::pair<std::uint32_t, MeshId>> out;
+    for (auto& p : buildSkinnedParts(lod.model, lod.rig, [&](std::size_t n) { return n == node; }, {}, light))
+        out.emplace_back(p.material, r.createMesh(p.mesh, std::format("player:{}:{}:{}:{}", l, skin, node, p.material)));
+    return perSkin.emplace(node, std::move(out)).first->second;
+}
+
+// ------------------------------------------------------------------------------------------- frame
+
+// Projected pixel height of a 448 render-unit (112 gu) object at the player (Proj_screenHeight 0x40B0EC).
+float MatchScene::Impl::lodMetric(const PlayerView& p, const render::Camera& cam, float focal) const {
+    glm::vec4 v = cam.view() * glm::vec4(p.pos.x, 56, p.pos.z, 1);
+    return v.z > 1 ? 112.0f * focal / v.z : 0;
+}
+
+void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float metric, bool enhanced) {
+    if (!p.visible || p.clip >= clips.size()) return;
+    const AnimClip& clip = clips[p.clip];
+    LocalPose pose = samplePose(lods[0].rig, clip, clipKey(clip, p.clipTime, true), {p.mirror, !enhanced, false});
+    auto pal = jointPalette(pose);
+    pal[4] = pal[4] * glm::scale(glm::mat4(1.0f), glm::vec3(1.03f)); // Player_setHeadScale 0x416CA8
+    const auto jointBase = std::uint32_t(joints.size());
+    joints.insert(joints.end(), pal.begin(), pal.end());
+
+    const float yaw = p.facing * 2.0f * std::numbers::pi_v<float> / 1024.0f;
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(p.pos.x, 0, p.pos.z)) * glm::rotate(glm::mat4(1.0f), yaw, glm::vec3(0, 1, 0)) *
+                      glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale));
+
+    // Textures.
+    const bool gk = p.role == Role::Goalkeeper, refe = p.role == Role::Referee || p.role == Role::Linesman;
+    const int team = p.team & 1;
+    const Kit& kit = refe ? refKit : gk ? gkKits[std::size_t(team)] : teamKits[std::size_t(team)];
+    Look look = refe ? refLook : looks[std::size_t(team)][std::size_t(std::clamp(slot % 11, 0, 10))];
+    if (!refe && p.shirtNumber) look.number = p.shirtNumber;
+    if (p.skinTone >= 0) look.skin = p.skinTone & 3;
+    const auto& tex = texturesFor(refe ? KitKind::Referee : gk ? KitKind::Goalkeeper : KitKind::Outfield, team, kit, look);
+
+    // Parts (Player_selectParts 0x416D54): torso, hair group variant, hands.
+    PlayerLod& L3 = lods[std::size_t(lod)];
+    std::vector<std::size_t> nodes;
+    auto want = [&](const std::string& name) {
+        auto it = L3.nodes.find(name.substr(0, 19)); // PCMD names are cut at 19 characters
+        if (it != L3.nodes.end()) nodes.push_back(it->second);
+    };
+    if (lod == 0) want("obj");
+    else {
+        want("torso");
+        static constexpr std::array<std::array<const char*, 3>, 4> kHair = {
+            {{"shaved", "hair", "hair"}, {"long", "long", "hair"}, {"hair", "hair", "hair"}, {"dread", "dread", "hair"}}}; // 0x4158B8
+        int col = lod == 3 ? 0 : lod == 2 ? 1 : 2;
+        want(kHair[std::size_t(hairGroup(look.hairStyle))][std::size_t(col)]);
+        if (gk) want(lod == 1 ? "gk_closed_right_hand" : "gk_open_right_hand"), want(lod == 1 ? "gk_closed_left_hand" : "gk_open_left_hand");
+        else want("closed_right_hand"), want("closed_left_hand");
+    }
+    // .lm blend by heading (0x411918): two of the four light directions weighted by sin/cos.
+    float h = std::fmod(p.facing / 1024.0f + 1.0f, 1.0f);
+    int a16 = int(std::lround((h - 0.25f) * 65536.0f + 0.5f));
+    int a = ((a16 >> 6) + 0x22A) & 0x3FF, q = a >> 8, f = a & 0xFF;
+    float wSin = std::sin(float(f) * std::numbers::pi_v<float> / 512.0f), wCos = std::sin(float(256 - f) * std::numbers::pi_v<float> / 512.0f);
+    glm::vec4 blend(0.0f);
+    blend[3 - q] += wCos;
+    blend[3 - ((q + 1) & 3)] += wSin;
+    for (std::size_t n : nodes)
+        for (auto [mat, mesh] : lodNode(lod, look.skin, n)) {
+            const PcmdMaterial& pm = L3.model.materials[mat];
+            auto it = tex.find(trimTag(pm.texture));
+            TextureId t = pm.type == 0 ? dark : it != tex.end() ? it->second : white;
+            Material m{t};
+            m.alphaCutoff = kAlphaTest;
+            render::DrawItem d{mesh, m, model, jointBase};
+            d.lightBlend = blend;
+            draws.push_back(d);
+        }
+
+    // Planar shadows per light (Player_drawShadow 0x415024), colour rparms +0x1C.
+    static constexpr float sLo[5] = {0, 30, 50, 70, 120}, sHi[5] = {40, 60, 80, 130, 1000};
+    int& S = shadowState[std::size_t(slot)];
+    while (S > 0 && metric < sLo[S]) --S;
+    while (S < 4 && metric > sHi[S]) ++S;
+    std::uint32_t sc = rp.u32(0x1C);
+    if ((sc >> 24) == 0) return;
+    Material sm{white, render::Blend::Alpha};
+    sm.doubleSided = true;
+    // ponytail: levels 0/1 (textured quad lshd / foot triangles) use shmed.xxx like level 2.
+    const auto& body = S >= 3 ? shhigBody : shmedParts;
+    for (const Light& l : lights) {
+        glm::mat4 sh = shadowMatrix(p.pos, l, 0.4f) * model;
+        auto add = [&](const std::vector<std::pair<std::uint32_t, MeshId>>& ps) {
+            for (auto [mat, mesh] : ps) {
+                render::DrawItem d{mesh, sm, sh, jointBase};
+                draws.push_back(d);
+            }
+        };
+        add(body);
+        if (S == 4) add(shhigArms);
+    }
+}
+
+void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, int camYaw16) {
+    if (!b.visible) return;
+    auto [right, up] = cam.axes();
+    float dist4 = glm::length(b.pos - cam.eye) * 4.0f; // FUN_0040265C in render units
+    float rr = dist4 > 10000 ? 44.0f : dist4 > 7000 ? 40.0f : 36.0f;
+    float half = (rr - 4) / 4.0f, lift = rr / 4.0f;
+    // Frame (0x468370): oct from ball heading vs camera yaw, mirror flag 0x80 in octants 1/5.
+    int oct = ((int(b.heading) + (camYaw16 >> 6) + 0x40) & 0x3FF) >> 7;
+    std::uint8_t fr = exe::kBallFrame[std::clamp(b.rollPhase, 0, 3)][oct];
+    glm::vec4 uv = (fr & 0x80) ? glm::vec4{1, 0, 0, 1} : glm::vec4{0, 0, 1, 1};
+    std::uint32_t col = argbToRgba(rp.lerp(0x24, brightness({b.pos.x, b.pos.z})));
+    // Shadow first (FUN_00402948): ground square from the first light, texture bsha, colour +0x40.
+    const Light& l = lights.front();
+    glm::vec3 c = b.pos;
+    if (b.pos.y != 0) {
+        float k = -b.pos.y / (b.pos.y - l.pos.y);
+        c = b.pos + (b.pos - l.pos) * k;
+    }
+    c.y = 0.5f;
+    Material shm{misc.at("bsha"), render::Blend::Alpha};
+    shm.doubleSided = true;
+    world.quad(shm, {c + glm::vec3(-half, 0, half), c + glm::vec3(-half, 0, -half), c + glm::vec3(half, 0, -half), c + glm::vec3(half, 0, half)},
+               {0, 0, 1, 1}, argbToRgba(rp.u32(0x40)));
+    Material bm{ball[fr & 0x0F], render::Blend::Alpha};
+    bm.alphaCutoff = kAlphaTest;
+    bm.doubleSided = true;
+    world.billboard(bm, b.pos + glm::vec3(0, lift, 0), {half, half}, right, up, uv, col);
+}
+
+void MatchScene::Impl::drawLines(const render::Camera& cam, float focal) {
+    // Lines (FUN_004097E0, 0x409ACC): ~2 game units wide, at least 0.6 px half-width; colour rparms +0x6C,
+    // alpha halved when the whole segment is at the minimum width. Built as ground quads.
+    const std::uint32_t c = rp.u32(0x6C);
+    const std::uint32_t full = argbToRgba(c), thin = argbToRgba((c & 0x00FFFFFFu) | ((c >> 25) << 24));
+    Material m{white, render::Blend::Alpha};
+    m.doubleSided = true;
+    glm::mat4 view = cam.view();
+    for (auto [a, z] : lineRuns)
+        for (int i = a; i < z; ++i) {
+            glm::vec3 p0 = linePts[std::size_t(i)], p1 = linePts[std::size_t(i + 1)];
+            glm::vec3 d = p1 - p0;
+            if (glm::dot(d, d) == 0) continue;
+            glm::vec3 n = glm::normalize(glm::vec3(-d.z, 0, d.x));
+            float z0 = (view * glm::vec4(p0, 1)).z, z1 = (view * glm::vec4(p1, 1)).z;
+            if (z0 <= 1 && z1 <= 1) continue;
+            float w0 = 0.6f * std::max(z0, 1.0f) / focal, w1 = 0.6f * std::max(z1, 1.0f) / focal; // min half-width in world units
+            bool minimal = w0 >= 1.0f && w1 >= 1.0f;
+            w0 = std::max(w0, 1.0f), w1 = std::max(w1, 1.0f);
+            glm::vec3 lift(0, 1.0f, 0);
+            world.quad(m, {p0 + n * w0 + lift, p0 - n * w0 + lift, p1 - n * w1 + lift, p1 + n * w1 + lift}, {0, 0, 1, 1}, minimal ? thin : full);
+        }
+}
+
+void MatchScene::Impl::drawText(const std::string& text, float x, float y, std::uint32_t rgba, float boxW) {
+    auto glyph = [&](char ch) -> const FfnGlyph* {
+        for (const auto& g : font.glyphs)
+            if (g.code == std::uint8_t(ch)) return &g;
+        return nullptr;
+    };
+    float w = 0;
+    for (char ch : text)
+        if (auto g = glyph(ch)) w += g->advance;
+    if (boxW >= 0) x += std::floor((boxW - w) / 2); // centred in the layout box
+    const float aw = font.atlas.width, ah = font.atlas.height;
+    for (char ch : text) {
+        const FfnGlyph* g = glyph(ch);
+        if (!g) continue;
+        ui.draw(fontTex, {x + g->xOffset, y + g->yOffset, g->width, g->height},
+                {g->x / aw, g->y / ah, (g->x + g->width) / aw, (g->y + g->height) / ah}, rgba);
+        x += g->advance;
+    }
+}
+
+void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam) {
+    const HudView& hud = s.hud;
+    auto rect = [&](float x, float y, float w, float h, std::uint32_t argb) { ui.draw(white, {x, y, w, h}, {0, 0, 1, 1}, argbToRgba(argb)); };
+    const std::uint32_t kWhite = argbToRgba(exe::kPopupTextColour[1]), kOlive = argbToRgba(exe::kPopupTextColour[6]);
+    if (hud.scoreboard) { // PUCONSCR.LAY objects (HUD_drawScoreClock 0x4379FC)
+        rect(81, 3, 230, 21, 0x80000000);
+        rect(0, 2, 81, 23, 0xFF000000);
+        rect(1, 3, 79, 21, 0xFFA4A187);
+        rect(37, 6, 1, 15, 0xFF3B3D2E);
+        rect(1, 3, 78, 1, 0xFFD4D3C7), rect(1, 3, 1, 20, 0xFFD4D3C7);
+        rect(2, 23, 78, 1, 0xFF3B3D2E), rect(79, 4, 1, 19, 0xFF3B3D2E);
+        int secs = int(hud.clockSeconds);
+        // HUD_scoreClockText 0x4376DC: periods 0/1 print "%d" (0x56DEB8) of period + 1, extra time ET (1)/(2).
+        drawText(hud.period >= 2 ? halfLabel[std::min(hud.period, 3) - 2] : std::to_string(hud.period + 1), 3, 6, kOlive, 33);
+        drawText(std::format("{:02}:{:02}", secs / 60, secs % 60), 39, 6, kOlive, 39);
+        auto name = [&](int t) { return hud.teamNames[std::size_t(t)].empty() ? names[std::size_t(t)] : hud.teamNames[std::size_t(t)]; };
+        drawText(name(0), 84, 6, kWhite);
+        drawText(std::to_string(hud.score[0]), 165, 6, kWhite, 24);
+        drawText(name(1), 201, 6, kWhite);
+        drawText(std::to_string(hud.score[1]), 282, 6, kWhite, 24);
+    }
+    if (hud.radar) { // Radar_draw 0x417720
+        const float W = 640, sx = 180.0f / dims.y, sy = 120.0f / dims.x;
+        ui.draw(misc.at("rpit"), {W - 193, 11, 180, 120});
+        for (std::size_t i = 0; i < s.players.size(); ++i) {
+            const PlayerView& p = s.players[i];
+            if (!p.visible) continue;
+            glm::vec2 at{W - 107 + p.pos.z * sx - 4, 67 + p.pos.x * sy - 4};
+            for (int c = 0; c < 2; ++c)
+                if (hud.controlled[std::size_t(c)] == int(i)) ui.draw(misc.at(std::format("rsp{}", c)), {at.x, at.y, 8, 8});
+            ui.draw(radarDot[p.team & 1], {at.x, at.y, 8, 8});
+        }
+        if (s.ball.visible) ui.draw(misc.at("rbal"), {W - 107 + s.ball.pos.z * sx - 4, 67 + s.ball.pos.x * sy - 4, 8, 8});
+    }
+    // Controlled-player ground markers (Indicator_drawGroundMarker 0x412D34): diamond, half-diagonal 40 gu.
+    for (int c = 0; c < 2; ++c) {
+        int i = hud.controlled[std::size_t(c)];
+        if (i < 0 || i >= int(s.players.size())) continue;
+        glm::vec3 p = s.players[std::size_t(i)].pos;
+        p.y = 0.6f;
+        Material m{misc.at("sb00"), render::Blend::Alpha};
+        m.doubleSided = true;
+        world.quad(m, {p + glm::vec3(0, 0, 40), p + glm::vec3(-40, 0, 0), p + glm::vec3(0, 0, -40), p + glm::vec3(40, 0, 0)}, {0, 0, 1, 1},
+                   argbToRgba(exe::kControllerTint[c]));
+    }
+    // Shirt number above the ball holder (0x411B06): shadow at +1,+1 in colour 5, then white.
+    if (hud.names && s.possessor >= 0 && s.possessor < int(s.players.size())) {
+        const PlayerView& p = s.players[std::size_t(s.possessor)];
+        glm::vec4 v = cam.view() * glm::vec4(p.pos.x, 125, p.pos.z, 1);
+        if (v.z > 1) {
+            float aspect = 4.0f / 3.0f;
+            glm::vec4 clip = cam.projection(aspect) * v;
+            float x = (clip.x / clip.w * 0.5f + 0.5f) * 640, y = (0.5f - clip.y / clip.w * 0.5f) * 480;
+            int number = p.shirtNumber ? p.shirtNumber : looks[p.team & 1][std::size_t(s.possessor % 11)].number;
+            std::string t = std::to_string(number);
+            drawText(t, x - 20 + 1, y + 1, kOlive, 40);
+            drawText(t, x - 20, y, kWhite, 40);
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------------------- public
+
+MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSetup& setup) : impl_(std::make_unique<Impl>(r, data, setup)), setup_(setup) {
+    Impl& m = *impl_;
+    if (std::ranges::find(kStadiums, setup.stadium) == kStadiums.end()) throw std::invalid_argument("unknown stadium " + setup.stadium);
+    m.weather = int(setup.pitch);
+    m.night = setup.time == TimeOfDay::Night && setup.stadium != "PRAC"; // practice ground forces day models
+    m.dims = pitchDimensions(setup.pitchSize);
+    m.loadRparms();
+    m.loadStadium();
+    m.loadProps();
+    m.buildLines();
+    m.loadPlayers();
+    m.loadHud();
+}
+
+MatchScene::~MatchScene() = default;
+
+std::uint16_t MatchScene::clipIndex(std::string_view name) const {
+    for (std::size_t i = 0; i < impl_->clipNames.size(); ++i)
+        if (lower(impl_->clipNames[i]) == lower(std::string(name))) return std::uint16_t(i);
+    throw std::invalid_argument("MOAI.VIV has no clip " + std::string(name));
+}
+const AnimClip& MatchScene::clip(std::uint16_t i) const { return impl_->clips.at(i); }
+std::size_t MatchScene::clipCount() const { return impl_->clips.size(); }
+const std::array<std::string, 2>& MatchScene::teamNames() const { return impl_->names; }
+
+const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16) {
+    Impl& m = *impl_;
+    m.draws = m.statics;
+    m.joints.clear();
+    m.world.clear();
+    m.background.clear();
+    m.ui.clear();
+    const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f); // 640x480 reference
+
+    // Sky (FUN_0041DCA4): gradient rparms +0xE0 at the viewport top to +0xE4 at the horizon row (ground
+    // point 21000 render units ahead); below the horizon the clear colour +0xE8.
+    {
+        glm::vec3 fwd = cam.target - cam.eye;
+        glm::vec3 flat = glm::normalize(glm::vec3(fwd.x, 0, fwd.z));
+        glm::vec3 side = glm::normalize(glm::cross(glm::vec3(0, 1, 0), flat));
+        const float dist = 21000.0f / 4, wide = 4 * dist;
+        float pitch = std::atan2(fwd.y, glm::length(glm::vec2(fwd.x, fwd.z)));
+        float topAngle = pitch + cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f;
+        float topY = cam.eye.y + dist * std::tan(std::clamp(topAngle, 0.02f, 1.45f));
+        glm::vec3 base = glm::vec3(cam.eye.x, 0, cam.eye.z) + flat * dist;
+        Material sky{m.white};
+        sky.doubleSided = true;
+        std::uint32_t top = argbToRgba(m.rp.u32(0xE0)), hor = argbToRgba(m.rp.u32(0xE4));
+        glm::vec3 up(0, topY, 0);
+        m.background.quad(sky, {base - side * wide + up, base - side * wide, base + side * wide, base + side * wide + up}, {0, 0, 1, 1}, {top, hor, hor, top});
+    }
+    m.drawLines(cam, focal);
+
+    // Players: 22 + officials, LOD levels with the detail-3 budgets (<= 4 shi, <= 8 med; Lod_init 0x4256D0).
+    struct Item {
+        const PlayerView* p;
+        int slot;
+        float metric;
+    };
+    std::vector<Item> items;
+    for (std::size_t i = 0; i < s.players.size(); ++i) items.push_back({&s.players[i], int(i), m.lodMetric(s.players[i], cam, focal)});
+    for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i)
+        items.push_back({&s.officials[i], int(22 + i), m.lodMetric(s.officials[i], cam, focal)});
+    std::ranges::stable_sort(items, [](const Item& a, const Item& b) { return a.metric > b.metric; });
+    static constexpr float kLo[4] = {0, 40, 70, 140}, kHi[4] = {50, 80, 150, 1000};
+    static constexpr int kBudget[4] = {23, 23, 8, 4};
+    int used[4] = {};
+    for (const Item& it : items) {
+        int& L = m.lodState[std::size_t(it.slot)];
+        while (L > 0 && it.metric < kLo[L]) --L;
+        while (L < 3 && it.metric > kHi[L]) ++L;
+        while (L > 0 && used[L] >= kBudget[L]) --L;
+        ++used[L];
+        int lod = L;
+        if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
+        m.drawPlayer(*it.p, it.slot, lod, it.metric, enhanced);
+    }
+    m.drawBall(s.ball, cam, camYaw16);
+    m.drawHud(s, cam);
+    m.draws.insert(m.draws.end(), m.glows.begin(), m.glows.end());
+
+    // Fog (FUN_00401C50): starts at start/255 of the far plane (60000 render units) and grows with
+    // dens^2/255 per 1/255 of depth; the stadium record (+0x8C) is applied to everything.
+    std::uint32_t fs = m.rp.u32(0x8C), fd = m.rp.u32(0x90), fc = m.rp.u32(0x94);
+    render::Fog fog;
+    if (fd && fs < 255) {
+        const float far = 15000.0f;
+        fog.color = glm::vec3(argbVec(fc));
+        fog.start = float(fs) / 255.0f * far;
+        fog.end = fog.start + far * 255.0f / float(fd * fd);
+    }
+    m.frame = {cam, m.draws, &m.ui, argbVec(m.rp.u32(0xE8)), m.joints, &m.world, fog, &m.background};
+    m.frame.clearColor.a = 1;
+    return m.frame;
+}
+
+} // namespace f99::presentation

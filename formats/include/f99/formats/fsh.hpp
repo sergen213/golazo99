@@ -1,6 +1,7 @@
 #pragma once
 // EA "SHPI" shape/texture container (.FSH; also inside .BIG, RefPack-wrapped .PAK/.NEW).
 // See docs/formats/FSH.md for the layout and the confidence of each field.
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -18,6 +19,10 @@ struct FshBitmap {
     std::uint8_t mipLevels = 0;   // extra mip levels present after the base level (only base is decoded)
     std::uint8_t paletteType = 0; // palette record used (0 = none)
     std::vector<std::uint8_t> rgba;
+    // Paletted bitmaps (4/8-bit) only: one palette index per pixel and the attached palette as
+    // RGBA. FIFA 99 recolours player textures by rewriting palette rows (docs/MATCH_RENDERING.md).
+    std::vector<std::uint8_t> indices;
+    std::vector<std::array<std::uint8_t, 4>> palette;
 };
 
 struct FshEntry {

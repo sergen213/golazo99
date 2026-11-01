@@ -1,0 +1,51 @@
+#pragma once
+// MatchScene: loads the original stadium, pitch, players, ball and HUD art once and turns a
+// MatchSnapshot into a render::Frame. See docs/MATCH_RENDERING.md.
+#include "f99/formats/anim.hpp"
+#include "f99/formats/ffn.hpp"
+#include "f99/formats/pcmd.hpp"
+#include "f99/presentation/camera.hpp"
+#include "f99/presentation/data.hpp"
+#include "f99/presentation/snapshot.hpp"
+#include "f99/renderer/renderer.hpp"
+
+#include <map>
+#include <memory>
+#include <string>
+#include <vector>
+
+namespace f99::presentation {
+
+struct MatchSetup {
+    std::string stadium = "MANC"; // DATA/STADIUM/<dir>: GEN1..GEN6, MANC, MILA, MUNI, PARI, PRAC
+    TimeOfDay time = TimeOfDay::Day;
+    Pitch pitch = Pitch::C;
+    std::uint8_t pitchSize = 2;
+    std::array<int, 2> teamIndex{110, 69}; // FCDB team table indices: Manchester Utd v AC Milan
+};
+
+class MatchScene {
+public:
+    MatchScene(render::Renderer& r, const GameData& data, const MatchSetup& setup);
+    ~MatchScene();
+
+    // Builds the frame for an (interpolated) snapshot seen through `camera` (MatchCamera::camera(); its
+    // yaw selects the ball sprite frame). `enhanced` drops the original 16-step animation quantisation.
+    // The returned frame references storage owned by the scene and stays valid until the next build().
+    const render::Frame& build(const MatchSnapshot& s, const render::Camera& camera, bool enhanced, int cameraYaw16);
+
+    [[nodiscard]] const MatchSetup& setup() const { return setup_; }
+    // MOAI.VIV clip index by entry name (e.g. "FSTNDA1"); throws if absent.
+    [[nodiscard]] std::uint16_t clipIndex(std::string_view name) const;
+    [[nodiscard]] const formats::AnimClip& clip(std::uint16_t index) const;
+    [[nodiscard]] std::size_t clipCount() const;
+    // Team short names from the FCDB name table (for the HUD).
+    [[nodiscard]] const std::array<std::string, 2>& teamNames() const;
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+    MatchSetup setup_;
+};
+
+} // namespace f99::presentation

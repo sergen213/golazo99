@@ -1,0 +1,8 @@
+# matchrender area: GPU skinning, snapshot interpolation, camera math, match-demo offscreen render.
+# Vulkan tests force validation on and fail on any message; game-data tests skip without F99_GAME_DIR.
+f99_test(test_matchrender_skin test_matchrender_skin.cpp)
+target_link_libraries(test_matchrender_skin PRIVATE f99_presentation f99_renderer_vk)
+f99_test(test_matchrender_math test_matchrender_math.cpp)
+target_link_libraries(test_matchrender_math PRIVATE f99_presentation)
+f99_test(test_matchrender_demo test_matchrender_demo.cpp)
+target_link_libraries(test_matchrender_demo PRIVATE f99_scenes f99_renderer_vk)

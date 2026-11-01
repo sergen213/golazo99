@@ -92,6 +92,13 @@ alpha blend/test, checkerboard texture, UI sprite, pillarbox, Hor+; all modes),
 recreation through resize + fullscreen toggles). Vulkan tests force validation on and fail on
 any message.
 
+## Match extensions (see MATCH_RENDERING.md)
+* GPU skinning: `MeshData::skin` (`SkinVertex`: 3 joint-frame positions, weights, joint bytes, optional 4
+  light colours) on a second vertex stream; palettes in `Frame::joints` (per-frame storage buffer, set 0
+  binding 1), `DrawItem::jointOffset`, `DrawItem::lightBlend`.
+* `Material::colorScale`, `WorldBatch` (per-frame world triangles: billboards, shadows, markers, lines),
+  `Frame::background` (no depth, drawn first), `Frame::fog` (linear eye-distance fog in the fragment shader),
+  `Camera::leftHanded` (D3D-style view; front face flipped dynamically).
+
 ## Not yet
-Lighting (normals are carried but unused until the game's lighting model is reversed),
-pitch line markings and stadium geometry, deferred resource deletion, a memory sub-allocator.
+Deferred resource deletion, a memory sub-allocator.

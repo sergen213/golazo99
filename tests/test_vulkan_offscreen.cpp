@@ -32,7 +32,7 @@ struct Scene {
     Camera cam;
     std::vector<DrawItem> draws;
     SpriteBatch ui;
-    Frame frame() const { return {cam, draws, &ui, {0, 0, 0.2f, 1}}; }
+    Frame frame() const { return {cam, draws, &ui, {0, 0, 0.2f, 1}, {}, nullptr, {}}; }
 };
 
 Scene build(Renderer& r) {

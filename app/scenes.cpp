@@ -34,7 +34,7 @@ Image loadPitchTexture(const std::filesystem::path& gameDir, std::string_view va
 // Horizontal quad at height y spanning +-hx, +-hz, counter-clockwise seen from above.
 static MeshData groundQuad(float hx, float hz, float y, float tile, std::uint32_t rgba) {
     auto v = [&](float x, float z) { return Vertex{{x, y, z}, {0, 1, 0}, {x / tile, z / tile}, rgba}; };
-    return {{v(-hx, -hz), v(-hx, hz), v(hx, hz), v(hx, -hz)}, {0, 1, 2, 0, 2, 3}};
+    return {{v(-hx, -hz), v(-hx, hz), v(hx, hz), v(hx, -hz)}, {0, 1, 2, 0, 2, 3}, {}};
 }
 
 Scene buildScene(std::string_view name, Renderer& r, const std::filesystem::path& gameDir, std::string_view pitchVariant) {

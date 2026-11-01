@@ -38,6 +38,7 @@ Window::Events Window::poll() {
             if (e.key.repeat) break;
             if (e.key.key == SDLK_ESCAPE) ev.quit = true;
             else if (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) toggleFullscreen();
+            else if (e.key.key >= SDLK_F1 && e.key.key <= SDLK_F10) ev.functionKey = int(e.key.key - SDLK_F1) + 1;
             break;
         default: break;
         }

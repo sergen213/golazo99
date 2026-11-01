@@ -447,3 +447,264 @@ address,name,confidence,evidence
 00550a80,iSNDpan,confirmed,EA error context sets function name DAT_005832bc='iSNDpan' (str 0x005793fc) and source file DAT_005832b8='win\sdpan.c' before Sys_fatalError 0x485970
 00554115,Watcom_CMain,confirmed,Allocates alloca stack area then calls main(EAX=[0x6b1d38] argc, EDX=[0x6b1d3c] argv)=0x435bf0 and exit 0x497462 (disasm 0x554158-0x554168)
 00558510,wsockopensocket,confirmed,EA error context sets function name DAT_005832bc='wsockopensocket' (str 0x00579850) and source file DAT_005832b8='win\wsock.c' before Sys_fatalError 0x485970
+00403c94,MatchCam_applyView,confirmed,per render frame: read camera (0x45a400) -> FOV refresh (0x41a830) -> eye<<2 -> view rotation 0x40aca4 + translation 0x40b39c/0x417f5c
+0045a400,Cam_getView,confirmed,copies cam+0x9c..a4 eye, +0x94 yaw, +0x98 pitch, +0xa8 fov to caller regs
+0040aca4,View_buildRotation,confirmed,M = Ry(EBX yaw)*Rx(EDX pitch) [*Rz(ECX)] 16.16 -> float 3x3
+0046de60,Mat_rotX16,confirmed,[1 0 0;0 c s;0 -s c] angle EDX (65536/turn)
+0046dec0,Mat_rotY16,confirmed,[c 0 -s;0 1 0;s 0 c]
+0046df20,Mat_rotZ16,confirmed,[c s 0;-s c 0;0 0 1]
+0046df80,Mat_mul3x3_16,confirmed,out=A*B 16.16
+0040b39c,Vec_transformAffine,confirmed,v*M+T for count vectors (row-vector)
+00417f5c,Mat_setTranslation,confirmed,M[9..11]=vec or 0
+0040affc,Proj_transformProject,confirmed,v*M+T then sx=cx+fx*x/z sy=cy+fy*y/z z<=0 rejected
+0040b270,Proj_projectPoints,confirmed,float projection of view-space points
+00408f9c,Proj_projectPointInt,confirmed,integer projection + 16.16 screen
+0041a7a0,Render_setPerspective,confirmed,fov (0=0xc80) -> 0x47f6a0/0x47f8b0 focal + THRASH 0x47fba0(1.0,60000,fov/65536)
+0041a830,Render_setFov,confirmed,wrapper passing current viewport to 0x41a7a0
+0041a854,Render_centerViewport,confirmed,viewport w,h centred in screen 0x5b36e0/e4
+0047f8b0,Proj_setFocal,confirmed,cx=w/2 cy=h/2 fx=(w/2)cos/sin(fovHalf) fy=-fx*aspect(0x57f45c=1.0)
+0047f980,Thrash_setPerspective,strong,clamps fov, stores tan/near/far/1/near/1/far/1/(f-n)/scales at 0x590918..
+0044f300,Sin16,confirmed,sin angle 65536/turn (table 0x582eb4, 1.16)
+0044f370,Cos16,confirmed,cos angle 65536/turn
+00460bd0,SinCos16,confirmed,EDX*=sin EBX*=cos
+00461a10,Atan2_16,confirmed,atan2(EAX=y,EDX=x) signed 65536/turn
+00479570,Vec_hdist,confirmed,horizontal length of (dx,dz)
+0045a128,Cam_init,confirmed,camera object defaults (orbit 0x6c..0x78, fov) + pitch dims + reset
+0045a21c,Cam_create,confirmed,allocates camera object and registers in 0x65f954
+0045a0a8,Cam_modeFov,confirmed,per-mode FOV from i16 table 0x57fad8 (+special -1/-4/-5)
+0045a4c4,Cam_queueMode,confirmed,queue mode EAX with delay EBX (mode 0xb sticky)
+0045a4e8,Cam_requestMode,strong,mode<0xc gated by 0x467960 then queue
+0045a578,Cam_applyPendingMode,confirmed,after delay: set mode, reset flags 0x400002, call init 0x57fb20[mode]
+0045a64c,Cam_tickAll,confirmed,per game tick: dt(seconds 16.16) -> every camera: pending mode + update 0x57fb88[mode]
+0045a52c,Cam_modeInitFov,confirmed,set mode FOV: snap or 1.5 s smoothstep glide
+0040a2ec,Cam_setUserMode,confirmed,set user camera 0..7 (stores DAT_0057b8e8)
+0040a414,Match_setupPeriodCamera,strong,FE camera option 0x633018 -> mode, reset camera
+004e9e8c,Cam_fovGlideStep,confirmed,advance FOV Hermite glide
+004e9974,Hermite_coeffs,confirmed,a=2p0-2p1+m0+m1 b=-3p0+3p1-2m0-m1 c=m0 d=p0
+004e99bc,Hermite_eval16,confirmed,((a s+b)s+c)s+d 16.16
+004e9cec,Cam_startFovGlide,confirmed,FOV glide setup duration EBX
+004e9a98,Cam_startPosGlide,strong,eye/aux Hermite glide setup
+004e9b88,Cam_startAngleGlide,strong,yaw/pitch glide setup with wrap fix
+004c37a0,FollowCam_update,confirmed,common solver modes 0-5,7: position + lookat + clamps + smoothing
+004c2f04,Cam_anglesTo,confirmed,yaw=(0x8000-atan2(dx,dz)) pitch=(0x10000-atan2(dy,hd)) d=eye-target
+004c2ea8,Cam_anglesToRaw,confirmed,same without negation (used by high-ball test)
+004c2f80,Angle16_absDiff,confirmed,shortest absolute wrapped difference
+004c2fc4,Angle16_follow,confirmed,vel=(diff/div+vel)/2 ; a+=vel*frames no overshoot
+004c3548,Angle16_clampYaw,confirmed,wrap-aware window clamp
+004c351c,Angle16_clampPitch,confirmed,window clamp; a<0x8000 -> A when A>=B
+004c344c,FollowCam_selectTargetType,confirmed,1 loose ball 2 possessed; flag 0x1000 for team special player
+004c30d8,FollowCam_computeLookat,confirmed,ball / player position + facing lead table
+004c356c,FollowCam_gridClamp,strong,flag 0x800 per-cell yaw/pitch windows table 0x673778
+004c3634,FollowCam_looseBallOverride,confirmed,high-ball pitch override and wide-yaw catch-up
+004c2e64,Cam_getBallPos,confirmed,ball 0x669148 or interpolated replay ball
+004c2e90,Cam_getFrames16,confirmed,DAT_0065f1e0<<16 or replay-derived
+004c2e50,Cam_getPossessor,confirmed,DAT_00669254 (0 in replay)
+004c3bac,CamRot_initTele,confirmed,mode 0 rotation params
+004c413c,CamRot_initSideline,confirmed,mode 1 rotation params
+004c43bc,CamRot_initAction,confirmed,mode 2 rotation params
+004c4598,CamRot_initGoal,confirmed,mode 3 rotation params
+004c4778,CamRot_initStadium,confirmed,mode 4 rotation params
+004c4a68,CamRot_initShoulder,confirmed,mode 5 rotation params
+004c3ee0,CamRot_initTower,confirmed,mode 7 rotation params
+00544fac,CamPos_initTele,confirmed,mode 0 position params
+005450d0,CamPos_initSideline,confirmed,mode 1 position params
+0054517c,CamPos_initAction,confirmed,mode 2 position params
+00545214,CamPos_initGoal,confirmed,mode 3 position params
+005452b8,CamPos_initStadium,confirmed,mode 4 position params
+00545338,CamPos_initShoulder,confirmed,mode 5 position params
+00545058,CamPos_initTower,confirmed,mode 7 position params
+00544858,CamPos_update,confirmed,position mode dispatch (static/follow/capture)
+005448b8,CamPos_follow,confirmed,eye follow: offset, box clamp, height table, half-average velocity
+00544574,CamPos_smoothBall,confirmed,ball half-average (snap on flag 0x400000)
+00544610,CamPos_getSmoothBall,confirmed,returns smoothed ball
+005446d0,CamPos_possessionLead,strong,optional lead offset (f614&8)
+004e90b4,BallCam_update,confirmed,mode 6
+004e8984,Cam_clampToPitch,confirmed,clamp xz to pitch half dims
+004e9fcc,Cam_startOrbit,strong,orbit swing setup (rate=angle/duration)
+004ea0b4,Cam_orbitStep,strong,orbit progress
+0048d18c,OrbitCam_update,strong,mode 8 replay orbit camera
+0048c028,Polar16,confirmed,dist*sin / dist*cos
+004e89e8,TableCam_update,strong,modes 9/10 bilinear 5x9 grid
+004e88e8,TableCam_initPitchScale,strong,grid cell sizes from pitch half dims
+004e8fb0,TableCam_yawToBall,strong,limit yaw deviation from ball direction
+004e821c,ScriptCam_update,confirmed,mode 25 cut-scene eye/target/fov lerp + look-at
+004e7e94,ScriptCam_init,confirmed,save gameplay FOV (0x679478)
+004e8018,ScriptCam_startEyeGlide,confirmed,eye glide start/delta
+004e7eac,ScriptCam_startTargetGlide,strong,target-direction glide via angles
+004e8880,Cam_publishWork,confirmed,copy cam+0xf4 block to cam+0x94..
+0041af54,Match_handleKeys,strong,F-keys -> camera modes 0..7 (+ software detail toggles)
+0042a1c0,Replay_setCamera,strong,replay camera selection: 0..7 or 8 (orbit)
+00467128,CamDirector_registerEvents,strong,registers event handlers 0x467268/0x4678dc for automatic cameras
+00407724,Team_playerCount,confirmed,players in render team (min 1)
+00407838,JBack_create,confirmed,creates per-player hjbx/mjbx/ljer shapes and template pointers 0x5aa87c..
+00407c50,R3DJBACK_updateJerseyBacksAI,confirmed,kit back + shirt number composite per player/LOD
+00407f7c,Shape_mirrorX,confirmed,horizontal mirror of an 8-bit shape in place
+0040b0ec,Proj_screenHeight,confirmed,projected pixel height of an object of given height at a point
+0040d890,Lm_setHueShift,confirmed,hue remap table (identity+shift) for HSV colour correction
+0040d8d4,Lm_buildCurve,strong,256-entry pow curve clamp(pow(i/255,g/255)*(hi-lo)+lo)
+0040d990,Lm_setSatCurve,confirmed,saturation curve slot
+0040d9b8,Lm_setValCurve,confirmed,value curve slot
+0040d9e0,Rgb_toHsv,confirmed,RGB to HSV (0..255)
+0040db28,Hsv_toRgb,confirmed,HSV to RGB
+0040dc0c,Lm_adjustColourHsv,confirmed,windowed+global HSV correction of one colour
+0040defc,Model_attachCornerColourSet,confirmed,attach corner-major lm buffer for one skin tone
+0040df3c,Lm_convertColours,confirmed,convert N colours with Lm_adjustColourHsv
+0040e030,Model_selectColourSet,confirmed,select lm buffer (skin tone) per model
+0040e04c,Model_setTint,confirmed,set model tint colour applied in blend
+0040e0c8,Model_blendCornerColours,confirmed,blend two light-direction colours per corner into TL diffuse
+0040fbdc,Model_normalizeNodeName,confirmed,lowercase and strip trailing digits/underscores
+00410d08,Kit_selectAll,confirmed,select match kits and copy outfield shorts/socks to GK kits
+00410e24,Kit_get,confirmed,kit struct for (team, outfield) or referee
+00410fb4,Render_refreshPlayerTextures,strong,rebuild CLUTs, jersey backs and faces after roster change
+00411214,Render_syncRoster,confirmed,copy sim roster appearance into render player structs
+00411760,Player_setMaterialPalettes,strong,bind per-player CLUT/pages to model materials
+00411824,Player_prepareDraw,confirmed,select hair/hand variants, lm blend and tint per player
+00411f64,Players_draw,confirmed,per-frame player/shadow/marker rendering loop
+00413508,Kit_formatFshName,confirmed,pk%.3d/gk%.2d/rk%.2d name builder
+00413544,Kit_setKitArchiveNames,confirmed,assign kit FSH names to archive slots 0x10..0x14
+00413628,Kit_allocPlayerCluts,confirmed,allocate per-player 256-entry palettes (PCLUT)
+004136e4,Kit_loadPaljer,confirmed,load COMMON.BIG paljer.fsh
+00413724,Kit_buildColourRamp,confirmed,16-entry ramp for PALJER colour index
+00413a9c,Kit_applyPlayerPalette,confirmed,write 15 colour ramps into a shape palette for a player slot
+00413ca0,Kit_applyPaletteToFsh,confirmed,apply player palette to every shape of an FSH
+00413d30,Kit_buildPlayerClut,confirmed,build a player's CLUT from his kit FSH
+00413e98,Face_loadPart,confirmed,load fa/hr/fh%02d face part (RefPack)
+00413f0c,Face_composite,confirmed,face+hair+facial hair composite
+00413fdc,Face_initSingle,strong,front-end hifa/mdfa composite shapes
+004143ec,Face_updateMatchFaces,confirmed,recompose faces of changed players
+004145b4,Shadow_init,confirmed,shadow lights and shadow models
+0041476c,Shadow_setLights,confirmed,store shadow light count/positions
+004147f0,Shadow_buildProjMatrix,confirmed,planar shadow shear matrix for a light
+004148f0,Shadow_drawMesh,confirmed,draw posed shadow mesh projected for one light
+00414958,Shadow_drawFeet,strong,foot-based shadow triangles
+00414ef8,Shadow_drawQuad,confirmed,textured shadow quad
+00415024,Player_drawShadow,confirmed,dispatch shadow level 0..4 over lights
+00415a10,Model_findPartNodes,strong,find mesh node range for a part name
+00415bdc,Kit_buildKitPages,confirmed,PKIT0/1 GKIT0/1 REFKIT pages with shorts/socks/cleat aliases
+00416184,Player_setModelArchiveNames,confirmed,hig/shi model+lm and skin/skinsw selection
+0041621c,Player_loadModels,confirmed,load 4 LOD models + lm colour sets
+004167b8,Player_bindPartVariants,confirmed,bind hair/hand variant nodes per LOD
+00416ca8,Player_setHeadScale,confirmed,head node scale 1.03 (+big head)
+00416d34,Player_hairGroupFromStyle,confirmed,hair style to mesh group table
+00416d54,Player_selectParts,confirmed,link torso/hair/hands nodes for drawing
+00417050,Player_headingTurns,confirmed,root yaw in turns wrapped to 0..1
+004179f0,Referee_selectLookSource,confirmed,render slot copied for referee appearance
+0041eaac,TexPage_create,confirmed,create virtual texture page (128x128 tiles)
+0041ec98,TexPage_addShape,confirmed,register shape under a tag in a page
+0041f004,TexPage_upload,confirmed,blit shapes into tiles and compute UV rects
+0041f924,TexPage_allocTiles,confirmed,allocate hardware textures for used tiles
+004256d0,Lod_init,confirmed,LOD thresholds and budgets for detail level
+004258a0,Lod_updateMultiplier,confirmed,lerp metric multiplier
+004258f0,Lod_setMetric,confirmed,store per-player LOD metric
+0042596c,Lod_assignLevels,confirmed,hysteresis+budget LOD assignment (model and shadow tables)
+00461150,Shape_blitCopy,strong,opaque shape blit
+00461220,Shape_blitScaled,strong,scaled shape blit
+004618a0,Shape_blitTransparent,confirmed,shape blit with index 0xFF transparent
+0046ddb0,Trig_sinCosQuarter,confirmed,sin/cos from 0x582EB4 quarter table
+00474230,Kit_coloursClash,confirmed,kit colour clash test
+0047428c,Kit_numberContrast,confirmed,contrast colours for a jersey colour
+004742d4,Kit_fromTeam,confirmed,build home/away kit from team data
+004744b8,Kit_selectHomeAway,confirmed,home/away kit choice avoiding clashes
+00474724,Kit_setGoalkeeper,confirmed,goalkeeper kit colours
+00474788,Kit_selectGoalkeepers,confirmed,rotating GK kit pair per fixture
+00474880,Kit_selectReferee,confirmed,referee kit choice
+00474944,Kit_selectMatchKits,confirmed,all match kits
+0041c3c8,Stadium_selectFiles,confirmed,builds stadium/pitch/adboard archive names from stadium/time/weather ("ddnn"/"chrsw")
+0041c988,Stadium_load,confirmed,loads bowl (scale tbl+4) textures goals nets netshadow adboards
+0041c89c,Stadium_getPitchScale,confirmed,returns stadium table +8 (415.0)
+0041c818,Stadium_getSelection,confirmed,returns stadium/time/weather selection 0x57CA48..50
+0040fb98,Model_scale,confirmed,multiplies all model vertices/node positions by a float
+00406654,Pitch_load,confirmed,loads pitch model/texture scales by tbl+8 builds brightness grid
+004060c0,Pitch_buildBrightnessGrid,confirmed,33x65 nearest-vertex prelit colour grid over pitch W*4 x L*4
+00406488,Pitch_sampleColour,confirmed,bilinear sample of the brightness grid at (x,z)
+00406604,Pitch_sampleBrightness,confirmed,max(R,G,B) of Pitch_sampleColour
+004067a8,Pitch_draw3D,confirmed,pitch fog (rec+0x60) zbias 3000 then draws pitch model
+00405ed0,Pitch_init,confirmed,3D: Pitch_load + draw fn 0x4067A8; software: turfs tile
+0040803c,PitchLines_buildPoints,confirmed,generates 105 line points (circle arcs corners boxes marks)
+00408e40,PitchLines_init,confirmed,allocs line buffers builds points sets draw callbacks
+00408c7c,PitchLines_setColour,confirmed,line colour from rparms+0x6C (thin-line alpha halved)
+004097e0,PitchLines_draw,confirmed,iterates polyline lists 0x57A65C/0x57A61C per frame
+00409acc,PitchLines_drawSegment3D,confirmed,screen-space widened quad per line segment
+0040906c,PitchLines_segmentWidth,confirmed,foreshortened line width from camera height depth and screen angle
+00409a14,PitchLines_beginStates,confirmed,line render states (point filter zbias 2000)
+00409a74,PitchLines_endStates,confirmed,restores line render states
+0040b88c,Goal_load,confirmed,loads net*.pc scales to goal height places at +-L/2 sets colour
+0040bc48,NetShadow_load,confirmed,loads netshado.pc + NETSHADO.FSH scaled to goal height
+0040bf88,Net_buildDynamicMeshes,hypothesis,builds net2/net3 procedural meshes (net bulge)
+0040c0c8,Net_drawPart,strong,draws net overlay mesh for goal side
+00406f70,CornerFlag_load,confirmed,loads 4 cflag.pc height 384 render at pitch corners colour from rparms+0xC0
+00407344,CornerFlag_drawShadows,confirmed,planar shadows of flags per light
+0040ca70,Goal_drawShadows,confirmed,planar netshado shadows per light per goal
+00414798,Lights_isNight,confirmed,rparms+0x1C alpha < 50
+0040336c,Misc_selectFsh,confirmed,misc16.fsh on 3D (misc8 software)
+004023d0,Ball_selectPatternFsh,confirmed,b08_90 / b08_30 / b08_10 ball pattern file
+00402418,Ball_loadSprites,confirmed,binds bl00..bl11 + bshad shapes
+004025fc,Ball_setRenderPos,confirmed,ball render position (game<<2) and frame code
+0040265c,Ball_projectCentre,confirmed,distance LOD radius 36/40/44 camera-space centre
+00402830,Ball_drawSprite3D,confirmed,billboard half-size r-4 projected
+00402740,Ball_submitSprite,confirmed,frame&0xF + mirror 0x80 colour lerp rec+0x24
+004028d0,Ball_draw,confirmed,ball draw entry (3D sprite / software)
+00402948,Ball_drawShadow,confirmed,light-projected ground square bsha colour rec+0x40
+004755e8,Ball_spriteFrame,confirmed,frame from roll phase and heading-vs-camera octant table 0x581D34
+00421184,Sprite_drawScreenQuad,confirmed,screen-space textured quad depth/59999
+0042132c,Sprite_drawProjectedQuad,confirmed,4 projected vertices textured quad
+0042116c,Sprite_setDiffuse,confirmed,sets diffuse of the 4 shared sprite vertices
+00402ed4,RenderParams_select,confirmed,rparms record a=(time==2?2:0) b=weather -> 0x5A3DDC
+0041a550,RenderParams_applyColourGrade,confirmed,builds HSV LUTs from 7-int grade block
+0041a584,RenderParams_applyFog,confirmed,fog from {start,dens,ARGB} or fog off
+00401c50,Fog_setTable,confirmed,builds 64-entry fog table and enables fog
+00401d24,Fog_disable,confirmed,setstate 0x15/0x69 off
+00401d78,Fog_apply,confirmed,setstate 0x15,1 0xF colour 0x69 table
+0040df80,Model_gradeVertexColours,confirmed,applies colour LUTs to prelit vertex colours
+0041c314,Sky_setColours,confirmed,sky/horizon/ground colours from rparms+0xE0..E8
+0041dca4,Sky_draw,confirmed,horizon row from ground point 21000 ahead; gradient + ground fill
+0041db1c,Sky_drawGradient,confirmed,2-colour gradient quad z=60000
+0041d604,Stadium_drawScene,confirmed,stadium adboards goals with stadium fog and blending
+0041d9e0,Goal_drawForeground,strong,near-camera goal/net parts after players
+0041858c,Model_draw,confirmed,per-node bbox cull draw + optional multiply pass
+0041a008,Model_drawMultiplyPass,confirmed,second pass with blend mode 3 (dest*src)
+0041becc,Model_sortNodesByCentroid,strong,sorts stadium nodes for painter's order
+0041be60,Model_moveNodesFirst,confirmed,moves nodes matching pattern (*drawf*) to list front
+0041e954,TextureAnim_update,strong,cycles animated material frames
+004221a4,Weather_drawParticles,strong,rain/sleet streaks and snow sprites
+00402fec,MatchRender_copyPitchDims,confirmed,copies pitch dims to render globals 0x5A3D94..AC
+004cbd9c,AnimSeq_fixupTable,confirmed,AISEQS.TBI: DAT_0058ad84=file+8 (452 x 0x14 entries) DAT_0058ad88=name table; relocates entry+8
+004cbdd4,AnimSeq_initClipLimits,strong,per sequence: load clip; clamp entry +0xC/+0xE to clip marks (even ticks); sets flag 0x40
+004cc6b0,Anim_initSystem,confirmed,anim engine init: 0x45 controllers; clock=0; load MOAI names/clips; seq tables; 0x4CBEA0 tables
+004cc8f4,Anim_advanceClock,confirmed,EAX=simDt 16.16 frames -> anim clock += dt>>8 (1/256 frame units); from Sim_frame 0x455160
+004cc918,Anim_resetToIdle,confirmed,optionally clears actor; plays sequence 0x166 (358 FSTNDA1 idle stand)
+004cc984,Anim_resolveId,strong,returns seq id if loaded (flag 0x80) else entry+4 fallback sequence (name per SpAnim anim.hpp)
+004cc9bc,Anim_play,strong,EDX=seq id: sets ctrl flags from entry+0x10, facing = entry turnAngle + base, starts clip via 0x460674 (name per SpAnim anim.hpp)
+004cdb70,Anim_playScriptSequence,strong,cut-scene actor anim: idx<0x1C4 AISEQS else script name table; mirror toggles 0x8000 and negates turnAngle; blend ECX frames
+0045fc30,Anim_selectKeys,confirmed,keyPos=(time>>(1+(clip.flags&1)))<<8; fetch keys a,b (+0xA4/+0xA8) frac +0x30
+0045fc9c,Anim_lerpFacing,confirmed,shortest-arc lerp of channel 1 (1024/turn); negated when mirrored -> +0x60
+0045fd24,Anim_updateRoot,confirmed,lerp ch3/ch4/ch5 <<12; mirror x; root delta rotated by facing into world +0x70/+0x78; height +0x74
+0045febc,Anim_updateContactPoint,strong,lerp ch6/ch7/ch8 (ball/contact point) rotated by facing -> world +0x64..+0x6C
+00460050,Anim_update,confirmed,advance ctrl time by clock delta (cap 0xC00) * rate +0x4C; loops; mark/key callbacks +0xA0; cross-fade weights
+0046041c,Anim_updateChain,strong,runs Anim_update for every controller in an actor's chain
+00460440,Anim_startClip,strong,binds clip name record, duration +0x3C, flags, base facing +0x50 (sin/cos via 0x46DDB0)
+00460674,Anim_startWithBlend,strong,starts clip; if blend>=0x200 keeps old ctrl and ramps weights (+0x44/+0x48)
+004607a0,Anim_getRootXZ,confirmed,returns world root x/z (+0x70/+0x78)
+004607cc,Anim_getHeight,confirmed,returns lerp(ch4)<<12 (+0x74)
+004607ec,Anim_getFacing,confirmed,base +0x50 + lerped ch1 (+0x60)
+00460854,Anim_evalPose,strong,evaluates pose of a controller via 0x501B58 (mirror, facing, frac)
+00500650,Anim_mirrorFootFlags,confirmed,swaps ch0 foot bits 1<->2 and 3-bit groups for mirrored clips
+00501b58,Anim_poseFromKeys,confirmed,16-step lerp (frac>>12) of triplets (x0x1000) and quaternions (x0x100) no normalise; root yaw; mirror branch uses slot map 0x58E4D8
+00502338,Anim_poseBlend,strong,pose evaluation blended with previous controller by weight
+004173b0,Radar_load,confirmed,radar rect (W-193,11)-(W-13,131); scales 180/(L*4) 120/(W*4); loads rsp0-4 rpl0-1 (kit recolour) rbal rpit
+00417720,Radar_draw,confirmed,rpit at (W-193,11); dots at (W-107+z*sx, 67+x*sy): rsp[ctrl] then rpl[team]; rbal
+00410588,PlayerGfx_load,strong,loads player models/kits and indicator sprites sa%02d sb%02d al%02d aul%d spt3 spb0 tgt%d
+00412d34,Indicator_drawGroundMarker,confirmed,ground quads at player feet: controller marker diamond 160ru tinted 0x57BA4C*fatigue; spt3 200ru; spb0 120ru blinking
+004131c8,Indicator_drawOffscreen,strong,edge arrows (al/aul via table 0x57BCB8) for controlled players outside clip rect 0x5B36FC
+004375e0,HUD_loadPopups,confirmed,loads puconscr/pustop (+pucount/putrnscr) layouts by game mode
+004376dc,HUD_scoreClockText,confirmed,text callback: half label 0x309/0x30A, %02d:%02d clock, team names (fit 78px), %d scores, added minutes
+004379fc,HUD_drawScoreClock,confirmed,draws PUCONSCR each frame; PUSTOP (popup 0x1A) while DAT_0057ec24>0; mode 6 counters
+00436e18,PopupFonts_load,confirmed,loads 6 popup fonts from table 0x57EB78 (trip8b trip10b trip10bi trip12b trip7b trip7b)
+0042d2c4,Popup_draw,strong,draws layout objects: type 1 text (font obj+0x1C colour 0x57EBA8[obj+0x20+1] at obj+0x2C/+0x30) types 12/13 rects
+00402070,SetPieceArrow_load,confirmed,loads 3darrow.pc and arroshad.pc (file entries 11/12) scale 100 shadow colour 0x55000000
+004021e8,SetPiece_drawAimArrow,strong,draws 3D aiming arrow at the ball when DAT_00632f20; angles from DAT_00632f24..f30
+0044c3e0,SetPiece_initAim,strong,restart aiming state: DAT_00632f20 enable elevation 0x1C (0x2B goal kick) curve 0x4CCC
+004cfa18,Formation_kickoffSlotPosition,confirmed,G99KO entry (kicking k=0/defending k=1) + spread + slot tweak scaled by 0x58B108/0x58B10C; mirror side 1; clamp own half |z|>=16
+004ce758,Formation_spread,confirmed,lateral spread toward mirror slot: t=|z|*tblA/72+tblB; min((|dx|-t)/2,|dx|*f>>17)
+0046f3ec,Ball_placeRestart,strong,restart ball position by restart type (0 kick-off centre 0x65F38C; throw/corner/goal kick/penalty/free kick) clamped; then Formation_ballZone
+004cee60,Formation_applyDescriptor,strong,builds team slot-used flags from {gk,sw,d,m,f,flags} (per line n>3,n>1,n&1,n>1,n>3) and special base offsets

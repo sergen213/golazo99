@@ -160,7 +160,13 @@ Chain walk(std::span<const std::uint8_t> data, std::size_t offset, std::size_t e
     }
     if (c.hasBitmap) {
         bool indexed = c.bitmap.type == 0x7A || c.bitmap.type == 0x7B;
-        if (indexed && pal) c.bitmap.paletteType = pal->type;
+        if (indexed && pal) c.bitmap.paletteType = pal->type, c.bitmap.palette = pal->rgba;
+        if (indexed) {
+            std::size_t n = std::size_t(c.bitmap.width) * c.bitmap.height;
+            c.bitmap.indices.resize(n);
+            for (std::size_t i = 0; i < n; ++i)
+                c.bitmap.indices[i] = c.bitmap.type == 0x7B ? pixels[i] : std::uint8_t((i & 1) ? pixels[i / 2] & 15 : pixels[i / 2] >> 4);
+        }
         if (indexed && !pal && c.bitmap.type == 0x7A) { // 4-bit without palette: intensity ramp (FNTF fonts)
             Palette ramp{0, {}};
             for (unsigned i = 0; i < 16; ++i) ramp.rgba.push_back({255, 255, 255, std::uint8_t(i * 17)});

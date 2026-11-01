@@ -1,0 +1,73 @@
+#include "match_demo.hpp"
+
+#include <cmath>
+#include <numbers>
+
+namespace f99::app {
+
+using namespace f99::presentation;
+
+namespace {
+
+// Kick-off line-up, 4-4-2, pitch size 2, side 0 (defends -z). Computed from G99KO.FMT (GEN4TBLS.T)
+// with the exact integer recipe of Formation_kickoffSlotPosition 0x4CFA18 (scales 38.6126 / 30.2632,
+// Formation_spread 0x4CE758); see docs/MATCH_RENDERING.md. Side 1 is (-x, -z). Order: GK, D0..D3, M0..M3, F0, F1.
+struct Slot {
+    int x, z, faceBall; // faceBall: angle (1024/turn) toward the centre spot for side 0
+};
+constexpr Slot kKicking[11] = {{0, -2300, 0},    {541, -1271, 958}, {232, -1271, 995}, {-270, -1301, 33}, {-618, -1271, 74}, {1081, -605, 851},
+                               {309, -636, 950}, {-270, -726, 58},  {-1081, -605, 173}, {154, -30, 799},  {-154, -30, 225}};
+constexpr Slot kDefending[11] = {{0, -2361, 0},    {656, -1392, 952}, {232, -1453, 998}, {-193, -1422, 22}, {-618, -1392, 68}, {965, -666, 866},
+                                 {386, -757, 947}, {-193, -726, 42},  {-1043, -666, 163}, {348, -212, 857}, {-270, -303, 119}};
+
+} // namespace
+
+MatchDemo::MatchDemo(render::Renderer& r, const std::filesystem::path& gameDir, const MatchSetup& setup, CameraMode mode) : data(gameDir) {
+    scene = std::make_unique<MatchScene>(r, data, setup);
+    const std::uint16_t idle = scene->clipIndex("FSTNDA1"); // AISEQS 358, Anim_resetToIdle 0x4CC918
+    const std::uint16_t jog = scene->clipIndex("LLJOGA3");  // AISEQS 235
+    snapshot.time = setup.time;
+    snapshot.pitch = setup.pitch;
+    snapshot.pitchSize = setup.pitchSize;
+    snapshot.attackDir = {1, -1};
+    for (int t = 0; t < 2; ++t)
+        for (int i = 0; i < 11; ++i) {
+            const Slot& s = (t == 0 ? kKicking : kDefending)[i];
+            PlayerView& p = snapshot.players[std::size_t(t * 11 + i)];
+            float sign = t == 0 ? 1.0f : -1.0f;
+            p.pos = {sign * float(s.x), 0, sign * float(s.z)};
+            p.facing = float(t == 0 ? s.faceBall : (s.faceBall + 512) & 1023);
+            p.team = std::uint8_t(t);
+            p.role = i == 0 ? Role::Goalkeeper : Role::Outfield;
+            p.clip = idle;
+            p.clipTime = float((t * 11 + i) * 7 % 32); // desynchronised idles
+        }
+    // Two defending midfielders jog on the spot to show a locomotion cycle.
+    for (int i : {11 + 6, 11 + 7}) snapshot.players[std::size_t(i)].clip = jog;
+    PlayerView& ref = snapshot.officials[0]; // referee beside the centre circle
+    ref.pos = {-450, 0, 180};
+    ref.facing = 300;
+    ref.role = Role::Referee;
+    ref.clip = idle;
+    snapshot.officialCount = 1;
+    snapshot.ball.pos = {0, 0, 0};
+    snapshot.possessor = 9; // the kick-off taker stands at the ball
+    snapshot.hud.controlled = {9, -1};
+    snapshot.hud.teamNames = scene->teamNames();
+    snapshot.camera.mode = mode;
+    camera.setMode(mode);
+}
+
+void MatchDemo::tick() {
+    for (auto& p : snapshot.players) p.clipTime += 2;
+    for (auto& p : snapshot.officials) p.clipTime += 2;
+    camera.tick(snapshot, 2);
+}
+
+void MatchDemo::settle(int ticks) {
+    for (int i = 0; i < ticks; ++i) tick();
+}
+
+const render::Frame& MatchDemo::frame(bool enhanced) { return scene->build(snapshot, camera.camera(), enhanced, camera.yaw()); }
+
+} // namespace f99::app

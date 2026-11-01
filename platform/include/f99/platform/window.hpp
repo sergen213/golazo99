@@ -19,6 +19,7 @@ public:
     struct Events {
         bool quit = false;    // window closed or ESC pressed
         bool resized = false; // drawable pixel size changed (includes fullscreen toggles)
+        int functionKey = 0;  // last F1..F10 pressed during this poll (1..10), 0 = none
     };
     // Drains pending events. F11 and Alt+Enter toggle fullscreen, ESC requests quit.
     Events poll();
