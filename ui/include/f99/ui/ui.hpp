@@ -56,6 +56,8 @@ public:
     void setLanguage(Language l);
     // cp1252 string for a layout textID, nullptr when unknown or unmapped.
     [[nodiscard]] const std::string* text(int textId) const;
+    // FC<lang>.BIN string by index (the exe's 0x45C374), nullptr when out of range.
+    [[nodiscard]] const std::string* string(std::size_t index) const { return index < strings_.size() ? &strings_[index] : nullptr; }
     // Font for a fontID of the given screen family (nullptr when the table slot is empty / file missing).
     std::shared_ptr<const formats::FfnFont> font(ScreenKind kind, int fontId);
     [[nodiscard]] static const char* fontFile(ScreenKind kind, int fontId); // nullptr when out of table
@@ -152,7 +154,46 @@ public:
     [[nodiscard]] bool interactive(int object) const;
     [[nodiscard]] Rect bounds(int object) const;
 
+    // ---- Runtime object state: what screen code changes through OM_* messages -------------------
+    // Lists (objecttype 4) start empty; screen code fills them (OMLIST_*). One string per "{%s}" column
+    // of the object's FORMAT; drawn NUMLINES rows of ITEMHEIGHT from `top`, `selected` hilited.
+    struct ListModel {
+        std::vector<std::vector<std::string>> items; // cp1252
+        std::vector<std::uint32_t> status;           // OMLIST_SETITEMSTATUS per item (bit 0 = greyed)
+        int selected = 0, top = 0;
+        void reset() { items.clear(), status.clear(), selected = 0, top = 0; } // OMLIST_RESETITEMS
+        void add(std::vector<std::string> cols) { items.push_back(std::move(cols)), status.push_back(0); } // OMLIST_ADDITEM
+        [[nodiscard]] int size() const { return int(items.size()); }
+    };
+    [[nodiscard]] int find(std::string_view name) const;   // 0x488D60 (object by OBJECTNAME), -1 when absent
+    [[nodiscard]] const std::string& name(int object) const { return layout_.objects.at(std::size_t(object)).name; }
+    void show(std::string_view name, bool on = true);      // OM_SHOW / OM_HIDE (no-op for unknown names)
+    void enable(std::string_view name, bool on = true);    // OM_ENABLE / OM_DISABLE (disabled shape, no hit)
+    void setText(std::string_view name, std::string text); // OMTEXT_SETTEXT / OMBUT_SETTEXT (cp1252)
+    void setTextId(std::string_view name, int stringIndex); // OMTEXT_SETTEXTID / OMBUT_SETTEXTID (FCLG string index)
+    void setShapeNo(std::string_view name, int index);     // OMPICT_SETSHAPENO / OMBAR_SETSHAPENO (FSH entry index)
+    void setCheck(std::string_view name, bool on);         // OMCHECK_SETSTATUS
+    [[nodiscard]] bool check(std::string_view name) const; // OMCHECK_GETSTATUS
+    void setValue(std::string_view name, int v);           // OMSLIDE_SETVALUE / OMBAR_SETVALUE
+    [[nodiscard]] int value(std::string_view name) const;  // OMSLIDE_GETVALUE
+    ListModel& list(std::string_view name);                // OMLIST_* (throws std::out_of_range when absent)
+    [[nodiscard]] bool visible(int object) const;
+    [[nodiscard]] bool enabled(int object) const;
+    void setPressed(int object) { pressed_ = object; } // drawn with the depressed shape (mouse held)
+    [[nodiscard]] int inputMode(int object) const;      // OM_SWITCHMODE toggles 0/1; Message flag selects lines
+    void setInputMode(int object, int mode);
+
 private:
+    struct ObjState {
+        std::optional<bool> shown;     // overrides the layout's SHOW
+        bool disabled = false;
+        std::optional<std::string> text;
+        int textId = -1, shapeNo = -1, value = 0, mode = 0;
+        std::optional<bool> checked;
+        ListModel list;
+    };
+    std::vector<ObjState> state_;
+    ObjState* st(std::string_view name);
     Resources* res_ = nullptr;
     ScreenRef ref_;
     std::vector<Source> sources_;
@@ -163,6 +204,7 @@ private:
     std::vector<UnresolvedRef> unresolved_;
     int resolved_ = 0;
     int focus_ = -1;
+    int pressed_ = -1;
     std::shared_ptr<const formats::FshFile> resolveFsh(const std::string& fname);
     const formats::FshBitmap* shape(const formats::FshFile& f, const std::string& tag, int index) const;
     int findObjectOrGroup(std::string_view name) const;

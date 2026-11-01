@@ -171,6 +171,7 @@ bool Ball_markerInForecast(const World& w, int k); // stamp[6 + 2k] still ahead 
 // --- Kick velocity wrappers and solvers (flight.cpp) ---
 void Ball_kickLob(World& w, int kicker, const OctDist& d);                                   // 0x4B9BC0 mode 0
 void Ball_kickWithVelocity(World& w, int kicker, const Vec3& vel, Fixed spin, int kind, std::int32_t result = 0); // 0x4B9DFC mode 1 (ECX -> kickResult)
+void Ball_stopDead(World& w); // 0x4BA1EC
 void Ball_kickGroundPass(World& w, int kicker, const Vec3& target, std::int32_t lift, int kind); // 0x4B95E8 mode 2
 void Ball_kickTimed(World& w, int kicker, const Vec3& target, std::int32_t frames, Fixed spin, int kind); // 0x4B96C0 mode 3
 void Ball_kickLofted(World& w, int kicker, const Vec3& target, Fixed spin, std::int32_t useHigh, std::int32_t lift, int kind); // 0x4B9784 mode 4

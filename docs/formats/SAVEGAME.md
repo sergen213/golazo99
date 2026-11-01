@@ -1,0 +1,43 @@
+# Saved games: original `user\game%04.4d.sav` and the native format
+
+## Original (FIFA99.EXE; no sample files available — layout from code only)
+
+Writer 0x43A3D8 (header 0x43A524), loader 0x43A744, slot names 0x43A09C/0x43A168/0x43A2D0, 100 slots.
+
+| Part | Content |
+|---|---|
+| header 0xA0 | +0x00 name (32), +0x21 name (32), +0x42 competition-type name (FCLG table 0x43A604, id − 4), +0x64 type, +0x70 text, +0x88 `afiF` (0x46696661), +0x8C `cp99`, +0x90 checksum (0x4994D0) of the state blob, +0x94 checksum of header bytes 0..0x87 |
+| RefPack(state blob) | 0x25EE0 bytes = static block 0x633060 (copied by 0x4A9FF0 / 0x4A9FD0): 0xB8-byte competition setup (type, team ids, 6-lane RNG seed), match days played, 2-bit packed array (+0x10EC), options copy (+0x12F4, 0x39 bytes), one "played" byte per match record (+0x135C …) |
+| RefPack(database blob) | 0x439B88 with flags 0xF: same container as user\*.db — header {"FCDB", 0x10000, total size, 0x20, 4 section sizes}, sections `u32 count | tableId<<24` + raw records (xfer 4 B, tmmng 0x70 B, custom 0x2C B, cusplyr 0x20 B) |
+
+Checksums (0x4994D0): CRC-16/ARC table (poly 0xA001 reflected, table 0x586888) with initial value 0xFBEA;
++0x90 covers everything after the header (packed state + database blob), +0x94 header bytes 0..0x87. Header
+strings: +0x00/+0x21 strncpy(0x20) of the current match's team names, +0x42 FCLG type name (types 4..15:
+0x328,0x19B,0x421,0x3DC,0x4CE,0x2F5,0x702,0x84A,0x8CF,0x914,0x9A9,0x189; 16 0x30B; 17 0x1B6; 18 0x1D7;
+19 0x301; 20/21 setup name +0xA4), +0x64 type, +0x68/+0x6C structure kind, +0x70 "%s" of the setup name.
+Database blob 0x439B88: RefPack of {"FCDB", 0x10000, total, 0x20, sizes[4]} + sections xfer(5), tmmng(6),
+custom(3), cusplyr(4).
+
+Loading rebuilds the competition from the setup and replays it (0x4A9E10 with param 1, 0x4AA248). The
+competition engine is now exact (GAME_MODES.md), and `Competition::save` / `Competition::load` produce /
+consume exactly the 0x25EE0-byte state blob. **Not done yet:** the file wrapper (header, RefPack packing,
+database blob) for import/export of `game%04d.sav`; no original season saves exist to test against.
+
+## Native (`gameplay/src/save.cpp`)
+
+`$XDG_DATA_HOME/fifa99-native/saves/game%04d.f99s` (fallback `~/.local/share/fifa99-native`), slots 0..99.
+
+```
+"F99NSAVE" u32 version (1)
+chunks: char tag[4], u32 size, bytes
+  NAME  slot name (UTF-8)
+  OPTS  57-byte options block
+  MODE  game mode byte
+  SELC  per side {league, team, kit} i32, stadium, time of day, weather, golden-goal target, training drill
+  COMP  the exe's 0x25EE0-byte persistent block (Competition::save; empty when no competition); loading replays it
+  TMGT  transfer records (u32 xfer.db packing)
+  TEAM  teams differing from the original database {index, budget, roster}
+  PLYR  players differing from the original database {index, full record}
+```
+All integers little endian. Unknown chunks are ignored; missing required chunks or a newer version fail without
+touching the game state. `options.sav` is persisted byte-identically to the original format (see OPTIONS_SAV.md).

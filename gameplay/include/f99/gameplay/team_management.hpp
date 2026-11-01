@@ -1,0 +1,45 @@
+#pragma once
+// Team management: transfers (xfer.db semantics), bankroll, squads as seen by the front end and match.
+// Edits apply to the per-save database copy Game::data. docs/GAME_MODES.md "Team management".
+#include <cstdint>
+#include <span>
+#include <vector>
+
+namespace f99::gameplay {
+
+struct Game;
+struct Database;
+
+// xfer.db / table 5 record (u32): bits 0..13 player id, 14..22 original team index, 23..31 current team index
+// (db team-table order, 0x1FF = none). A record is removed once current == original again (0x52D258).
+struct Transfer {
+    std::uint16_t player = 0;
+    std::uint16_t originalTeam = 0x1FF, currentTeam = 0x1FF;
+    [[nodiscard]] std::uint32_t pack() const { return player | std::uint32_t(originalTeam) << 14 | std::uint32_t(currentTeam) << 23; }
+    static Transfer unpack(std::uint32_t v) { return {std::uint16_t(v & 0x3FFF), std::uint16_t(v >> 14 & 0x1FF), std::uint16_t(v >> 23 & 0x1FF)}; }
+};
+inline constexpr std::size_t kTransferCapacity = 3000; // table 5 capacity
+
+struct TeamManagementState {
+    std::vector<Transfer> transfers; // sorted by player id like the exe table (binary search 0x4A8A48)
+};
+
+// 0x4ABD90: the team's current squad (FCDB roster minus transferred-out plus transferred-in, max 25).
+std::vector<std::uint16_t> squad(const Game& g, std::size_t teamIndex);
+// 0x4ABD90 bankroll: base (FCDB budget) + value(original roster) - value(current squad). Player value = FCDB w1 0..15.
+std::int64_t bankroll(const Game& g, std::size_t teamIndex);
+
+enum class TransferResult { Ok = 0, Refused = 1, SellerTooFew = 2, BuyerFull = 3, NoMoney = 4 };
+// 0x52D084 checks for a club-to-club transfer of `player` (TMTRANFR only allows clubs, 0x4EEB00).
+// FCLG messages: SellerTooFew 0xA21 (min 16), BuyerFull 0xA03 (max 25), NoMoney 0xA0A.
+TransferResult checkTransfer(const Game& g, std::uint16_t player, std::size_t fromTeam, std::size_t toTeam);
+// Checks then performs (0x52CFE4 -> 0x52D258); also updates Game::data rosters.
+TransferResult transferPlayer(Game& g, std::uint16_t player, std::size_t fromTeam, std::size_t toTeam);
+
+// Match line-up order (first 11 start): the current squad order.
+std::vector<std::uint16_t> lineup(const Game& g, std::size_t teamIndex);
+
+std::vector<std::uint8_t> serialize(const TeamManagementState& s);
+TeamManagementState deserializeTeamManagement(std::span<const std::uint8_t> data); // throws std::runtime_error
+
+} // namespace f99::gameplay

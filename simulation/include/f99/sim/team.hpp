@@ -209,6 +209,8 @@ void Team_defendAi_4D39E4(World& w, int team);      // 0x4D39E4 man marking
 void Team_ai_4DA3C4(World& w, int team);            // 0x4DA3C4 team+0x378 mode: 1 offside trap, 4 press
 void Team_armOffsideTrap(World& w, int team);       // 0x4DA670
 void Team_clearPressFlags(World& w, int team);      // 0x4DA190 (player flag 0x200000)
+void Team_startPress(World& w, int team);          // 0x4DABC8 (IGT action: mode 4, press the ball winner)
+bool Team_beatsDefender_4DBA34(World& w, int pid, std::int32_t* vec = nullptr); // 0x4DBA34 (EDX vector out)
 void Team_mark(World& w, int marker, int marked);   // 0x4D3734
 void Team_unmark(World& w, int marked);             // 0x4D3760
 void Sort_shellDesc(int n, std::int32_t* keys, std::int32_t* idx); // 0x481560 (descending)

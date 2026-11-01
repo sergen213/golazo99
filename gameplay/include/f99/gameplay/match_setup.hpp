@@ -1,0 +1,55 @@
+#pragma once
+// What the front end hands to the match (MatchSetup) and what it takes back (MatchResult).
+#include "f99/sim/data.hpp"
+#include "f99/sim/pitch.hpp"
+
+#include <array>
+#include <cstdint>
+#include <string>
+#include <vector>
+
+namespace f99::gameplay {
+
+struct Game;
+
+struct MatchSetup {
+    std::uint8_t mode = 0;               // GameMode value (options block +8 / DAT_0065EEC8 source)
+    std::array<std::int32_t, 2> teams{-1, -1}; // db.teams indices: 0 home, 1 away
+    std::array<std::int32_t, 2> kits{0, 0};    // 0 home kit, 1 away kit
+    std::int32_t stadium = 0, timeOfDay = 0, weather = 0;
+    std::vector<std::int8_t> controllerSides;  // per input device: -1 home, 0 not playing, 1 away
+    sim::Options options;                // match options derived from the options block + mode
+    std::array<sim::TeamSheet, 2> sheets; // squads in line-up order (team management applied)
+    std::uint32_t seed = 0;
+    std::int32_t competitionFixture = -1; // fixture index the result belongs to (-1 = friendly)
+};
+
+struct GoalEvent {
+    std::int32_t side = 0, playerId = -1, gameSeconds = 0;
+    bool ownGoal = false, penalty = false;
+};
+struct CardEvent {
+    std::int32_t side = 0, playerId = -1, gameSeconds = 0;
+    bool red = false;
+};
+struct InjuryEvent {
+    std::int32_t side = 0, playerId = -1, gameSeconds = 0;
+};
+
+struct MatchResult {
+    std::array<std::int32_t, 2> goals{0, 0};
+    std::array<std::int32_t, 2> penalties{0, 0}; // shoot-out (both 0 when none)
+    bool extraTime = false, goldenGoal = false;
+    std::vector<GoalEvent> scorers;
+    std::vector<CardEvent> cards;
+    std::vector<InjuryEvent> injuries;
+};
+
+// Builds the setup for the current selections / mode / options of `g`.
+MatchSetup makeMatchSetup(const Game& g);
+// sim inputs for a setup (sheets + formation tables loaded from the game directory).
+sim::MatchData makeMatchData(const MatchSetup& s, const std::filesystem::path& gameDir);
+// Folds a finished match into the game (competition results, injuries/suspensions, stats).
+void ingestResult(Game& g, const MatchSetup& s, const MatchResult& r);
+
+} // namespace f99::gameplay

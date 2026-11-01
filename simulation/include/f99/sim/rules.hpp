@@ -70,7 +70,6 @@ struct MatchState {
     std::int32_t igtRequester = -1; // DAT_0065F298
     std::int32_t offBallControl = -1; // DAT_0065F29C player id (IGT off-ball runner), cleared each frame
     std::int32_t player2a0 = -1;  // DAT_0065F2A0 player id (one-touch / action 6)
-    std::int32_t f2a4 = 0;        // DAT_0065F2A4 (cleared by Match_updateRules)
     std::int32_t shootoutKicker = -1; // DAT_0065F2A8 current shoot-out kicker
     std::int32_t restartTaker = -1;   // DAT_0065F2AC
     std::int32_t penaltyTaker = -1;   // DAT_0065F2B0
@@ -152,6 +151,7 @@ struct MatchState {
     std::int32_t trainDrill = 0;     // DAT_00667410
     std::int32_t trainResult = 0;    // DAT_00667428
     std::int32_t trainBusy = 0;      // DAT_00667430
+    std::int32_t trainCtrl = 0;      // DAT_0066741C training controller index (training module only)
     std::int32_t trainGoal = 0;      // DAT_00667534
     // --- needed by SpStates (SpAction): ---
     std::int32_t skillPlayer = -1;   // DAT_00667274 player id that finished a skill move (State30D -> 0x308);
@@ -250,6 +250,7 @@ void PlayerAttr_resetTeam(World& w, int team);                  // 0x478D18
 void PlayerAttr_newPeriod(World& w, int team);                  // 0x478F88
 void PlayerAttr_applyHandicap(World& w, int team, int edx, int ebx, int level); // 0x478E60
 std::int32_t PlayerAttr_teamRating(const World& w, int team);   // 0x478EDC
+void PlayerAttr_raiseSpecial_478CBC(World& w, int team, std::int32_t delta); // 0x478CBC outfield skills += delta
 void Player_injure(World& w, int pid);                          // 0x4BD998
 void Keeper_release_4BF29C(World& w, int pid);                  // 0x4BF29C
 bool Player_isState100Kind0(const World& w, int pid);           // 0x4D250C
@@ -262,10 +263,8 @@ void Tackle_buildMoves(World& w);                               // 0x4D18E0
 // 0x4D9F70 (0x676604), player-AI block 0x4BEC34 (0x6734F0).
 void Players_initArrays_4511D0(World& w);
 void Players_init_4BB9E0(World& w);
-void Input_reset_466D84(World& w);
 void Anim_initTables_4CC6B0(World& w);
 void Anim_resetEngine_45F648(World& w);
-void Ai_initTable_4E073C(World& w);
 void Player_clearDistanceCache_4D9F70(World& w);
 void PlayerAI_reset_4BEC34(World& w);
 // Ball (ball.hpp): Ball_init, Ball_resetForPeriod, Ball_placeAt, Ball_releaseFromPossessor,

@@ -1,0 +1,179 @@
+#include "frontend.hpp"
+
+#include "f99/gameplay/save.hpp"
+#include "f99/log.hpp"
+
+#include <charconv>
+#include <stdexcept>
+
+namespace f99::app {
+
+FrontEndScene::FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen)
+    : game_(gameplay::Game::load(gameDir)), res_(std::make_unique<ui::Resources>(gameDir, ui::Language::English)) {
+    if (auto o = gameplay::loadOptions()) game_.options = *o;
+    game_.selection.controllerSides = {0}; // keyboard/mouse; gamepads are appended by the windowed app
+    fe_ = std::make_unique<ui::FrontEnd>(*res_, game_);
+    fe_->gotoScreen(startScreen);
+    fe_->tick(0);
+}
+
+render::Image FrontEndScene::compose() {
+    return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe_->draw())};
+}
+
+render::Frame FrontEndScene::frame(render::Renderer& r) {
+    // ponytail: one CPU-composited 640x480 texture per frame (exact original glyph/blend behaviour of
+    // ui::composite); switch to per-image/glyph sprites if upload cost ever matters.
+    if (tex_) r.destroyTexture(tex_);
+    tex_ = r.createTexture(compose(), render::Wrap::Clamp);
+    batch_.clear();
+    batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
+    return {{}, {}, &batch_, {0, 0, 0, 1}, {}, nullptr, {}};
+}
+
+std::pair<int, int> toVirtual(int px, int py, std::uint32_t outW, std::uint32_t outH) {
+    render::Rect r = render::fit4x3(outW, outH);
+    if (!r.w || !r.h) return {-1, -1};
+    return {int((px - r.x) * 640 / int(r.w)), int((py - r.y) * 480 / int(r.h))};
+}
+
+void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::function<void(const std::string&)>& onShot) {
+    ui::FrontEnd& fe = s.fe();
+    auto centre = [&](std::string_view name) {
+        int o = fe.screen().find(name);
+        if (o < 0) throw std::invalid_argument("fe-script: no object '" + std::string(name) + "' on " + fe.currentName());
+        ui::Rect b = fe.screen().bounds(o);
+        return std::pair{b.x + b.w / 2, b.y + b.h / 2};
+    };
+    auto frame = [&] { fe.tick(20); };
+    while (!script.empty()) {
+        auto semi = script.find(';');
+        std::string_view step = script.substr(0, semi);
+        script = semi == std::string_view::npos ? std::string_view{} : script.substr(semi + 1);
+        if (step.empty()) continue;
+        auto colon = step.find(':');
+        std::string_view cmd = step.substr(0, colon), arg = colon == std::string_view::npos ? std::string_view{} : step.substr(colon + 1);
+        if (cmd == "click" || cmd == "clickxy" || cmd == "move") {
+            std::pair<int, int> p;
+            if (cmd == "clickxy") {
+                auto comma = arg.find(',');
+                std::from_chars(arg.data(), arg.data() + comma, p.first);
+                std::from_chars(arg.data() + comma + 1, arg.data() + arg.size(), p.second);
+            } else p = centre(arg);
+            fe.pointerMove(p.first, p.second);
+            if (cmd != "move") {
+                fe.pointerDown(p.first, p.second);
+                frame();
+                fe.pointerUp(p.first, p.second);
+            }
+            frame();
+        } else if (cmd == "key") {
+            std::uint32_t bit = ui::fejBit(arg);
+            if (!bit) throw std::invalid_argument("fe-script: unknown key '" + std::string(arg) + "'");
+            fe.key(bit);
+            frame();
+        } else if (cmd == "wait") {
+            int n = 0;
+            std::from_chars(arg.data(), arg.data() + arg.size(), n);
+            for (int i = 0; i < n; ++i) frame();
+        } else if (cmd == "goto") {
+            fe.gotoScreen(arg);
+            frame();
+        } else if (cmd == "shot") {
+            onShot(std::string(arg));
+        } else throw std::invalid_argument("fe-script: unknown step '" + std::string(step) + "'");
+    }
+}
+
+} // namespace f99::app
+
+#include "f99/file.hpp"
+#include "f99/formats/png.hpp"
+#include "f99/platform/window.hpp"
+
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_vulkan.h>
+
+namespace f99::app {
+
+namespace {
+
+// Keyboard -> FEJ bits. ponytail: Input_readKeyboard 0x42E2D0's mapping is not traced; arrows, Enter
+// (confirm = FEJ_BUTC) and Backspace (FEJ_BUTZ, the layouts' "back to icon bar" key) are the obvious subset.
+std::uint32_t fejForKey(SDL_Keycode k) {
+    switch (k) {
+    case SDLK_UP: return ui::FEJ_UP;
+    case SDLK_DOWN: return ui::FEJ_DOWN;
+    case SDLK_LEFT: return ui::FEJ_LEFT;
+    case SDLK_RIGHT: return ui::FEJ_RIGHT;
+    case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: return ui::FEJ_BUTC;
+    case SDLK_BACKSPACE: return ui::FEJ_BUTZ;
+    default: return 0;
+    }
+}
+
+void logMatch(const gameplay::MatchSetup& m, const gameplay::Game& g) {
+    log::info("front end: kick-off requested: mode {} {} (kit {}) v {} (kit {}), stadium {}", m.mode,
+              g.data.teamName(std::size_t(m.teams[0])), m.kits[0], g.data.teamName(std::size_t(m.teams[1])), m.kits[1], m.stadium);
+}
+
+} // namespace
+
+int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings) {
+    FrontEndScene scene(run.gameDir, run.start);
+    if (!run.screenshot.empty()) {
+        auto renderer = render::createVulkanRenderer(cfg, settings);
+        auto shoot = [&](const std::string& path) {
+            render::Image img = renderer->renderOffscreen(scene.frame(*renderer), run.width, run.height);
+            writeFile(path, formats::encodePng(img.width, img.height, img.rgba));
+            log::info("wrote {} (screen {})", path, scene.fe().currentName());
+        };
+        runFrontEndScript(scene, run.script, shoot);
+        if (auto m = scene.fe().takeMatchRequest()) logMatch(*m, scene.game());
+        shoot(run.screenshot);
+        renderer.reset();
+        return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
+    }
+    platform::Window window("FIFA 99", int(run.width), int(run.height), run.fullscreen);
+    cfg.instanceExtensions = platform::Window::vulkanInstanceExtensions();
+    cfg.createSurface = [&](VkInstance inst) {
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        if (!SDL_Vulkan_CreateSurface(window.sdl(), inst, nullptr, &surface)) log::error("SDL_Vulkan_CreateSurface: {}", SDL_GetError());
+        return surface;
+    };
+    cfg.drawableSize = [&] { return window.pixelSize(); };
+    auto renderer = render::createVulkanRenderer(cfg, settings);
+    runFrontEndScript(scene, run.script, [](const std::string&) {});
+    std::uint64_t last = SDL_GetTicks();
+    while (!scene.fe().quitRequested()) {
+        SDL_Event e;
+        bool quit = false;
+        auto [w, h] = window.pixelSize();
+        float scale = SDL_GetWindowPixelDensity(window.sdl());
+        while (SDL_PollEvent(&e)) {
+            auto virt = [&](float x, float y) { return toVirtual(int(x * scale), int(y * scale), w, h); };
+            switch (e.type) {
+            case SDL_EVENT_QUIT: quit = true; break;
+            case SDL_EVENT_MOUSE_MOTION: { auto [x, y] = virt(e.motion.x, e.motion.y); scene.fe().pointerMove(x, y); break; }
+            case SDL_EVENT_MOUSE_BUTTON_DOWN: if (e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = virt(e.button.x, e.button.y); scene.fe().pointerDown(x, y); } break;
+            case SDL_EVENT_MOUSE_BUTTON_UP: if (e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = virt(e.button.x, e.button.y); scene.fe().pointerUp(x, y); } break;
+            case SDL_EVENT_KEY_DOWN:
+                if (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) window.toggleFullscreen();
+                else if (auto b = fejForKey(e.key.key)) scene.fe().key(b);
+                break;
+            default: break;
+            }
+        }
+        if (quit) break;
+        std::uint64_t now = SDL_GetTicks();
+        scene.fe().tick(std::uint32_t(now - last));
+        last = now;
+        if (auto m = scene.fe().takeMatchRequest()) logMatch(*m, scene.game()); // match scene hand-off: see docs/FRONTEND.md
+        if (window.minimized() || !renderer->present(scene.frame(*renderer))) SDL_Delay(16);
+    }
+    renderer.reset();
+    return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
+}
+
+} // namespace f99::app

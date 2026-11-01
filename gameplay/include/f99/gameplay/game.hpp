@@ -1,0 +1,85 @@
+#pragma once
+// The whole front-end game state: the per-save database copy, the options block, the current
+// mode and team selections, competition and team-management state. One instance lives for the
+// program's lifetime; loading a save replaces its parts. See docs/GAME_MODES.md.
+#include "f99/formats/fcdb.hpp"
+#include "f99/gameplay/competition.hpp"
+#include "f99/gameplay/options.hpp"
+#include "f99/gameplay/team_management.hpp"
+
+#include <array>
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <string>
+#include <vector>
+
+namespace f99::gameplay {
+
+// Game mode byte 0x63302B (options block +8), written by Game_setMode 0x44E8C4 (which also loads
+// competition data for 3 and 8..11 through 0x43B0AC). Values passed by the Match Select handler
+// 0x4EBD74 when leaving through each icon; see docs/GAME_MODES.md for the full table and evidence.
+enum class GameMode : std::uint8_t {
+    MatchSelect = 0, // set when Match Select is entered (0x4EBDC7)
+    Demo = 1,        // attract mode: title / match-select idle timeout (0x4FA285, 0x4EC0DD)
+    Friendly = 2,    // FRBN -> fteam, also Quick start QKBN -> fcontrol (0x4EBE88, 0x4EC318)
+    DreamLeague = 3, // ESBN -> eteam (0x4EBF34)
+    GoldenGoal = 4,  // GGBN -> gteam (0x4EC3BB)
+    Training = 5,    // TRBN -> tteam (0x4EC2E5)
+    Highlights = 6,  // HLBN -> loadhigh (0x4EC417)
+    Multiplayer = 7, // MLBN -> mltiplyr (0x4EC3F5)
+    // 8..11: season competitions (set from the season screens; see competition.hpp / GAME_MODES.md)
+};
+
+// Original database as loaded from the game files plus the names needed by lists.
+struct Database {
+    formats::FcdbDatabase db;
+    formats::FcdbNames teamNames;   // FCDB_<lang>.DBI (league + team names, same order as db)
+    formats::FcdbNames playerNames; // FCDBP<lang>.DBI
+    formats::FclgStrings strings;   // FC<lang>.BIN (UI strings, 0x45C374 indexes these)
+
+    // Loads DATA/CMN/FE/FCDB.DBI, FCDB_<lang>.DBI, FCDBP<lang>.DBI and FC<lang>.BIN (case-insensitive).
+    static Database load(const std::filesystem::path& gameDir, std::string_view langFileCode = "ENG");
+    [[nodiscard]] std::size_t teamIndex(std::uint16_t teamId) const; // npos when absent
+    [[nodiscard]] std::size_t playerIndex(std::uint16_t playerId) const;
+    [[nodiscard]] const std::string& teamName(std::size_t teamIndex) const; // fullName
+    [[nodiscard]] std::string playerName(std::size_t playerIndex) const;
+    [[nodiscard]] const std::string& string(std::size_t index) const; // FCLG string, "" when out of range
+};
+
+// One side of the next match as chosen on the team-select / controller screens.
+struct SideSelection {
+    std::int32_t league = 0;     // index into db.leagues shown on the team-select screen
+    std::int32_t team = -1;      // index into db.teams (-1 = none chosen)
+    std::int32_t kit = 0;        // 0 home, 1 away (team-select kit button)
+};
+
+struct Selection {
+    std::array<SideSelection, 2> sides{}; // 0 home, 1 away
+    std::int32_t stadium = 0;             // xSTADIUM choice (index as the exe stores it)
+    std::int32_t timeOfDay = 0;           // xSTADIUM: 0 day ... (see FRONTEND.md)
+    std::int32_t weather = 0;
+    // Controller screen: per device the side it controls (-1 left/home, 0 centre = not playing, 1 right/away),
+    // in the exe's device order.
+    std::vector<std::int8_t> controllerSides;
+    std::int32_t goldenGoalTarget = 1; // Golden Goal mode: goals to win (1..10)
+    std::int32_t trainingDrill = 0;    // Training mode drill
+};
+
+struct Game {
+    std::filesystem::path gameDir;
+    Database original;      // read-only reference copy (never saved)
+    Database data;          // working copy; each save carries its own (manual: "each save has its own database")
+    OptionsBlock options;   // options.sav block 0x633023
+    OptionsBlock matchOptions; // per-match block 0x632FB1 written by the x STADIUM screen
+    bool useMatchOptions = false; // 0x632FBA: 0x44E908 applies matchOptions instead of options
+    GameMode mode = GameMode::MatchSelect;
+    Selection selection;
+    Competition competition;
+    TeamManagementState teamManagement;
+    std::uint32_t seed = 0; // per-match seed handed to the sim (app sets it from the clock / tests fix it)
+
+    static Game load(const std::filesystem::path& gameDir, std::string_view langFileCode = "ENG");
+};
+
+} // namespace f99::gameplay

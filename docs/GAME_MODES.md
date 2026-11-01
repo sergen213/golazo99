@@ -1,0 +1,77 @@
+# Game modes, competitions, team management
+
+Code: `gameplay/` (`f99_gameplay`). Exe addresses are VAs in the retail FIFA99.EXE.
+
+## Game mode byte (options block +8 = 0x63302B, Game_setMode 0x44E8C4)
+
+| Value | Mode | Set by |
+|---|---|---|
+| 0 | Match Select | entering MATCHSEL (0x4EBDC7) |
+| 1 | Demo / attract | title 30 s (0x4FA285), match select 300 s idle (0x4EC0DD) |
+| 2 | Friendly, Quick start | FRBN (0x4EBE88), QKBN (0x4EC318) |
+| 3 | European Dream League | ESBN (0x4EBF34) |
+| 4 | Golden Goal | GGBN (0x4EC3BB); forces half length index 6 "ACTION" on options/stadium |
+| 5 | Training | TRBN (0x4EC2E5) |
+| 6 | Highlights | HLBN (0x4EC417) |
+| 7 | Multiplayer | MLBN (0x4EC3F5) |
+| 8..11 | season competitions | season screens (0x44E8C4 loads competition data for 3 and 8..11 via 0x43B0AC) |
+
+## Friendly, Training, Golden Goal
+
+Friendly flow MATCHSEL → FTEAM → FSTADIUM → FCONTROL → FLOAD → `MatchSetup` (tested). Golden Goal uses GTEAM/
+GSTADIUM/GCONTROL/GLOAD; Training TTEAM → TCONTROL → TLOAD. Goals-to-win (1..10) and training drill selection are
+**untraced** (fields `Selection::goldenGoalTarget`, `trainingDrill` exist; sim `goldenGoalTarget` is passed through).
+`MatchSetup` options come from `toSimOptions` (0x44E330 / 0x44E4A4) of the per-match block when the stadium screen
+filled it (0x632FBA / 0x44E908), else the options block. The sim's own match-mode variable DAT_0065EEC8 is not yet
+derived from the FE mode (writer untraced).
+
+## Competitions
+
+Code: `gameplay/src/competition.cpp` (`Competition`), exe data `gameplay/src/competition_exe.inc`
+(generator `reverse/gameplay/competition_tables.py`). The engine is a function-by-function port of the exe's
+competition object that keeps its memory model byte for byte: object at virtual base 0x10000000 (0x163D0
+bytes), persistent block + engine globals at 0x63305C..0x65A2D0, custom builder script at 0x673888, player
+season stats = table 8 (0x587658, 6-byte records).
+
+Verified exact against the original engine run in an emulator (`reverse/gameplay/oracle/`, unicorn: maps
+the retail exe, loads FCDB through the exe's own DB init, calls 0x4AA5C0 / 0x4AAA00 / 0x4AB5CC / 0x4A9DA4 /
+0x4A9E10): whole object, globals, persistent block and table 8 identical after every step for
+- creation of every type 0..19, 22 and custom 20/21 (formats 0/1/2);
+- full seasons driven by the fixtures screen's simulate path for cups 4..15, Dream League 16, European
+  types 17..19 and custom 20/21;
+- the human-match path (pre-match sync 0x4A9DA4 + 0x52D530 part, score 0x52E600, rebuild + replay
+  0x4A9E10 / 0x4AA248, zero-event 0x52E3DC) for the same types.
+
+Ported (addresses in the source): RNG 0x44F3E8; structure-script interpreter 0x4C85A0 with all 56 handlers
+of 0x58AC34; per-type scripts 0x4AA834 and setups 0x4AB690/0x4AB828/0x4AB8E4/0x4AB998/0x4C7174;
+structures 0x4C8D40 (league 0x4C8F14, cup tree 0x4C921C/0x4C9298, groups 0x4C910C, draw 0x4C8D7C); round
+robin 0x4C7920; knockout pairing 0x4C9768 with kick-off codes 0x4C9A50 and record sort 0x4C9DF0; calendar
+0x4C8008/0x4C7EDC/0x4C7F74/0x4C7FA8; match order 0x4C9C48; match day 0x44F790/0x44F6AC/0x44FC48/0x44FD5C;
+CPU result 0x4C60F0 (strength table 0x589EA4); scorers/cards/injuries 0x4C646C with the default line-up
+0x52168C block 0 (formation table 0x592C4C, slot table 0x592CC4, 0x5246EC/0x524630/0x5244CC); stats
+0x4CA6A8/0x4A7B10/0x4A7C10; tables 0x4505D0 (points per result from script opcodes 9/10/11 - there is
+no fixed 3/1/0), sort 0x4C9F84/0x4CA030 (tie-break list per phase: goals for, home/away goals, goal
+difference, wins, away wins, head-to-head 0x4CA354, human-team order), qualification rules 0x450A78/
+0x450C58, pools 0x4C6B70/0x4C6C88/0x4C6D24/0x4C6E7C/0x4C6F14/0x4C7060, cup trees 0x44FEBC, Dream League
+head-to-head matrix 0x450720 and RANDOMISE 0x4ABB24/0x4ABCA4, forfeits 0x4C6A0C/0x4C6AD0, persistent block
+0x4AA010/0x4AA248/0x4AA3E0/0x4AA454/0x4AA4C4, stats blob 0x4A746C/0x4A77C8, user-DB table sections 0x4A6B04.
+
+Limits (honest): only table 5 (xfer.db) of the user database is native; tables 3/4/6 (custom teams, custom
+players, tmmng line-ups) are saved as empty and ignored on load; with tmmng empty the exe always uses the
+default line-up, which is what is ported (the tmmng path of 0x52168C, blocks 1/2, kick takers 0x522EA4 and
+bench 0x522C60 are not). Non-cup types (friendlies 0..3, 22) are created exactly but never saved (0x4AA010
+leaves EDI unset for them). Custom type 20 with format 0 divides by zero in the exe too (0x4C8D7C).
+
+## Team management, player and team edit
+
+Implemented from 0x52D084 / 0x52CFE4 / 0x52D258 / 0x4ABD90:
+- Transfers are club-to-club (TMTRANFR 0x4EEB00). Refusals: seller squad <= 16 (FCLG 0xA21), buyer squad >= 25 (0xA03),
+  player value (FCDB w1 0..15) > buyer bankroll (0xA0A), same team / table full (3000) / record conflicts.
+- Bankroll = base (FCDB budget; custom.db base not yet supported) + value(original roster) − value(current squad).
+- Records follow xfer.db (player id, original team index, current team index; removed when back home).
+- Edits apply to the per-save database copy `Game::data`; `Game::original` is never changed.
+
+Not traced: line-up/formation/strategy/positioning/kick-taker storage (tmmng.db 0x70-byte records), custom team
+records (custom.db 0x2C), player edit packer, line-up validity messages (0xA05/0xA07 min 11, 0xA08 max 22, 0xA22
+starting keeper, 0xA23 ≥ 7 starters, 0xA09 suspended sub — known strings, rules not ported). The match line-up is
+the current squad in roster order.

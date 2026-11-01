@@ -1,0 +1,158 @@
+#pragma once
+// Interactive front end: screen stack, the layout message system (OM_* / SM_* records of the LAY/INC/VIS
+// files) and per-screen controllers ported from the exe's screen handlers (registered in the exe by
+// 0x485F34(name, handler); one controller per handler). Docs: docs/FRONTEND.md.
+#include "f99/gameplay/game.hpp"
+#include "f99/gameplay/match_setup.hpp"
+#include "f99/ui/ui.hpp"
+
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <utility>
+#include <vector>
+
+namespace f99::ui {
+
+// SM_* screen messages (DATA/FEART/FEMSG.BIN values; the exe handler receives the id in DX).
+enum Sm : int {
+    SM_CREATE = 0, SM_DESTROY = 1, SM_INIT = 2, SM_INITOBJECTS = 3, SM_DRAW = 8, SM_TICK = 9, SM_QUIT_OVERLAY = 10,
+    SM_QUIT_GAME = 11, SM_DIALOG_RETURN = 12, SM_BUTTON_DOWN = 13, SM_BUTTON_UP = 14, SM_FORWARD = 15, SM_BACKWARD = 16,
+    SM_HOTKEY = 17, SM_PROCESS_SELECTION = 18, SM_PROCESS_HIGHLIGHT = 19, SM_PROCESS_SCROLL = 20, SM_PROCESS_CANCEL = 21,
+    SM_PROCESS_DRAG = 22, SM_ALPHAKEY_DOWN = 23, SM_ALPHAKEY_UP = 24, SM_HOTKEY_DOWN = 25, SM_HOTKEY_UP = 26,
+    SM_MOUSE_COORD = 27, SM_DEFAULT_HILITE_OBJECT = 28, SM_HILITED_OBJECT = 29, SM_UNHILITE_OBJECT = 30,
+    SM_GOTO_SCREEN = 31, SM_CONTROLLER_SELECT = 32, SM_SWAPHILITE = 33, SM_IORESULT = 34, SM_SET_NO_DRAW = 35,
+    SM_PLAYSOUND = 36,
+};
+
+// FEJ_* input bits (FEMSG.BIN). FEJ_CR / FEJ_ESC / FEJ_KEY* are key codes, not bits.
+enum Fej : std::uint32_t {
+    FEJ_UP = 0x4000000, FEJ_DOWN = 0x8000000, FEJ_RIGHT = 0x10000000, FEJ_LEFT = 0x20000000,
+    FEJ_BUTA = 0x10000, FEJ_BUTB = 0x20000, FEJ_BUTC = 0x40000, FEJ_BUTX = 0x80000, FEJ_BUTY = 0x100000,
+    FEJ_BUTZ = 0x200000, FEJ_BUTL = 0x400000, FEJ_BUTR = 0x800000, FEJ_SELECT = 0x1000000, FEJ_START = 0x2000000,
+    FEJ_MOUSEL = 0x40000000, FEJ_MOUSER = 0x80000000,
+};
+// FEJ_* symbol name -> bit (0 when unknown); used to match Message keyMask fields.
+std::uint32_t fejBit(std::string_view name);
+
+// FESFX_* front-end sound ids.
+enum Fesfx : int { FESFX_ABORT = 0, FESFX_CURSOR = 1, FESFX_SELECT = 2, FESFX_SELECTNEXT = 3, FESFX_SCROLL = 4, FESFX_RANDOM = 5, FESFX_END = 6, FESFX_NONE = 7 };
+
+struct ScreenMsg {
+    int id = 0;            // Sm
+    int sender = -1;       // object index in the current screen (-1 = none / screen)
+    std::string senderName{}; // OBJECTNAME of the sender ("" = none)
+    std::uint32_t key = 0; // FEJ bits of the input that triggered it
+    int param1 = 0, param2 = 0;
+    [[nodiscard]] bool from(std::string_view name) const { return formats::iequals(senderName, name); }
+};
+
+class FrontEnd;
+// Returns true when handled (the exe handlers return 1 unless they fall through to the default 0x486370).
+using ScreenHandler = std::function<bool(FrontEnd&, const ScreenMsg&)>;
+
+struct ControllerInfo {
+    std::string screen;     // upper case screen name
+    std::uint32_t exeHandler = 0; // handler VA in FIFA99.EXE
+    ScreenHandler handler;
+};
+
+// Output side effects the app consumes.
+struct AudioSink {
+    virtual ~AudioSink() = default;
+    virtual void sfx(int fesfx) { (void)fesfx; }
+    virtual void music(std::string_view track) { (void)track; } // "" stops
+};
+
+class FrontEnd {
+public:
+    FrontEnd(Resources& res, gameplay::Game& game, AudioSink* audio = nullptr);
+    ~FrontEnd();
+
+    [[nodiscard]] gameplay::Game& game() { return *game_; }
+    [[nodiscard]] Resources& resources() { return *res_; }
+    [[nodiscard]] Screen& screen(); // top of the stack (throws when empty)
+    [[nodiscard]] bool hasScreen() const { return !stack_.empty(); }
+    [[nodiscard]] std::string currentName() const;
+    // Screen under the current pop-up (nullptr when the top is not an overlay).
+    [[nodiscard]] Screen* below();
+
+    // 0x45B618(name): replace the current screen (applied before the next tick/draw, as the exe queues it).
+    void gotoScreen(std::string_view name);
+    // 0x45B5C8: back to the previous (non-pop-up) screen.
+    void back() { if (!previous_.empty()) gotoScreen(previous_); }
+    // Overlay (ISPOPUP screen) on top of the current one; closing returns SM_DIALOG_RETURN to the screen below.
+    void pushPopup(std::string_view name);
+    void closePopup(int result);
+    // 0x487710: the MESSAGE pop-up with an FCLG string and the given button set; result comes back as
+    // SM_DIALOG_RETURN (param1 = button index).
+    void messageBox(std::string text, int buttons);
+    void quit() { quit_ = true; } // Exit confirmed (0x48A2C0 path)
+    [[nodiscard]] bool quitRequested() const { return quit_; }
+
+    // Match hand-off.
+    void requestMatch(gameplay::MatchSetup s) { match_ = std::move(s); }
+    std::optional<gameplay::MatchSetup> takeMatchRequest() { return std::exchange(match_, std::nullopt); }
+
+    // Input (640x480 virtual coordinates). Mouse is the primary FE input; keys are FEJ bits.
+    void pointerMove(int x, int y);
+    void pointerDown(int x, int y);
+    void pointerUp(int x, int y);
+    void key(std::uint32_t fej); // press+release
+    // Advances the front end by `ms` milliseconds: FE clock, pending screen switch, SM_TICK.
+    void tick(std::uint32_t ms = 20);
+    // 0x45C22C: FE clock in 1/100 s; 0x45C23C: clock value of the last input.
+    [[nodiscard]] std::uint32_t clock() const { return clock_; }
+    [[nodiscard]] std::uint32_t lastInput() const { return lastInput_; }
+    [[nodiscard]] std::vector<DrawCommand> draw();
+
+    // Sends a screen message to the current screen's controller (default handling when absent/unhandled).
+    bool send(const ScreenMsg& m);
+    void sfx(int fesfx);
+    void music(std::string_view track);
+
+    // Registry (all controllers of ui/src/screens; screens without a controller still navigate by data).
+    static const std::map<std::string, ControllerInfo>& controllers();
+
+private:
+    struct Entry {
+        std::unique_ptr<Screen> screen;
+    };
+    Resources* res_;
+    gameplay::Game* game_;
+    AudioSink* audio_;
+    std::vector<Entry> stack_;
+    std::optional<std::string> pending_;
+    std::string previous_;
+    std::optional<gameplay::MatchSetup> match_;
+    bool quit_ = false;
+    std::uint32_t clock_ = 0, clockMs_ = 0, lastInput_ = 0;
+    int pressed_ = -1;
+    std::map<std::string, ScreenRef> refs_;
+    void switchNow(const std::string& name, bool popup);
+    std::map<std::string, int> groupFocus_; // GROUPID -> last hilited member
+    void deliver(int object, std::string_view trigger, std::uint32_t key);
+    void dispatch(int object, const formats::LayoutMessage& m, std::uint32_t key);
+    void listOp(int object, std::string_view op);
+
+public:
+    // OM_HILITE on an object: moves focus, fires OM_UNHILITE on the old and OM_HILITE on the new object.
+    void setFocus(int object);
+    // Fires `trigger` (OM_*) on an object of the current screen as if it had received it (scripts / controllers).
+    void fire(int object, std::string_view trigger, std::uint32_t key) { deliver(object, trigger, key); }
+};
+
+// Controller registration: each screens/*.cpp file defines one of these and adds its handlers.
+using Registry = std::map<std::string, ControllerInfo>;
+void add(Registry& r, std::string_view screen, std::uint32_t exeHandler, ScreenHandler h);
+void registerCoreScreens(Registry& r);            // FrontEndModes: legalscr, fevideo, title, matchsel, credits
+void registerCompetitionScreens(Registry& r);     // FeCompetition: season menu, creators, fixtures/standings/results/charts, Dream League
+void registerTeamManagementScreens(Registry& r);  // FeTeamMgmt: tm*, plyredit, teamedit
+void registerOptionsSaveScreens(Registry& r);     // FeOptionsSaves: foption, loadgame, savegame, loadhigh
+void registerMatchFlowScreens(Registry& r);       // FeMatchFlow: x TEAM, x CONTROL, x STADIUM, x LOAD, mltiplyr
+
+} // namespace f99::ui

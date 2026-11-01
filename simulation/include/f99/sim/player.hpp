@@ -336,6 +336,9 @@ struct PlayerShared {
     std::int32_t spWait183 = 0, spWait188 = 0; // DAT_0059F33C / 0x59F370
     Vec3 subWalkPos;                           // DAT_006A3960 substitution walk-back point (State186)
     Vec3 takerSpot;                            // DAT_006A396C set-piece taker spot (State183)
+    std::int32_t k201Walk = 0;                 // DAT_0059F464 State201 distance walked holding the ball
+    Vec3 k201Last;                             // DAT_0059F46C State201 last position (0x59F468 frame stamp: never read)
+    std::int32_t k201Deadline = 0;             // DAT_0059F478 State201 elapsedSec deadline
 };
 
 // Contract used by Sim_frame (sim.cpp):
@@ -454,6 +457,10 @@ int Input_dirToVector(std::uint32_t bits, std::int32_t* x, std::int32_t* z); // 
 void Input_clearEdges(World& w, int c);                                  // 0x466888
 void Input_processController(World& w, int c, Fixed dt);                 // 0x4668AC
 void Input_initControllers(World& w);                                    // 0x466D84
+// 0x4554C0 (Match_run 0x40A6ED via 0x466600): bind controller c to the team (0/1; other = unbind)
+// with device type devType (button masks 0x58BAE8 row).
+void Input_assignController(World& w, int c, int team, int devType);
+void Player_requestKick(World& w, int pid, int code);                    // 0x4E28CC (EDX code)
 void Input_bindGestureTables(World& w, int c, int ctx, int devType);     // 0x4E0DAC
 void Input_selectContext(World& w, int pid, Fixed dt, std::uint32_t buttons); // 0x4E0E24 per controlled player
 void Input_setGestureContext(World& w, int c, int ctx);                  // 0x4E1598 (ctx -1 = none)
@@ -476,6 +483,9 @@ int Team_nearestPlayer_4522B0(const World& w, const Vec3& pos, int team, int exc
 int Team_nearestPlayer_4522D8(const World& w, const Vec3& pos, int team, int excludeSlot);  // 0x4522D8
 int Team_findKeeper(const World& w, int team);                           // 0x45299C (-1 none)
 void SetPiece_cycleMode(World& w, int pid);                              // 0x44C5D4
+void SetPiece_takeAim_44C560(World& w, int pid);                         // 0x44C560
+void SetPiece_begin(World& w, int pid, Angle a, int flag);               // 0x44C3E0 (EDX angle, EBX flag)
+void SetPiece_reset(World& w);                                           // 0x44C5B4
 void SetPiece_computeKick(World& w, KickVec* rel, std::int32_t* lift, Fixed* spin); // 0x44C6D0
 
 } // namespace f99::sim

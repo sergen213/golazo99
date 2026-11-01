@@ -2,6 +2,7 @@
 //   fifa99 --scene pitch                       window (F11 / Alt+Enter fullscreen, ESC quits)
 //   fifa99 --screenshot out.png --scene ui     offscreen render to PNG, no window
 #include "match_demo.hpp"
+#include "frontend.hpp"
 #include "scenes.hpp"
 
 #include "f99/file.hpp"
@@ -27,7 +28,7 @@ using namespace f99;
 namespace {
 
 constexpr const char* kUsage =
-    "usage: fifa99 [--scene pitch|ui|match-demo] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
+    "usage: fifa99 [--scene pitch|ui|match-demo|frontend] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
     "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
     "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa]\n"
     "              [--screenshot out.png --width W --height H] [--fullscreen] [--frames N] [--smoke]\n"
@@ -114,6 +115,7 @@ int run(int argc, char** argv) {
         } else throw std::invalid_argument("unknown argument '" + std::string(a) + "'\n" + kUsage);
     }
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
+    if (scene == "frontend") return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen}, cfg, settings);
 
     // Frame source: the asset demo scenes are static; match-demo ticks at 30 Hz (F1..F8 cameras, F9 replay orbit).
     auto makeSource = [&](render::Renderer& r) {

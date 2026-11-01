@@ -1,0 +1,306 @@
+// Team select, stadium, controller select, loading and multiplayer screens (docs/FRONTEND.md).
+#include "f99/gameplay/team_select.hpp"
+#include "f99/ui/frontend.hpp"
+
+#include <algorithm>
+#include <charconv>
+
+namespace f99::ui {
+
+using gameplay::GameMode;
+
+namespace {
+
+// ---- x TEAM: FTEAM 0x4ED9C8, GTEAM 0x4EDC88, TTEAM 0x4EDF34 --------------------------------------
+// Per side a league list and a team list (0x51EFB0 model; leagues 0x48DC58 / teams 0x4AD05C). FTEAM/GTEAM:
+// left LI02 league + LI01 team, right LI00 league + LI03 team; TTEAM has only the left pair.
+struct SideObjects {
+    const char *league, *team;
+};
+constexpr SideObjects kSides[2] = {{"LI02", "LI01"}, {"LI00", "LI03"}};
+
+int formatWidth(const formats::LayoutObject& o) {
+    const std::string* f = o.prop("FORMAT");
+    if (!f) return o.width;
+    auto w = f->find_first_of("wW");
+    int v = o.width;
+    if (w != std::string::npos) std::from_chars(f->data() + w + 1, f->data() + f->size(), v);
+    return v;
+}
+
+// 0x51F564: the full name when it fits the column, else the short name, else the abbreviation.
+std::string fitTeamName(FrontEnd& fe, const formats::LayoutObject& list, std::size_t team) {
+    const auto& n = fe.game().data.teamNames.teams.at(team);
+    auto font = fe.resources().font(ScreenKind::FrontEnd, list.intProp("FONTID", 0));
+    int w = formatWidth(list);
+    if (!font || textWidth(*font, n.fullName) <= w) return n.fullName;
+    if (textWidth(*font, n.shortName) <= w) return n.shortName;
+    return n.abbreviation;
+}
+
+void fillTeams(FrontEnd& fe, int side) {
+    Screen& s = fe.screen();
+    auto& sel = fe.game().selection.sides[std::size_t(side)];
+    int lo = s.find(kSides[side].team);
+    if (lo < 0) return;
+    auto leagues = gameplay::teamSelectLeagues(fe.game().options[gameplay::opt::Language]);
+    auto& ll = s.list(kSides[side].league);
+    auto teams = gameplay::leagueTeams(fe.game().data, leagues[std::size_t(std::clamp(ll.selected, 0, int(leagues.size()) - 1))]);
+    auto& tl = s.list(kSides[side].team);
+    tl.reset();
+    for (auto t : teams) tl.add({fitTeamName(fe, s.layout().objects[std::size_t(lo)], t)});
+    // keep the previous team when it is in this league (0x51F564 reselects the stored team id)
+    for (std::size_t i = 0; i < teams.size(); ++i)
+        if (int(teams[i]) == sel.team) tl.selected = int(i), tl.top = int(i);
+}
+
+void readSide(FrontEnd& fe, int side) {
+    Screen& s = fe.screen();
+    if (s.find(kSides[side].team) < 0) return;
+    auto leagues = gameplay::teamSelectLeagues(fe.game().options[gameplay::opt::Language]);
+    auto& sel = fe.game().selection.sides[std::size_t(side)];
+    std::uint16_t id = leagues[std::size_t(std::clamp(s.list(kSides[side].league).selected, 0, int(leagues.size()) - 1))];
+    sel.league = int(gameplay::leagueIndex(fe.game().data, id));
+    auto teams = gameplay::leagueTeams(fe.game().data, id);
+    int t = s.list(kSides[side].team).selected;
+    if (t >= 0 && t < int(teams.size())) sel.team = int(teams[std::size_t(t)]);
+    // team name labels TM01 / TM02 (0x4AE660)
+    s.setText(side == 0 ? "TM01" : "TM02", sel.team >= 0 ? fe.game().data.teamName(std::size_t(sel.team)) : std::string());
+}
+
+void initSide(FrontEnd& fe, int side) {
+    Screen& s = fe.screen();
+    if (s.find(kSides[side].league) < 0) return;
+    auto& g = fe.game();
+    auto leagues = gameplay::teamSelectLeagues(g.options[gameplay::opt::Language]);
+    auto& sel = g.selection.sides[std::size_t(side)];
+    if (sel.team < 0) { // 0x4AE39C defaults (registry language; English build = 0)
+        auto d = gameplay::defaultFriendlyTeams(0);
+        sel.league = int(gameplay::leagueIndex(g.data, d[0]));
+        sel.team = int(g.data.teamIndex(d[1 + side]));
+    }
+    auto& ll = s.list(kSides[side].league);
+    ll.reset();
+    for (std::size_t i = 0; i < leagues.size(); ++i) {
+        std::size_t li = gameplay::leagueIndex(g.data, leagues[i]);
+        ll.add({li < g.data.teamNames.leagues.size() ? g.data.teamNames.leagues[li] : std::string()});
+        if (int(li) == sel.league) ll.selected = int(i), ll.top = int(i);
+    }
+    fillTeams(fe, side);
+    readSide(fe, side);
+}
+
+const char* stadiumScreen(GameMode m) {
+    switch (m) {
+    case GameMode::GoldenGoal: return "GSTADIUM";
+    default: return "FSTADIUM";
+    }
+}
+
+bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
+    switch (m.id) {
+    case SM_INIT:
+        initSide(fe, 0);
+        initSide(fe, 1);
+        return false;
+    case SM_PROCESS_SELECTION: {
+        // BTL1/BTR1/LI02: left league changed -> refill left teams; BTL3/BTR3/LI00: right league.
+        // BTL2/BTR2/LI01, BTL4/BTR4/LI03: team changed (0x4ED9C8 at 0x4EDA89..0x4EDBBB).
+        for (int side = 0; side < 2; ++side) {
+            std::string n = side == 0 ? "1" : "3";
+            if (m.from("BTL" + n) || m.from("BTR" + n) || m.from(kSides[side].league)) fillTeams(fe, side);
+        }
+        readSide(fe, 0);
+        readSide(fe, 1);
+        return true;
+    }
+    case SM_FORWARD: // 0x4EDBF6: commit both sides (0x4AE2E4) and continue
+        readSide(fe, 0), readSide(fe, 1);
+        fe.gotoScreen(fe.game().mode == GameMode::Training ? "TCONTROL" : stadiumScreen(fe.game().mode));
+        return true;
+    case SM_BACKWARD:
+        fe.gotoScreen("MATCHSEL");
+        return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) return teamSelect(fe, {.id = SM_FORWARD});
+        if (m.from("IC02")) return teamSelect(fe, {.id = SM_BACKWARD});
+        if (m.from("IC01")) { fe.messageBox(fe.game().data.string(0x11C), 2); return true; } // 0x48A2C0 quit
+        return true; // IC05 (save default teams dialog 0x521344): see FRONTEND.md
+    case SM_DIALOG_RETURN:
+        if (m.param1 == 0) fe.quit();
+        return true;
+    default: return false;
+    }
+}
+
+// ---- x STADIUM 0x4EC580: per-match options in the block 0x632FB1 (Game::matchOptions) ------------
+// Rows (sender, ECX 0 = next / 1 = previous): HF04 half length +0x23 (0..5, golden goal fixed 6), HOT1 weather
+// +0x2D (0..5), SPD1 game speed +0x12 (0..3), STA1 stadium (19 rows, +0x21 = code), DIF1 difficulty +0x0A
+// (0..2), DAY1 day/night +0x22 (1/2). Values are drawn by cycling the buttons' shape sets (OMBUT_NEXTSET,
+// 0x4ECF58), which this renderer does not model; the stadium name is set as text.
+int g_stadiumRow = 0;
+
+void stadiumLabels(FrontEnd& fe) {
+    auto rows = gameplay::stadiumRows();
+    fe.screen().setTextId("STAD", rows[std::size_t(g_stadiumRow)].stringIndex);
+}
+
+bool cycle(std::uint8_t& v, int n, int dir) {
+    v = std::uint8_t(dir == 0 ? (v + 1) % n : (v == 0 ? n - 1 : v - 1));
+    return true;
+}
+
+bool stadium(FrontEnd& fe, const ScreenMsg& m) {
+    auto& g = fe.game();
+    auto& b = g.matchOptions;
+    namespace o = gameplay::opt;
+    switch (m.id) {
+    case SM_INIT: {
+        b = g.options; // 0x44E654 / 0x44E61C
+        g.useMatchOptions = true;
+        auto rows = gameplay::stadiumRows();
+        g_stadiumRow = 0;
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].code == b[o::Stadium]) g_stadiumRow = int(i);
+        b[o::Stadium] = std::uint8_t(rows[std::size_t(g_stadiumRow)].code);
+        if (g.mode == GameMode::GoldenGoal) b[o::HalfLength] = 6;
+        else b[o::HalfLength] %= 6;
+        b[o::Weather] %= 6;
+        if (b[o::TimeOfDay] != 2) b[o::TimeOfDay] = 1;
+        b[o::Difficulty] %= 3;
+        b[o::GameSpeed] %= 4;
+        stadiumLabels(fe);
+        return false;
+    }
+    case SM_PROCESS_SELECTION: {
+        int dir = m.param2;
+        if (m.from("HF04")) { if (g.mode != GameMode::GoldenGoal) cycle(b[o::HalfLength], 6, dir); }
+        else if (m.from("HOT1")) cycle(b[o::Weather], 6, dir);
+        else if (m.from("SPD1")) cycle(b[o::GameSpeed], 4, dir);
+        else if (m.from("DIF1")) cycle(b[o::Difficulty], 3, dir);
+        else if (m.from("DAY1")) b[o::TimeOfDay] = b[o::TimeOfDay] == 1 ? 2 : 1;
+        else if (m.from("STA1")) {
+            int n = int(gameplay::stadiumRows().size());
+            g_stadiumRow = dir == 0 ? (g_stadiumRow + 1) % n : (g_stadiumRow + n - 1) % n;
+            b[o::Stadium] = std::uint8_t(gameplay::stadiumRows()[std::size_t(g_stadiumRow)].code);
+            stadiumLabels(fe);
+        }
+        g.selection.stadium = b[o::Stadium];
+        g.selection.timeOfDay = b[o::TimeOfDay];
+        g.selection.weather = b[o::Weather];
+        return true;
+    }
+    case SM_FORWARD: { // 0x4ECDBC
+        g.selection.stadium = b[o::Stadium], g.selection.timeOfDay = b[o::TimeOfDay], g.selection.weather = b[o::Weather];
+        switch (g.mode) {
+        case GameMode::Friendly: fe.gotoScreen("FCONTROL"); break;
+        case GameMode::DreamLeague: fe.gotoScreen("ECONTROL"); break;
+        case GameMode::GoldenGoal: fe.gotoScreen("GCONTROL"); break;
+        case GameMode::Training: fe.gotoScreen("TCONTROL"); break;
+        default: if (std::uint8_t(g.mode) >= 8 && std::uint8_t(g.mode) <= 11) fe.gotoScreen("SCONTROL"); break;
+        }
+        return true;
+    }
+    case SM_BACKWARD: // 0x4ECCD4
+        fe.gotoScreen(g.mode == GameMode::GoldenGoal ? "GTEAM" : "FTEAM");
+        return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) return stadium(fe, {.id = SM_FORWARD});
+        if (m.from("IC02")) return stadium(fe, {.id = SM_BACKWARD});
+        if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 2); return true; }
+        return true; // IC04 = help (0x4876A0)
+    case SM_DIALOG_RETURN:
+        if (m.param1 == 0) fe.quit();
+        return true;
+    default: return false;
+    }
+}
+
+// ---- x CONTROL 0x465E48: which side each input device controls ---------------------------------
+// The exe tracks up to 8 machines x 4 pads (network aware, SM_CONTROLLER_SELECT); locally: device i moves
+// between home (-1), none (0) and away (+1) with its arrow buttons. IC03 (0x465C08) starts the match load.
+bool control(FrontEnd& fe, const ScreenMsg& m) {
+    auto& g = fe.game();
+    auto& sides = g.selection.controllerSides;
+    auto names = [&] {
+        for (int s = 0; s < 2; ++s) {
+            int t = g.selection.sides[std::size_t(s)].team;
+            fe.screen().setText(s == 0 ? "TM01" : "TM02", t >= 0 ? g.data.teamName(std::size_t(t)) : std::string());
+        }
+    };
+    switch (m.id) {
+    case SM_INIT:
+        if (sides.empty()) sides = {0};
+        if (std::ranges::all_of(sides, [](auto v) { return v == 0; })) sides[0] = -1; // first device plays the home side
+        names();
+        return false;
+    case SM_PROCESS_SELECTION:
+        // ARR0/ARR1: device 0 left/right; ARR2/ARR3: device 1 (when present)
+        for (int d = 0; d < 2 && d < int(sides.size()); ++d) {
+            if (m.from("ARR" + std::to_string(d * 2))) sides[std::size_t(d)] = std::int8_t(std::max(-1, sides[std::size_t(d)] - 1));
+            if (m.from("ARR" + std::to_string(d * 2 + 1))) sides[std::size_t(d)] = std::int8_t(std::min(1, sides[std::size_t(d)] + 1));
+        }
+        return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) {
+            switch (g.mode) {
+            case GameMode::DreamLeague: fe.gotoScreen("ELOAD"); break;
+            case GameMode::GoldenGoal: fe.gotoScreen("GLOAD"); break;
+            case GameMode::Training: fe.gotoScreen("TLOAD"); break;
+            default: fe.gotoScreen(std::uint8_t(g.mode) >= 8 ? "SLOAD" : "FLOAD"); break;
+            }
+            return true;
+        }
+        if (m.from("IC02")) { fe.gotoScreen(g.mode == GameMode::Training ? "TTEAM" : stadiumScreen(g.mode)); return true; } // 0x45B5C8 back
+        if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 2); return true; }
+        return true;
+    case SM_DIALOG_RETURN:
+        if (m.param1 == 0) fe.quit();
+        return true;
+    default: return false;
+    }
+}
+
+// ---- x LOAD 0x4ED4BC: loading screen; SM_TICK hands over to the match (0x45C1C0 sets the run flag) ----
+bool load(FrontEnd& fe, const ScreenMsg& m) {
+    switch (m.id) {
+    case SM_INIT: return false;
+    case SM_TICK: {
+        auto& g = fe.game();
+        if (g.selection.sides[0].team < 0 || g.selection.sides[1].team < 0) { // demo (title timeout) without teams
+            auto d = gameplay::defaultFriendlyTeams(0);
+            g.selection.sides[0].team = int(g.data.teamIndex(d[1]));
+            g.selection.sides[1].team = int(g.data.teamIndex(d[2]));
+        }
+        fe.requestMatch(gameplay::makeMatchSetup(g));
+        fe.gotoScreen("MATCHSEL"); // the exe returns to the mode's screen after the match
+        return true;
+    }
+    default: return true;
+    }
+}
+
+// ---- MLTIPLYR 0x4FBA58: network play is out of scope; the screen is shown, connection buttons disabled.
+bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
+    if (m.id == SM_INIT) {
+        Screen& s = fe.screen();
+        for (const auto& o : s.layout().objects)
+            if (o.type == int(formats::LayoutObjectType::Button) && !o.name.starts_with("IC")) s.enable(o.name, false);
+        return false;
+    }
+    if (m.id == SM_GOTO_SCREEN && !m.from("IC01")) { fe.gotoScreen("MATCHSEL"); return true; }
+    return false;
+}
+
+} // namespace
+
+void registerMatchFlowScreens(Registry& r) {
+    for (const char* s : {"FTEAM", "GTEAM"}) add(r, s, s[0] == 'F' ? 0x4ED9C8 : 0x4EDC88, teamSelect);
+    add(r, "TTEAM", 0x4EDF34, teamSelect);
+    for (const char* s : {"FSTADIUM", "ESTADIUM", "GSTADIUM", "SSTADIUM"}) add(r, s, 0x4EC580, stadium);
+    for (const char* s : {"FCONTROL", "ECONTROL", "GCONTROL", "SCONTROL", "TCONTROL"}) add(r, s, 0x465E48, control);
+    for (const char* s : {"FLOAD", "ELOAD", "GLOAD", "HLOAD", "SLOAD", "SFLOAD", "TLOAD", "EFLOAD"}) add(r, s, 0x4ED4BC, load);
+    add(r, "MLTIPLYR", 0x4FBA58, multiplayer);
+}
+
+} // namespace f99::ui

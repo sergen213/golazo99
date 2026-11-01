@@ -347,3 +347,14 @@ p[0x168] = (26 - A[0x32]) / 32;
 4. Meaning of the surface-table indices and of fun-mode bits in `DAT_0065ef55` (1 side walls, 4 big curve,
    0x10 possession timer); rating A[0x32].
 5. AISEQS.TBI / AITMPS.TBI animation sequence tables (passed to `Match_setupOptions` 0x4544D0).
+
+## 11. Additional findings from the native port (2026-10)
+
+- **RNG** `Rng_next` 0x4BB000: a lagged add-with-carry generator over six 16-bit words at 0x589038..0x58904C, plus a ripple counter. It returns 0..0xFFFF and stores the result in 0x65F2E0. `Rng_seed` 0x4BAFD8 sets word i = (signed char)"ArCaDe"[i] + seed<<25 and is called from Match_init 0x4546F8.
+- **Time-slice split list** 0x677474 (20 × {delta, prev, next}). `Sim_scheduleSplit` 0x4DFFB8 is called by player states (0x4BFC4C, 0x534D34, …). It forces a Sim_frame boundary N frames ahead, and the remaining slice time carries into the next tick (0x677570).
+- **Fast-forward**: the restart sequences set DAT_0065f278 bits 0x40/0x80 through 0x454E3C. While they are set, Sim_advance runs 30-frame slices (clock dt 2 frames under 0x40, 30 under 0x80 alone) until the phase is 9, then runs one more slice. Sim_advance also clears the low byte of the scaled dt (`mov [esp], bl`).
+- **DAT_0065F2B4** is the shared focus vector: the head aim of every player in 0x4BC124, and the camera. Sim_frame points it at a possessor whose ball height is ≤ 0x30, otherwise at the ball.
+- **Restart sequences**: 0x4CB7FC/0x4CB904 move the movement object 0x66764C. This is most likely the referee (states 0x83–0x85 face 0x667668), not the camera. The cut-scene path is `CutScene_playForEvent` 0x4643F0, which always sets 0x66341C = 1 and starts a script only when one matches.
+- **Card bits** 0x4D0338 in attribute byte +0x40: a yellow sets 2 and clears 4; a second yellow becomes `(f & 0xD5) | 0x28` (red + sent off); a red sets 0x28.
+- **Kick_plan** 0x4D0CFC takes (EAX player, EDX vec, EBX mode, ECX coord mode, stack target*, lift, useHigh, spin, kind, animClass, a6, int8 animArg). It uses 17 animation classes (jump table 0x4D0CBC) and the animation tables 0x58B158/0x58B180/0x58B1A8, indexed moving*10 + side*2 + left. Side classes are 0x55/0xC7/0x180.
+- **Animation engine**: `docs/SIMULATION_STATUS.md` lists the ported functions. Engine time is 8.8 frames. A clip key spans 0x200 << (flags & 1). Key indices are clamped to [0, keys − 1] (0x5034F0). The yaw interpolation uses `(ya − yb) & 0x3FF` with (1 − frac) on the long side (sic). A synced locomotion clip starts at the best gait-phase key among its first 6 keys (0x50093C).

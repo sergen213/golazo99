@@ -1,6 +1,8 @@
 #include "f99/file.hpp"
 #include "f99/ui/ui.hpp"
 #include <algorithm>
+#include <array>
+#include <cctype>
 #include <charconv>
 #include <format>
 
@@ -78,6 +80,7 @@ Screen Screen::load(Resources& res, const ScreenRef& ref) {
     const auto* inc = doc(".INC");
     const auto* vis = doc(".VIS");
     s.layout_ = formats::ScreenLayout::build(ref.name, *lay, inc, vis, "PC");
+    s.state_.resize(s.layout_.objects.size());
     if (!s.layout_.hilitePane.empty())
         for (std::size_t i = 0; i < s.layout_.objects.size(); ++i)
             if (iequals(s.layout_.objects[i].name, s.layout_.hilitePane)) s.focus_ = int(i);
@@ -119,11 +122,58 @@ const formats::FshBitmap* Screen::shape(const formats::FshFile& f, const std::st
     return nullptr;
 }
 
+namespace {
+
+// List FORMAT ("w128 al c4 {%s} x35 {No.%s}"): w = column width, x = column x, a[lcr] = align,
+// c = text colour id; each {...} is one column whose %s takes the item's next string.
+struct ListColumn {
+    int x = 0, w = 0, colour = -1;
+    TextAlign align = TextAlign::Left;
+    std::string tmpl;
+};
+std::vector<ListColumn> parseListFormat(std::string_view f) {
+    std::vector<ListColumn> cols;
+    ListColumn cur;
+    for (std::size_t i = 0; i < f.size();) {
+        char c = char(std::tolower(static_cast<unsigned char>(f[i])));
+        if (c == '{') {
+            auto close = f.find('}', i);
+            if (close == std::string_view::npos) break;
+            cur.tmpl = std::string(f.substr(i + 1, close - i - 1));
+            cols.push_back(cur);
+            cur.x += cur.w;
+            i = close + 1;
+        } else if (c == 'a' && i + 1 < f.size()) {
+            char a = char(std::tolower(static_cast<unsigned char>(f[i + 1])));
+            cur.align = a == 'c' ? TextAlign::Center : a == 'r' ? TextAlign::Right : TextAlign::Left;
+            i += 2;
+        } else if (c == 'w' || c == 'x' || c == 'c') {
+            int v = 0;
+            auto [p, ec] = std::from_chars(f.data() + i + 1, f.data() + f.size(), v);
+            if (c == 'w') cur.w = v;
+            else if (c == 'x') cur.x = v;
+            else cur.colour = v;
+            i = std::size_t(p - f.data());
+            if (ec != std::errc{}) ++i;
+        } else ++i;
+    }
+    return cols;
+}
+
+std::string fillTemplate(const std::string& tmpl, const std::string& value) {
+    std::string out = tmpl;
+    if (auto p = out.find("%s"); p != std::string::npos) out.replace(p, 2, value);
+    return out;
+}
+
+} // namespace
+
 std::vector<DrawCommand> Screen::draw() {
     unresolved_.clear();
     resolved_ = 0;
     std::vector<DrawCommand> out;
     const auto& objs = layout_.objects;
+    state_.resize(objs.size());
     // Help pane: the focused object's HELPTEXTID is shown in the text object named by its HELPPANEID
     // (generic keys parsed by EXE 0x488104); screens name that pane "HELP" without setting HELPPANEID.
     int helpText = 0;
@@ -134,7 +184,8 @@ std::vector<DrawCommand> Screen::draw() {
     }
     for (std::size_t i = 0; i < objs.size(); ++i) {
         const LayoutObject& o = objs[i];
-        if (!o.shown()) continue;
+        const ObjState& s = state_[i];
+        if (!visible(int(i))) continue;
         auto miss = [&](const char* kind, std::string what) { unresolved_.push_back({o.name, kind, std::move(what)}); };
         auto image = [&](const std::string& fname, const std::string& tag, int index, int x, int y, bool blend) {
             if (isNullFsh(fname)) return;
@@ -145,22 +196,33 @@ std::vector<DrawCommand> Screen::draw() {
             ++resolved_;
             out.push_back({o.z, int(i), DrawImage{f, b, {0, 0, b->width, b->height}, {x, y, b->width, b->height}, blend}});
         };
-        auto text = [&](int textId, int fontId, int colourId, int align, Rect box) {
-            if (textId <= 0) return; // filled in by screen code at run time
-            const std::string* str = res_->text(textId);
-            if (!str) return miss("text", std::to_string(textId));
+        auto drawString = [&](const std::string& str, int fontId, int colourId, TextAlign align, Rect box) {
+            if (str.empty()) return;
             auto font = res_->font(ref_.kind, fontId);
             if (!font) return miss("font", std::to_string(fontId));
-            resolved_ += 2;
+            ++resolved_;
             auto [argb, shadow] = textColour(colourId);
-            out.push_back({o.z, int(i), DrawText{*str, font, argb, shadow, TextAlign(std::clamp(align, 0, 2)), box}});
+            out.push_back({o.z, int(i), DrawText{str, font, argb, shadow, align, box}});
+        };
+        // Runtime text (OMTEXT_SETTEXT / SETTEXTID) wins over the layout's textID.
+        auto text = [&](int textId, int fontId, int colourId, int align, Rect box) {
+            if (s.text) return drawString(*s.text, fontId, colourId, TextAlign(std::clamp(align, 0, 2)), box);
+            // OMTEXT_SETTEXTID / OMBUT_SETTEXTID carry an FCLG string index (0x45C374), not a layout textID.
+            const std::string* str = s.textId >= 0 ? res_->string(std::size_t(s.textId)) : nullptr;
+            if (s.textId < 0) {
+                if (textId <= 0) return; // filled in by screen code at run time
+                str = res_->text(textId);
+            }
+            if (!str) return miss("text", std::to_string(textId));
+            ++resolved_;
+            drawString(*str, fontId, colourId, TextAlign(std::clamp(align, 0, 2)), box);
         };
         bool blend = o.intProp("ALPHABLEND", 0) != 0 || o.intProp("TRANSPARENT_50_PLUS_50", 0) != 0;
-        ButtonState state = int(i) == focus_ ? ButtonState::Hilited : ButtonState::Normal;
+        ButtonState state = s.disabled ? ButtonState::Disabled : int(i) == pressed_ ? ButtonState::Pressed : int(i) == focus_ ? ButtonState::Hilited : ButtonState::Normal;
         switch (LayoutObjectType(o.type)) {
         case LayoutObjectType::Image: {
             std::string tag = o.intProp("TITLE", 0) ? languageShapeTag(res_->language()) : o.sname;
-            image(o.fname, tag, o.intProp("DEFAULTSHAPENO", o.intProp("SHAPEINDEX", -1)), o.x, o.y, blend);
+            image(o.fname, tag, s.shapeNo >= 0 ? s.shapeNo : o.intProp("DEFAULTSHAPENO", o.intProp("SHAPEINDEX", -1)), o.x, o.y, blend);
             break;
         }
         case LayoutObjectType::Text:
@@ -169,16 +231,19 @@ std::vector<DrawCommand> Screen::draw() {
             break;
         case LayoutObjectType::Button:
         case LayoutObjectType::Edit: {
-            const std::string* tag = nullptr;
-            const char* colourKeys[2] = {"NORMALTEXTCOLOURID", "NTEXTCOLOURID"};
-            if (state == ButtonState::Hilited) {
-                tag = firstProp(o, {"HILITEDSHAPEID", "HSHAPEID"});
-                colourKeys[0] = "HILITEDTEXTCOLOURID", colourKeys[1] = "HTEXTCOLOURID";
-            }
+            static constexpr std::array<std::array<std::string_view, 4>, 4> keys = {{
+                {"NORMALSHAPEID", "NSHAPEID", "NORMALTEXTCOLOURID", "NTEXTCOLOURID"},
+                {"HILITEDSHAPEID", "HSHAPEID", "HILITEDTEXTCOLOURID", "HTEXTCOLOURID"},
+                {"DEPRESSEDSHAPEID", "PSHAPEID", "DEPRESSEDTEXTCOLOURID", "PTEXTCOLOURID"},
+                {"DISABLEDSHAPEID", "DSHAPEID", "DISABLEDTEXTCOLOURID", "DTEXTCOLOURID"},
+            }};
+            const auto& k = keys[std::size_t(state)];
+            const std::string* tag = firstProp(o, {k[0], k[1]});
             if (!tag) tag = firstProp(o, {"NORMALSHAPEID", "NSHAPEID"});
             image(o.fname, tag ? *tag : o.sname, -1, o.x, o.y, blend);
             auto [dx, dy] = pairProp(o, "TEXTOFFSET");
-            const std::string* c = firstProp(o, {colourKeys[0], colourKeys[1]});
+            const std::string* c = firstProp(o, {k[2], k[3]});
+            if (!c) c = firstProp(o, {"NORMALTEXTCOLOURID", "NTEXTCOLOURID"});
             int colour = c ? std::atoi(c->c_str()) : o.intProp("TEXTCOLOURID", 0);
             text(o.intProp("TEXTID", 0), o.intProp("FONTID", 0), colour, o.intProp("ALIGN", 0), {o.x + dx, o.y + dy, o.width - dx, o.height - dy});
             break;
@@ -186,7 +251,8 @@ std::vector<DrawCommand> Screen::draw() {
         case LayoutObjectType::CheckBox: {
             const std::string* base = firstProp(o, {"NBASESHAPEID"});
             if (base) image(o.fname, *base, -1, o.x, o.y, blend);
-            const std::string* mark = firstProp(o, {o.intProp("DEFAULT", 0) ? "ONSHAPEID" : "OFFSHAPEID"});
+            bool on = s.checked.value_or(o.intProp("DEFAULT", 0) != 0);
+            const std::string* mark = firstProp(o, {on ? "ONSHAPEID" : "OFFSHAPEID"});
             if (mark) image(o.fname, *mark, -1, o.x, o.y, blend);
             if (!base && !mark) image(o.fname, o.sname, -1, o.x, o.y, blend);
             break;
@@ -195,6 +261,16 @@ std::vector<DrawCommand> Screen::draw() {
         case LayoutObjectType::ScrollBar: {
             auto [bx, by] = pairProp(o, "POSBAR");
             auto [tx, ty] = pairProp(o, "POSTHUMB");
+            // Slider thumb: value in MINVALUE..MAXVALUE mapped linearly onto POSMIN..POSMAX (DIRECTION 0 = x).
+            if (LayoutObjectType(o.type) == LayoutObjectType::Slider && o.prop("POSMAX")) {
+                auto [minX, minY] = pairProp(o, "POSMIN");
+                auto [maxX, maxY] = pairProp(o, "POSMAX");
+                int lo = o.intProp("MINVALUE", 0), hi = o.intProp("MAXVALUE", 100);
+                if (hi != lo) {
+                    tx = minX + (maxX - minX) * (s.value - lo) / (hi - lo);
+                    ty = minY + (maxY - minY) * (s.value - lo) / (hi - lo);
+                }
+            }
             if (const std::string* bar = firstProp(o, {"NBARSHAPEID", "BARSHAPEID"})) image(o.fname, *bar, -1, o.x + bx, o.y + by, blend);
             if (const std::string* th = firstProp(o, {"THUMBSHAPEID"})) image(o.fname, *th, -1, o.x + tx, o.y + ty, blend);
             break;
@@ -202,6 +278,7 @@ std::vector<DrawCommand> Screen::draw() {
         case LayoutObjectType::Animation: {
             int first = o.intProp("SHAPEINDEX", -1);
             if (const std::string* a = o.prop("ANIM")) first = std::atoi(a->c_str()); // "first, last, seconds/frame, loop"
+            if (s.shapeNo >= 0) first = s.shapeNo;
             image(o.fname, o.sname, first < 0 ? 0 : first, o.x, o.y, blend);
             break;
         }
@@ -213,9 +290,38 @@ std::vector<DrawCommand> Screen::draw() {
             break;
         }
         case LayoutObjectType::Bar:
-            image(o.fname, o.sname, o.intProp("SHAPEINDEX", -1), o.x, o.y, blend);
+            image(o.fname, o.sname, s.shapeNo >= 0 ? s.shapeNo : o.intProp("SHAPEINDEX", -1), o.x, o.y, blend);
             break;
-        default: // lists, formation pitch, bracket, video, chat, fade text: contents come from screen code
+        case LayoutObjectType::List: {
+            // Visible window: NUMCOLUMNS x NUMLINES items of ITEMWIDTH x ITEMHEIGHT, row-major from `top`.
+            const ListModel& l = s.list;
+            if (l.items.empty()) break;
+            int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
+            int iw = o.intProp("ITEMWIDTH", o.width), ih = o.intProp("ITEMHEIGHT", o.height);
+            const std::string* fmt = o.prop("FORMAT");
+            auto columns = parseListFormat(fmt ? *fmt : "{%s}");
+            int font = o.intProp("FONTID", 0);
+            int normal = o.intProp("NORMALTEXTCOLOURID", o.intProp("TEXTCOLOURID", 0));
+            int hilited = o.intProp("HILITEDTEXTCOLOURID", normal), disabled = o.intProp("DISABLEDTEXTCOLOURID", normal);
+            bool showHilite = o.intProp("SHOWHILITE", 0) != 0;
+            for (int v = 0; v < cols * lines; ++v) {
+                int item = l.top + v;
+                if (item < 0 || item >= l.size()) break;
+                int ix = o.x + (v % cols) * iw, iy = o.y + (v / cols) * ih;
+                bool hi = showHilite && item == l.selected && int(i) == focus_;
+                if (item == l.selected && showHilite && int(i) == focus_)
+                    if (const std::string* cur = firstProp(o, {"CURSORSHAPEID"})) image(o.fname, *cur, -1, ix, iy, true);
+                const auto& strs = l.items[std::size_t(item)];
+                for (std::size_t c = 0; c < columns.size() && c < strs.size(); ++c) {
+                    const ListColumn& col = columns[c];
+                    int colour = hi ? hilited : (l.status[std::size_t(item)] & 1) ? disabled : col.colour >= 0 ? col.colour : normal;
+                    int w = col.w ? col.w : iw - col.x;
+                    drawString(fillTemplate(col.tmpl, strs[c]), font, colour, col.align, {ix + col.x, iy, w, ih});
+                }
+            }
+            break;
+        }
+        default: // formation pitch, bracket, video, chat, fade text: contents come from screen code
             if (!isNullFsh(o.fname) && !o.sname.empty()) image(o.fname, o.sname, -1, o.x, o.y, blend);
             break;
         }
@@ -224,10 +330,59 @@ std::vector<DrawCommand> Screen::draw() {
     return out;
 }
 
+int Screen::find(std::string_view name) const {
+    for (std::size_t i = 0; i < layout_.objects.size(); ++i)
+        if (iequals(layout_.objects[i].name, name)) return int(i);
+    return -1;
+}
+
+Screen::ObjState* Screen::st(std::string_view name) {
+    int i = find(name);
+    if (i < 0) return nullptr;
+    state_.resize(layout_.objects.size());
+    return &state_[std::size_t(i)];
+}
+
+void Screen::show(std::string_view name, bool on) { if (auto* s = st(name)) s->shown = on; }
+void Screen::enable(std::string_view name, bool on) { if (auto* s = st(name)) s->disabled = !on; }
+void Screen::setText(std::string_view name, std::string text) { if (auto* s = st(name)) s->text = std::move(text); }
+void Screen::setTextId(std::string_view name, int textId) {
+    if (auto* s = st(name)) s->text.reset(), s->textId = textId;
+}
+void Screen::setShapeNo(std::string_view name, int index) { if (auto* s = st(name)) s->shapeNo = index; }
+void Screen::setCheck(std::string_view name, bool on) { if (auto* s = st(name)) s->checked = on; }
+bool Screen::check(std::string_view name) const {
+    int i = find(name);
+    if (i < 0) return false;
+    if (std::size_t(i) < state_.size() && state_[std::size_t(i)].checked) return *state_[std::size_t(i)].checked;
+    return layout_.objects[std::size_t(i)].intProp("DEFAULT", 0) != 0;
+}
+void Screen::setValue(std::string_view name, int v) { if (auto* s = st(name)) s->value = v; }
+int Screen::value(std::string_view name) const {
+    int i = find(name);
+    return i >= 0 && std::size_t(i) < state_.size() ? state_[std::size_t(i)].value : 0;
+}
+Screen::ListModel& Screen::list(std::string_view name) {
+    auto* s = st(name);
+    if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
+    return s->list;
+}
+bool Screen::visible(int i) const {
+    if (i < 0 || std::size_t(i) >= layout_.objects.size()) return false;
+    if (std::size_t(i) < state_.size() && state_[std::size_t(i)].shown) return *state_[std::size_t(i)].shown;
+    return layout_.objects[std::size_t(i)].shown();
+}
+int Screen::inputMode(int i) const { return i >= 0 && std::size_t(i) < state_.size() ? state_[std::size_t(i)].mode : 0; }
+void Screen::setInputMode(int i, int mode) {
+    state_.resize(layout_.objects.size());
+    if (i >= 0 && std::size_t(i) < state_.size()) state_[std::size_t(i)].mode = mode;
+}
+bool Screen::enabled(int i) const { return i >= 0 && (std::size_t(i) >= state_.size() || !state_[std::size_t(i)].disabled); }
+
 bool Screen::interactive(int i) const {
     if (i < 0 || std::size_t(i) >= layout_.objects.size()) return false;
     const LayoutObject& o = layout_.objects[std::size_t(i)];
-    if (!o.shown()) return false;
+    if (!visible(i) || !enabled(i)) return false;
     if (const std::string* h = o.prop("HITTEST")) return std::atoi(h->c_str()) != 0;
     switch (LayoutObjectType(o.type)) {
     case LayoutObjectType::Button: case LayoutObjectType::List: case LayoutObjectType::ScrollBar: case LayoutObjectType::AnimButton:

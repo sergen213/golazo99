@@ -1,0 +1,58 @@
+#pragma once
+// Interactive front end scene: f99_ui FrontEnd + gameplay::Game, drawn through the SpriteBatch.
+#include "f99/gameplay/game.hpp"
+#include "f99/renderer/renderer.hpp"
+#include "f99/ui/frontend.hpp"
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+#include <string_view>
+
+namespace f99::app {
+
+class FrontEndScene {
+public:
+    FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen = "LEGALSCR");
+    ui::FrontEnd& fe() { return *fe_; }
+    gameplay::Game& game() { return game_; }
+    // Software composite of the current draw list (original fonts/art, 640x480) as one UI texture.
+    render::Image compose();
+    // Frame with the composed UI as a full-screen sprite (texture replaced on every call).
+    render::Frame frame(render::Renderer& r);
+
+private:
+    gameplay::Game game_;
+    std::unique_ptr<ui::Resources> res_;
+    std::unique_ptr<ui::FrontEnd> fe_;
+    render::SpriteBatch batch_;
+    render::TextureId tex_ = 0;
+};
+
+// Scripted input, ';'-separated steps (FE time advances 20 ms per frame):
+//   click:OBJ  move:OBJ  clickxy:X,Y  key:FEJ_BUTC  wait:FRAMES  goto:SCREEN  shot:FILE.png
+// `shot` calls onShot(path). Throws std::invalid_argument on a bad step or unknown object.
+void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::function<void(const std::string&)>& onShot);
+
+// Screen-space pixel (window drawable) -> 640x480 virtual coordinates (UI is the centred 4:3 rect).
+std::pair<int, int> toVirtual(int px, int py, std::uint32_t outW, std::uint32_t outH);
+
+} // namespace f99::app
+
+#include "f99/renderer/vulkan.hpp"
+
+namespace f99::app {
+
+struct FrontEndRun {
+    std::filesystem::path gameDir;
+    std::string screenshot;    // non-empty: offscreen, run `script`, write the final frame here
+    std::string script;        // --fe-script
+    std::string start = "LEGALSCR";
+    std::uint32_t width = 1280, height = 960;
+    bool fullscreen = false;
+};
+// `fifa99 --scene frontend`: windowed interactive front end, or scripted offscreen screenshots.
+int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings);
+
+} // namespace f99::app
