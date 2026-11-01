@@ -15,3 +15,4 @@ build*/
 *.DLL
 *.dll
 /ghidra/
+/dist/

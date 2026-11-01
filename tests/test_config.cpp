@@ -1,0 +1,115 @@
+// settings.ini model: defaults, round trip, unknown-key preservation, invalid values, migration,
+// atomic save.
+#include "check.hpp"
+
+#include "f99/config/settings.hpp"
+
+#include <fstream>
+#include <sstream>
+#include <unistd.h>
+
+using namespace f99::config;
+namespace fs = std::filesystem;
+
+static bool hasWarning(const LoadResult& r, std::string_view needle) {
+    for (auto& w : r.warnings)
+        if (w.find(needle) != std::string::npos) return true;
+    return false;
+}
+
+int main() {
+    // Defaults reproduce the original keyboard and Gamepad Pro layouts.
+    Settings d;
+    auto* kb = d.bindings("keyboard");
+    CHECK(kb && kb->actions[size_t(Action::Pass)] == Binding{"S"} &&
+          kb->actions[size_t(Action::Igm)] == Binding{"Space"});
+    CHECK(kb->actions[size_t(Action::TacticWingBack)] == Binding{"Z"} &&
+          kb->actions[size_t(Action::Pause)] == Binding{"Escape"});
+    auto* pad = d.bindings("gamepad.03000000de280000ff11000001000000");
+    CHECK(pad && pad->id == "gamepad" && pad->actions[size_t(Action::Skill2)] == Binding{"righttrigger"});
+    for (auto& dev : d.controls)
+        for (auto& b : dev.actions)
+            for (auto& in : b) CHECK(validInput(dev.kind(), in));
+    CHECK(validInput(DeviceKind::Gamepad, "leftx-") && !validInput(DeviceKind::Gamepad, "lefttrigger+"));
+    CHECK(!validInput(DeviceKind::Keyboard, "NoSuchKey") && validInput(DeviceKind::Keyboard, "Left Ctrl"));
+
+    CHECK(languageTextFile(Language::Pt) == "DATA/CMN/FE/FCBRP.BIN");
+    CHECK(languageDatabaseFile(Language::Nl) == "DATA/CMN/FE/FCDB_DUT.DBI");
+    CHECK(parseLanguage("SV") == Language::Sv && parseLanguage("ger") == Language::De && !parseLanguage("xx"));
+
+    // Round trip of every field plus unknown data.
+    Settings s;
+    s.game.data = {"/games/fifa99", "/iso/FIFA 99.iso"};
+    s.game.patch = "/games/patch";
+    s.game.language = Language::Fr;
+    s.graphics = {Presentation::Enhanced, 2560,  1080, Aspect::R21x9,
+                  WindowMode::Borderless, false, 8,    TextureFilter::Anisotropic,
+                  "AMD Radeon RX 7900",   true};
+    s.audio = {90, 10, 20, 30, 40, "OpenAL Soft"};
+    s.bindingsFor("gamepad.0300abcd").actions[size_t(Action::Shoot)] = {"x", "righttrigger"};
+    s.bindingsFor("keyboard").actions[size_t(Action::TacticPress)] = {};
+    s.gameplay = {{"half_length", "4"}, {"difficulty", "world class"}};
+    s.unknown = {{"graphics", {{"future_key", "1"}}}, {"mods", {{"enabled", "yes"}}}};
+    auto text = serialize(s);
+    auto r = parse(text);
+    CHECK(r.warnings.empty() && r.fileVersion == kVersion && !r.migrated);
+    CHECK(serialize(r.settings) == text);
+    auto& g = r.settings.graphics;
+    CHECK(g.width == 2560 && g.height == 1080 && g.aspect == Aspect::R21x9 && g.msaa == 8 &&
+          g.device == "AMD Radeon RX 7900" && g.validation && !g.vsync);
+    CHECK(r.settings.game.data.size() == 2 && r.settings.game.data[1] == "/iso/FIFA 99.iso" &&
+          r.settings.game.language == Language::Fr);
+    CHECK(r.settings.audio.music == 10 && r.settings.audio.device == "OpenAL Soft");
+    CHECK(r.settings.bindings("gamepad.0300abcd")->actions[size_t(Action::Shoot)] == (Binding{"x", "righttrigger"}));
+    CHECK(r.settings.bindings("keyboard")->actions[size_t(Action::TacticPress)].empty());
+    CHECK(text.find("future_key = 1") != std::string::npos && text.find("[mods]\nenabled = yes") != std::string::npos);
+    CHECK(r.settings.gameplay.size() == 2 && r.settings.gameplay[1].value == "world class");
+
+    // Invalid values: reported with line numbers, defaults kept, valid neighbours still applied.
+    r = parse("[meta]\nversion = 1\n[graphics]\nmsaa = 3\naspect = 5:4\nvsync = maybe\nresolution = 1920x1080\n"
+              "[audio]\nmusic = 150\nsfx = 55\n[game]\nlanguage = klingon\n[controls.keyboard]\npass = NoSuchKey, F\n"
+              "shoot = Bogus\ngarbage line\n[broken\n");
+    CHECK(hasWarning(r, "line 4: [graphics] msaa") && hasWarning(r, "[graphics] aspect") &&
+          hasWarning(r, "[graphics] vsync"));
+    CHECK(hasWarning(r, "[audio] music") && hasWarning(r, "[game] language") &&
+          hasWarning(r, "unknown key input 'NoSuchKey'"));
+    CHECK(hasWarning(r, "no valid input") && hasWarning(r, "garbage line") && hasWarning(r, "malformed section"));
+    CHECK(r.settings.graphics.msaa == 4 && r.settings.graphics.aspect == Aspect::Auto && r.settings.graphics.vsync);
+    CHECK(r.settings.graphics.width == 1920 && r.settings.audio.music == 80 && r.settings.audio.sfx == 55);
+    CHECK(r.settings.bindings("keyboard")->actions[size_t(Action::Pass)] == Binding{"F"});
+    CHECK(r.settings.bindings("keyboard")->actions[size_t(Action::Shoot)] == Binding{"D"});
+
+    // Migration: unversioned files with game_dir become version 1 with game.data.
+    r = parse("[game]\ngame_dir = /old/fifa\n");
+    CHECK(r.fileVersion == 0 && r.migrated && r.settings.game.data == std::vector<fs::path>{"/old/fifa"});
+    CHECK(serialize(r.settings).find("version = 1\n") != std::string::npos);
+    CHECK(serialize(r.settings).find("game_dir") == std::string::npos);
+    r = parse("[meta]\nversion = 99\nnew = x\n");
+    CHECK(hasWarning(r, "newer than this build") && serialize(r.settings).find("new = x") != std::string::npos);
+
+    // Files: missing -> defaults; save is atomic (no temp left) and loads back identically.
+    auto dir = fs::temp_directory_path() / ("f99_config_test_" + std::to_string(::getpid()));
+    fs::remove_all(dir);
+    auto file = dir / "sub" / "settings.ini";
+    auto missing = load(file);
+    CHECK(!missing.existed && missing.settings.game.data.empty());
+    save(file, s);
+    CHECK(fs::exists(file) && std::distance(fs::directory_iterator(file.parent_path()), fs::directory_iterator{}) == 1);
+    auto back = load(file);
+    CHECK(back.existed && serialize(back.settings) == text);
+    s.audio.master = 5;
+    save(file, s);
+    CHECK(load(file).settings.audio.master == 5);
+    fs::permissions(dir / "sub", fs::perms::owner_read | fs::perms::owner_exec);
+    if (::geteuid() != 0) CHECK_THROWS(save(file, s)); // read-only dir: error, old file intact
+    fs::permissions(dir / "sub", fs::perms::owner_all);
+    CHECK(load(file).settings.audio.master == 5);
+
+    setenv("F99_CONFIG", (dir / "env.ini").c_str(), 1);
+    CHECK(defaultPath() == dir / "env.ini");
+    unsetenv("F99_CONFIG");
+    setenv("XDG_CONFIG_HOME", "/cfg", 1);
+    CHECK(defaultPath() == "/cfg/fifa99-native/settings.ini");
+    fs::remove_all(dir);
+    return 0;
+}

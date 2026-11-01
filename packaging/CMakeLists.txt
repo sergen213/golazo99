@@ -1,0 +1,18 @@
+# Install layout (FHS): bin/, share/applications, share/icons/hicolor, share/metainfo,
+# share/licenses/fifa99-native. Relative RPATH so a relocated tree (portable archive) finds lib/.
+include(GNUInstallDirs)
+foreach(t fifa99 fifa99-launcher)
+  if(TARGET ${t})
+    set_target_properties(${t} PROPERTIES INSTALL_RPATH "$ORIGIN/../${CMAKE_INSTALL_LIBDIR}")
+    install(TARGETS ${t} RUNTIME DESTINATION ${CMAKE_INSTALL_BINDIR})
+  endif()
+endforeach()
+install(FILES linux/io.github.fifa99native.Launcher.desktop linux/io.github.fifa99native.Game.desktop
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+install(FILES linux/io.github.fifa99native.Launcher.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
+install(DIRECTORY icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
+install(FILES ${PROJECT_SOURCE_DIR}/docs/LEGAL.md ${PROJECT_SOURCE_DIR}/docs/INSTALL.md
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native)
+if(EXISTS ${PROJECT_SOURCE_DIR}/LICENSE)
+  install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native)
+endif()

@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FIFA 99 Native Launcher
+GenericName=Football game launcher
+Comment=Set up your FIFA 99 game files, graphics, audio and controls, then play natively
+Exec=fifa99-launcher
+Icon=io.github.fifa99native.Launcher
+Terminal=false
+Categories=Game;SportsGame;
+Keywords=fifa;football;soccer;ea;1998;
+StartupWMClass=fifa99-launcher

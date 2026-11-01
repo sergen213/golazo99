@@ -1,0 +1,327 @@
+// Drives the launcher pages offscreen like a user: add + extract an ISO, validate, change graphics,
+// rebind keys with live key events, import/back up saves (originals untouched), save settings,
+// logs and diagnostics. F99_GAME_DIR (optional) adds a real-install validation; F99_UI_SHOTS=<dir>
+// stores a screenshot of each page after the interaction.
+#include "check.hpp"
+#include "mainwindow.hpp"
+
+#include <archive.h>
+#include <archive_entry.h>
+
+#include <QApplication>
+#include <QComboBox>
+#include <QElapsedTimer>
+#include <QFileDialog>
+#include <QKeyEvent>
+#include <QLabel>
+#include <QLineEdit>
+#include <QListWidget>
+#include <QMessageBox>
+#include <QPlainTextEdit>
+#include <QProcess>
+#include <QPushButton>
+#include <QStackedWidget>
+#include <QTableWidget>
+#include <QThread>
+#include <QTimer>
+#include <QTreeWidget>
+
+#include <fstream>
+#include <functional>
+#include <sstream>
+#include <unistd.h>
+
+namespace fs = std::filesystem;
+using namespace f99;
+
+namespace {
+
+QWidget* window;
+QStackedWidget* stack() { return window->findChild<QStackedWidget*>(); }
+QWidget* page(int i) { return stack()->widget(i); }
+
+QPushButton* button(QWidget* root, const QString& text) {
+    for (auto* b : root->findChildren<QPushButton*>())
+        if (b->text() == text) return b;
+    std::fprintf(stderr, "button '%s' not found\n", qPrintable(text));
+    std::exit(1);
+}
+
+bool waitFor(const std::function<bool()>& cond, int ms = 60000) {
+    QElapsedTimer t;
+    t.start();
+    while (!cond()) {
+        QApplication::processEvents(QEventLoop::AllEvents, 20);
+        if (t.elapsed() > ms) return false;
+        QThread::msleep(5);
+    }
+    return true;
+}
+
+// Runs `f` on the next modal dialog (file dialog, message box, capture dialog).
+void onModal(std::function<void(QWidget*)> f) {
+    auto* t = new QTimer;
+    QObject::connect(t, &QTimer::timeout, [t, f] {
+        if (auto* w = QApplication::activeModalWidget()) {
+            std::fprintf(stderr, "  modal: %s\n", w->metaObject()->className());
+            t->stop();
+            t->deleteLater();
+            f(w);
+        }
+    });
+    t->start(20);
+}
+
+// Types an absolute path into Qt's file dialog and accepts it, as a user would.
+void chooseInDialog(QFileDialog* fd, const fs::path& path) {
+    auto* edit = fd->findChild<QLineEdit*>("fileNameEdit");
+    CHECK(edit);
+    edit->setText(QString::fromStdString(path.string()));
+    QMetaObject::invokeMethod(fd, "accept", Qt::QueuedConnection);
+}
+
+void shot(const char* name) {
+    if (const char* dir = std::getenv("F99_UI_SHOTS")) {
+        fs::create_directories(dir);
+        CHECK(window->grab().save(QString("%1/%2.png").arg(dir, name)));
+    }
+}
+
+std::string slurp(const fs::path& p) {
+    std::ifstream in(p, std::ios::binary);
+    std::ostringstream s;
+    s << in.rdbuf();
+    return s.str();
+}
+
+void writeIso(const fs::path& iso) {
+    auto* a = archive_write_new();
+    CHECK(archive_write_set_format_iso9660(a) == ARCHIVE_OK &&
+          archive_write_open_filename(a, iso.c_str()) == ARCHIVE_OK);
+    auto add = [&](const char* path, const std::string& data, bool dir) {
+        auto* e = archive_entry_new();
+        archive_entry_set_pathname(e, path);
+        archive_entry_set_filetype(e, dir ? AE_IFDIR : AE_IFREG);
+        archive_entry_set_perm(e, dir ? 0755 : 0644);
+        archive_entry_set_size(e, dir ? 0 : la_int64_t(data.size()));
+        CHECK(archive_write_header(a, e) == ARCHIVE_OK);
+        if (!dir) CHECK(archive_write_data(a, data.data(), data.size()) == la_ssize_t(data.size()));
+        archive_entry_free(e);
+    };
+    add("DATA", "", true);
+    add("DATA/BE", "", true);
+    add("DATA/BE/TEST.BIN", "match data", false);
+    add("DATA/CMN", "", true);
+    add("DATA/CMN/FE", "", true);
+    add("DATA/CMN/FE/FCENG.BIN", "english text", false);
+    add("AUTORUN.EXE", "MZ never extracted", false);
+    CHECK(archive_write_close(a) == ARCHIVE_OK);
+    archive_write_free(a);
+}
+
+} // namespace
+
+int main(int argc, char** argv) {
+    auto tmp = fs::temp_directory_path() / ("f99_launcher_ui_" + std::to_string(::getpid()));
+    fs::remove_all(tmp);
+    for (auto* d : {"config", "data", "state", "orig/USER", "tree/DATA/BE"}) fs::create_directories(tmp / d);
+    setenv("XDG_CONFIG_HOME", (tmp / "config").c_str(), 1);
+    setenv("XDG_DATA_HOME", (tmp / "data").c_str(), 1);
+    setenv("XDG_STATE_HOME", (tmp / "state").c_str(), 1);
+    unsetenv("F99_CONFIG");
+    setenv("QT_QPA_PLATFORM", "offscreen", 1);
+    unsetenv("QT_QPA_PLATFORMTHEME"); // portal/KDE themes would show native, unscriptable dialogs
+    QApplication::setAttribute(Qt::AA_DontUseNativeDialogs);
+    const char* realGame = std::getenv("F99_GAME_DIR");
+    bool haveReal = realGame && *realGame && fs::is_directory(realGame);
+    fs::path gameDir = haveReal ? fs::path(realGame) : tmp / "tree";
+    {
+        std::ofstream(tmp / "tree/DATA/BE/ANIM.BIG") << "not a real file";
+    }
+    auto iso = tmp / "test.iso";
+    writeIso(iso);
+    auto settingsFile = tmp / "config/fifa99-native/settings.ini";
+    fs::create_directories(settingsFile.parent_path());
+    {
+        std::ofstream(settingsFile) << "[meta]\nversion = 1\n[game]\ndata = " << gameDir.string()
+                                    << "\n[mods]\nkeep = me\n";
+    }
+
+    QApplication app(argc, argv);
+    launcher::MainWindow w;
+    window = &w;
+    w.show();
+    auto paths = launcher::paths();
+
+    std::fprintf(stderr, "stage 1\n");
+    // --- Game files: add the ISO through the file dialog, extract it, validate the game folder.
+    w.showPage(0);
+    auto* list = page(0)->findChild<QListWidget*>();
+    CHECK(list && list->count() == 1);
+    onModal([&](QWidget* m) {
+        auto* fd = qobject_cast<QFileDialog*>(m);
+        CHECK(fd);
+        chooseInDialog(fd, iso);
+    });
+    button(page(0), "Add ISO/ZIP…")->click();
+    std::fprintf(stderr, "  added: %d\n", list->count());
+    CHECK(waitFor([&] { return list->count() == 2; }, 10000));
+    CHECK(list->item(1)->text().contains("iso-image"));
+    list->setCurrentRow(1);
+    auto* extract = button(page(0), "Extract ISO…");
+    CHECK(extract->isEnabled());
+    onModal([](QWidget* m) {
+        auto* mb = qobject_cast<QMessageBox*>(m);
+        CHECK(mb);
+        mb->button(QMessageBox::Yes)->click();
+    });
+    extract->click();
+    std::fprintf(stderr, "  extract clicked\n");
+    CHECK(waitFor([&] { return list->count() == 3 && list->item(0)->text().contains("data-tree"); }));
+    CHECK(slurp(paths.game / "DATA/BE/TEST.BIN") == "match data" && !fs::exists(paths.game / "AUTORUN.EXE"));
+
+    for (int i = 0; i < list->count(); ++i)
+        if (list->item(i)->data(Qt::UserRole).toString().toStdString() == gameDir.string()) list->setCurrentRow(i);
+    QLabel* summary = nullptr;
+    for (auto* l : page(0)->findChildren<QLabel*>())
+        if (l->text() == "Not validated yet.") summary = l;
+    CHECK(summary);
+    button(page(0), "Validate")->click();
+    CHECK(waitFor([&] { return summary->text().contains("playable") || summary->text().contains("failed"); }, 300000));
+    auto* report = page(0)->findChild<QTreeWidget*>();
+    CHECK(report->topLevelItemCount() >= 8);
+    if (haveReal)
+        CHECK(!summary->text().contains("not playable"));
+    else
+        CHECK(summary->text().contains("not playable"));
+    shot("game-files");
+
+    std::fprintf(stderr, "stage 2\n");
+    // --- Graphics: presentation combo edits the model.
+    w.showPage(1);
+    for (auto* cb : page(1)->findChildren<QComboBox*>())
+        if (cb->itemText(0).startsWith("Original")) cb->setCurrentIndex(1);
+    shot("graphics");
+
+    std::fprintf(stderr, "stage 3\n");
+    // --- Controls: Bind (replace), Add input (append) with live key events, reset, gamepad view.
+    w.showPage(3);
+    auto* table = page(3)->findChild<QTableWidget*>();
+    auto pressKey = [](int qtKey, quint32 evdev, const QString& text) {
+        onModal([=](QWidget* m) {
+            QKeyEvent e(QEvent::KeyPress, qtKey, Qt::NoModifier, evdev + 8, 0, 0, text);
+            QApplication::sendEvent(m, &e);
+        });
+    };
+    table->selectRow(int(config::Action::Pass));
+    pressKey(Qt::Key_F, 33, "f");
+    button(page(3), "Bind…")->click();
+    CHECK(table->item(int(config::Action::Pass), 1)->text() == "F");
+    table->selectRow(int(config::Action::Pass));
+    pressKey(Qt::Key_Control, 97, ""); // right Ctrl via its evdev code
+    button(page(3), "Add input…")->click();
+    CHECK(table->item(int(config::Action::Pass), 1)->text() == "F, Right Ctrl");
+    table->selectRow(int(config::Action::Pause));
+    pressKey(Qt::Key_Escape, 0, ""); // no scan code: falls back to the key symbol
+    button(page(3), "Bind…")->click();
+    CHECK(table->item(int(config::Action::Pause), 1)->text() == "Escape");
+    table->selectRow(int(config::Action::TacticPress));
+    button(page(3), "Clear")->click();
+    CHECK(table->item(int(config::Action::TacticPress), 1)->text() == "—");
+    shot("controls");
+    auto* device = page(3)->findChild<QComboBox*>();
+    device->setCurrentIndex(device->findData("gamepad"));
+    CHECK(table->item(int(config::Action::Pass), 1)->text() == "a");
+    CHECK(table->item(int(config::Action::Skill2), 1)->text() == "righttrigger");
+    device->setCurrentIndex(device->findData("keyboard"));
+
+    std::fprintf(stderr, "stage 4\n");
+    // --- Saves: import originals (copies only), back up.
+    {
+        std::ofstream(tmp / "orig/USER/OPTIONS.SAV") << "options";
+    }
+    {
+        std::ofstream(tmp / "orig/USER/mltset.dat") << "multi";
+    }
+    {
+        std::ofstream(tmp / "orig/USER/notes.txt") << "ignored";
+    }
+    auto before = fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV");
+    w.showPage(4);
+    onModal([&](QWidget* m) {
+        auto* fd = qobject_cast<QFileDialog*>(m);
+        CHECK(fd);
+        chooseInDialog(fd, tmp / "orig");
+    });
+    button(page(4), "Import original saves…")->click();
+    CHECK(slurp(paths.saves / "OPTIONS.SAV") == "options" && slurp(paths.saves / "mltset.dat") == "multi");
+    CHECK(!fs::exists(paths.saves / "notes.txt"));
+    CHECK(slurp(tmp / "orig/USER/OPTIONS.SAV") == "options" &&
+          fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV") == before);
+    CHECK(page(4)->findChild<QTreeWidget*>()->topLevelItemCount() == 2);
+    button(page(4), "Back up now")->click();
+    auto backups = paths.saves.parent_path() / "save-backups";
+    CHECK(fs::is_directory(backups) && std::distance(fs::directory_iterator(backups), fs::directory_iterator{}) == 1);
+    shot("saves");
+
+    std::fprintf(stderr, "stage 5\n");
+    // --- Save settings: everything edited above lands in settings.ini, unknown sections kept.
+    button(&w, "Save settings")->click();
+    auto saved = config::load(settingsFile);
+    CHECK(saved.warnings.empty());
+    auto& s = saved.settings;
+    CHECK(s.graphics.presentation == config::Presentation::Enhanced);
+    CHECK((s.bindings("keyboard")->actions[size_t(config::Action::Pass)] == config::Binding{"F", "Right Ctrl"}));
+    CHECK(s.bindings("keyboard")->actions[size_t(config::Action::TacticPress)].empty());
+    CHECK(s.game.data.front() == paths.game && s.game.data.size() == 3);
+    CHECK(slurp(settingsFile).find("[mods]\nkeep = me") != std::string::npos);
+
+    std::fprintf(stderr, "stage 6\n");
+    // --- Logs and Troubleshooting.
+    fs::create_directories(paths.logs);
+    {
+        std::ofstream(paths.logs / "fifa99-20261031-000000.log") << "log body line\n";
+    }
+    w.showPage(5);
+    button(page(5), "Refresh")->click();
+    CHECK(page(5)->findChild<QPlainTextEdit*>()->toPlainText().contains("log body line"));
+    shot("logs");
+    w.showPage(6);
+    button(page(6), "Refresh")->click();
+    auto diag = page(6)->findChild<QPlainTextEdit*>()->toPlainText();
+    CHECK(diag.contains("Vulkan loader") && diag.contains("SDL 3.") &&
+          diag.contains("Missing features (last validation)"));
+    shot("troubleshooting");
+
+    // --- Play: starts the game (offscreen SDL driver, so no window appears) with output captured.
+    setenv("SDL_VIDEO_DRIVER", "offscreen", 1);
+    auto countLogs = [&] { return std::distance(fs::directory_iterator(paths.logs), fs::directory_iterator{}); };
+    auto logsBefore = countLogs();
+    button(&w, "Play")->click();
+    QLabel* status = nullptr;
+    for (auto* l : w.findChildren<QLabel*>())
+        if (l->text().startsWith("Running ") || l->text().startsWith("fifa99 exited") ||
+            l->text().startsWith("fifa99 crashed"))
+            status = l;
+    CHECK(status);
+    // The game runs until closed: let it log for a moment (or exit on its own), then end it.
+    auto* proc = w.findChild<QProcess*>();
+    CHECK(proc);
+    waitFor([&] { return proc->state() == QProcess::NotRunning; }, 4000);
+    if (proc->state() != QProcess::NotRunning) proc->terminate();
+    CHECK(waitFor(
+        [&] { return status->text().startsWith("fifa99 exited") || status->text().startsWith("fifa99 crashed"); },
+        30000));
+    CHECK(countLogs() == logsBefore + 1);
+    std::string newest;
+    for (auto& e : fs::directory_iterator(paths.logs))
+        if (e.path().filename().string() > newest && e.path().filename() != "fifa99-20261031-000000.log")
+            newest = e.path().filename().string();
+    auto log = slurp(paths.logs / newest);
+    std::fprintf(stderr, "  %s: %s\n  game log: %.300s\n", qPrintable(status->text()), newest.c_str(), log.c_str());
+    CHECK(log.find("[") != std::string::npos); // the game's log lines reached the file
+
+    w.close();
+    fs::remove_all(tmp);
+    return 0;
+}

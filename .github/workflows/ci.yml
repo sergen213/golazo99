@@ -13,7 +13,8 @@ jobs:
       - name: Install dependencies
         run: |
           pacman -Syu --noconfirm --needed base-devel git cmake ninja clang sdl3 vulkan-headers \
-            vulkan-icd-loader vulkan-validation-layers shaderc glslang openal libpng zlib ffmpeg mesa python
+            vulkan-icd-loader vulkan-validation-layers shaderc glslang openal libpng zlib ffmpeg mesa python \
+            glm openssl libarchive qt6-base qt6-svg
       - uses: actions/checkout@v4
       - name: Configure
         run: |

@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Release: clean Release build, full test suite, AppImage + portable archive, SHA256SUMS.
+#   OUT_DIR (default dist), BUILD_DIR (default build-release), F99_GAME_DIR (optional: enables
+#   the tests that need original game files), VERSION (optional override).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+export BUILD_DIR="$(realpath -m "${BUILD_DIR:-$ROOT/build-release}")"
+export OUT_DIR="$(realpath -m "${OUT_DIR:-$ROOT/dist}")"
+. "$ROOT/packaging/linux/deploy.sh"
+VER="$(f99_version "$ROOT")"
+
+rm -rf "$BUILD_DIR"
+cmake -S "$ROOT" -B "$BUILD_DIR" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DF99_GAME_DIR="${F99_GAME_DIR:-}"
+cmake --build "$BUILD_DIR"
+QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -j"$(nproc)"
+
+SKIP_BUILD=1 "$ROOT/packaging/appimage/build-appimage.sh"
+SKIP_BUILD=1 "$ROOT/packaging/portable/build-portable.sh"
+cd "$OUT_DIR"
+sha256sum "fifa99-native-$VER-x86_64.AppImage" "fifa99-native-$VER-x86_64.tar.gz" > SHA256SUMS
+cat SHA256SUMS

@@ -1,0 +1,43 @@
+# Maintainer: FIFA 99 Native contributors
+# Builds the engine and launcher from git. Game data is not included: supply your own FIFA 99 CD
+# (see /usr/share/licenses/fifa99-native-git/INSTALL.md or run fifa99-launcher).
+pkgname=fifa99-native-git
+pkgver=0.1.0
+pkgrel=1
+pkgdesc="Native Linux engine and launcher for your own copy of EA Sports FIFA 99 (game data not included)"
+arch=('x86_64')
+url="file://${F99_SOURCE:-/mnt/2nd4TB/FIFA99/fifa99-native}"
+license=('LicenseRef-fifa99-native')
+depends=('sdl3' 'openal' 'libarchive' 'openssl' 'libpng' 'zlib' 'vulkan-icd-loader' 'vulkan-driver'
+         'qt6-base' 'qt6-svg' 'hicolor-icon-theme')
+optdepends=('qt6-wayland: native Wayland launcher window'
+            'vulkan-validation-layers: graphics debugging (launcher Graphics page)')
+makedepends=('git' 'cmake' 'ninja' 'vulkan-headers' 'shaderc' 'glslang' 'glm')
+provides=('fifa99-native')
+conflicts=('fifa99-native')
+# Set F99_SOURCE to another clone or the published repository URL; makepkg clones it.
+source=("fifa99-native::git+${url}#branch=${F99_BRANCH:-reverse-engineering/native-linux-port}")
+sha256sums=('SKIP')
+
+pkgver() {
+  cd fifa99-native
+  local base
+  base=$(sed -nE 's/^project\([^)]*VERSION ([0-9][0-9.]*).*/\1/p' CMakeLists.txt | head -n1)
+  printf '%s.r%s.g%s' "$base" "$(git rev-list --count HEAD)" "$(git rev-parse --short HEAD)"
+}
+
+build() {
+  cmake -S fifa99-native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  cmake --build build
+}
+
+check() {
+  QT_QPA_PLATFORM=offscreen ctest --test-dir build --output-on-failure
+}
+
+package() {
+  DESTDIR="$pkgdir" cmake --install build
+  if [ -d "$pkgdir/usr/share/licenses/fifa99-native" ]; then
+    mv "$pkgdir/usr/share/licenses/fifa99-native" "$pkgdir/usr/share/licenses/$pkgname"
+  fi
+}

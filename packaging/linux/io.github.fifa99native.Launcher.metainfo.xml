@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.fifa99native.Launcher</id>
+  <metadata_license>CC0-1.0</metadata_license>
+  <name>FIFA 99 Native</name>
+  <developer id="io.github.fifa99native">
+    <name>FIFA 99 Native contributors</name>
+  </developer>
+  <summary>Native Linux engine and launcher for your own copy of FIFA 99</summary>
+  <description>
+    <p>
+      A preservation project that runs EA Sports' FIFA 99 (1998) natively on Linux with SDL3 and Vulkan.
+      No game content is included: the launcher finds, validates and (from an ISO image) extracts the data
+      of the original CD that you own, and configures graphics, audio and controls.
+    </p>
+    <ul>
+      <li>Detects CD copies, Windows installations, ISO images and zipped ISOs</li>
+      <li>Per-feature validation against the Europe CD and official patch 1.1</li>
+      <li>Original 640×480 presentation or enhanced native-resolution widescreen</li>
+      <li>Keyboard and gamepad rebinding with hot-plug detection</li>
+      <li>Save import, backup and restore; log viewer and diagnostics</li>
+    </ul>
+  </description>
+  <launchable type="desktop-id">io.github.fifa99native.Launcher.desktop</launchable>
+  <provides>
+    <binary>fifa99-launcher</binary>
+    <binary>fifa99</binary>
+  </provides>
+  <categories>
+    <category>Game</category>
+    <category>SportsGame</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="0.1.0" date="2026-10-31">
+      <description><p>First preview: launcher, settings, AppImage and portable builds.</p></description>
+    </release>
+  </releases>
+</component>

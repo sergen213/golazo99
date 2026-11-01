@@ -1,0 +1,24 @@
+# fifa99-launcher (Qt 6 Widgets): game files, settings, controls, saves, logs, diagnostics, Play.
+# Skipped with a message when Qt 6 Widgets is not installed; the game itself does not need Qt.
+find_package(Qt6 6.4 COMPONENTS Widgets Concurrent)
+if(NOT Qt6_FOUND)
+  message(STATUS "Qt 6 Widgets not found: fifa99-launcher is not built")
+  return()
+endif()
+find_package(OpenAL CONFIG REQUIRED)
+find_package(Vulkan REQUIRED) # headers only: the loader is dlopen()ed at run time
+
+# Pages live in a library so tests/test_launcher_ui.cpp can drive them offscreen.
+add_library(f99_launcher_ui STATIC src/common.cpp src/mainwindow.cpp src/pages.cpp src/controls.cpp)
+target_include_directories(f99_launcher_ui PUBLIC src)
+add_executable(fifa99-launcher src/main.cpp)
+# The resource alias keeps the source name; expose it as :/icon.png.
+set_source_files_properties(${PROJECT_SOURCE_DIR}/packaging/icons/hicolor/256x256/apps/io.github.fifa99native.Launcher.png
+  PROPERTIES QT_RESOURCE_ALIAS icon.png)
+qt_add_resources(fifa99-launcher icon PREFIX / BASE ${PROJECT_SOURCE_DIR}/packaging/icons/hicolor/256x256/apps
+  FILES ${PROJECT_SOURCE_DIR}/packaging/icons/hicolor/256x256/apps/io.github.fifa99native.Launcher.png)
+target_compile_options(f99_launcher_ui PRIVATE -Wno-missing-field-initializers) # Vk*Info{sType} idiom
+target_compile_definitions(f99_launcher_ui PUBLIC F99_VERSION="${PROJECT_VERSION}" QT_NO_KEYWORDS)
+target_link_libraries(fifa99-launcher PRIVATE f99_launcher_ui)
+target_link_libraries(f99_launcher_ui PUBLIC f99_config f99_assets f99_platform Qt6::Widgets Qt6::Concurrent
+  OpenAL::OpenAL Vulkan::Headers ${CMAKE_DL_LIBS})

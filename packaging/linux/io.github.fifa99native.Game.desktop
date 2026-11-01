@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=FIFA 99 Native
+GenericName=Football game
+Comment=Play FIFA 99 natively with your own game files (configure them in the launcher first)
+Exec=fifa99
+Icon=io.github.fifa99native.Launcher
+Terminal=false
+Categories=Game;SportsGame;
+Keywords=fifa;football;soccer;
+NoDisplay=false

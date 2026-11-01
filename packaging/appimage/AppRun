@@ -1,0 +1,7 @@
+#!/bin/sh
+# AppImage entry point: the launcher by default; "fifa99" (or --game) as first argument runs the game.
+HERE="$(dirname "$(readlink -f "$0")")"
+case "${1:-}" in
+    fifa99|--game) shift; exec "$HERE/usr/bin/fifa99" "$@" ;;
+esac
+exec "$HERE/usr/bin/fifa99-launcher" "$@"
