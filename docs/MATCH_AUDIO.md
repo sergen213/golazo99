@@ -1,0 +1,174 @@
+# Match audio (`audio/src/match`, library `f99_match_audio`)
+
+Reconstruction of FIFA99.EXE v1.1's in-match audio: the EA "AUDIOCMN" AI-audio library
+(`$FIFAVER$AUDIOCMNV19-1-32`, code 0x4A0F0C..0x4A3A00 and 0x503E30..0x5056D8), the game-side
+detectors that feed it (0x46A7DC.., 0x4D4400..0x4DA000), and the game's speech/crowd/SFX glue
+(0x431E68..0x435554). API: `audio/include/f99/audio/match_audio.hpp`. Tool:
+`f99-commentary-sim`. Tests: `tests/test_match_audio.cpp`, `tests/test_match_audio_original.cpp`.
+
+Status legend: traced = from disassembly; *[inferred]* = behaviour chosen where the exe was not
+traced (each also marked in the source).
+
+## Architecture
+
+```
+f99::sim events (+ ball/shot snapshot) ──> Director ──> timeline of cues (sim frames, 60 Hz)
+                                             │              │
+                         AIAUD rules, speech queue,         └─> Player ──> f99_audio Mixer
+                         crowd level, ball sounds                (streams .STR, BNK patches,
+                                                                  CROWD.BNK loops)
+```
+
+`Director` is deterministic for a seed (the exe's `rand` 0x49715C is replaced by `minstd_rand`, so
+choices are not bit-identical to the original). Time is the sim frame counter `DAT_0065F1D4`.
+
+Callback wiring (traced, 0x4352C4): speech = `0x4A1030(EAX=0x434A04 name, EBX=0x434F18 variant
+count, ECX=0x434980 play, push 0x43493C play+tail)`; `0x4A12F8(EAX=0x433C18 SFX, EDX=0x433C30
+SFX ex, EBX=0x432F14 crowd event, p1=0x432FE0 crowd control, p2=0x4323B8 chant start, p3=0x432580
+chant fade, p4=0x432F88, p6=0x43506C duck)`. Per-frame entry: `Sim_frame` -> 0x46A7DC ->
+0x504FE4 / 0x4A16E0.
+
+## Data
+
+| Data | Use | Source |
+|---|---|---|
+| Rule table, 1110 x {cooldownClass, queueMode, percent} | per speech group | **baked in the exe at 0x58E984** (generated `aiaud_tables.inc`). `AiAud_tableName` 0x46A3AC is only called with AL=1, so `AUDSPC.W*` are never loaded. The table equals `AUDSPC.WB` except groups 424 (mode 2, file 0) and 426 (mode 2, file 1). |
+| Cooldowns 0x503EF0 | frames per class: 0, 120, 300, 600, 900, 1200, 1800, 2700, 3600, 7200, 18000, 36000, 72000, 162000, once | generated |
+| `AUDSFX.W` (484 bytes) | loaded over 0x58F688 by 0x46A38C: crowd/ambience/SFX parameters (offsets below = address - 0x58F688) | runtime |
+| SPEECH.INF/.STR, PLAYERS/TEAMS/STITCHED.OFF/.STR | phrases and names (SPEECH.md) | runtime |
+| SFXS/GAME0x.BNK, PLRS0x.BNK | ball/whistle patches, player shouts; set 00 or 01 drawn at random per match (0x433D0C) | runtime |
+| CRWD/CROWD.BNK + CROWD.CRD | crowd loops and curves (CRD.md) | runtime |
+
+Generator: `reverse/audio/aiaud_tables.py FIFA99.EXE [AUDSPC.WB] > audio/src/match/aiaud_tables.inc`
+(also emits the crowd phase table 0x4A1AAC, ball-sound class gaps 0x4A1230, kind lists 0x4A1298).
+
+## Commentary rules (traced)
+
+**Request `say(group, ctx)` = 0x5042F8.** Group remap 0x504648, rule check 0x5044CC, variant
+0x4A11C0, crowd duck 0x4A38F8, play callback with the group's queue mode; afterwards the group's
+last-played frame and play count (table 0x667350, 12 bytes per group) and the global last-speech
+frame 0x667358 are updated *even when playback was refused by the queue*.
+
+**Rule check 0x5044CC** (returns 0 ok, 1 no variants, 3 refused):
+1. no recording -> 1;
+2. `rand % 100 >= percent` -> 3;
+3. queue mode 0 only: refused if fewer than 90 frames since the last name call (0x6673F4, f64
+   0x575CE4) or 60 since the last speech (0x575CEC);
+4. played before and (class 0xE or frames since last < cooldown[class]) -> 3.
+
+**Candidates** (detectors offer alternatives): `0x503FEC(group, follow, ctx)` remaps, rule-checks
+at insertion and inserts into a 20-slot list sorted by play count (after equals, 0x504080);
+`0x504128` picks uniformly among the leading entries with the lowest play count (0x504194),
+plays it without further checks (0x504234) and then requests `follow` with `say` unless it is
+0x8000. `0x503FB8` clears the list (every detector starts with it).
+
+**Variants 0x4A11C0:** one shuffled permutation of 0..max variants (0x4A115C, max over all groups
+0x4A10EC) is shared; every group walks it from its own cursor (random start, 0x4A1114),
+skipping values >= its variant count. Variants therefore cycle without repeats per group.
+
+**Fallback request 0x50459C:** plays the group (mode from the table) and, if accepted, appends
+group 0x433 variant 0 in mode 1 (callback 0x43493C).
+
+**Group remap 0x504648** (English speech, `DAT_0065EF08` = 0): `DAT_0065EF40` maps 0x275 -> 0x276
+and shifts 0x271..0x2D3 by -99, 0x20C/0x20D by -2, 0x206..0x209 by -4; `DAT_0065EF44` selects the
+alternate set (< 0x44 +0x46; 0x11D..0x157 -0x3B; 0xCC..0xE1 and 0xA0..0xB5 -0x16; 0x20C -> 0x20D;
+0x183..0x198 -0x16; 0x341..0x37A -0x46). Both flags are set by 0x52D530 from a competition field
+(+0x114F0 >= 0x7FFF / >= 0x4CCC) when the current round is the last one; `Options` exposes them,
+default off (friendlies).
+
+## Speech player (traced, 0x433E34..0x435124)
+
+Fragments come from a node pool (0x62C1F4) into a queue (0x62C210) feeding the playing list
+(0x62C22C). The queue gate 0x434CDC uses the group's mode: **0** only when both lists are empty,
+**1** append, **2** flush both lists (0x434D1C) then append; the Director emits `speech_stop` and
+cancels already scheduled fragments. Handler = `SPEECH.INF flags & 0x7F` (table 0x433E0C):
+
+| Handler | Fragments | Groups |
+|---|---|---|
+| 0 (0x434A50) | phrase | most |
+| 1 (0x434A6C) | team name (clip 2) + phrase; needs the context player's team | 741..759 (18 groups) |
+| 2 / 3 / 4 | player name + phrase / phrase + team / phrase + player | unused by the data |
+| 5 (0x434C58) | phrase + home team clip 0 + away team clip 1 | 526..717 (148 groups) |
+
+Player name clip = `(flags & 0x80) >> 7`. If any part is missing the whole phrase is dropped
+(0x499C20). Team clips (0x4341C8 / 0x4342A4): per team three TEAMS.OFF clips
+{base, base+1, 4}, base 2 with `DAT_0065EF40`. Names of both squads (17 each) are preloaded
+(0x434390 / 0x434614 PLAYERS, 0x4346EC STITCHED). Context: EAX = context player's FCDB id
+(`[[ctx+0x24]+2]`), EDX = its team side (`[[ctx+0x20]]`).
+
+Name-only API 0x434A04 (`sayName`): kind 0/1 = PLAYERS clip 0/1 in mode 0, kind 2 = STITCHED name
+in mode 2 (tables 0x433DF0 / 0x433DFC / 0x433E00).
+
+**Crowd duck** before every phrase (0x4A38F8 -> 0x43506C): cut = `40 + (L - c0) * 20 / (c1 - c0)`
+with the crowd level L clamped to [c0, c1] = AUDSFX[0xC2], [0xC3] (20, 100), i.e. 40..60 %; 40
+with the ball in a penalty area (0x455D98 *[inferred: penalty-area test]*). Fade down 0x24 frames,
+back 0x5A frames after the speech. The extra cases for flags 0x667308/0x667334/0x667368/0x66730C
+(10, 15, 30 %) are not modelled.
+
+## Detectors
+
+| Sim event | Exe routine | Behaviour |
+|---|---|---|
+| goal | 0x4D7FE8, 0x4A2CD4, 0x4D8BC8, 0x4D9000 | crowd set to 100 (90 own goal), crowd event 2 (+4 own goal *[inferred split]*). Open-play branch 0x4D8AB7: speed < 8.0 and height < 0x30 -> candidate 0x1F8 (+0x25) and pick; speed >= 27.0 -> 0x1EE (+0x1B); speed >= 15.0, lateral >= 0x1C8+0x20, not a keeper -> 0x1F3 (+0x20); distance >= 0x4B0 or speed >= 25.0 -> 0x1ED (+0x1A); always 0x1EC (+0x1A). Shot distance >= 0x690 -> 0x1F7 (+0x24) *[inferred: branch not decoded]*. Then 48 % (`rand%100 < 0x30`): stitched scorer name (mode 2) followed by "Nth goal" 0x3E0..0x3E5 (table 0x4D549C) unless the scorer's side now leads/trails by more than one, then group 0xF (second goal) or 0x1A; otherwise pick. The cup/score special cases (`DAT_0065F284`, mode 6, 0x667015 branches) are not modelled. |
+| save / catch | 0x4D7218 | keeper SFX by outcome (0x4D7B84: 0x1B/3/0x21/4), crowd set to 80 (0x4A2D68), jump table 0x4D71EC: 0/1/3 -> [0x34 long range], crowd event 6, 0x3EF (+0x37), 0x3F2 (+0x38); 2/4 -> 0x3EE (+0x33); 5 -> crowd event 6, [0x430], 0x3EE; 6 -> 0x3F8 (+0x3C); 7 -> 0x3F4; 8 -> 0x3EB; 9 -> 0x3F9; pick; crowd event 0xE/5. The outcome code comes from the keeper state (callers 0x5390D9 10, 0x53A59B 8, 0x53AE24 4, 0x53C0B4 6, 0x53C45C 7); without one, save = 0 and catch = 4 *[inferred]*. History-ring (0x50510C) conditions are not modelled. |
+| foul | 0x4D9D20 | class 2 -> 0x19F (+0x3D); else [0x19C on a keeper] 0x19E; pick. Whistle 0x22 (seq 0x47334C). |
+| yellow / red card | 0x4D9D20 card branch | second booking -> say 0x3E9; else 0x1A1 / 0x1A0 (both mode 2 in the table). |
+| post / crossbar | 0x4D930C / 0x4D9564 (from ball-out check 0x47576C) | thud kind 0x1A; in open play crowd event 6, post 0x383 + 0x29, bar 0x37F; pick. |
+| possession | 0x505268 | name the new carrier (`sayName` kind 0) when >= 300 frames since the last speech, outfield player, and the attacking-half flag changed or a new player, with 180-frame name gap, 85 % for a carrier in his own half; success sets 0x6673F4. *[inferred: kind 0, keeper exclusion for `[p+8]`, half side]* |
+| pass, cross, shot, header, clearance, keeper kick/throw | 0x4A2F20 | ball sound: header 0x2B; strong kicks (power >= 0x1E0) kinds 25+level, others 20+level (0x13 -> 50 % 0x2C); level = 0x4A3140 over AUDSFX 0x134 rows. Power = player +0x198 (`MatchEvent::kickPower`). |
+| kick-off / period end / offside | rules sequences | whistle 0x22 (0x4731CB), 0x23 (0x47226B), 0x22 (0x4736F8). |
+
+Phrase semantics (what is said) are not transcribed; group numbers are the exe's.
+
+## Crowd (traced structure)
+
+Level `L` (16.16 percent, 0x667388) ramps toward a target (0x667384) by `(target - L) / frames`
+per frame (0x4A1F00, target clamped 1..100) and is sent as `SNDcrowdcontrol(L * 511 / 100)`
+(0x432FE0). Excitement 0x4A1E50: bilinear in |ball x| / halfWidth and |ball z| / halfLength between
+AUDSFX[0xC2] centre 20, [0xC3] goal line 100, [0xC4] touchline 30, [0xC5] corner 80; x 85 % with
+the carrier in his own half *[inferred side]*. Per match phase (`DAT_0065F22C`, jump table
+0x4A1AAC): 0 -> 20 over 960 frames; 1-3, 5, 10, 11 -> 60 % of excitement over 180; 4 (free kick)
+-> 5 over 240; 9 (open play) -> excitement over 30; 13 (goal) -> 100 over 15; 14..18 -> 100 over 6;
+others hold. The Director derives the phase from events (kick-off 0xC, restarts 1..5, foul 0xA,
+offside 0xB, goal 0xD, period end 8, match end 0x10, open play 9 at the next kick/possession).
+
+Crowd events (0x4A2BC4 -> SNDcrowdevent 0x49D000) index the 16 CRD records: the controller swells to
+`min(level + rise, peak)` (record words 0/1) and decays at the u32 rate (words 2/3, per 100 Hz
+tick); the next ambience check is 180/240/300 frames later. Player shouts 0x4A171C: in open play,
+PLRS patch `rand % 17` every `[lo, hi]` frames (AUDSFX 0x70 + 6*8), pan +-AUDSFX[0xBC], volume
+interpolated by ball z between AUDSFX 0xB0..0xB6, scaled by [0xB8] %.
+
+Player (playback): the CRD lists bank slots 0..3 as looping layers; layer i's gain is CRD curve i
+at the controller value *[inferred: curves 0..3 = layer volumes, 4..7 unused]*; the SND library's
+own crowd mixer (100 Hz server 0x5276A0) was not traced. Chants (CHANTS/C<team><nn>.BNK with the
+MIDx sequence CHANT.EAM, started by 0x4A2374 via callback 0x4323B8) are not played yet: the
+selection 0x4320B8/0x43228C and sequencer were only partly traced.
+
+## Ball sounds (traced)
+
+0x4A2818(position, kind): per-kind minimum gap from the class AUDSFX[0xFC + kind] (gaps 0x4A1230:
+0, 15, 20, 30, ... frames); volume = `vmax - (vmax - vmin) * distance / 0x9C0` clamped
+(AUDSFX 0x160/0x162; listener at the centre spot instead of the camera *[inferred]*), x 70..100 %
+by ball height for kinds 0-2/0x11/0x12 (0x4A2B70 *[interpolation inferred]*), x per-kind gain
+AUDSFX[0x16A + 2*kind] %, x master AUDSFX[0x1D8] %; pan from ball x *[inferred]*. The Mixer has no
+panning, so pan is reported but not rendered.
+
+## Tool
+
+```
+f99-commentary-sim GAME_DIR script.json [--wav out.wav] [--rate 22050]
+```
+
+Script format in `tools/commentary-sim/main.cpp`; example `tools/commentary-sim/sample_match.json`
+(Barcelona v Flamengo, 90 s). Output: one line per cue with time, frame, cue, details (group,
+variant, stream; FCDB names for name clips) and the producing exe routine. Example artefacts:
+`/mnt/2nd4TB/FIFA99/generated/inputaudio/sample_match.{timeline.txt,wav}` — the goal at frame
+2815 produces `stitched 1136 "Figo"` then group 26 (follow-up 0x1A); the WAV's RMS during those
+fragments is ~9000 against ~5000 for crowd-only stretches.
+
+## Not modelled
+
+Speech deferral while `DAT_00667368` is set (0x5043BC / 0x504348), the score-line fallback
+0x46CAA0, pre-match/half-time summaries (0x46B7F4, 0x46C4E4..0x46CC44), set-piece/dribble/chance
+detectors (0x4803E0, 0x48082C, 0x4D444C..0x4D7116, 0x4D9968), the action-history ring 0x505084
+conditions, and chants.

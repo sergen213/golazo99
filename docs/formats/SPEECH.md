@@ -22,7 +22,8 @@ agent): loader 0x433e34; play routine 0x434980 takes `(group, variant)` and play
 the AI-audio callback 0x43493c receives **group = commentary event id** and a variant, and falls back
 to group 1075 variant 0 when the speech queue refuses. So the phrase id scheme is
 `(event group 0..1100, variant 0..n-1)`; 278 groups are empty (unused events). Groups 526–717 use
-handler 5 and groups 741–759 handler 1; the handlers' semantics are not traced yet.
+handler 5 (phrase + home + away team name) and groups 741–759 handler 1 (team name + phrase); see
+docs/MATCH_AUDIO.md.
 
 Extracted as `SPEECH/gGGGG_vV.wav` by `f99-audio-extract`.
 
@@ -44,18 +45,18 @@ Pair layout (STITCHED): u32 count (535), then `{u32 id, u32 offset}[count]`.
 player ids of `DATA/CMN/FE/FCDB.DBI` (e.g. 36 → Nilo, 9130 → Zahovic); 232 of 233 TEAMS ids are
 FCDB team ids (6 → Flamengo, 98 → FC Barcelona). Random ids would match ~40%. The unmatched ids are
 presumably players/teams dropped from the shipped database. What distinguishes the two PLAYERS clips
-(intonation variants?) and the five TEAMS clips, and when STITCHED names are used, is not yet known.
+(intonation variants?) is not known; the game selects the PLAYERS clip by phrase flag bit 7 or name call kind,
+uses TEAMS clips {0,1,4} ({2,3,4} in cup finals) and plays STITCHED names for goal scorers (docs/MATCH_AUDIO.md).
 
-## CMN/AIAUD tables (AUDSFX.W, AUDSPC.W{B,E,F,G,I,J,S}) — partial
+## CMN/AIAUD tables (AUDSFX.W, AUDSPC.W{B,E,F,G,I,J,S}) — confirmed
 
-Records of 3 bytes followed by `00 "cRC" u32` (the same trailer as CHANT.EAM). `AUDSPC.WE/WF/WG/WI/WJ/WS`
-are byte-identical (560 records, nearly all `00 00 64`); `AUDSPC.WB` holds 1110 records with
-varied first bytes (`0E 01 64`, `00 01 64`, `03 00 64` …); third byte 0x64 = 100 in most records.
-The exe builds the name as `"audspc.%s%c"` (0x46a3ac) with the suffix letter from a table at
-0x46a223 indexed by SPEECH.INF+0x10, and `"audsfx.%c"` with `w`. How a record maps to an event
-group was not traced; the record count (1110) is close to but not equal to the 1101 groups, so no
-mapping is asserted here.
+Records of 3 bytes followed by `00 "cRC" u32` (the same trailer as CHANT.EAM). `AUDSPC.WB` holds
+1110 records {cooldown class, queue mode, percent}, one per speech group; the other suffixes are
+560-record placeholders. **The exe never loads AUDSPC.W\***: `AiAud_tableName` 0x46A3AC is only
+called with AL=1 (`audsfx.w`, loaded over 0x58F688); the rule table is baked into the exe at
+0x58E984 and equals `AUDSPC.WB` except groups 424/426. `AUDSFX.W` (484 bytes) holds crowd,
+ambience and ball-sound parameters. Semantics and the selection logic: docs/MATCH_AUDIO.md.
 
-## Open questions
-- Semantics of play handlers 1 and 5 and of the per-id clip variants.
-- AUDSPC record fields and the AI event → (group, variant) selection logic.
+Play handlers: 0 phrase, 1 team name + phrase (groups 741–759), 5 phrase + both team names
+(groups 526–717); clip variants per id: PLAYERS clip = flags bit 7, TEAMS clips {0,1} or {2,3}
+plus clip 4 (docs/MATCH_AUDIO.md).
