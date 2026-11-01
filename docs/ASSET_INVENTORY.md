@@ -39,7 +39,7 @@ two RefPack-wrapped files; 171 FSH bitmap records are RefPack-compressed interna
 
 Game data (`DATA/`, 22 files): `AUDIO/SPEECH/{PLAYERS,TEAMS,STITCHED}.OFF`, `SPEECH.INF` (speech
 index), `BE/RPARMS.DAT`, `BEART/FEMSG.BIN` + `FEART/FEMSG.BIN` (fixed 72-byte `SM_*` message-name
-records), `CMN/AI/AISEQS.TBI`, `AITMPS.TBI`, `CMN/AIAUD/AUDSFX.W`, `AUDSPC.W{B,E,F,G,I,J,S}`, `VER.DAT`,
+records; now decoded, see `formats/LAYOUT.md`, but still unrecognised by the magic-only identifier), `CMN/AI/AISEQS.TBI`, `AITMPS.TBI`, `CMN/AIAUD/AUDSFX.W`, `AUDSPC.W{B,E,F,G,I,J,S}`, `VER.DAT`,
 `PLAYER/MODELS/SKIN.SHD`, three `.BAT` files (text with control bytes).
 BIG members (146): 140 AI scripts in `CMN/AI/AISCRIPT.VIV` (`.SCI`/`.STI`) and 6 formation tables
 in `CMN/AI/GEN4TBLS.T` (`.FMT`). Outside `DATA/`: InstallShield `.INS/.EX_/.LIB/.PKG` (31),

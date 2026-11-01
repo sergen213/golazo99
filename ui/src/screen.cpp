@@ -1,0 +1,296 @@
+#include "f99/file.hpp"
+#include "f99/ui/ui.hpp"
+#include <algorithm>
+#include <charconv>
+#include <format>
+
+namespace fs = std::filesystem;
+using f99::formats::iequals;
+using f99::formats::LayoutObject;
+using f99::formats::LayoutObjectType;
+
+namespace f99::ui {
+
+namespace {
+
+std::string lower(std::string s) {
+    for (char& c : s) if (c >= 'A' && c <= 'Z') c = char(c + 32);
+    return s;
+}
+
+// "a, b" -> {a, b}
+std::pair<int, int> pairProp(const LayoutObject& o, std::string_view key) {
+    const std::string* v = o.prop(key);
+    if (!v) return {0, 0};
+    int a = 0, b = 0;
+    auto comma = v->find(',');
+    auto num = [](std::string_view s, int& out) {
+        while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) s.remove_prefix(1);
+        std::from_chars(s.data(), s.data() + s.size(), out);
+    };
+    num(*v, a);
+    if (comma != std::string::npos) num(std::string_view(*v).substr(comma + 1), b);
+    return {a, b};
+}
+
+// First present key among aliases (the EXE accepts e.g. both NORMALSHAPEID and NSHAPEID).
+const std::string* firstProp(const LayoutObject& o, std::initializer_list<std::string_view> keys) {
+    for (auto k : keys)
+        if (const std::string* v = o.prop(k); v && !v->empty()) return v;
+    return nullptr;
+}
+
+bool isNullFsh(const std::string& fname) {
+    std::string base = lower(fs::path(fname).filename().string());
+    return base.empty() || base.starts_with("null");
+}
+
+} // namespace
+
+Screen Screen::load(Resources& res, const ScreenRef& ref) {
+    Screen s;
+    s.res_ = &res;
+    s.ref_ = ref;
+    if (ref.kind != ScreenKind::Popup)
+        if (fs::path big = findCaseInsensitive(ref.dir, ref.name + ".BIG"); !big.empty()) {
+            s.big_ = readFile(big);
+            for (auto& e : formats::BigArchive::parse(s.big_).entries) {
+                std::string n = e.name;
+                std::ranges::replace(n, '\\', '/');
+                s.bigMembers_[lower(fs::path(n).filename().string())] = e;
+            }
+        }
+    auto doc = [&](const char* ext) -> const formats::LayoutDocument* {
+        std::string file = ref.name + ext;
+        if (auto it = s.bigMembers_.find(lower(file)); it != s.bigMembers_.end()) {
+            s.sources_.push_back({file, formats::LayoutDocument::parse(formats::BigArchive::payload(s.big_, it->second))});
+            return &s.sources_.back().doc;
+        }
+        if (fs::path p = findCaseInsensitive(ref.dir, file); !p.empty()) {
+            s.sources_.push_back({file, formats::LayoutDocument::parse(readFile(p))});
+            return &s.sources_.back().doc;
+        }
+        return nullptr;
+    };
+    s.sources_.reserve(3);
+    const auto* lay = doc(".LAY");
+    if (!lay) throw std::runtime_error("screen " + ref.name + ": no LAY");
+    const auto* inc = doc(".INC");
+    const auto* vis = doc(".VIS");
+    s.layout_ = formats::ScreenLayout::build(ref.name, *lay, inc, vis, "PC");
+    if (!s.layout_.hilitePane.empty())
+        for (std::size_t i = 0; i < s.layout_.objects.size(); ++i)
+            if (iequals(s.layout_.objects[i].name, s.layout_.hilitePane)) s.focus_ = int(i);
+    return s;
+}
+
+std::shared_ptr<const formats::FshFile> Screen::resolveFsh(const std::string& fname) {
+    std::string norm = fname;
+    std::ranges::replace(norm, '\\', '/');
+    std::string key = lower(norm);
+    if (auto it = fshCache_.find(key); it != fshCache_.end()) return it->second;
+    std::shared_ptr<const formats::FshFile> f;
+    std::string base = lower(fs::path(norm).filename().string());
+    // 1. the screen's BIG holds every image it uses, stored by base name (also "..\global\" ones)
+    if (auto it = bigMembers_.find(base); it != bigMembers_.end()) {
+        try {
+            f = std::make_shared<const formats::FshFile>(formats::FshFile::parse(formats::BigArchive::payload(big_, it->second)));
+        } catch (const std::exception&) {
+        }
+    }
+    // 2. loose file relative to the screen directory, then the family's shared GLOBAL / PAUSE directories
+    if (!f) {
+        std::vector<fs::path> candidates = {findCaseInsensitive(ref_.dir, norm)};
+        fs::path data = findCaseInsensitive(res_->gameRoot(), "DATA");
+        const char* globals[] = {ref_.kind == ScreenKind::FrontEnd ? "FEART/GLOBAL" : "BEART/GLOBAL", "PAUSE"};
+        for (const char* g : globals) candidates.push_back(findCaseInsensitive(data, fs::path(g) / base));
+        for (const auto& c : candidates)
+            if (!c.empty() && (f = res_->fshFile(c))) break;
+    }
+    fshCache_[key] = f;
+    return f;
+}
+
+const formats::FshBitmap* Screen::shape(const formats::FshFile& f, const std::string& tag, int index) const {
+    if (index >= 0 && std::size_t(index) < f.entries.size() && f.entries[std::size_t(index)].bitmap)
+        return &*f.entries[std::size_t(index)].bitmap;
+    for (const auto& e : f.entries)
+        if (e.bitmap && iequals(e.tag, tag)) return &*e.bitmap;
+    return nullptr;
+}
+
+std::vector<DrawCommand> Screen::draw() {
+    unresolved_.clear();
+    resolved_ = 0;
+    std::vector<DrawCommand> out;
+    const auto& objs = layout_.objects;
+    // Help pane: the focused object's HELPTEXTID is shown in the text object named by its HELPPANEID
+    // (generic keys parsed by EXE 0x488104); screens name that pane "HELP" without setting HELPPANEID.
+    int helpText = 0;
+    std::string helpPane = "HELP";
+    if (focus_ >= 0) {
+        helpText = objs[std::size_t(focus_)].intProp("HELPTEXTID", 0);
+        if (const std::string* p = objs[std::size_t(focus_)].prop("HELPPANEID")) helpPane = *p;
+    }
+    for (std::size_t i = 0; i < objs.size(); ++i) {
+        const LayoutObject& o = objs[i];
+        if (!o.shown()) continue;
+        auto miss = [&](const char* kind, std::string what) { unresolved_.push_back({o.name, kind, std::move(what)}); };
+        auto image = [&](const std::string& fname, const std::string& tag, int index, int x, int y, bool blend) {
+            if (isNullFsh(fname)) return;
+            auto f = resolveFsh(fname);
+            if (!f) return miss("image", fname);
+            const formats::FshBitmap* b = shape(*f, tag, index);
+            if (!b) return miss("image", std::format("{}:{}", fname, index >= 0 ? std::to_string(index) : tag));
+            ++resolved_;
+            out.push_back({o.z, int(i), DrawImage{f, b, {0, 0, b->width, b->height}, {x, y, b->width, b->height}, blend}});
+        };
+        auto text = [&](int textId, int fontId, int colourId, int align, Rect box) {
+            if (textId <= 0) return; // filled in by screen code at run time
+            const std::string* str = res_->text(textId);
+            if (!str) return miss("text", std::to_string(textId));
+            auto font = res_->font(ref_.kind, fontId);
+            if (!font) return miss("font", std::to_string(fontId));
+            resolved_ += 2;
+            auto [argb, shadow] = textColour(colourId);
+            out.push_back({o.z, int(i), DrawText{*str, font, argb, shadow, TextAlign(std::clamp(align, 0, 2)), box}});
+        };
+        bool blend = o.intProp("ALPHABLEND", 0) != 0 || o.intProp("TRANSPARENT_50_PLUS_50", 0) != 0;
+        ButtonState state = int(i) == focus_ ? ButtonState::Hilited : ButtonState::Normal;
+        switch (LayoutObjectType(o.type)) {
+        case LayoutObjectType::Image: {
+            std::string tag = o.intProp("TITLE", 0) ? languageShapeTag(res_->language()) : o.sname;
+            image(o.fname, tag, o.intProp("DEFAULTSHAPENO", o.intProp("SHAPEINDEX", -1)), o.x, o.y, blend);
+            break;
+        }
+        case LayoutObjectType::Text:
+            text(o.intProp("TEXTID", 0) > 0 || !iequals(o.name, helpPane) ? o.intProp("TEXTID", 0) : helpText, o.intProp("FONTID", 0), o.intProp("TEXTCOLOURID", 0), o.intProp("ALIGN", 0),
+                 {o.x, o.y, o.width, o.height});
+            break;
+        case LayoutObjectType::Button:
+        case LayoutObjectType::Edit: {
+            const std::string* tag = nullptr;
+            const char* colourKeys[2] = {"NORMALTEXTCOLOURID", "NTEXTCOLOURID"};
+            if (state == ButtonState::Hilited) {
+                tag = firstProp(o, {"HILITEDSHAPEID", "HSHAPEID"});
+                colourKeys[0] = "HILITEDTEXTCOLOURID", colourKeys[1] = "HTEXTCOLOURID";
+            }
+            if (!tag) tag = firstProp(o, {"NORMALSHAPEID", "NSHAPEID"});
+            image(o.fname, tag ? *tag : o.sname, -1, o.x, o.y, blend);
+            auto [dx, dy] = pairProp(o, "TEXTOFFSET");
+            const std::string* c = firstProp(o, {colourKeys[0], colourKeys[1]});
+            int colour = c ? std::atoi(c->c_str()) : o.intProp("TEXTCOLOURID", 0);
+            text(o.intProp("TEXTID", 0), o.intProp("FONTID", 0), colour, o.intProp("ALIGN", 0), {o.x + dx, o.y + dy, o.width - dx, o.height - dy});
+            break;
+        }
+        case LayoutObjectType::CheckBox: {
+            const std::string* base = firstProp(o, {"NBASESHAPEID"});
+            if (base) image(o.fname, *base, -1, o.x, o.y, blend);
+            const std::string* mark = firstProp(o, {o.intProp("DEFAULT", 0) ? "ONSHAPEID" : "OFFSHAPEID"});
+            if (mark) image(o.fname, *mark, -1, o.x, o.y, blend);
+            if (!base && !mark) image(o.fname, o.sname, -1, o.x, o.y, blend);
+            break;
+        }
+        case LayoutObjectType::Slider:
+        case LayoutObjectType::ScrollBar: {
+            auto [bx, by] = pairProp(o, "POSBAR");
+            auto [tx, ty] = pairProp(o, "POSTHUMB");
+            if (const std::string* bar = firstProp(o, {"NBARSHAPEID", "BARSHAPEID"})) image(o.fname, *bar, -1, o.x + bx, o.y + by, blend);
+            if (const std::string* th = firstProp(o, {"THUMBSHAPEID"})) image(o.fname, *th, -1, o.x + tx, o.y + ty, blend);
+            break;
+        }
+        case LayoutObjectType::Animation: {
+            int first = o.intProp("SHAPEINDEX", -1);
+            if (const std::string* a = o.prop("ANIM")) first = std::atoi(a->c_str()); // "first, last, seconds/frame, loop"
+            image(o.fname, o.sname, first < 0 ? 0 : first, o.x, o.y, blend);
+            break;
+        }
+        case LayoutObjectType::FilledRect:
+        case LayoutObjectType::FrameRect: {
+            const std::string* c = o.prop("COLOUR");
+            std::uint32_t argb = c ? std::uint32_t(std::stoul(*c, nullptr, 16)) : 0;
+            out.push_back({o.z, int(i), DrawRect{{o.x, o.y, o.width, o.height}, argb, o.type == int(LayoutObjectType::FrameRect)}});
+            break;
+        }
+        case LayoutObjectType::Bar:
+            image(o.fname, o.sname, o.intProp("SHAPEINDEX", -1), o.x, o.y, blend);
+            break;
+        default: // lists, formation pitch, bracket, video, chat, fade text: contents come from screen code
+            if (!isNullFsh(o.fname) && !o.sname.empty()) image(o.fname, o.sname, -1, o.x, o.y, blend);
+            break;
+        }
+    }
+    std::ranges::stable_sort(out, {}, &DrawCommand::z);
+    return out;
+}
+
+bool Screen::interactive(int i) const {
+    if (i < 0 || std::size_t(i) >= layout_.objects.size()) return false;
+    const LayoutObject& o = layout_.objects[std::size_t(i)];
+    if (!o.shown()) return false;
+    if (const std::string* h = o.prop("HITTEST")) return std::atoi(h->c_str()) != 0;
+    switch (LayoutObjectType(o.type)) {
+    case LayoutObjectType::Button: case LayoutObjectType::List: case LayoutObjectType::ScrollBar: case LayoutObjectType::AnimButton:
+    case LayoutObjectType::Slider: case LayoutObjectType::CheckBox: case LayoutObjectType::Edit: case LayoutObjectType::Formation:
+        return true;
+    default:
+        return false;
+    }
+}
+
+Rect Screen::bounds(int i) const {
+    const LayoutObject& o = layout_.objects.at(std::size_t(i));
+    return {o.x, o.y, o.width, o.height};
+}
+
+int Screen::hitTest(int x, int y) const {
+    int best = -1, bestZ = 0;
+    for (std::size_t i = 0; i < layout_.objects.size(); ++i)
+        if (interactive(int(i)) && bounds(int(i)).contains(x, y) && (best < 0 || layout_.objects[i].z >= bestZ))
+            best = int(i), bestZ = layout_.objects[i].z;
+    return best;
+}
+
+int Screen::findObjectOrGroup(std::string_view name) const {
+    for (std::size_t i = 0; i < layout_.objects.size(); ++i)
+        if (iequals(layout_.objects[i].name, name)) return int(i);
+    // GROUPID target: the group's first interactive member in LAY order (the EXE keeps the
+    // group's last highlight; with no history that is the default member).
+    for (std::size_t i = 0; i < layout_.objects.size(); ++i)
+        if (const std::string* g = layout_.objects[i].prop("GROUPID"); g && iequals(*g, name) && interactive(int(i))) return int(i);
+    return -1;
+}
+
+bool Screen::navigate(std::string_view key) {
+    if (focus_ < 0) {
+        for (std::size_t i = 0; i < layout_.objects.size() && focus_ < 0; ++i)
+            if (interactive(int(i))) focus_ = int(i);
+        return focus_ >= 0;
+    }
+    for (const auto& m : layout_.objects[std::size_t(focus_)].messages)
+        if (iequals(m.trigger, "OM_BUTTON_UP") && iequals(m.keyMask, key) && iequals(m.send, "OM_HILITE")) {
+            int t = findObjectOrGroup(m.target);
+            if (t >= 0) {
+                focus_ = t;
+                return true;
+            }
+        }
+    return false;
+}
+
+std::vector<Activation> Screen::activate(std::string_view key) const {
+    std::vector<Activation> out;
+    if (focus_ < 0) return out;
+    const LayoutObject& o = layout_.objects[std::size_t(focus_)];
+    for (const auto& m : o.messages) {
+        if (!iequals(m.trigger, "OM_BUTTON_UP") || !iequals(m.keyMask, key) || iequals(m.send, "OM_HILITE")) continue;
+        Activation a{o.name, m, std::nullopt};
+        if (iequals(m.send, "SM_GOTO_SCREEN"))
+            for (const auto& e : exeScreenGraph())
+                if (iequals(e.screen, ref_.name) && iequals(e.object, o.name)) a.gotoScreen = std::string(e.destination);
+        out.push_back(std::move(a));
+    }
+    return out;
+}
+
+} // namespace f99::ui
