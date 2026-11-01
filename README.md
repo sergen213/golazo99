@@ -26,4 +26,7 @@ ctest --test-dir build
 ```
 `F99_GAME_DIR` is optional; tests that need original files are skipped without it.
 
+Run: `build/app/fifa99 --game-dir /path/to/FIFA99/cd --scene pitch` (window) or add
+`--screenshot out.png` for an offscreen render. Renderer design and modes: `docs/RENDERER.md`.
+
 Status: see `docs/STATUS.md`.
