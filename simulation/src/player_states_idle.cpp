@@ -188,9 +188,9 @@ void State004(World& w, int pid) {
         p.flags22c |= 0x80;
         bool clear;
         switch (w.match.phase) { // jump table 0x533C0C
-        case 0: // 0x533C95
+        case 0: // 0x533C95: own half and (no wait flag or clear of the restart: 0x4BD05C != 0 -> 0x533DFB)
             clear = (p.posI.z >= 0 ? 1 : 0) == t.side &&
-                    (!(w.match.flags278 & 2) || !Player_clearOfRestart_4BD05C(w, p.posI));
+                    (!(w.match.flags278 & 2) || Player_clearOfRestart_4BD05C(w, p.posI));
             break;
         case 1: case 2: case 5: // 0x533E55
             clear = w.match.phaseTeam == t.index || !(w.match.flags278 & 2) ||

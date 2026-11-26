@@ -121,6 +121,7 @@ void FrontEnd::pushPopup(std::string_view name) { switchNow(upper(name), true); 
 
 void FrontEnd::closePopup(int result) {
     if (stack_.size() < 2) return;
+    send(ScreenMsg{.id = SM_PURGE}); // 0x486B30: SM_PURGE then SM_DESTROY on every pop
     send(ScreenMsg{.id = SM_DESTROY});
     stack_.pop_back();
     send(ScreenMsg{.id = SM_DIALOG_RETURN, .param1 = result});
@@ -158,6 +159,7 @@ void FrontEnd::switchNow(const std::string& name, bool popup) {
     if (!popup) {
         if (!stack_.empty() && currentName() != name) previous_ = stack_.front().screen->ref().name;
         while (!stack_.empty()) {
+            send(ScreenMsg{.id = SM_PURGE});
             send(ScreenMsg{.id = SM_DESTROY});
             stack_.pop_back();
         }

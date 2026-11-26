@@ -46,7 +46,12 @@ struct MatchResult {
 };
 
 // Builds the setup for the current selections / mode / options of `g`.
-MatchSetup makeMatchSetup(const Game& g);
+MatchSetup makeMatchSetup(Game& g); // draws from g.input() (0x466FD0) like the exe
+// TITLE attract mode 0x4AE548: two different random teams of league 0xC5 (input RNG).
+void pickDemoTeams(Game& g);
+// 0x4AE6C4: single-match modes (demo 0x16, friendly/highlights 0, golden goal 3, training 2) create a one-off
+// competition from the selected sides; six input-RNG lanes are drawn for every mode.
+void startOneOffMatch(Game& g);
 // sim inputs for a setup (sheets + formation tables loaded from the game directory).
 sim::MatchData makeMatchData(const MatchSetup& s, const std::filesystem::path& gameDir);
 // Folds a finished match into the game (competition results, injuries/suspensions, stats).

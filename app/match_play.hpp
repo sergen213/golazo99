@@ -7,6 +7,7 @@
 #include "f99/audio/match_audio.hpp"
 #include "f99/config/settings.hpp"
 #include "f99/gameplay/match_setup.hpp"
+#include "f99/net/session.hpp"
 #include "f99/presentation/camera.hpp"
 #include "f99/presentation/match_scene.hpp"
 #include "f99/renderer/vulkan.hpp"
@@ -79,8 +80,9 @@ public:
     MatchPlay(const MatchPlay&) = delete;
     MatchPlay& operator=(const MatchPlay&) = delete;
 
-    // Rendering: loads the stadium/players/HUD art. Without it tick() only simulates.
-    void attachRenderer(render::Renderer& r, presentation::CameraMode mode);
+    // Rendering: loads the stadium/players/HUD art. Without it tick() only simulates. `radar` / `numbers`:
+    // options block +0x2A Radar / +0x2B PlayerNumbers (HUD radar, shirt number above the ball holder).
+    void attachRenderer(render::Renderer& r, presentation::CameraMode mode, bool radar = false, bool numbers = false);
     // Audio: loads DATA/AUDIO and starts the director; `mixer` null keeps the cue timeline only.
     void attachAudio(audio::Mixer* mixer);
 
@@ -126,8 +128,12 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const std:
 struct MatchPlayOptions {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
+    bool radar = false, numbers = false; // options +0x2A / +0x2B
     bool audio = true;
     long maxTicks = 0; // > 0: stop after this many ticks (window smoke runs; returns the result so far)
+    // Network game (docs/NETWORK_PROTOCOL.md): pad words go through the lockstep session; `in`'s devices
+    // with a side are this machine's devices in roster order. The session must be Running.
+    net::Session* net = nullptr;
 };
 
 // Windowed match from kick-off to full time (ESC: pause menu PMPAUSG, Resume / Quit Match). Returns
@@ -148,6 +154,7 @@ struct MatchOffscreen {
     std::string audioWav;            // non-empty: offline mixdown of the audio timeline
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
+    bool radar = false, numbers = false; // options +0x2A / +0x2B
 };
 // Returns the result (also when stopped at maxTicks before full time).
 gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setup, const MatchOffscreen& o);
@@ -162,7 +169,37 @@ struct MatchSceneRun {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool windowed = true, fullscreen = false, audio = true;
     MatchOffscreen offscreen;
+    // Network: host (`netHost`) or join `netJoin` ("addr[:port]", "lan" = first game found by broadcast).
+    bool netHost = false;
+    std::string netJoin;
+    std::uint16_t netPort = net::kDefaultPort;
+    int netMachines = 2;
+    std::string netSides;        // local devices' sides in device order, e.g. "h" or "a,h" (default host h, client a)
+    std::string machineName = "Machine Name";
 };
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config);
+
+// ------------------------------------------------------------------------------------- network match
+// What the host sends in the Start message: the recipe of the --scene match friendly, rebuilt on every
+// machine through the same gameplay path (Game::load + options block + makeMatchSetup).
+struct NetRecipe {
+    int home = 110, away = 69;
+    std::uint32_t seed = 0;
+    int halfIndex = -1;
+    std::vector<std::uint8_t> options; // options block image (gameplay::OptionsBlock::raw); empty = defaults
+};
+std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r);
+std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b);
+gameplay::MatchSetup recipeSetup(const std::filesystem::path& gameDir, const NetRecipe& r);
+// Human bindings for a roster (0x466600: controller c = c-th device with a side, machine-major).
+std::vector<sim::HumanBinding> netBindings(const std::vector<net::RosterEntry>& roster);
+// Lockstep step: submit `local` (if non-null and the lead allows), poll, then run every complete frame
+// (pads of controller c from frame[machine][slot], Input_readPadBits 0x4664F8) and report state hashes.
+// Returns the number of ticks run.
+int netAdvance(MatchPlay& m, net::Session& s, const net::Record* local, std::uint64_t nowMs);
+// Headless lockstep match on a Running session: local pads from `inputScript` ("<tick> <slot> <bits hex>"),
+// `maxTicks` ticks (0 = full time). Returns the final sim::stateHash (nullopt on hang-up / desync).
+std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const std::filesystem::path& gameDir, long maxTicks,
+                                                 const std::string& inputScript);
 
 } // namespace f99::app

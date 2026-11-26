@@ -141,7 +141,7 @@ std::int32_t Formation_evalSlotCallback(World& w, int cb, int pid, Vec3& out, in
 // 0x4CF450: cached formation target with attack participation; fn = callback exe address, base = 0
 // current-slot cache (+0xC/+0x1C) / 1 base-slot cache (+0x8/+0x18).
 void Formation_attackParticipation(World& w, std::int32_t fn, int pid, Vec3& out, int zone, int base);
-// 0x4CF5F8: out = b if team in possession else b + (a - b) * DF[mentality] / 128 (x/z).
+// 0x4CF5F8 (EBX = a, ECX = b): out = a if team in possession else a + (b - a) * DF[mentality] / 128 (x/z).
 void Formation_lerpByMentality(World& w, Vec3& out, int team, const Vec3& a, const Vec3& b);
 // Calls a positioning callback by exe address (the cached `fn` values): EAX = player, EDX = out,
 // EBX = zone, ECX = val.

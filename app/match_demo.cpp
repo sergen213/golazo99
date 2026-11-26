@@ -28,7 +28,6 @@ constexpr Slot kDefending[11] = {{0, -2361, 0},    {656, -1392, 952}, {232, -145
 MatchDemo::MatchDemo(render::Renderer& r, const std::filesystem::path& gameDir, const MatchSetup& setup, CameraMode mode) : data(gameDir) {
     scene = std::make_unique<MatchScene>(r, data, setup);
     const std::uint16_t idle = scene->clipIndex("FSTNDA1"); // AISEQS 358, Anim_resetToIdle 0x4CC918
-    const std::uint16_t jog = scene->clipIndex("LLJOGA3");  // AISEQS 235
     snapshot.time = setup.time;
     snapshot.pitch = setup.pitch;
     snapshot.pitchSize = setup.pitchSize;
@@ -45,11 +44,10 @@ MatchDemo::MatchDemo(render::Renderer& r, const std::filesystem::path& gameDir, 
             p.clip = idle;
             p.clipTime = float((t * 11 + i) * 7 % 32); // desynchronised idles
         }
-    // Two defending midfielders jog on the spot to show a locomotion cycle.
-    for (int i : {11 + 6, 11 + 7}) snapshot.players[std::size_t(i)].clip = jog;
-    PlayerView& ref = snapshot.officials[0]; // referee beside the centre circle
-    ref.pos = {-450, 0, 180};
-    ref.facing = 300;
+    // Referee at his kick-off target (Referee_onPhase 0x470C80 case 0: (goal width 0x65F358 = 384, 0, 0)), facing the ball.
+    PlayerView& ref = snapshot.officials[0];
+    ref.pos = {384, 0, 0};
+    ref.facing = 768;
     ref.role = Role::Referee;
     ref.clip = idle;
     snapshot.officialCount = 1;

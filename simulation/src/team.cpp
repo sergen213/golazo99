@@ -213,10 +213,11 @@ void Team_setFormation(World& w, int team, int f) {
     Team_humanAfterSendOff(w, team, 0);
 }
 
-// 0x49EBCC. untraced_FeTagConvert_49E970: the FE tag conversion (DB ids -> squad indices, team+0x0E
-// flag) is not needed: Team_buildTacticsBlock already writes squad indices.
+// 0x49EBCC. The FE tag conversion 0x49E970 (DB ids -> squad indices) is not needed: Team_buildTacticsBlock
+// already writes squad indices. Its "converted" flag team+0x0E (0x49EACE) is kept.
 void Team_bindFormationSlots(World& w, int team) {
     TeamState& t = w.teams[team];
+    t.blk[0x0E - 0x0C] = 1;
     std::uint8_t* sheet = w.pl.lineup[team];
     const std::uint16_t zero = 0, left = static_cast<std::uint16_t>(w.opt.maxSubs);
     std::memcpy(sheet + 0x22, &zero, 2); // 0x66E586 pending
@@ -322,13 +323,13 @@ void Team_startPeriod(World& w, int team, int side) {
             const int pid = t.players[i];
             // ECX holds a pointer into the team block here (always non-zero): faceBall = true.
             if (w.opt.gameMode == 3) {
-                Player_reset(w, pid, nullptr, 6, true);
+                Player_reset(w, pid, nullptr, 6);
             } else if (w.match.periodIndex == 0 ||
                        (w.match.periodIndex == 1 && (w.match.periodType == 0 || w.match.periodType == 1))) {
                 const Vec3 e{w.pitch.entryPos[t.side][0], w.pitch.entryPos[t.side][1], w.pitch.entryPos[t.side][2]};
-                Player_reset(w, pid, &e, 8, true);
+                Player_reset(w, pid, &e, 8);
             } else {
-                Player_reset(w, pid, nullptr, 0, true);
+                Player_reset(w, pid, nullptr, 0);
             }
         }
     }
@@ -766,9 +767,9 @@ void Player_chooseRunTarget(World& w, int pid, int a, int b, std::int32_t dist, 
     if (path == kAngle) stepToward(out, p.posI, dist, ang);
     // 0x4DB3BF
     out.y = 0;
-    p.flags22c |= 0x200;
+    p.flags22c |= 2; // byte +0x22C |= 2 (0x4DB3D4): nearestPlayer 0x452418 skips the runner
     const int q = Team_nearestPlayer_4523E4(w, out, p.team, 0, nullptr);
-    p.flags22c &= ~0x200u;
+    p.flags22c &= ~2u;
     if (q >= 0 && Player_cachedDistance(w, pid, q) < 0x120) {
         const int rnd = static_cast<int>(w.rng.next() & 1);
         Player_runAround(w, pid, q, dist, rnd, out);

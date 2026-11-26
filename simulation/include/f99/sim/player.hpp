@@ -43,8 +43,8 @@ struct KickVec {
 
 // Kick request at player+0x190 (0x58 bytes, Kick_plan 0x4D0CFC / Kick_setRequestParams 0x4D0C68).
 struct KickRequest {
-    std::int32_t kicker;        // +0x00 kicker player ptr -> player id
-    std::int32_t receiver;      // +0x04 team+0x1E0 (intended receiver, pid or -1)
+    std::int32_t kicker = -1;   // +0x00 kicker player ptr -> player id (memset null = -1)
+    std::int32_t receiver = -1; // +0x04 team+0x1E0 (intended receiver, pid or -1)
     KickVec vec;                // +0x08 kick vector (Kick_plan EDX copy)
     std::int32_t mode;          // +0x18 solver 0..6 (Kick_execute jump table 0x4D0794)
     std::int32_t coordMode;     // +0x1C 1 absolute target, 0 offset from the ball
@@ -211,7 +211,7 @@ struct PlayerState {
     std::int32_t f23C;
     std::int32_t f240;
     std::int32_t f244;
-    std::int32_t f248;              // +0x248 Player_frameMove 0x4BC124 result (intercept player ptr -> id, -1 none)
+    std::int32_t f248 = -1;         // +0x248 Player_frameMove 0x4BC124 result (intercept player ptr -> id, -1 none)
     std::int32_t markTarget;        // +0x24C marked opponent (player ptr, set by 0x4D3747) -> pid + 1, 0 = none
     std::int32_t markedBy;          // +0x250 player marking this one -> pid + 1, 0 = none
     std::int32_t f254;
@@ -370,7 +370,7 @@ int Player_animId(const World& w, int pid);                   // *(u16*)[player+
 // State machine / per-frame update.
 void Player_setState(World& w, int pid, int state, std::int32_t arg0, std::int32_t arg1, bool force = false,
                      bool run = false); // 0x4BDCD8 (EDX = state, ECX = force, EBX = run handler now, stack args)
-void Player_reset(World& w, int pid, const Vec3* pos, int cbIndex, bool faceBall); // 0x4BBA2C (EDX pos, EBX cb, ECX)
+void Player_reset(World& w, int pid, const Vec3* pos, int cbIndex); // 0x4BBA2C (EDX pos, EBX cb; ECX is only saved)
 void Player_clearArrivalCb(World& w, int pid);                // 0x4BBD78
 void Player_updateSpeedCap(World& w, int pid);                // 0x4BBD84
 void Player_requestSprint(World& w, int pid);                 // 0x4BBF28

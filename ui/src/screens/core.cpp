@@ -1,6 +1,10 @@
 // Boot / attract / Match Select controllers (FrontEndModes). Ported from FIFA99.EXE handlers, see
 // docs/FRONTEND.md. FE clock = 0x45C22C (1/100 s).
+#include "f99/gameplay/match_setup.hpp"
+#include "f99/gameplay/team_select.hpp"
 #include "f99/ui/frontend.hpp"
+
+#include <string_view>
 
 namespace f99::ui {
 
@@ -69,8 +73,10 @@ bool title(FrontEnd& fe, const ScreenMsg& m) {
             g_blink = fe.clock() + (g_blinkOn ? 100 : 50);
             fe.screen().show("PRES", g_blinkOn);
         }
-        if (fe.clock() - g_t0 > 3000) {
+        if (fe.clock() - g_t0 > 3000) { // 0x4FA285: setMode(1), demo teams 0x4AE548, one-off 0x4AE6C4(0)
             fe.game().mode = GameMode::Demo;
+            gameplay::pickDemoTeams(fe.game());
+            gameplay::startOneOffMatch(fe.game());
             fe.gotoScreen("FLOAD");
         }
         return true;
@@ -99,7 +105,16 @@ int g_matchSelHilite = 0;
 
 void matchSelGo(FrontEnd& fe, const Choice& c) {
     if (c.mode >= 0) fe.game().mode = GameMode(c.mode);
-    // QKBN also runs 0x4AE39C (default teams for both sides) + 0x4AE6C4(1): FCONTROL controller takes it from there.
+    if (c.object == std::string_view("QKBN")) { // 0x4EC313: default teams 0x4AE39C + one-off 0x4AE6C4(1)
+        auto& g = fe.game();
+        if (g.selection.sides[1].team < 0) {
+            auto d = gameplay::defaultFriendlyTeams(0);
+            for (int side = 0; side < 2; ++side)
+                g.selection.sides[std::size_t(side)].league = int(gameplay::leagueIndex(g.data, d[0])),
+                g.selection.sides[std::size_t(side)].team = int(g.data.teamIndex(d[1 + std::size_t(side)]));
+        }
+        gameplay::startOneOffMatch(g);
+    }
     fe.gotoScreen(c.screen);
 }
 

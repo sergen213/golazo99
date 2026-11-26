@@ -1,0 +1,388 @@
+#include "f99/net/session.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <thread>
+
+namespace f99::net {
+
+namespace {
+
+std::size_t frameSize(const Frame& f) {
+    std::size_t n = 1;
+    for (const Record& r : f) n += 1 + 4 * r.size();
+    return n;
+}
+
+} // namespace
+
+Session::Session(Transport& t, const SessionConfig& cfg, Sides localSides, const Addr* host, std::uint32_t id)
+    : t_(t), cfg_(cfg), host_(host == nullptr), state_(host ? State::Joining : State::Lobby), id_(id) {
+    cfg_.maxMachines = std::clamp(cfg_.maxMachines, 2, kMaxMachines);
+    cfg_.lead = std::max(1, cfg_.lead);
+    cfg_.hashInterval = std::max(1, cfg_.hashInterval);
+    localSides.resize(std::min<std::size_t>(localSides.size(), kMaxPads));
+    if (host_) {
+        session_ = id;
+        roster_.push_back({cfg_.machineName, std::move(localSides)});
+        peers_.resize(1); // slot 0 = ourselves
+    } else {
+        roster_.push_back({cfg_.machineName, std::move(localSides)}); // provisional, replaced by the host's Roster
+        peers_.resize(1);
+        peers_[0].addr = *host;
+        peers_[0].used = true;
+        machine_ = kNoMachine;
+    }
+}
+
+void Session::end(State s, std::string why) {
+    if (state_ == State::Ended) return;
+    state_ = s;
+    if (endReason_.empty()) endReason_ = std::move(why);
+}
+
+void Session::sendCtl(Ctl kind, std::vector<std::uint8_t> data) {
+    for (std::size_t i = host_ ? 1 : 0; i < peers_.size(); ++i) {
+        Peer& p = peers_[i];
+        if (!p.used) continue;
+        p.out.push_back({p.outSeq++, kind, data});
+        p.dirty = true;
+    }
+}
+
+void Session::start(std::vector<std::uint8_t> setup) {
+    if (!host_ || state_ != State::Lobby) return;
+    setup_ = std::move(setup);
+    sendCtl(Ctl::Roster, encodeRoster(roster_)); // final roster first: the control channel is ordered
+    sendCtl(Ctl::Start, setup_);
+    state_ = State::Running;
+    started_ = true;
+}
+
+bool Session::canSubmit() const {
+    return (state_ == State::Running || state_ == State::Desynced) && local_ < nextExec_ + std::uint32_t(cfg_.lead);
+}
+
+void Session::submit(Record pads) {
+    if (!canSubmit()) return;
+    pads.resize(roster_[std::size_t(machine_)].sides.size());
+    if (host_) {
+        peers_[0].records[local_] = std::move(pads);
+        ++local_;
+        buildFrames();
+    } else {
+        mine_[local_++] = std::move(pads);
+        peers_[0].dirty = true;
+    }
+}
+
+void Session::buildFrames() {
+    for (;;) {
+        Frame f(roster_.size());
+        for (std::size_t m = 0; m < roster_.size(); ++m) {
+            auto it = peers_[m].records.find(nextBuild_);
+            if (it == peers_[m].records.end()) return;
+            f[m] = it->second;
+        }
+        for (std::size_t m = 0; m < roster_.size(); ++m) peers_[m].records.erase(nextBuild_);
+        frames_[nextBuild_++] = std::move(f);
+        for (std::size_t m = 1; m < peers_.size(); ++m) peers_[m].dirty = true;
+    }
+}
+
+std::optional<Frame> Session::nextFrame() {
+    auto it = frames_.find(nextExec_);
+    if (it == frames_.end()) return std::nullopt; // the FUN_0042E618 stall
+    Frame f = it->second;
+    ++nextExec_;
+    if (!host_) frames_.erase(it);
+    else { // keep until every client has acknowledged it
+        std::uint32_t low = nextExec_;
+        for (std::size_t m = 1; m < peers_.size(); ++m) low = std::min(low, peers_[m].remoteAck);
+        frames_.erase(frames_.begin(), frames_.lower_bound(low));
+    }
+    return f;
+}
+
+void Session::reportHash(std::uint32_t tick, std::uint64_t hash) {
+    if (tick % std::uint32_t(cfg_.hashInterval) != 0) return;
+    if (host_) {
+        ownHashes_[tick] = hash;
+        for (std::size_t m = 1; m < peers_.size(); ++m) checkHashes(int(m));
+        while (ownHashes_.size() > 64) ownHashes_.erase(ownHashes_.begin());
+    } else {
+        hashOut_.emplace_back(tick, hash);
+        while (hashOut_.size() > 4) hashOut_.pop_front();
+        peers_[0].dirty = true;
+    }
+}
+
+void Session::checkHashes(int m) {
+    Peer& p = peers_[std::size_t(m)];
+    for (auto it = p.hashes.begin(); it != p.hashes.end();) {
+        auto own = ownHashes_.find(it->first);
+        if (own == ownHashes_.end()) {
+            ++it;
+            continue;
+        }
+        if (own->second != it->second && !desync_) {
+            desync_ = DesyncInfo{it->first, std::uint8_t(m), own->second, it->second};
+            sendCtl(Ctl::Desync, encodeDesync(*desync_));
+            state_ = State::Desynced;
+        }
+        it = p.hashes.erase(it);
+    }
+}
+
+void Session::chat(std::string text) {
+    if (text.size() > 200) text.resize(200);
+    if (state_ == State::Ended || state_ == State::Joining) return;
+    chat_.push_back({machine_, text});
+    std::vector<std::uint8_t> d{std::uint8_t(machine_)};
+    d.insert(d.end(), text.begin(), text.end());
+    sendCtl(Ctl::Chat, std::move(d));
+}
+
+
+bool Session::settled() const {
+    for (std::size_t i = host_ ? 1 : 0; i < peers_.size(); ++i) {
+        const Peer& p = peers_[i];
+        if (!p.used) continue;
+        if (!p.out.empty() || (host_ && p.remoteAck < nextBuild_)) return false;
+    }
+    return host_ || mine_.empty();
+}
+std::vector<ChatLine> Session::takeChat() { return std::exchange(chat_, {}); }
+
+void Session::hangUp(std::uint64_t nowMs) {
+    if (state_ == State::Ended) return;
+    sendCtl(Ctl::Bye, {});
+    for (int k = 0; k < 3; ++k) // nobody acknowledges a Bye once we are gone: repeat it
+        for (std::size_t i = host_ ? 1 : 0; i < peers_.size(); ++i)
+            if (peers_[i].used && (machine_ != kNoMachine)) send(peers_[i], nowMs);
+    end(State::Ended, "hung up");
+}
+
+void Session::send(Peer& p, std::uint64_t now) {
+    Packet pk;
+    pk.machine = std::uint8_t(machine_);
+    pk.session = session_;
+    Sync s;
+    s.ctlAck = p.inSeq;
+    std::size_t size = 40;
+    for (const CtlMsg& c : p.out) {
+        if (size + 7 + c.data.size() > kMaxPacket || s.ctl.size() == 255) break;
+        size += 7 + c.data.size();
+        s.ctl.push_back(c);
+    }
+    s.ack = p.ack;
+    if (host_) { // frames the client has not acknowledged
+        s.first = p.remoteAck;
+        for (auto it = frames_.lower_bound(p.remoteAck); it != frames_.end() && it->first == s.first + s.ticks.size(); ++it) {
+            if (size + frameSize(it->second) > kMaxPacket - 16 || s.ticks.size() == 255) break;
+            size += frameSize(it->second);
+            s.ticks.push_back(it->second);
+        }
+    } else { // own records the host has not acknowledged
+        s.first = p.remoteAck;
+        for (auto it = mine_.lower_bound(p.remoteAck); it != mine_.end() && it->first == s.first + s.ticks.size(); ++it) {
+            const Frame f{it->second};
+            if (size + frameSize(f) > kMaxPacket - 16 || s.ticks.size() == 255) break;
+            size += frameSize(f);
+            s.ticks.push_back(f);
+        }
+        s.hashes.assign(hashOut_.begin(), hashOut_.end());
+    }
+    pk.body = std::move(s);
+    t_.send(p.addr, encode(pk));
+    p.lastSend = now;
+    p.dirty = false;
+    ++packetsSent;
+}
+
+void Session::handleCtl(int m, const CtlMsg& c) {
+    switch (c.kind) {
+    case Ctl::Roster:
+        if (!host_)
+            if (auto r = decodeRoster(c.data)) roster_ = std::move(*r);
+        break;
+    case Ctl::Start:
+        if (!host_ && state_ == State::Lobby && machine_ < int(roster_.size())) {
+            setup_ = c.data;
+            state_ = State::Running;
+            started_ = true;
+        }
+        break;
+    case Ctl::Chat:
+        if (!c.data.empty()) {
+            ChatLine l{m, std::string(c.data.begin() + 1, c.data.end())};
+            chat_.push_back(l);
+            if (host_) { // relay to the other clients (star topology, like the frame stream)
+                for (std::size_t i = 1; i < peers_.size(); ++i)
+                    if (int(i) != m && peers_[i].used) peers_[i].out.push_back({peers_[i].outSeq++, Ctl::Chat, c.data}), peers_[i].dirty = true;
+            } else chat_.back().machine = c.data[0];
+        }
+        break;
+    case Ctl::Bye: end(State::Ended, host_ ? "machine " + std::to_string(m) + " hung up" : "host hung up"); break;
+    case Ctl::Desync:
+        if (!host_)
+            if (auto d = decodeDesync(c.data)) {
+                desync_ = *d;
+                if (state_ != State::Ended) state_ = State::Desynced;
+            }
+        break;
+    }
+}
+
+void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
+    if (const auto* d = std::get_if<Discover>(&p.body)) {
+        if (!host_) return;
+        Packet o;
+        o.machine = 0, o.session = session_;
+        o.body = Offer{d->nonce, std::uint8_t(roster_.size()), std::uint8_t(cfg_.maxMachines), started_, cfg_.gameName, cfg_.machineName};
+        t_.send(from, encode(o));
+        return;
+    }
+    if (const auto* h = std::get_if<Hello>(&p.body)) {
+        if (!host_) return;
+        int m = 0;
+        for (std::size_t i = 1; i < peers_.size(); ++i)
+            if (peers_[i].used && peers_[i].addr == from && peers_[i].nonce == h->nonce) m = int(i);
+        Packet r;
+        r.machine = 0, r.session = session_;
+        if (m == 0) {
+            if (state_ != State::Lobby || int(roster_.size()) >= cfg_.maxMachines) {
+                r.body = Reject{h->nonce, std::uint8_t(state_ == State::Lobby ? 1 : 2)};
+                t_.send(from, encode(r));
+                return;
+            }
+            m = int(roster_.size());
+            roster_.push_back({h->machineName, h->sides});
+            peers_.emplace_back();
+            Peer& np = peers_.back();
+            np.addr = from, np.used = true, np.nonce = h->nonce, np.lastRecv = now;
+            sendCtl(Ctl::Roster, encodeRoster(roster_));
+        }
+        r.body = Welcome{h->nonce, std::uint8_t(m)};
+        t_.send(from, encode(r));
+        return;
+    }
+    if (const auto* w = std::get_if<Welcome>(&p.body)) {
+        if (host_ || state_ != State::Joining || w->nonce != id_ || !(from == peers_[0].addr)) return;
+        machine_ = w->machine;
+        session_ = p.session;
+        peers_[0].lastRecv = now;
+        state_ = State::Lobby;
+        return;
+    }
+    if (const auto* rj = std::get_if<Reject>(&p.body)) {
+        if (!host_ && state_ == State::Joining && rj->nonce == id_ && from == peers_[0].addr)
+            end(State::Ended, rj->reason == 1 ? "game full" : rj->reason == 2 ? "game already started" : "rejected");
+        return;
+    }
+    const auto* s = std::get_if<Sync>(&p.body);
+    if (!s || p.session != session_ || state_ == State::Joining) return;
+    const int m = host_ ? int(p.machine) : 0;
+    if (m <= 0 && host_) return;
+    if (m >= int(peers_.size()) || !peers_[std::size_t(m)].used || !(peers_[std::size_t(m)].addr == from)) return;
+    Peer& peer = peers_[std::size_t(m)];
+    peer.lastRecv = now;
+    // control channel: drop what the peer acknowledged, take the next in-order messages
+    std::erase_if(peer.out, [&](const CtlMsg& c) { return c.seq < s->ctlAck; });
+    for (const CtlMsg& c : s->ctl)
+        if (c.seq == peer.inSeq) {
+            ++peer.inSeq;
+            peer.dirty = true;
+            handleCtl(host_ ? m : int(p.machine), c);
+        }
+    peer.remoteAck = std::max(peer.remoteAck, s->ack);
+    if (host_) {
+        const std::size_t want = roster_[std::size_t(m)].sides.size();
+        for (std::size_t i = 0; i < s->ticks.size(); ++i) {
+            const std::uint32_t tick = s->first + std::uint32_t(i);
+            if (tick < peer.ack || s->ticks[i].size() != 1 || s->ticks[i][0].size() != want) continue;
+            peer.records.emplace(tick, s->ticks[i][0]);
+        }
+        const std::uint32_t before = peer.ack;
+        while (peer.records.count(peer.ack)) ++peer.ack;
+        if (peer.ack != before) peer.dirty = true;
+        buildFrames();
+        for (auto [t, h] : s->hashes)
+            if (!ownHashes_.empty() && t < ownHashes_.begin()->first) continue; // too old to compare
+            else peer.hashes.emplace(t, h);
+        checkHashes(m);
+    } else {
+        std::erase_if(mine_, [&](const auto& kv) { return kv.first < peer.remoteAck; });
+        for (std::size_t i = 0; i < s->ticks.size(); ++i) {
+            const std::uint32_t tick = s->first + std::uint32_t(i);
+            if (tick < peer.ack || s->ticks[i].size() != roster_.size()) continue;
+            frames_.emplace(tick, s->ticks[i]);
+        }
+        const std::uint32_t before = peer.ack;
+        while (frames_.count(peer.ack)) ++peer.ack;
+        if (peer.ack != before) peer.dirty = true;
+    }
+}
+
+void Session::poll(std::uint64_t nowMs) {
+    now_ = nowMs;
+    if (state_ == State::Ended) return;
+    while (auto d = t_.recv()) {
+        ++packetsReceived;
+        if (auto p = decode(d->second)) handle(d->first, *p, nowMs);
+        if (state_ == State::Ended) return;
+    }
+    if (state_ == State::Joining) {
+        if (lastHello_ == 0 || nowMs - lastHello_ >= cfg_.helloMs) {
+            Packet h;
+            h.body = Hello{id_, cfg_.machineName, roster_[0].sides};
+            t_.send(peers_[0].addr, encode(h));
+            lastHello_ = nowMs;
+            if (peers_[0].lastRecv == 0) peers_[0].lastRecv = nowMs;
+        }
+        if (nowMs - peers_[0].lastRecv > cfg_.timeoutMs) end(State::Ended, "no answer from host");
+        return;
+    }
+    for (std::size_t i = host_ ? 1 : 0; i < peers_.size(); ++i) {
+        Peer& p = peers_[i];
+        if (!p.used) continue;
+        if (p.lastRecv == 0) p.lastRecv = nowMs;
+        if (nowMs - p.lastRecv > cfg_.timeoutMs) {
+            end(State::Ended, host_ ? "connection to machine " + std::to_string(i) + " lost" : "connection to host lost");
+            return;
+        }
+        if (p.dirty || nowMs - p.lastSend >= cfg_.resendMs) send(p, nowMs);
+    }
+}
+
+std::vector<GameInfo> discover(UdpTransport& t, std::uint16_t port, std::uint64_t waitMs) {
+    using clock = std::chrono::steady_clock;
+    const std::uint32_t nonce = std::uint32_t(clock::now().time_since_epoch().count());
+    Packet d;
+    d.body = Discover{nonce};
+    const auto bytes = encode(d);
+    std::vector<GameInfo> out;
+    const auto end = clock::now() + std::chrono::milliseconds(waitMs);
+    auto next = clock::now();
+    while (clock::now() < end) {
+        if (clock::now() >= next) t.broadcast(port, bytes), next += std::chrono::milliseconds(200);
+        while (auto r = t.recv()) {
+            auto p = decode(r->second);
+            const auto* o = p ? std::get_if<Offer>(&p->body) : nullptr;
+            if (!o || o->nonce != nonce) continue;
+            if (std::none_of(out.begin(), out.end(), [&](const GameInfo& g) { return g.session == p->session; }))
+                out.push_back({r->first, p->session, *o});
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    return out;
+}
+
+std::vector<PadRef> controllerMap(const std::vector<RosterEntry>& roster) {
+    std::vector<PadRef> out;
+    for (std::size_t m = 0; m < roster.size(); ++m)
+        for (std::size_t s = 0; s < roster[m].sides.size(); ++s) out.push_back({int(m), int(s), roster[m].sides[s]});
+    return out;
+}
+
+} // namespace f99::net

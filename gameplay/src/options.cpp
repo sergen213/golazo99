@@ -38,12 +38,13 @@ OptionsBlock OptionsBlock::parseOptionsSav(std::span<const std::uint8_t> f, std:
     return b;
 }
 
-sim::Options toSimOptions(const OptionsBlock& b, std::uint8_t mode, std::uint32_t random) {
+sim::Options toSimOptions(const OptionsBlock& b, std::uint8_t mode, sim::Rng* input) {
+    auto draw = [&] { return input ? input->next() : 0u; };
     sim::Options o;
     // 0x44E330: half length table 0x44E2FC (index > 6 leaves the global unchanged).
     if (b[opt::HalfLength] <= 6) o.halfLengthMinutes = sim::kHalfLengthMinutes[b[opt::HalfLength]];
     o.clockMode = b[opt::Clock];
-    o.surfaceColumn = b[opt::Weather] == 5 ? int(random % 5) : b[opt::Weather] < 5 ? b[opt::Weather] : 0; // 5: rand() % 5 (0x44E47F)
+    o.surfaceColumn = b[opt::Weather] == 5 ? int(draw() % 5) : b[opt::Weather] < 5 ? b[opt::Weather] : 0; // 5: 0x44E47F
     // 0x65EF54 rule bits: 0 bookings, 1 offside, 2 injuries, 5 auto replay, 6 cinemas.
     std::uint8_t rules = 0;
     rules |= b[opt::Bookings] & 1;
@@ -53,7 +54,7 @@ sim::Options toSimOptions(const OptionsBlock& b, std::uint8_t mode, std::uint32_
     rules |= (b[opt::Cinemas] & 1) << 6;
     o.rules = rules;
     // 0x44E4A4
-    o.refereeStrictness = b[opt::RefereeRandom] ? int(50 + (random >> 8) % 31) : b[opt::RefereeStrictness]; // 0x44E559
+    o.refereeStrictness = b[opt::RefereeRandom] ? int(50 + draw() % 31) : b[opt::RefereeStrictness]; // 0x44E559
     o.fatigueInjuries = b[opt::Fatigue] != 0;
     o.gameSpeed = b[opt::GameSpeed];
     o.aiAssist = b[opt::Difficulty]; // 0x65EEFC

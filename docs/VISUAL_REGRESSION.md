@@ -64,7 +64,7 @@ ctest --test-dir build-visual -R visual_golden
   - Skips (77) without `F99_GAME_DIR`, Vulkan, or numpy/Pillow.
   - Re-baseline with `--update` after an intended visual change.
 
-## Native vs original (2026-11-01, build-visual, RADV 7900 XTX vs wine/llvmpipe)
+## Native vs original (2026-11-26, build-vfix, RADV 7900 XTX vs wine/llvmpipe)
 
 | scene | PSNR dB | SSIM | notes |
 |---|---|---|---|
@@ -73,7 +73,7 @@ ctest --test-dir build-visual -R visual_golden
 | ui_friendly_team_select | 16.5 | 0.859 | see FE bugs |
 | ui_stadium_select | 18.3 | 0.843 | see FE bugs |
 | ui_controller_select | 18.2 | 0.828 | see FE bugs |
-| match_* (8 cameras) | 17.4–21.9 | 0.58–0.65 | see below |
+| match_* (8 cameras) | 18.2–25.2 (before: 17.4–21.9) | 0.67–0.78 (before: 0.58–0.65) | see below |
 
 ### Front end (owner: frontend area)
 - **FTEAM:**
@@ -92,60 +92,62 @@ ctest --test-dir build-visual -R visual_golden
   - In the original the icon is not drawn while the keyboard sits in the centre, unassigned (`controller_select_empty`).
 - **Pause menu / Camera Select:** no native counterpart yet (pause screens are excluded from the native FE).
 
-### Match presentation (owner: presentation/matchrender — no agent assigned; act on these)
-Measured on the kick-off frame, 640x480, both images on a 40 px grid. Ball screen position:
+### Match presentation (owner: presentation/renderer)
+Before → after, whole frame (PSNR dB / SSIM), and the HUD region (0,0,320,24):
 
-| camera | original ball px | native ball px | Δ |
+| camera | before | after | HUD before → after |
 |---|---|---|---|
-| tele | (318, 250) | (300, 248) | (−18, −2) |
-| sideline | (320, 240) | (308, 228) | (−12, −12) |
-| action | (320, 238) | (405, 255) | **(+85, +17)** |
-| end (goal) | (320, 238) | (472, 257) | **(+152, +19)** |
-| stadium | (318, 238) | (382, 273) | **(+64, +35)** |
-| shoulder | (320, 238) | (403, 255) | **(+83, +17)** |
-| ball | (320, 345) | (318, 345) | (−2, 0) |
-| tower | (318, 238) | (295, 232) | (−23, −6) |
+| tele | 20.50 / 0.589 | 23.77 / 0.707 | 13.6 / 0.44 → 17.4 / 0.71 |
+| sideline | 19.91 / 0.619 | 22.03 / 0.732 | 15.9 / 0.60 → 17.4 / 0.69 |
+| action | 20.82 / 0.606 | 23.25 / 0.763 | 15.8 / 0.57 → 16.9 / 0.65 |
+| end | 20.44 / 0.609 | 23.10 / 0.781 | 15.7 / 0.56 → 17.0 / 0.69 |
+| stadium | 20.42 / 0.601 | 22.85 / 0.766 | 15.1 / 0.54 → 17.2 / 0.70 |
+| shoulder | 19.29 / 0.583 | 21.17 / 0.709 | 15.9 / 0.59 → 17.6 / 0.70 |
+| ball | 17.35 / 0.649 | 18.16 / 0.665 | 15.0 / 0.61 → 16.0 / 0.69 |
+| tower | 21.88 / 0.601 | 25.20 / 0.733 | 16.0 / 0.59 → 17.5 / 0.68 |
 
-1. **Kick-off look-at:**
-   - What happens: at kick-off the original centres the ball exactly on screen in action/end/stadium/shoulder.
-     Native shifts the view 64–152 px toward its controlled kicker.
-   - Why: native applies the possession lead to the possessor, and the match-demo kicker stands about
-     180 px (ball cam) to the right of the ball. In the original, the kicker stands at the ball and his
-     partner beside it.
-   - Fix: check the camera's lead / possessor term for a dead ball at kick-off, and the match-demo kick-off
-     placement (G99KO).
-   - The ball camera, which aims at the ball explicitly, matches to 2 px, and its stands/adboard horizon
-     line matches (y ≈ 100–135 in both).
-2. **Pitch scale / tilt:**
-   - Tele centre circle: original x 117–520, y 175–348 (403×173 px). Native x 95–505, y 190–355 (410×165).
-     Width +1.7 %, height −4.6 %: native is a slightly lower pitch angle / flatter ellipse, and its horizon
-     shows a strip of stand.
-   - Tower circle: radius 140 → 143 px (+2 %).
-   - Sideline circle: same extents within about 10 px.
-   - No FOV/height error larger than about 5 % was found. The look-at offset (item 1) dominates.
-3. **HUD:**
-   - Native draws the **radar** and the **shirt number above the controlled player**. The original options
-     default to Radar Off and Player Numbers Off, and neither appears in the captures.
-   - Scoreboard: native draws the period digit +15 px right (right-aligned), the clock +3 px, and the two
-     scores +6/+8 px. The name band is darker / more opaque.
-   - HUD region PSNR is 13.6–16 dB.
-4. **Colour / gamma:**
-   - Grass mean RGB: original ≈ (57, 81, 48), native ≈ (60, 79, 54). Native is about +3 R, −2 G, +6 B,
-     i.e. less saturated and bluer.
-   - Mid-tone gamma fit is 0.94–0.98 (native slightly darker).
-   - The original framebuffer is RGB565 (32/64/32 levels). Native "original" mode outputs full 8-bit
-     (≈250 levels per channel), so no 16-bit quantisation is emulated.
-   - Caveat: the reference is wine + llvmpipe, not 1999 hardware. Filtering and colour may differ from a
-     real D3D6 card.
-5. **Players:**
-   - Height matches: ball-cam kicker 155 px original vs 152 px native (0.98).
-   - Shoulders are narrower: about 58 → 45 px (≈0.78).
-   - Skin and limbs light pale lavender/grey, against tan in the original. Legs are much darker, and the
-     overall shading is flatter.
-   - Check the skin-tone curve/palette rows and the light-map directions (MATCH_RENDERING.md "Colour").
-6. **Line-up:** the match-demo positions differ from the original kick-off formation. The original has the
-   two home strikers at the spot, one behind the other, with the referee behind. This is a scene-content
-   difference, not a renderer bug, but it affects every match-view SSIM.
+Kick-off ball screen position (blue ball pixels, 640x480): action/end/stadium/shoulder original (319–320,
+233–235), native (318–319, 233–236), i.e. within 2 px (before: +64…+152 px off). The edge-correlation framing
+fit now reports 1.000 / +0 / +0 for every camera (ncc 0.46–0.71, before 0.17–0.22).
+
+1. **Kick-off look-at — fixed.** The exe applies no possession lead while a kick-off waits: on director event
+   0x14 with restart type 0 the exe queues camera mode 19 (0x467268 → 0x4672C4), whose init 0x48C334 sets the
+   lead gate 0x589EA0 = frame + 60 (0x48C37D); `FollowCam_computeLookat` 0x4C30D8 skips the lead until the frame
+   passes the gate *and* the phase 0x65F22C is non-zero (0x4C3293..0x4C32B1). Phase 0 is the kick-off wait
+   (`Match_resetPhase` 0x454CFC from `MatchSeq_takeRestart` 0x472ED8). Native: `MatchSnapshot::phase` + the gate
+   in `MatchCamera` (armed when phase 0 is entered). match-demo kick-off pair moved to the exe's walk targets:
+   taker ball + (±0x20, −6) (State180 0x535F4A), partner (∓0x80, −0x10) (State181 0x536088); referee at
+   (goal width 384, 0) (`Referee_onPhase` 0x470C80 case 0); the two demo joggers are gone (everyone idles).
+   The real-sim kick-off (`--scene match`) produces the same taker/partner positions and facings (798 / 236
+   for side 0) — `app/match_play.cpp` has to fill `phase` for the gate to apply there.
+2. **Pitch-marking proportions — not a line/projection error.** With the look-at fixed the tele centre circle
+   is x 115–522, y 172–345 (original 117–520, 175–348) and the tower circle radius 143 vs 142 px: the
+   +1.7 %/−4.6 % came from the lead-shifted aim, not from FOV, aspect or the line generator 0x40803C.
+3. **HUD — fixed.** Radar and the shirt number above the ball holder are options +0x2A/+0x2B (working copy
+   0x633014/0x633015), both 0 in the defaults 0x44E294; `HudView::radar/numbers` now default off. Scoreboard
+   texts: the popup loader 0x42DF60 stores xposition/yposition at obj+0x2C/+0x30 and only zeroes obj+0x24 for the
+   VIS `align` key, and `Popup_draw` prints at obj+0x2C/+0x30 (0x42D3A5) — every text is left-aligned at its
+   layout x. Native digits now sit on the original's pixels. Open: the 50 % name band (DARK 0x80000000) is
+   darker in native (band/grass G ≈ 0.72) than in the capture (≈ 0.80); the D3D blend state of the untextured
+   popup quad (0x421790 → 0x42FA54) was not traced.
+4. **Colour.** Original mode now renders into an **RGB565** scene target (32/64/32 levels, like the THRASH D3D
+   surface) with a 4x4 ordered dither: D3DA sets `D3DRENDERSTATE_DITHERENABLE` (26) = TRUE at 0x60004358. The
+   dither is applied in the fragment shader before blending (D3D dithers the blended value; exact for opaque
+   draws). Enhanced mode keeps RGBA8. Reference artifact: the wine/llvmpipe captures are *undithered*
+   (e.g. the khaki BOX1 is a single colour 165,162,132) because llvmpipe ignores GL_DITHER, so native shows
+   dither noise the capture lacks; and wine expands 565 by bit replication (165) where the Vulkan blit
+   rounds (164). Still open: grass mean RGB original (55, 79, 46) vs native (60, 76, 53) — bluer/less
+   saturated; mid-tone gamma fit now 1.00 (0.96 ball cam).
+5. **Players — skin fixed; shoulders are an orientation artifact.** The `.lm` corner colours are stored as
+   D3DCOLOR bytes **B,G,R,A**: `Lm_convertColours` 0x40DF60 passes byte 2 as red to `Rgb_toHsv` 0x40D9E0 and
+   repacks A<<24|R<<16|G<<8|B (0x40DD2E). Native read them as RGBA, which turned the warm light map blue and
+   the skin lavender, and kept the skin-hue window of the SKIN.SHD curves from matching. Swapped at load: arms,
+   legs and faces are tan. The "0.78 shoulders" compared the original's kicker seen from behind with the
+   native kicker in profile; players in the same orientation have the same width and height (0.98).
+   Remaining: the original's kicker faces the attack direction (back to the ball cam) while the exe-derived
+   walk-in facing (798) shows him in profile — his facing after State180's approach was not traced.
+6. **Line-up:** taker, partner and referee now match (item 1). The defending side's forwards and both keepers
+   still differ slightly from the real-sim kick-off (e.g. keeper z 2186 in the sim vs 2300/2361 from G99KO).
 
 ## Files
 `tools/visual-regress/{visual_regress.py,manifest.json,golden.json}`, `tools/visual-regress/oracle/*.sh`,

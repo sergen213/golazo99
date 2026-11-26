@@ -54,6 +54,8 @@ EXTRA = [  # explicit rows the comment parser cannot express
     ('pitch.entryPos', 0x65F3B0, 0),
     ('ball.stamp', 0x669064, 0), ('ball.absX', 0x669050, 0), ('ball.absZ', 0x669054, 0), ('ball.absPrevX', 0x669058, 0),
     ('ball.absPrevZ', 0x66905C, 0),
+    # anim engine: struct *(0x580A18) and its heap pool (reservememadr), compared by simoracle.diff_anim
+    ('anim.clock', 0, 14), ('anim.freeCount', 0, 14), ('anim.freeHead', 0, 14), ('anim.inst', 0, 14),
     ('match.seqE0', 0x6675E0, 0), ('match.seqE4', 0x6675E4, 0), ('match.seqE8', 0x6675E8, 0),
 ]
 
@@ -144,8 +146,8 @@ rows += EXTRA
 REC_KINDS = {
     'team': 3, 'dbPlayer': 8, 'attr': 6, 'stateCb': 5, 'ctrl': 4, 'anim.motion': 7, 'anim.seq': 9,
     'anim.inst': 10, 'anim.pose': 11, 'animRef': 7, 'targetRef': 12, 'kick.kicker': 1, 'kick.receiver': 1,
-    'markSpot': 13, 'f248': 1, 'markTarget': 2, 'markedBy': 2,
-    'opponent': 3, 'players': 1, 'possWinner': 1, 'f1b4': 1, 'f1b8': 1, 'f1bc': 1, 'f1c0': 1, 'f1c4': 1,
+    'markSpot': 13, 'f248': 1, 'f254': 2, 'markTarget': 2, 'markedBy': 2,
+    'opponent': 3, 'players': 1, 'order': 1, 'possWinner': 1, 'f1b4': 1, 'f1b8': 1, 'f1bc': 1, 'f1c0': 1, 'f1c4': 1,
     'f1c8': 1, 'f1cc': 1, 'f1d0': 1, 'oneTouch': 1, 'f1d4': 1, 'f1d8': 1, 'f1dc': 1, 'f1e0': 1, 'f1e4': 1,
     'f1e8': 1, 'f1ec': 1, 'f1f0': 1,
 }

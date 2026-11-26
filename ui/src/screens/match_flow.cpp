@@ -121,6 +121,9 @@ bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
     case SM_BACKWARD:
         fe.gotoScreen("MATCHSEL");
         return true;
+    case SM_PURGE: // 0x4EDB33 / 0x4EDDF3 / 0x4EE06B: leaving the screen (either way) runs 0x4AE6C4(1)
+        gameplay::startOneOffMatch(fe.game());
+        return true;
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) return teamSelect(fe, {.id = SM_FORWARD});
         if (m.from("IC02")) return teamSelect(fe, {.id = SM_BACKWARD});

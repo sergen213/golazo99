@@ -406,7 +406,7 @@ void Formation_attackParticipation(World& w, std::int32_t fn, int pid, Vec3& out
     // caller passes -1. Here a non-negative ECX is used as the zone.
     std::int32_t zone = zoneArg;
     if (zoneArg < 0) zone = w.ball.zone[tm.side];
-    if ((tm.flags & 0x200) || tm.f1b4 != 0) ment = 0;
+    if ((tm.flags & 0x200) || tm.f1b4 >= 0) ment = 0; // 0x4CF5A3: player ptr non-null
     std::int32_t v = tables(w).at[ment * 5 + role] + 0x10 - 2 * Player_attr(w, pid, 0x2e);
     if (v < 0) v = 0;
     else if (v > 0x80) v = 0x80;
@@ -432,13 +432,13 @@ void Formation_attackParticipation(World& w, std::int32_t fn, int pid, Vec3& out
 // 0x4CF5F8 (EAX = out, EDX = team, ECX = a, EBX = b).
 void Formation_lerpByMentality(World& w, Vec3& out, int team, const Vec3& a, const Vec3& b) {
     const TeamState& t = w.teams[team];
-    if (t.flags & 2) {
-        out = b;
+    if (t.flags & 2) { // 0x4CF618: copy *EBX
+        out = a;
         return;
     }
-    const std::int32_t df = tables(w).df[t.mentality];
-    out.x = b.x + fx(frac128(a.x - b.x), df);
-    out.z = b.z + fx(frac128(a.z - b.z), df);
+    const std::int32_t df = tables(w).df[t.mentality]; // 0x4CF620: base *EBX, delta *ECX - *EBX
+    out.x = a.x + fx(frac128(b.x - a.x), df);
+    out.z = a.z + fx(frac128(b.z - a.z), df);
 }
 
 // 0x4CE0D0 (EAX = 0x675BA4 current-slot caches or 0x676364 base-slot caches; both teams).

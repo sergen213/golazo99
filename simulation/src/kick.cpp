@@ -299,8 +299,10 @@ int Kick_execute(World& w, int pid) { // 0x4D07B0 (EAX = player+0x190)
     case 6: Ball_kickToTarget(w, p, dv, k.target.y, k.lift, spin, k.kind); break;
     default: break;
     }
-    if (p != w.ball.possessor) Ball_takePossession(w, p, 0);
-    Ball_releaseFromPossessor(w, p);
+    if (p != w.ball.possessor) { // 0x4D097B: a kicker already in possession keeps it (no release)
+        Ball_takePossession(w, p, 0);   // 0x475194
+        Ball_releaseFromPossessor(w, p); // 0x47533C
+    }
     if (k.receiver >= 0) {
         w.match.player2a0 = k.receiver;
         T.f1e0 = k.receiver;

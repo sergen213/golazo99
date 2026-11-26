@@ -1,6 +1,6 @@
 #pragma once
-// "match-demo" scene: both teams lined up for a kick-off in an original stadium, players idling or
-// jogging on MOAI.VIV clips, the ball on the centre spot, HUD, any of the eight original cameras.
+// "match-demo" scene: both teams lined up for a kick-off in an original stadium, players idling on
+// MOAI.VIV clips, the ball on the centre spot, HUD, any of the eight original cameras.
 #include "f99/presentation/camera.hpp"
 #include "f99/presentation/match_scene.hpp"
 

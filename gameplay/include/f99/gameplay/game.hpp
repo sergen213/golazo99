@@ -6,6 +6,7 @@
 #include "f99/gameplay/competition.hpp"
 #include "f99/gameplay/options.hpp"
 #include "f99/gameplay/team_management.hpp"
+#include "f99/sim/rng.hpp"
 
 #include <array>
 #include <cstdint>
@@ -77,7 +78,18 @@ struct Game {
     Selection selection;
     Competition competition;
     TeamManagementState teamManagement;
-    std::uint32_t seed = 0; // per-match seed handed to the sim (app sets it from the clock / tests fix it)
+    std::uint32_t seed = 0; // seed of the input RNG (exe: rdtsc at startup 0x43AA08 -> 0x466FA0); app: clock, tests: fixed
+
+    // Input-module RNG 0x466FD0 (state dwords 0x580DD0..0x580DE4, the same generator and "ArCaDe" key as
+    // Rng_next 0x4BB000, seeded by 0x466FA0). All front-end draws (pickers, competition lanes, random weather /
+    // referee, demo teams, the match seed 0x40A3A2) come from it, in exe order. Re-seeded when `seed` changes.
+    sim::Rng& input() {
+        if (inputSeed_ != seed) inputRng_.seed(inputSeed_ = seed);
+        return inputRng_;
+    }
+    std::uint32_t random() { return input().next(); }
+    sim::Rng inputRng_;
+    std::uint32_t inputSeed_ = ~0u;
 
     static Game load(const std::filesystem::path& gameDir, std::string_view langFileCode = "ENG");
 };

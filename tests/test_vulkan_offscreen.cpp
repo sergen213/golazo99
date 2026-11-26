@@ -118,7 +118,7 @@ int main() {
     Image origWide = t.r->renderOffscreen(s.frame(), 1280, 720);
     CHECK(near(pixel(origWide, 100, 360), 0, 0, 0, 0));  // left bar
     CHECK(near(pixel(origWide, 1200, 360), 0, 0, 0, 0)); // right bar
-    CHECK(near(pixel(origWide, 161, 2), 0, 0, 51, 0));   // inside the 4:3 area
+    CHECK(near(pixel(origWide, 161, 2), 0, 0, 51, 8));   // inside the 4:3 area (RGB565 target in original mode)
     CHECK(near(pixel(origWide, 640, 360), 0, 255, 0, 0)); // centre green, unfiltered
 
     // enhanced 4:3 without MSAA at 320x240: same picture at another resolution, linear filtering.

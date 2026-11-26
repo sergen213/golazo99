@@ -478,6 +478,9 @@ void MatchScene::Impl::loadPlayers() {
         CmapFile cm = CmapFile::parse(data.member(cmap, std::string(kNames[l]) + ".lm"));
         if (cm.colors.size() != lod.model.cornerCount() * 4) throw std::runtime_error("lm/model corner mismatch");
         lod.lm = cm.colors; // corner-major (Model_blendCornerColours 0x40E0C8)
+        // Stored as D3DCOLOR bytes B,G,R,A: Lm_convertColours 0x40DF60 passes byte 2 as the hue-0 (red)
+        // channel to Rgb_toHsv 0x40D9E0 and packs the result as A<<24|R<<16|G<<8|B (0x40DD2E).
+        for (auto& c : lod.lm) std::swap(c[0], c[2]);
         for (std::size_t n = 0; n < lod.model.nodes.size(); ++n)
             if (lod.model.nodes[n].type == PcmdNodeType::Mesh) lod.nodes.try_emplace(nodeKey(lod.model.nodes[n].name), n);
     }

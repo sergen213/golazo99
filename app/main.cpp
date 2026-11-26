@@ -40,7 +40,10 @@ constexpr const char* kUsage =
     "  Validation is also enabled by F99_VK_VALIDATION=1. --smoke resizes and toggles\n"
     "  fullscreen during the first 90 frames (swapchain recreation check).\n"
     "  --scene match: playable match (FCDB team indices --home/--away, default 110 v 69); with\n"
-    "  --screenshot or --match-ticks it runs offscreen: N ticks (0 = full time), PNGs <stem>_t<tick>.png.\n";
+    "  --screenshot or --match-ticks it runs offscreen: N ticks (0 = full time), PNGs <stem>_t<tick>.png.\n"
+    "  network (docs/NETWORK_PROTOCOL.md): --scene match --net-host | --net-join ADDR[:PORT]|lan\n"
+    "              [--net-port 1106] [--net-machines 2..8] [--net-sides h,a] [--net-name NAME];\n"
+    "  with --match-ticks N the lockstep match runs headless and logs the final state hash.\n";
 
 std::uint32_t parseUint(std::string_view s) {
     std::uint32_t v = 0;
@@ -111,6 +114,12 @@ int run(int argc, char** argv) {
         else if (a == "--match-input") matchRun.offscreen.inputScript = next();
         else if (a == "--match-audio") matchRun.offscreen.audioWav = next();
         else if (a == "--no-audio") matchRun.audio = false;
+        else if (a == "--net-host") matchRun.netHost = true;
+        else if (a == "--net-join") matchRun.netJoin = next();
+        else if (a == "--net-port") matchRun.netPort = std::uint16_t(parseUint(next()));
+        else if (a == "--net-machines") matchRun.netMachines = int(parseUint(next()));
+        else if (a == "--net-sides") matchRun.netSides = next();
+        else if (a == "--net-name") matchRun.machineName = next();
         else if (a == "--match-shots") {
             std::string v(next());
             for (std::size_t p = 0; p < v.size();) {

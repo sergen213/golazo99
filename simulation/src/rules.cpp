@@ -1027,7 +1027,7 @@ void Match_onShootoutEvent(World& w, int event, int team) {
         w.time.focus = -1;
         const int other = team == 0 ? 1 : 0;
         const int k = findKeeper(w, other);
-        if (w.teams[other].f1e4 >= 0 && k >= 0) Player_reset(w, k, nullptr, 6, false); // 0x4BBA2C(EDX 0, EBX 6)
+        if (w.teams[other].f1e4 >= 0 && k >= 0) Player_reset(w, k, nullptr, 6); // 0x4BBA2C(EDX 0, EBX 6)
         CutScene_play(w, 0xc);
         Match_setPhase(w, 0xc, m.phaseTeam);
         MatchSeq_push(w, 3);

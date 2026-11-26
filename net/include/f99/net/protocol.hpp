@@ -1,0 +1,81 @@
+#pragma once
+// Wire format of the modern lockstep protocol (docs/NETWORK_PROTOCOL.md). The semantics follow the
+// original IPX game layer (docs/reverse/NETWORK.md): every machine submits one pad record per 30 Hz
+// tick (net command 0x18, FUN_004583C4), the server merges the records of all machines into one
+// frame (type 3, FUN_00458AE0 / FUN_00458A18) and every machine runs a tick only once that frame is
+// there (FUN_0042E618 stalls MatchLoop_runPendingTicks 0x41B764 otherwise).
+#include <cstdint>
+#include <optional>
+#include <span>
+#include <string>
+#include <variant>
+#include <vector>
+
+namespace f99::net {
+
+inline constexpr std::uint16_t kDefaultPort = 0x452; // the original IPX socket number (Net_ipxBind 0x548330)
+inline constexpr std::uint8_t kVersion = 1;
+inline constexpr int kMaxMachines = 8;     // 8 machine slots (FUN_00459814; frame = 8 records, 0x460D58)
+inline constexpr int kMaxPads = 4;         // devices per machine (machine block 0x6648CC + 0x38: 4 x 0xC)
+inline constexpr std::size_t kMaxPacket = 1200; // stays below common path MTUs
+inline constexpr std::uint8_t kNoMachine = 0xFF;
+
+using Record = std::vector<std::uint32_t>; // one machine's pad words (one per local device with a side) for one tick
+using Frame = std::vector<Record>;         // the records of all machines for one tick, in machine order
+
+enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5 };
+struct CtlMsg {
+    std::uint32_t seq = 0;
+    Ctl kind = Ctl::Chat;
+    std::vector<std::uint8_t> data;
+};
+
+struct Discover { std::uint32_t nonce = 0; };
+struct Offer {
+    std::uint32_t nonce = 0;
+    std::uint8_t machines = 0, maxMachines = 0;
+    bool running = false;
+    std::string gameName, machineName;
+};
+struct Hello {
+    std::uint32_t nonce = 0;
+    std::string machineName;
+    std::vector<std::int8_t> sides; // per local device: 0 home, 1 away (devices without a side are not listed)
+};
+struct Welcome { std::uint32_t nonce = 0; std::uint8_t machine = 0; };
+struct Reject { std::uint32_t nonce = 0; std::uint8_t reason = 0; }; // 1 full, 2 running, 3 version
+struct Sync {
+    std::uint32_t ctlAck = 0;            // next control seq the sender expects from the receiver
+    std::vector<CtlMsg> ctl;             // unacknowledged control messages
+    std::uint32_t ack = 0;               // next tick the sender expects from the receiver (records or frames)
+    std::uint32_t first = 0;             // tick of ticks[0]
+    std::vector<Frame> ticks;            // client -> server: one record per tick; server -> client: full frames
+    std::vector<std::pair<std::uint32_t, std::uint64_t>> hashes; // (tick, sim state hash) desync check
+};
+
+struct Packet {
+    std::uint8_t machine = kNoMachine; // sender machine id
+    std::uint32_t session = 0;         // random per hosted game (0 before joining)
+    std::variant<Discover, Offer, Hello, Welcome, Reject, Sync> body;
+};
+
+std::vector<std::uint8_t> encode(const Packet& p);
+// nullopt for anything malformed (bad magic/version, truncated, out-of-range counts): untrusted input.
+std::optional<Packet> decode(std::span<const std::uint8_t> bytes);
+
+// Control payloads.
+struct RosterEntry {
+    std::string name;
+    std::vector<std::int8_t> sides;
+};
+std::vector<std::uint8_t> encodeRoster(const std::vector<RosterEntry>& r);
+std::optional<std::vector<RosterEntry>> decodeRoster(std::span<const std::uint8_t> b);
+struct DesyncInfo {
+    std::uint32_t tick = 0;
+    std::uint8_t machine = 0;
+    std::uint64_t hostHash = 0, peerHash = 0;
+};
+std::vector<std::uint8_t> encodeDesync(const DesyncInfo& d);
+std::optional<DesyncInfo> decodeDesync(std::span<const std::uint8_t> b);
+
+} // namespace f99::net

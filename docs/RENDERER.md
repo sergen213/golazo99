@@ -49,6 +49,7 @@
 |---|---|---|---|
 | 3D resolution | 640x480 | largest 4:3 rect of the output | full output |
 | Upscale | nearest blit (chunky pixels) | none (1:1) | none (1:1) |
+| Scene target | RGB565 + 4x4 ordered dither (THRASH D3DA: 16-bit surface, DITHERENABLE at 0x60004358) | RGBA8 | RGBA8 |
 | Output | 4:3 pillarbox/letterbox, black bars | 4:3 pillarbox | full width |
 | MSAA | off | 4x if supported (`--no-msaa`) | 4x if supported |
 | UI (640x480 virtual) | in the 640x480 target | whole 4:3 target | centred 4:3 area |
@@ -64,8 +65,8 @@ wide). The 2D UI keeps its 4:3 layout centred. Original mode is always 4:3.
   105 x 68 m quad plus a darkened run-off area, broadcast-style camera on the halfway line, and
   `titlscrn.fsh` from `DATA/FEART/TITLE/TITLE.BIG` as a small sprite overlay. The pitch size and
   the 10.5 m texture tile are provisional until the executable's own values are reversed.
-* `ui`: the 640x480 title screen through the SpriteBatch (bit-exact in original mode at 640x480,
-  asserted by `test_vulkan_assets`).
+* `ui`: the 640x480 title screen through the SpriteBatch (1:1 in original mode at 640x480, within one
+  RGB565 step of the source, asserted by `test_vulkan_assets`).
 
 ## Verification
 ```sh

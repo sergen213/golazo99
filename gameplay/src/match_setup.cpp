@@ -1,12 +1,15 @@
 #include "f99/gameplay/match_setup.hpp"
 
 #include "f99/gameplay/game.hpp"
+#include "f99/gameplay/team_select.hpp"
+
+#include <algorithm>
 
 #include <stdexcept>
 
 namespace f99::gameplay {
 
-MatchSetup makeMatchSetup(const Game& g) {
+MatchSetup makeMatchSetup(Game& g) {
     MatchSetup s;
     s.mode = std::uint8_t(g.mode);
     for (int side = 0; side < 2; ++side) {
@@ -21,10 +24,50 @@ MatchSetup makeMatchSetup(const Game& g) {
     s.timeOfDay = g.selection.timeOfDay;
     s.weather = g.selection.weather;
     s.controllerSides = g.selection.controllerSides;
-    s.seed = g.seed;
-    s.options = toSimOptions(g.useMatchOptions ? g.matchOptions : g.options, s.mode, s.seed); // 0x44E908
+    // FLOAD 0x4ED52E -> 0x4A9A24: options (0x44E908) first, then the attract-mode draws, and the match seed is
+    // the next draw at Match start (0x40A3A2 -> 0x5AA8D8 -> Rng_seed).
+    s.options = toSimOptions(g.useMatchOptions ? g.matchOptions : g.options, s.mode, &g.input());
     s.options.goldenGoalTarget = g.selection.goldenGoalTarget;
+    if (g.mode == GameMode::Demo) { // 0x4A9A5B (options block +8 == 1): 2-minute halves, random conditions
+        s.options.halfLengthMinutes = 2;                      // 0x65EEE0
+        s.weather = s.options.surfaceColumn = int(g.random() % 5); // 0x65EED4
+        s.stadium = int(g.random() & 0xF);                    // 0x65EF14
+        s.timeOfDay = int(g.random() % 3);                    // 0x65EF10 (and 0x632FD3)
+    }
+    s.seed = g.random();
     return s;
+}
+
+void pickDemoTeams(Game& g) {
+    auto list = leagueTeams(g.data, 0xC5); // 0x4AD05C(0xC5) into a stack copy of 0x587624
+    if (list.size() < 2) throw std::runtime_error("demo teams: league 0xC5 has fewer than two teams");
+    auto lg = std::ranges::find_if(g.data.db.leagues, [](const auto& l) { return l.id == 0xC5; });
+    for (auto& side : g.selection.sides) side.league = int(lg - g.data.db.leagues.begin()); // 0x48D690(side, 0xC5)
+    auto n = std::uint32_t(list.size());
+    auto a = g.random() % n;
+    auto b = g.random() % n;
+    while (b == a) b = g.random() % n; // 0x4AE5B4: redraw until different
+    g.selection.sides[0].team = int(list[a]), g.selection.sides[1].team = int(list[b]); // 0x48D630
+}
+
+void startOneOffMatch(Game& g) {
+    auto id = [&](int side) -> std::uint16_t {
+        auto t = g.selection.sides[std::size_t(side)].team;
+        return t >= 0 && std::size_t(t) < g.data.db.teams.size() ? g.data.db.teams[std::size_t(t)].id : 0;
+    };
+    std::uint8_t type = 0;
+    std::vector<std::uint16_t> human;
+    bool create = true;
+    switch (g.mode) {
+    case GameMode::Demo: type = 0x16, human = {id(0), id(1)}; break;
+    case GameMode::Friendly: case GameMode::Highlights: type = 0, human = {id(0), id(1)}; break;
+    case GameMode::GoldenGoal: type = 3, human = {id(0), id(1)}; break;
+    case GameMode::Training: type = 2, human = {id(0)}; break;
+    default: create = false; // 0x4AE782: other modes still draw the lanes
+    }
+    std::array<std::uint32_t, 6> lanes;
+    for (auto& l : lanes) l = g.random(); // 0x4AE71B
+    if (create) g.competition.create(g, CompetitionSetup::make(type, human, lanes)); // 0x4A99D8
 }
 
 sim::MatchData makeMatchData(const MatchSetup& s, const std::filesystem::path& gameDir) {

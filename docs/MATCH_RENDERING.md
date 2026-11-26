@@ -55,7 +55,8 @@ first light, colour rparms +0x40.
   (0,50)(40,80)(70,150)(140,1000) and budgets ≤ 4 shi, ≤ 8 med. Scale 0.25, head joint × 1.03.
 * GPU skinning: `render::SkinVertex` carries every influence's position in its joint frame (PCMD layout) — exact
   against `formats::skinMesh` (test). Parts: torso, hair group mesh per style, closed hands (GK open/gk hands).
-* Colour: `.lm` files are corner-major (4 light directions per corner, `docs/formats/CMAP.md` corrected); 4 skin
+* Colour: `.lm` files are corner-major (4 light directions per corner, `docs/formats/CMAP.md` corrected), bytes
+  B,G,R,A (D3DCOLOR; `Lm_convertColours` 0x40DF60 feeds byte 2 to the hue math as red); 4 skin
   tone variants through the SKIN.SHD HSV curves (gamma 235 day / 205 night); per frame two directions blended by
   heading (`SkinVertex::light` × `DrawItem::lightBlend`), × texture.
 * Textures: per player palette rows 0..14 from `paljer.fsh` 16xx ramps (face skin, hair, jersey ×3, shorts ×2,
@@ -70,19 +71,25 @@ first light, colour rparms +0x40.
 F1..F8 = Tele, Sideline, Action, Goal(End), Stadium, Shoulder, Ball, Tower; mode 8 replay orbit. Modes 0–5/7:
 smoothed ball (half-average), eye = ball + offset in a box with half-average velocity, height tables, look-at
 with possession lead, yaw/pitch windows by ball zone, loose-ball overrides, velocity follow `(diff/div+vel)/2`.
+No lead at a kick-off: the director's camera mode 19 (0x4672C4, init 0x48C334) sets the gate 0x589EA0 =
+frame + 60, cleared only once the frame passes it and the phase (`MatchSnapshot::phase`) is not 0, so the
+ball stays centred while the kick-off waits.
 Ball cam 960 behind the ball toward a goal point (0,240,±3200), pitch −8.4°. FOV = horizontal half-angle
 (e.g. 3200/65536 turn → 26.7° vertical at 4:3); mode changes snap and glide the FOV over 1.5 s. Original 4:3
 framing; widescreen keeps the vertical FOV (Hor+). Not interpolated between ticks (as the exe).
 Provisional: Ball cam side-switch orbit/timers not reproduced; replay orbit parameters fixed at the exe defaults.
 
 ## HUD (C)
-PUCONSCR layout rectangles/colours with TRIP8B.FFN (period "%d" / ET (1)(2), mm:ss, names, scores); radar
+PUCONSCR layout rectangles/colours with TRIP8B.FFN (period "%d" / ET (1)(2), mm:ss, names, scores), every text
+left-aligned at its layout x/y (the popup loader 0x42DF60 discards `align`); radar
 `rpit` at (447,11) 180×120 with kit-ramp recoloured `rpl0/1` dots and `rsp` controller dots; controlled-player
-`sb00` ground diamond (half-diagonal 40) tinted per controller; shirt number above the ball holder.
+`sb00` ground diamond (half-diagonal 40) tinted per controller; shirt number above the ball holder. Radar and
+shirt number are options (0x633014/0x633015), off by default (`HudView::radar/numbers`).
 
 ## match-demo and verification
 Kick-off line-up 4-4-2 (G99KO.FMT positions computed with `Formation_kickoffSlotPosition` 0x4CFA18, both sides),
-idle FSTNDA1 + two jogging LLJOGA3, referee, ball on the spot, Manchester Utd v AC Milan at MANC.
+kick-off taker / partner at their State180/State181 targets (ball +(32,−6) / (−128,−16)), referee at (384, 0),
+all idle FSTNDA1, ball on the spot, phase 0, Manchester Utd v AC Milan at MANC.
 ```sh
 cmake -S . -B build-matchrender -G Ninja -DF99_GAME_DIR=/path/to/cd && ninja -C build-matchrender
 ctest --test-dir build-matchrender -R 'matchrender|vulkan|renderer|platform'

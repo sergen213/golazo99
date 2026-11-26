@@ -9,7 +9,7 @@ every World field that has an exe address (tools/sim-oracle/layout.inc) after ea
 
 Exit 0 all identical, 1 mismatches, 77 when the exe or unicorn is unavailable (CTest skip).
 """
-import argparse, os, random, struct, subprocess, sys
+import argparse, os, random, re, struct, subprocess, sys
 
 try:
     from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_UNMAPPED, UC_HOOK_BLOCK
@@ -170,13 +170,92 @@ class Oracle:
             size, addr, _ = self.port.rows[n]
             self.port.load(n, self.exe.rd(addr, size))
 
+    def record_base(self, n):
+        m = re.match(r'(players|teams)\[(\d+)\]', n)
+        i = int(m.group(2))
+        if m.group(1) == 'teams':
+            return 0x65A2D0 + i * 0x3C8
+        return 0x667594 if i == 22 else 0x65AA60 + i * 0x26C
+
+    def normalize(self, n, kind, e, b, dump):
+        """Pointer-valued record fields (gen_layout.py kinds 2..13): map both sides to one comparable form."""
+        x = self.exe
+        out_e, out_p = bytearray(e), bytearray(b)
+        for k in range(0, len(e) - 3, 4):
+            ev, pv = struct.unpack_from('<I', e, k)[0], struct.unpack_from('<i', b, k)[0]
+            base = self.record_base(n) if kind >= 7 else 0
+            if kind == 2:
+                ev = 0 if ev == 0 else (ev - 0x65AA60) // 0x26C + 1
+            elif kind == 3:
+                ev = (ev - 0x65A2D0) // 0x3C8 if ev else -1
+            elif kind == 4:
+                ev = 0 if ev == 0 else (ev - 0x664C5C) // 0x1A4 + 1
+            elif kind == 5:
+                pv = 0 if pv < 0 else x.r32(x.r32(0x589068 + (pv >> 7) * 4) + (pv & 0x7F) * 4) & M32
+            elif kind == 6:
+                ev = ((ev - 0x65E230) // 0x60C) * 22 + ((ev - 0x65E230) % 0x60C) // 0x44
+            elif kind == 7:
+                pv = base + (0xB8 if n.endswith('anim.motion') else 0x64)
+            elif kind == 8:
+                ev = self.dbp.get(ev, ev)
+            elif kind == 9:
+                ev = 0 if ev == 0 else (struct.unpack('<H', x.rd(ev, 2))[0] + 1)
+            elif kind == 10:
+                pool = x.r32(x.r32(0x580A18) + 0xC) & M32
+                ev = 0 if ev == 0 else (ev - pool) // 0x438 + 1
+            elif kind == 11:
+                pv = 0x6757FC
+            elif kind == 12:
+                pv = base + (0xF8 if pv else 0xEC)
+            elif kind == 13:
+                t = struct.unpack('<i', dump[n.split('.')[0] + '.team'])[0]
+                ev = 0 if ev == 0 else (ev - (0x65A2D0 + t * 0x3C8 + 0x248)) // 0xC + 1
+            struct.pack_into('<I', out_e, k, ev & M32)
+            struct.pack_into('<I', out_p, k, pv & M32)
+        return bytes(out_e), bytes(out_p)
+
+    def diff_anim(self, dump):
+        """Anim engine 0x45F000..: struct E = *(0x580A18) (+0x04 free count, +0x08 free head, +0x0C pool,
+        +0x1C clock) and the 0x45 instances of 0x438 bytes; the port keeps instance bytes +0x00..+0xAB."""
+        x, bad = self.exe, []
+        E = x.r32(0x580A18) & M32
+        pool = x.r32(E + 0xC) & M32
+        idx = lambda p: 0 if p == 0 else (p - pool) // 0x438 + 1
+        u = lambda b, o: struct.unpack_from('<I', b, o)[0]
+        for n, ev in (('anim.clock', x.r32(E + 0x1C) & M32), ('anim.freeCount', x.r32(E + 4) & M32),
+                      ('anim.freeHead', idx(x.r32(E + 8) & M32))):
+            if u(dump[n], 0) != ev:
+                bad.append('%s exe %x port %x' % (n, ev, u(dump[n], 0)))
+        pb = dump['anim.inst']
+        sz = len(pb) // 0x45
+        for i in range(0x45):
+            e = bytearray(x.rd(pool + i * 0x438, 0xAC))
+            p = bytearray(pb[i * sz:i * sz + 0xAC])
+            for o in (0x00, 0x04):
+                struct.pack_into('<I', e, o, idx(u(e, o)))
+            ctl = u(e, 0x9C)  # owner AnimCtl (player +0x64; referee 0x6675F8) -> player id
+            # null owner (free instance) = the port's zeroed pid
+            struct.pack_into('<i', e, 0x9C, 0 if ctl == 0 else 22 if ctl == 0x6675F8 else (ctl - 0x64 - 0x65AA60) // 0x26C)
+            for o in (0x94, 0xA4, 0xA8):  # clip entry / key pointers: not mapped yet
+                struct.pack_into('<I', e, o, 0)
+                struct.pack_into('<I', p, o, 0)
+            if e != p:
+                k = next(j for j in range(0xAC) if e[j] != p[j])
+                bad.append('anim.inst[%d] +0x%x exe %s port %s' % (i, k, e[k - k % 4:k - k % 4 + 8].hex(), p[k - k % 4:k - k % 4 + 8].hex()))
+        return bad
+
     def diff(self, prefixes, what):
         bad = []
-        for n, b in self.port.dump().items():
-            if not n.startswith(prefixes):
+        dump = self.port.dump()
+        if 'anim.' in prefixes:
+            bad += self.diff_anim(dump)
+        for n, b in dump.items():
+            if not n.startswith(prefixes) or self.port.rows[n][1] == 0:
                 continue
-            size, addr, _ = self.port.rows[n]
+            size, addr, kind = self.port.rows[n]
             e = self.exe.rd(addr, size)
+            if kind >= 2:
+                e, b = self.normalize(n, kind, e, b, dump)
             if e != b:
                 i = next(k for k in range(size) if e[k] != b[k])
                 bad.append('%s @%x+%d exe %s port %s' % (n, addr, i, e[i - i % 4:i - i % 4 + 16].hex(),
@@ -184,7 +263,7 @@ class Oracle:
         if bad:
             self.fail += 1
             print('MISMATCH %s:' % what)
-            for x in bad[:12]:
+            for x in bad[:int(os.environ.get("F99_ORACLE_SHOW", "12"))]:
                 print('   ', x)
             if len(bad) > 12:
                 print('    ... %d more fields' % (len(bad) - 12))
@@ -457,6 +536,7 @@ def match_setup(o, home, away, seed):
     Match_setupOptions 0x4544D0 (exe loads GEN4TBLS.T / MOAI.VIV / AISEQS.TBI from memory images),
     Match_init 0x4546F8, Match_buildPeriodTable 0x454888, Match_startPeriod 0x454B14."""
     o.fresh()
+    o.dbp = {}
     e, p = o.exe, o.port
     e.stubs[0x456830] = lambda e: e.halloc(bytes(e.u.reg_read(UC_X86_REG_EDX)))  # reservememadr
     e.stubs[0x456AB0] = lambda e: 0  # purgememadr
@@ -471,7 +551,9 @@ def match_setup(o, home, away, seed):
         blk[2] = 1  # tags already squad indices: skip the FE DB-id conversion 0x49E970 (team+0x0E)
         e.w32(b + 0x04, e.halloc(bytes(blk)))
         for i in range(min(nsq[t], 22)):
-            e.w32(b + 0x08 + 4 * i, e.halloc(bytes.fromhex(p.cmd('fe_dbp %d %d' % (t, i)))))
+            ptr = e.halloc(bytes.fromhex(p.cmd('fe_dbp %d %d' % (t, i))))
+            o.dbp[ptr] = i
+            e.w32(b + 0x08 + 4 * i, ptr)
             e.w32(b + 0x60 + 4 * i, e.halloc(bytes(0x10)))  # season status: no injury / suspension
         e.w32(b + 0xEC, min(nsq[t], 22))  # 0x65F044 squad size
         e.w32(b + 0xF0, 11)               # 0x65F048 players on the pitch
@@ -487,7 +569,7 @@ def match_setup(o, home, away, seed):
     p.call('start_period')
 
 
-SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt.')
+SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt.', 'teams[', 'players[', 'anim.')
 
 
 def t_match(o, rnd):

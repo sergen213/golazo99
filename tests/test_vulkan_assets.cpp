@@ -9,7 +9,8 @@ int main() {
     auto game = gameDirOrSkip();
     VkTest t({PresentMode::Original, Aspect::Pillarbox4x3, false});
 
-    // ui, original mode at 640x480: the title screen must come out bit-exact (1:1, nearest).
+    // ui, original mode at 640x480: the title screen comes out 1:1 (nearest), quantised to the RGB565
+    // target with ordered dither: every channel within one 5-bit step of the source.
     Image title = f99::app::loadTitleScreen(game);
     CHECK(title.width == 640 && title.height == 480);
     {
@@ -17,7 +18,7 @@ int main() {
         Image img = t.r->renderOffscreen(s.frame(), 640, 480);
         std::size_t diff = 0;
         for (std::size_t i = 0; i < img.rgba.size(); i += 4)
-            for (int c = 0; c < 3; ++c) diff += std::abs(int(img.rgba[i + c]) - int(title.rgba[i + c])) > 1;
+            for (int c = 0; c < 3; ++c) diff += std::abs(int(img.rgba[i + c]) - int(title.rgba[i + c])) > 9;
         CHECK(diff == 0);
     }
     // pitch: grass below the horizon, the dark clear colour above, the overlay top-left.

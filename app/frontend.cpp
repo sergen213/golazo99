@@ -143,6 +143,8 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 const std::string stem = run.screenshot.ends_with(".png") ? run.screenshot.substr(0, run.screenshot.size() - 4) : run.screenshot;
                 o.shotStem = stem + "_match";
                 o.shotTicks = {run.matchTicks > 0 ? run.matchTicks : 1L << 30};
+                const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
+                o.radar = ob[gameplay::opt::Radar] != 0, o.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
                 const gameplay::MatchResult r = runMatchOffscreen(*renderer, *m, o);
                 gameplay::ingestResult(scene.game(), *m, r);
                 scene.fe().matchFinished(true);
@@ -162,6 +164,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
     };
     cfg.drawableSize = [&] { return window.pixelSize(); };
     auto renderer = render::createVulkanRenderer(cfg, settings);
+    scene.game().seed = std::uint32_t(SDL_GetTicksNS()); // 0x43AA06: the exe seeds the input RNG from rdtsc
     runFrontEndScript(scene, run.script, [](const std::string&) {});
     const auto config = config::load(config::defaultPath()).settings;
     input::Input input(config); // keyboard + gamepads (hot-plug events arrive in this loop too)
@@ -192,8 +195,10 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         last = now;
         if (auto m = scene.fe().takeMatchRequest()) { // kick-off: play the match, then back to the front end
             logMatch(*m, scene.game());
-            if (!m->seed) m->seed = std::uint32_t(SDL_GetTicksNS());
-            const auto r = playMatch(*renderer, window, input, run.gameDir, *m, {});
+            MatchPlayOptions mo;
+            const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
+            mo.radar = ob[gameplay::opt::Radar] != 0, mo.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
+            const auto r = playMatch(*renderer, window, input, run.gameDir, *m, mo);
             if (r) gameplay::ingestResult(scene.game(), *m, *r);
             scene.fe().matchFinished(r.has_value());
             last = SDL_GetTicks();

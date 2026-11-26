@@ -91,7 +91,7 @@ void Sim_frame(World& w, Fixed simDt, Fixed clockDt) {
     const std::int32_t owner = w.ball.possessor;
     if (w.match.phase == 9 && owner >= 0) {
         const PlayerState& p = w.players[owner];
-        if (p.slot != 0 || w.teams[owner / kPlayersPerTeam].f1e4 == 0) {
+        if (p.slot != 0 || w.teams[owner / kPlayersPerTeam].f1e4 < 0) { // 0x455225: keeper ptr null
             if (p.speed >= 0x19999) t.possessorSlowFrames = 0;
             else t.possessorSlowFrames += frames;
             t.possessionFrames += frames;

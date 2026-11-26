@@ -24,8 +24,15 @@ Transfer* findTransfer(TeamManagementState& s, std::uint16_t player) {
 } // namespace
 
 std::vector<std::uint16_t> squad(const Game& g, std::size_t team) {
-    std::vector<std::uint16_t> s = g.data.db.teams.at(team).roster;
-    if (s.size() > 25) s.resize(25); // count capped at buf+0x8A
+    // 0x4ABD90: FCDB roster minus players whose xfer record has original == team (0x52CDB0), then the records
+    // with current == team in table order (0x52CE50); count capped at 25 (buf +0x8A).
+    std::vector<std::uint16_t> s;
+    const auto& xs = g.teamManagement.transfers;
+    for (auto p : g.original.db.teams.at(team).roster)
+        if (std::ranges::none_of(xs, [&](const Transfer& t) { return t.player == p && t.originalTeam == team; })) s.push_back(p);
+    for (const auto& t : xs)
+        if (t.currentTeam == team) s.push_back(t.player);
+    if (s.size() > 25) s.resize(25);
     return s;
 }
 

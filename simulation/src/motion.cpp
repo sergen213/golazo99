@@ -82,7 +82,7 @@ void Motion_warpTo(World& w, int pid, const Vec3* pos, const Vec3* lookAt) {
         p.turnClass = 0;
         p.dir8 = ((p.facing + 0x40) & 0x3ff) >> 7;
     }
-    Motion_updateHeadAim(w, pid, pos != nullptr); // EBX = pos argument (0x4CB958)
+    Motion_updateHeadAim(w, pid, pos != nullptr, lookAt != nullptr); // EBX = pos, ECX = look-at (0x4CB958)
     p.speed = 0;
     p.m98 = 0;
     p.m9c = 0;
@@ -386,6 +386,7 @@ std::int32_t Motion_rootMotionPre(World& w, int pid, Fixed dt) {
                     e -= 0x400;
                 }
             }
+            turnDelta = e; // EDX keeps the unclamped turn (0x4CAD17..0x4CAD5A) and is stored at 0x4CACFF
             const std::int32_t r = p.turnAgility + 0xe - (p.speed >> 16);
             std::int32_t lim = r * dt, step = e;
             if (req & 4) {

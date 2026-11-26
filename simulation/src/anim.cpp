@@ -687,8 +687,9 @@ std::int32_t syncStart(World& w, const Desc& d, int oldRef) {
     }
     const AnimClip& c = *clipOf(w, d.clip);
     const bool mirror = d.iflags & 1, loop = d.iflags & 4;
-    std::int32_t n = loop ? c.keyCount - 1 : c.keyCount; // 0x50093C (limit 6)
-    if (n >= 6) n = 6;
+    std::int32_t n = c.keyCount; // 0x50093C: the limit (6) only applies to non-looping clips;
+    if (loop) n = c.keyCount - 1; //  looping ones take keys - 1 unlimited (0x500A1F jumps past the cap)
+    else if (n >= 6) n = 6;
     int best = -1;
     std::int32_t bestv = 1000000;
     for (int i = 0; i < n; ++i) {

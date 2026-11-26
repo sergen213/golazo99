@@ -305,7 +305,7 @@ void Player_offBallRun(World& w, int pid) {
                     res = 2; // 0x532E4C
                     p.flags22c |= kB22D(0x40);
                     Player_requestSprint(w, pid);
-                } else if (T.f1b4 != 0) { // 0x53323A
+                } else if (T.f1b4 >= 0) { // 0x533203: player ptr non-null -> 0x53323A
                     const std::uint32_t nz = static_cast<std::uint32_t>((w.pitch.penAreaDepth - 0x90) >> 4);
                     tgt.z = w.pitch.halfLength - 0x90 - static_cast<std::int32_t>((w.rng.next() % nz) << 4);
                     res = 2;
@@ -389,7 +389,7 @@ void Player_offBallRun(World& w, int pid) {
     // mode 1 (0x532FBD) / mode 2 (0x533082)
     if (mode == 1) {
         bool skip;
-        if (!(T.flags & 0x200) && T.f1b4 == 0 && p.distBall >= 0x180) skip = false; // 0x5334EA -> 0x532FDF
+        if (!(T.flags & 0x200) && T.f1b4 < 0 && p.distBall >= 0x180) skip = false; // 0x5334EA -> 0x532FDF
         else skip = line < 4 || line == 6;
         if (skip) {
             p.stateTimer = 0;
@@ -420,7 +420,7 @@ void Player_offBallRun(World& w, int pid) {
         return;
     }
     if (absDiff(Motion_dirToTarget(w, pid) - p.facingDesired) < 0x55) Player_requestSprint(w, pid); // 0x5330F1
-    if (p.distBall > 0x180 && static_cast<std::uint32_t>(p.stateTimer) < 0x24 && !(T.flags & 0x200) && T.f1b4 == 0)
+    if (p.distBall > 0x180 && static_cast<std::uint32_t>(p.stateTimer) < 0x24 && !(T.flags & 0x200) && T.f1b4 < 0)
         return;
     p.stateTimer = 0; // 0x53314E
     p.stateSub2 = 0;

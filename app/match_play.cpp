@@ -19,6 +19,9 @@
 
 #include <algorithm>
 #include <cctype>
+#include <chrono>
+#include <functional>
+#include <thread>
 #include <format>
 #include <fstream>
 #include <map>
@@ -227,7 +230,7 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
 
 MatchPlay::~MatchPlay() = default;
 
-void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode) {
+void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers) {
     gameData_ = std::make_unique<pr::GameData>(gameDir_);
     const pr::MatchSetup ps = presentationSetup(setup_);
     scene_ = std::make_unique<pr::MatchScene>(r, *gameData_, ps);
@@ -237,6 +240,8 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode) {
     base_.pitch = ps.pitch;
     base_.pitchSize = ps.pitchSize;
     base_.hud.teamNames = scene_->teamNames();
+    base_.hud.radar = radar;     // options +0x2A
+    base_.hud.numbers = numbers; // options +0x2B
     base_.camera.mode = mode;
     camera.setMode(mode);
     cur_ = prev_ = snapshotOf(world(), clips_, base_, humans_);
@@ -298,6 +303,123 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const std:
     return out;
 }
 
+// ------------------------------------------------------------------------------------- network match
+
+std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r) {
+    std::vector<std::uint8_t> b;
+    auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(std::uint8_t(v >> (8 * i))); };
+    u32(std::uint32_t(r.home)), u32(std::uint32_t(r.away)), u32(r.seed), u32(std::uint32_t(r.halfIndex)), u32(std::uint32_t(r.options.size()));
+    b.insert(b.end(), r.options.begin(), r.options.end());
+    return b;
+}
+
+std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b) {
+    if (b.size() < 20) return std::nullopt;
+    auto u32 = [&](std::size_t o) { return std::uint32_t(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | std::uint32_t(b[o + 3]) << 24); };
+    NetRecipe r;
+    r.home = int(u32(0)), r.away = int(u32(4)), r.seed = u32(8), r.halfIndex = int(u32(12));
+    if (b.size() != 20 + std::size_t(u32(16)) || r.halfIndex < -1 || r.halfIndex > 6) return std::nullopt;
+    r.options.assign(b.begin() + 20, b.end());
+    return r;
+}
+
+gameplay::MatchSetup recipeSetup(const std::filesystem::path& gameDir, const NetRecipe& r) {
+    gameplay::Game g = gameplay::Game::load(gameDir);
+    if (r.options.size() == g.options.raw.size()) std::copy(r.options.begin(), r.options.end(), g.options.raw.begin());
+    if (r.halfIndex >= 0) g.options.raw[gameplay::opt::HalfLength] = std::uint8_t(r.halfIndex);
+    const int teams = int(g.data.db.teams.size());
+    if (r.home < 0 || r.home >= teams || r.away < 0 || r.away >= teams) throw std::runtime_error("net: team index out of range");
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = r.home;
+    g.selection.sides[1].team = r.away;
+    g.selection.sides[1].kit = 1;
+    g.selection.controllerSides = {-1}; // bindings come from the roster (netBindings), not from this
+    g.seed = r.seed;
+    return gameplay::makeMatchSetup(g);
+}
+
+std::vector<sim::HumanBinding> netBindings(const std::vector<net::RosterEntry>& roster) {
+    std::vector<sim::HumanBinding> out;
+    for (const net::PadRef& p : net::controllerMap(roster)) {
+        if (int(out.size()) >= sim::kMaxControllers) break; // shortcut: the sim has 4 controller slots (exe: 20 at 0x664C5C)
+        out.push_back({int(out.size()), p.side, 0});
+    }
+    return out;
+}
+
+int netAdvance(MatchPlay& m, net::Session& s, const net::Record* local, std::uint64_t nowMs) {
+    s.poll(nowMs);
+    if (local && s.canSubmit()) {
+        s.submit(*local);
+        s.poll(nowMs); // sends it now
+    }
+    const auto map = net::controllerMap(s.roster());
+    int n = 0;
+    while (!m.finished()) {
+        const auto f = s.nextFrame();
+        if (!f) break; // FUN_0042E618: no frame -> the pending ticks wait
+        for (std::size_t c = 0; c < map.size() && c < std::size_t(sim::kMaxControllers); ++c) {
+            const std::size_t mi = std::size_t(map[c].machine), si = std::size_t(map[c].slot);
+            m.setPad(int(c), mi < f->size() && si < (*f)[mi].size() ? (*f)[mi][si] : 0);
+        }
+        const std::uint32_t tick = s.executed() - 1;
+        m.tick();
+        ++n;
+        s.reportHash(tick, sim::stateHash(m.world()));
+    }
+    return n;
+}
+
+std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const std::filesystem::path& gameDir, long maxTicks, const std::string& inputScript) {
+    auto now = [] { return std::uint64_t(SDL_GetTicks()); }; // the same clock as the lobby (session timeouts)
+    const auto recipe = decodeNetRecipe(s.setup());
+    if (!recipe) throw std::runtime_error("net: malformed match setup from host");
+    MatchPlay match(gameDir, recipeSetup(gameDir, *recipe), netBindings(s.roster()));
+    std::multimap<long, std::pair<std::size_t, std::uint32_t>> script; // "<tick> <slot> <bits hex>"
+    if (!inputScript.empty()) {
+        std::ifstream f(inputScript);
+        if (!f) throw std::runtime_error("cannot open " + inputScript);
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream ls(line);
+            long t = 0;
+            std::size_t slot = 0;
+            std::uint32_t bits = 0;
+            ls >> t >> slot >> std::hex >> bits;
+            if (ls) script.emplace(t, std::pair{slot, bits});
+        }
+    }
+    net::Record pads(s.roster()[std::size_t(s.machine())].sides.size());
+    // Batch mode: records are submitted as fast as the lead allows (the sim never sees wall time).
+    const auto done = [&] { return match.finished() || (maxTicks > 0 && long(s.executed()) >= maxTicks); };
+    while (!done()) {
+        const bool more = maxTicks <= 0 || long(s.submitted()) < maxTicks;
+        if (more && s.canSubmit())
+            for (auto [it, end] = script.equal_range(long(s.submitted())); it != end; ++it)
+                if (it->second.first < pads.size()) pads[it->second.first] = it->second.second;
+        if (netAdvance(match, s, more ? &pads : nullptr, now()) == 0 && !done()) {
+            if (s.state() == net::State::Ended || s.state() == net::State::Desynced) break;
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
+    if (!done()) {
+        if (const auto& d = s.desync())
+            log::error("net: desync at tick {} (machine {} hash {:016x}, host {:016x})", d->tick, d->machine, d->peerHash, d->hostHash);
+        else log::error("net: {} at tick {}", s.endReason(), s.executed());
+        return std::nullopt;
+    }
+    for (const auto end = now() + 3000; !s.settled() && now() < end && s.state() != net::State::Ended;) { // let the peers get our last data
+        s.poll(now());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    const std::uint64_t h = sim::stateHash(match.world());
+    log::info("net: machine {} ran {} ticks, state hash {:016x}, {} packets sent / {} received", s.machine(), match.ticks(), h, s.packetsSent,
+              s.packetsReceived);
+    s.hangUp(now());
+    return h;
+}
+
 // ------------------------------------------------------------------------------------- windowed
 
 namespace {
@@ -350,10 +472,14 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                                                const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup,
                                                const MatchPlayOptions& opt) {
     std::vector<std::uint32_t> devices;
-    const auto humans = bindHumans(in, setup.controllerSides, devices);
+    std::vector<sim::HumanBinding> humans;
+    if (opt.net) { // this machine's devices with a side, in device order = its roster entry (0x466600)
+        for (const input::Device* d : in.humans()) devices.push_back(d->id);
+        humans = netBindings(opt.net->roster());
+    } else humans = bindHumans(in, setup.controllerSides, devices);
     std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
     MatchPlay match(gameDir, setup, humans);
-    match.attachRenderer(r, opt.camera);
+    match.attachRenderer(r, opt.camera, opt.radar, opt.numbers);
     if (opt.audio) {
         try {
             mixer = std::make_unique<audio::Mixer>();
@@ -416,6 +542,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             if (!paused) in.handle(e);
         }
         if (quit) {
+            if (opt.net) opt.net->hangUp(SDL_GetTicks());
             if (pauseTex) r.destroyTexture(pauseTex);
             log::info("match: quit at tick {}", match.ticks());
             return std::nullopt;
@@ -423,7 +550,29 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         const std::uint64_t now = SDL_GetTicks();
         const std::uint64_t dt = now - last;
         last = now;
-        if (!paused) {
+        if (opt.net) {
+            // One sample per 30 Hz tick (tick timer callback 0x41B704 -> command 0x18); every complete frame
+            // runs. ESC only overlays the pause menu: the other machines keep playing, local pads go idle.
+            const int n = clock.advance(dt);
+            net::Record pads(devices.size());
+            for (int k = 0; k < n; ++k) {
+                for (std::size_t c = 0; c < devices.size(); ++c) {
+                    const std::uint32_t bits = in.sample(devices[c]);
+                    pads[c] = paused ? 0 : bits;
+                }
+                netAdvance(match, *opt.net, &pads, now);
+            }
+            if (n == 0) netAdvance(match, *opt.net, nullptr, now);
+            for (const net::ChatLine& l : opt.net->takeChat())
+                log::info("chat [{}]: {}", std::size_t(l.machine) < opt.net->roster().size() ? opt.net->roster()[std::size_t(l.machine)].name : "?", l.text);
+            if (opt.net->state() == net::State::Ended || opt.net->state() == net::State::Desynced) {
+                if (const auto& d = opt.net->desync())
+                    log::error("net: desync at tick {} (machine {} hash {:016x}, host {:016x})", d->tick, d->machine, d->peerHash, d->hostHash);
+                else log::error("net: {}", opt.net->endReason());
+                if (pauseTex) r.destroyTexture(pauseTex);
+                return std::nullopt;
+            }
+        } else if (!paused) {
             for (int n = clock.advance(dt); n > 0 && !match.finished(); --n) {
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
@@ -477,7 +626,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     for (std::size_t i = 0; i < setup.controllerSides.size() && humans.size() < std::size_t(sim::kMaxControllers); ++i)
         if (setup.controllerSides[i]) humans.push_back({int(humans.size()), setup.controllerSides[i] < 0 ? 0 : 1, 0});
     MatchPlay match(o.gameDir, setup, humans);
-    match.attachRenderer(r, o.camera);
+    match.attachRenderer(r, o.camera, o.radar, o.numbers);
     match.attachAudio(nullptr);
     std::vector<long> shots = o.shotTicks;
     std::sort(shots.begin(), shots.end());
@@ -509,9 +658,120 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     return res;
 }
 
+namespace {
+
+net::Sides parseSides(const std::string& text, bool host) {
+    net::Sides out;
+    for (char c : text.empty() ? std::string(host ? "h" : "a") : text) {
+        if (c == 'h' || c == 'H') out.push_back(0);
+        else if (c == 'a' || c == 'A') out.push_back(1);
+        else if (c != ',') throw std::invalid_argument("--net-sides: h (home) / a (away) per local device, e.g. h,a");
+    }
+    if (out.empty() || out.size() > std::size_t(net::kMaxPads)) throw std::invalid_argument("--net-sides: 1..4 devices");
+    return out;
+}
+
+// Lobby until the match starts; `pump` keeps a window alive (false = user quit). The host starts once
+// `netMachines` machines are in and sends the recipe of the --scene match friendly.
+bool netLobby(net::Session& s, const MatchSceneRun& run, const std::function<bool()>& pump) {
+    // SDL_GetTicks is the session clock everywhere (lobby, headless and windowed match).
+    std::size_t shown = 0;
+    while (s.state() == net::State::Joining || s.state() == net::State::Lobby) {
+        if (pump && !pump()) {
+            s.hangUp(SDL_GetTicks());
+            return false;
+        }
+        s.poll(SDL_GetTicks());
+        if (s.roster().size() != shown && s.state() == net::State::Lobby) {
+            shown = s.roster().size();
+            for (std::size_t m = 0; m < shown; ++m)
+                log::info("net: machine {} '{}' with {} device(s)", m, s.roster()[m].name, s.roster()[m].sides.size());
+        }
+        if (s.isHost() && int(s.roster().size()) >= run.netMachines) {
+            NetRecipe r;
+            r.home = run.home, r.away = run.away, r.halfIndex = run.halfIndex;
+            r.seed = run.seed ? run.seed : std::uint32_t(SDL_GetTicksNS());
+            if (auto o = gameplay::loadOptions()) r.options.assign(o->raw.begin(), o->raw.end());
+            s.start(encodeNetRecipe(r));
+        }
+        SDL_Delay(2);
+    }
+    if (s.state() != net::State::Running) {
+        log::error("net: {}", s.endReason());
+        return false;
+    }
+    log::info("net: match starts as machine {} of {}", s.machine(), s.roster().size());
+    return true;
+}
+
+int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config) {
+    net::UdpTransport transport(run.netHost ? run.netPort : 0);
+    std::optional<net::Addr> hostAddr;
+    if (!run.netHost) {
+        if (run.netJoin == "lan") {
+            const auto games = net::discover(transport, run.netPort, 2000);
+            for (const auto& gi : games) log::info("net: found '{}' on {} ({}/{} machines)", gi.offer.gameName, gi.addr.str(), gi.offer.machines, gi.offer.maxMachines);
+            if (games.empty()) throw std::runtime_error("net: no game found on the LAN");
+            hostAddr = games.front().addr;
+        } else if (!(hostAddr = net::Addr::parse(run.netJoin, run.netPort))) throw std::runtime_error("net: cannot resolve " + run.netJoin);
+    }
+    net::SessionConfig sc;
+    sc.machineName = run.machineName;
+    sc.maxMachines = run.netMachines;
+    const auto id = std::uint32_t(SDL_GetTicksNS() ^ (std::uint64_t(transport.port()) << 16));
+    if (run.netHost) log::info("net: hosting on UDP port {}, waiting for {} machine(s)", transport.port(), run.netMachines - 1);
+    else log::info("net: joining {}", hostAddr->str());
+    if (!run.windowed) {
+        net::Session s(transport, sc, parseSides(run.netSides, run.netHost), hostAddr ? &*hostAddr : nullptr, id);
+        if (!netLobby(s, run, {})) return 4;
+        return runNetMatchHeadless(s, run.gameDir, run.offscreen.maxTicks, run.offscreen.inputScript) ? 0 : 4;
+    }
+    platform::Window window("FIFA 99", int(run.offscreen.width), int(run.offscreen.height), run.fullscreen);
+    cfg.instanceExtensions = platform::Window::vulkanInstanceExtensions();
+    cfg.createSurface = [&](VkInstance inst) {
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        if (!SDL_Vulkan_CreateSurface(window.sdl(), inst, nullptr, &surface)) log::error("SDL_Vulkan_CreateSurface: {}", SDL_GetError());
+        return surface;
+    };
+    cfg.drawableSize = [&] { return window.pixelSize(); };
+    auto renderer = render::createVulkanRenderer(cfg, settings);
+    input::Input in(config);
+    auto pump = [&] {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return false;
+            in.handle(e);
+        }
+        return true;
+    };
+    pump(); // connected gamepads register now
+    const net::Sides wanted = parseSides(run.netSides, run.netHost);
+    for (std::size_t i = 0; i < in.devices().size(); ++i) // Controller Select on this machine (device order)
+        in.assign(in.devices()[i].id, i < wanted.size() ? (wanted[i] ? input::Side::Away : input::Side::Home) : input::Side::None);
+    net::Sides sides;
+    for (const input::Device* d : in.humans()) sides.push_back(d->side == input::Side::Away ? 1 : 0);
+    net::Session s(transport, sc, sides, hostAddr ? &*hostAddr : nullptr, id);
+    if (!netLobby(s, run, pump)) return 4;
+    const auto recipe = decodeNetRecipe(s.setup());
+    if (!recipe) throw std::runtime_error("net: malformed match setup from host");
+    MatchPlayOptions mo;
+    mo.camera = run.camera;
+    mo.enhanced = settings.mode == render::PresentMode::Enhanced;
+    mo.audio = run.audio;
+    mo.maxTicks = run.offscreen.maxTicks;
+    mo.net = &s;
+    playMatch(*renderer, window, in, run.gameDir, recipeSetup(run.gameDir, *recipe), mo);
+    if (s.state() == net::State::Running) s.hangUp(SDL_GetTicks());
+    renderer.reset();
+    return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
+}
+
+} // namespace
+
 // ------------------------------------------------------------------------------------- --scene match
 
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config) {
+    if (run.netHost || !run.netJoin.empty()) return runNetMatchScene(run, cfg, settings, config);
     gameplay::Game g = gameplay::Game::load(run.gameDir);
     if (auto o = gameplay::loadOptions()) g.options = *o;
     if (run.halfIndex >= 0) g.options.raw[gameplay::opt::HalfLength] = std::uint8_t(run.halfIndex);
@@ -530,6 +790,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
         o.gameDir = run.gameDir;
         o.camera = run.camera;
         o.enhanced = settings.mode == render::PresentMode::Enhanced;
+        o.radar = g.options[gameplay::opt::Radar] != 0, o.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
         if (o.shotStem.empty()) o.shotStem = "match";
         if (o.shotTicks.empty()) o.shotTicks.push_back(o.maxTicks > 0 ? o.maxTicks : 1L << 30);
         runMatchOffscreen(*renderer, setup, o);
@@ -549,6 +810,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     MatchPlayOptions mo;
     mo.camera = run.camera;
     mo.enhanced = settings.mode == render::PresentMode::Enhanced;
+    mo.radar = g.options[gameplay::opt::Radar] != 0, mo.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
     mo.audio = run.audio;
     if (run.windowed) mo.maxTicks = run.offscreen.maxTicks;
     auto res = playMatch(*renderer, window, in, run.gameDir, setup, mo);

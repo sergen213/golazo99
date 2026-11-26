@@ -31,11 +31,14 @@ struct Row {
     int kind;
 };
 
-#define F(path, addr, kind) {#path, offsetof(World, path), sizeof(static_cast<World*>(nullptr)->path), addr, kind},
+// Offsets are taken at run time (World holds std::arrays, so offsetof cannot index them).
+const World kShape{};
+std::size_t offOf(const void* p) { return static_cast<std::size_t>(static_cast<const char*>(p) - reinterpret_cast<const char*>(&kShape)); }
+#define F(path, addr, kind) {#path, offOf(&kShape.path), sizeof(kShape.path), addr, kind},
 #define R(path, rec, base, kind)                                                                        \
-    {#path, offsetof(World, path), sizeof(static_cast<World*>(nullptr)->path),                            \
-     static_cast<std::uint32_t>(base + offsetof(World, path) - offsetof(World, rec)), kind},
-const Row kRows[] = {
+    {#path, offOf(&kShape.path), sizeof(kShape.path),                                                   \
+     static_cast<std::uint32_t>(base + offOf(&kShape.path) - offOf(&kShape.rec)), kind},
+const std::vector<Row> kRows = {
 #include "layout.inc"
 };
 #undef F
@@ -186,10 +189,14 @@ int main() {
                 if (!loadFormationTables(*gData, dir) || !loadMatchAnimData(*gData, dir)) throw std::runtime_error("load");
                 g->data = gData.get();
                 std::cout << gData->sheets[0].squad.size() << ' ' << gData->sheets[1].squad.size() << '\n';
-            } else if (cmd == "fe_team") { // fe_team <t>: FCDB team record (80 bytes) the FE passes at 0x65EF58
-                int t = 0;
+            } else if (cmd == "fe_team") { // fe_team <t>: expanded team record at *(0x65EF58) (FE 0x4ABE84);
+                int t = 0;                   // only byte +0x6F is read by the simulation (0x451348)
                 ls >> t;
-                std::cout << hexBytes(gData->sheets[t].team.raw.data(), 80) << '\n';
+                World tmp;
+                tmp.data = gData.get();
+                unsigned char b[0x100] = {};
+                b[0x6f] = static_cast<unsigned char>(Team_dbByte6f(tmp, t));
+                std::cout << hexBytes(b, sizeof b) << '\n';
             } else if (cmd == "fe_blk") { // fe_blk <t>: FE tactics block (0x178) at *(0x65EF5C)
                 int t = 0;
                 ls >> t;

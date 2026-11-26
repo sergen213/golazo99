@@ -32,7 +32,7 @@ int main() {
             CHECK(distinct > 60);
             // Scoreboard BOX1 0xFFA4A187 at (1,3,79,21) of the 640x480 UI (centred 4:3 area when wide).
             int x0 = enhanced ? (854 - 640) / 2 : 0;
-            CHECK(near(pixel(img, std::uint32_t(x0 + 20), 20), 0xA4, 0xA1, 0x87, 4));
+            CHECK(near(pixel(img, std::uint32_t(x0 + 20), 20), 0xA4, 0xA1, 0x87, enhanced ? 4 : 9)); // original: RGB565 + dither
         }
     }
     t.finish();

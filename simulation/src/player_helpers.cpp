@@ -205,9 +205,9 @@ void Motion_facePoint(World& w, int pid, const Vec3& pt) {
 // ------------------------------------------------------------------------ player 0x4BBE30..0x4BEC0C
 
 // 0x4BBE30: AI speed cap. Humans: Player_updateSpeedCap 0x4BBD84. Sprint-flagged attributes
-// (+0x10, not +0x40 bit 6): sprintMax. Phase 0: 0x70000, other phases: 0x6C000. Phase 9:
-// sprintMax, keepers 0x70000 (0x4BBE93..0x4BBF26 compute a state-dependent value in EDX that
-// 0x4BBEB6 never stores).
+// (+0x10, not +0x40 bit 6): sprintMax. Phase 0: 0x70000, other phases: 0x6C000. Phase 9: a
+// state-dependent cap in EDX (0x4BBE93..0x4BBF26), stored at 0x4BBE54 for outfield players;
+// keepers 0x70000 (0x4BBEB6).
 void Player_refreshSpeedCap(World& w, int pid) {
     PlayerState& p = P(w, pid);
     if (p.ctrl != 0) {
@@ -224,7 +224,16 @@ void Player_refreshSpeedCap(World& w, int pid) {
         p.speedCap = ph == 0 ? 0x70000 : 0x6c000;
         return;
     }
-    p.speedCap = p.slot != 0 ? p.sprintMax : 0x70000;
+    Fixed cap = 0x48000;
+    const std::uint32_t st = static_cast<std::uint32_t>(p.state);
+    if (st == 4) {
+        const int poss = w.ball.possessor;
+        if (poss < 0 || P(w, poss).state != 0x201) cap = (T(w, p).flags & 2) ? 0x68000 : 0x70000; // 0x4BBF02
+    } else if (st == 0x309 || st == 0x30b) { // 0x4BBECD: own side of the third line -> 0x6C000, else run max
+        const int z = p.posI.z + w.pitch.thirdLineZ[T(w, p).side] >= 0 ? 1 : 0;
+        cap = z == T(w, p).side ? 0x6c000 : p.runMax;
+    }
+    p.speedCap = p.slot != 0 ? cap : 0x70000;
 }
 
 // 0x4BCA4C: offside-rule defensive line hold for defenders (role 2 / slot 1): move to the line

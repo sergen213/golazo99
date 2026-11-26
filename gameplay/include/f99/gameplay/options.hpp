@@ -6,6 +6,7 @@
 #include <span>
 
 #include "f99/sim/pitch.hpp"
+#include "f99/sim/rng.hpp"
 
 namespace f99::gameplay {
 
@@ -64,8 +65,8 @@ struct OptionsBlock {
 };
 
 // Match_setupOptions / 0x44E330 + 0x44E4A4: options block + game mode -> match option globals.
-// `random` replaces the exe's input-RNG draws (0x466FD0) for random weather and referee.
-// ponytail: one caller-supplied random word; the exe's RNG state is not reproduced across the front end.
-sim::Options toSimOptions(const OptionsBlock& b, std::uint8_t gameMode, std::uint32_t random = 0);
+// Random weather (0x44E47F: draw % 5) and random referee (0x44E559: 50 + draw % 31) draw from the input RNG
+// 0x466FD0 in that order; with no RNG (tests) the draws are 0.
+sim::Options toSimOptions(const OptionsBlock& b, std::uint8_t gameMode, sim::Rng* input = nullptr);
 
 } // namespace f99::gameplay

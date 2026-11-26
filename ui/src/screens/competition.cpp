@@ -8,7 +8,6 @@
 #include <algorithm>
 #include <array>
 #include <format>
-#include <random>
 
 namespace f99::ui {
 
@@ -28,16 +27,6 @@ std::string teamName(const Game& g, u16 id) {
 std::string shortName(const Game& g, u16 id) {
     auto i = g.data.teamIndex(id);
     return i == std::size_t(-1) ? std::string() : g.data.teamNames.teams.at(i).shortName;
-}
-
-// Competition RNG lanes and the picker's random draws come from the match RNG 0x466FD0 in the exe; its state
-// is not reproduced across the front end, so the app's seed feeds a generator here.
-// shortcut: std::mt19937 instead of 0x466FD0's state, upgrade when the input RNG is ported.
-std::mt19937& inputRng(FrontEnd& fe) {
-    static std::mt19937 r;
-    static std::uint32_t seeded = ~0u;
-    if (seeded != fe.game().seed) r.seed(seeded = fe.game().seed);
-    return r;
 }
 
 int g_dialog = 0; // which dialog (exe EBX of 0x487710) is open; SM_DIALOG_RETURN param1 0 = first button
@@ -301,11 +290,11 @@ struct Picker {
     }
     // 0x52703C: fill up to `need` with random teams of random leagues.
     void fillRandom(FrontEnd& fe) {
-        auto& r = inputRng(fe);
+        Game& g = fe.game(); // input RNG 0x466FD0
         while (count < need) {
-            auto l = r() % leagues.size();
+            auto l = g.random() % leagues.size();
             if (teams[l].empty()) continue;
-            auto t = r() % teams[l].size();
+            auto t = g.random() % teams[l].size();
             if (state[l][t] == 0) state[l][t] = 1, ++count;
         }
     }
@@ -398,9 +387,9 @@ struct Picker {
 } g_picker;
 
 void startCompetition(FrontEnd& fe, gameplay::CompetitionSetup s) {
-    auto& r = inputRng(fe);
+    Game& g = fe.game();
     for (int i = 0; i < 6; ++i) { // +0x44: six lanes from 0x466FD0
-        std::uint32_t v = r();
+        std::uint32_t v = g.random();
         for (int k = 0; k < 4; ++k) s.raw[std::size_t(0x44 + i * 4 + k)] = std::uint8_t(v >> (8 * k));
     }
     fe.game().competition.create(fe.game(), s); // 0x4A99D8 -> 0x4AA5C0
@@ -418,7 +407,7 @@ bool customTeams(FrontEnd& fe, const ScreenMsg& m) {
         if (p.count < p.need) p.fillRandom(fe);
         std::vector<u16> all, human;
         p.collect(all, human);
-        if (human.empty() && !all.empty()) human.push_back(all[inputRng(fe)() % all.size()]); // 0x4F3878
+        if (human.empty() && !all.empty()) human.push_back(all[fe.game().random() % all.size()]); // 0x4F3878
         gameplay::CompetitionSetup s;
         s.raw[1] = league ? 0x15 : 0x14;
         s.raw[2] = std::uint8_t(human.size());
@@ -447,6 +436,7 @@ bool customTeams(FrontEnd& fe, const ScreenMsg& m) {
         p.build(fe);
         p.paint(fe);
         return false;
+    case SM_TICK: fe.game().random(), p.paint(fe); return true; // 0x4F3347: STEAM stirs the input RNG every frame
     case SM_FORWARD: forward(); return true;
     case SM_BACKWARD: fe.gotoScreen(league ? "SLECREAT" : "SCPCREAT"); return true;
     case SM_PROCESS_SELECTION:

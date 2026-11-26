@@ -1,6 +1,7 @@
 #pragma once
 // Team management: transfers (xfer.db semantics), bankroll, squads as seen by the front end and match.
 // Edits apply to the per-save database copy Game::data. docs/GAME_MODES.md "Team management".
+#include <array>
 #include <cstdint>
 #include <span>
 #include <vector>
@@ -20,8 +21,13 @@ struct Transfer {
 };
 inline constexpr std::size_t kTransferCapacity = 3000; // table 5 capacity
 
+// The four user tables (0x439B88 / 0x439D18; files xfer.db, tmmng.db, custom.db, cusplyr.db), each sorted by
+// its key like the exe tables (binary search 0x4A8A48).
 struct TeamManagementState {
-    std::vector<Transfer> transfers; // sorted by player id like the exe table (binary search 0x4A8A48)
+    std::vector<Transfer> transfers;                       // table 5 (xfer.db), key player id
+    std::vector<std::array<std::uint32_t, 28>> tmmng;      // table 6 (tmmng.db, 0x70), key d0 & 0x7FF (team id)
+    std::vector<std::array<std::uint32_t, 11>> customTeams; // table 3 (custom.db, 0x2C), key (u16 at +0x10) & 0x7FF
+    std::vector<std::array<std::uint32_t, 8>> customPlayers; // table 4 (cusplyr.db, 0x20), key d0 & 0x3FFF
 };
 
 // 0x4ABD90: the team's current squad (FCDB roster minus transferred-out plus transferred-in, max 25).

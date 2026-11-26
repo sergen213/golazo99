@@ -460,7 +460,7 @@ void updateFormationFlag(World& w, int pid) {
     if (iabs(p.posI.z - w.ball.posI.z) < 0x1e0) return;
     const TeamState& t = w.teams[p.team];
     if (p.f014 == 6 &&
-        !(static_cast<std::int32_t>(w.ball.posI.z + w.pitch.thirdLineZ[t.side] > -1) == t.side && t.f1b4 == 0 &&
+        !(static_cast<std::int32_t>(w.ball.posI.z + w.pitch.thirdLineZ[t.side] > -1) == t.side && t.f1b4 < 0 &&
           !(t.flags & 0x200)))
         return;
     if (p.f014 == 4 && (t.flags & 0x100)) return;
@@ -676,15 +676,16 @@ void Player_setState(World& w, int pid, int state, std::int32_t arg0, std::int32
     if (run && fn) fn(w, pid);
 }
 
-// 0x4BBA2C (EAX = player, EDX = pos or null, EBX = positioning callback index, ECX = face ball).
-void Player_reset(World& w, int pid, const Vec3* pos, int cbIndex, bool faceBall) {
+// 0x4BBA2C (EAX = player, EDX = pos or null, EBX = positioning callback index). ECX is pushed and
+// popped but never read; both paths warp facing the ball (EBX = 0x669148 at 0x4BBA5F / 0x4BBB31).
+void Player_reset(World& w, int pid, const Vec3* pos, int cbIndex) {
     PlayerState& p = w.players[pid];
     Vec3 slotPos{};
     if (!pos) {
         p.posCb = Formation_evalSlotCallback(w, cbIndex, pid, slotPos, -1, 0, 1);
         pos = &slotPos;
     }
-    Motion_warpTo(w, pid, pos, faceBall ? &w.ball.posI : nullptr);
+    Motion_warpTo(w, pid, pos, &w.ball.posI);
     p.stateTimer = 0;
     p.countdown = 0;
     p.pendingCode = 0x0000ffffu;
@@ -723,7 +724,7 @@ void Team_initPlayers(World& w, int team, int playerCount) {
         const Vec3 entry{e[0], e[1], e[2]};
         Motion_init(w, pid, entry);
         Anim_init(w, pid, true);
-        Player_reset(w, pid, &entry, 8, false);
+        Player_reset(w, pid, &entry, 8);
         Player_setState(w, pid, 4, 0, 0);
     }
     t.formStyle = Formation_styleForTeam(Team_dbByte6f(w, team));

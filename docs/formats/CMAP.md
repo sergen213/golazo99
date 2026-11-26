@@ -28,7 +28,8 @@ Meaning: precomputed per-corner light colours ("light map", S). All alpha bytes 
 near-grey tints that differ per set — e.g. `shi.lm` per-set means (164,162,165), (151,150,162),
 (191,197,207), (175,180,194) — so the 4 sets are probably lighting conditions (day/night/weather,
 U). `hig.lm` is almost entirely black (sets 0, 2, 3) with set 1 flat (54,54,54): either unused for
-that LOD or combined additively (U). Byte order assumed R,G,B,A (U).
+that LOD or combined additively (U). Byte order is **B,G,R,A** (C: `Lm_convertColours` 0x40DF60 passes byte 2
+as the red/hue-0 channel to `Rgb_toHsv` 0x40D9E0 and repacks A<<24|R<<16|G<<8|B).
 
 The exporter does not apply CMAP colours (how the game combines them with textures and the
 model's own corner colours is unknown).
