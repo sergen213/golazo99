@@ -2,8 +2,9 @@
 // Animation engine of FIFA99.EXE v1.1 as the match simulation uses it (owner: SpAnim, anim.cpp).
 // All player movement is root motion read from MOAI.VIV clips through the AISEQS.TBI sequence
 // table. The engine (0x45F000..0x461000, state block 0x65FFAC) plays clip *instances*; a player's
-// AnimCtl (player+0x64, player.hpp) owns a short list of them (crossfades). The sim only reads key
-// channels 0..8 of a clip (stored raw in every key block, compressed or not):
+// AnimCtl (player+0x64, player.hpp) owns a short list of them (crossfades). Movement reads key
+// channels 0..8 of a clip (stored raw in every key block, compressed or not); the skeleton
+// (Anim_evalSkeleton / Anim_poseExtent, skeleton.cpp) also reads the triplet / quaternion channels 9..:
 //   ch0 foot flags, ch1 yaw (1024/turn), ch2 gait phase, ch3..5 root x/y/z, ch6..8 ball bone x/y/z.
 // Clip header (u16 unless noted): +2 header size, +6 key count, +8/+10/+12 i16 marks (event
 // ticks, -1 none), +0xE flags (bit 0: 4 ticks/key else 2, bit 15 raw keys), +0x10 channel count.
@@ -33,6 +34,12 @@ struct AnimClip {
     std::uint16_t flags = 0;       // clip +0xE
     std::int16_t marks[3] = {-1, -1, -1}; // clip +8, +10, +12
     std::vector<std::array<std::int16_t, 9>> keys; // channels 0..8 of every key block
+    // Skeleton channels (0x5034F0 key decode, all keys up front): clip +0x10 channel count, +0x1C /
+    // +0x20 masks of the 16 pose slots that receive a triplet / quaternion, and channels 9.. of every
+    // key (keyCount x (channels - 9)), decoded with the exe's 16-bit wrap (codecs 0x54CDE4 / 0x54CEB4).
+    std::uint16_t channels = 0;
+    std::uint32_t tripletMask = 0, quatMask = 0;
+    std::vector<std::int16_t> pose;
 };
 
 // AISEQS.TBI record (0x14 bytes from file +8, u32[0] = 0x1C4 records): the "anim id" every
@@ -71,6 +78,15 @@ bool parseAnimSeqTable(AnimData& a, const std::vector<std::uint8_t>& tbi); // la
 // ---- engine state (World::anim, hashed) ----
 
 inline constexpr int kAnimInstances = 0x45; // 0x4CC6B0 -> 0x45F710(0x45)
+
+// One slot of the 16-slot pose buffer (0x20 bytes): +0 position (channel << 12, 16.16), +0x10
+// quaternion x, y, z, w (channel << 8, 16.16). Filled by 0x500BB0/0x501B58/0x501178/0x502338.
+struct PoseSlot {
+    Vec3 pos;
+    std::int32_t pad;
+    std::int32_t q[4];
+};
+using AnimPose = std::array<PoseSlot, 16>;
 
 // Engine instance (0x438 bytes in the exe pool; only the fields the simulation reads are kept —
 // +0xAC..+0x437 is the per-instance key decode cache 0x5034F0 and pose data, results identical).
@@ -120,6 +136,9 @@ struct AnimShared {
     std::int32_t aimRate = 0;   // DAT_006757C8 = (simDt >> 16) * 9 (head aim step)
     std::int32_t motionPid = -1; // DAT_006757F8 movement object of the player last animated -> player id
     std::array<AnimInstance, kAnimInstances> inst{};
+    // 0x6757FC: the one pose scratch every AnimCtl+0x14 points at. 0x4CC6B0 fills it from clip
+    // AAAAAA key 0 (0x45F960); MOAI clips only write their masked slots, the rest keep AAAAAA.
+    AnimPose pose{};
 };
 
 // ---- engine (instance level, index 0..0x44) ----
@@ -153,10 +172,12 @@ int Anim_currentMark2(const World& w, int pid);                       // 0x4CD95
 int Anim_yawAt(const World& w, int animId, int sel);                  // 0x4CD998 (0x400 invalid)
 int Anim_playScripted(World& w, int pid, int animId, std::int32_t startFrame, std::int32_t angle,
                       std::int32_t blend, bool mirror);               // 0x4CDB70 (ECX, EBX, stack)
-// 0x4CDD54 (via 0x4CDA80 -> 0x500AC8 -> 0x500710 -> 0x501B58): full skeleton pose of an anim to
-// find the per-frame hand/foot displacement. Needs the 14-quaternion skeleton evaluation of the
-// renderer (compressed channels 9+, 0x54CDE4 bit reader); not ported.
-void untraced_Anim_poseExtent(const World& w, int animId, int dir, std::int8_t* outX, std::int8_t* outY,
-                              std::int8_t* outZ);
+// 0x4CDD54 (EAX anim, EDX dir, EBX/ECX/stack out x/y/z): the skeleton bone nearest the contact
+// point at mark 2 (0x4CDA80 -> 0x500AC8 -> 0x500710 -> 0x501B58 + FK 0x503430), then its per-frame
+// displacement to the first frame 4, 8, ... later (dir 0) or earlier (dir != 0) where it moved.
+void Anim_poseExtent(World& w, int animId, int dir, std::int8_t* outX, std::int8_t* outY, std::int8_t* outZ);
+// 0x460ACC (EAX player+0x74 instance, EDX out, EBX player+0x78 = the 0x6757FC scratch): world bone
+// positions (record +0x24) of the player's blended pose: 0x4609B4 then FK 0x503430 at root (x, 0, z).
+void Anim_evalSkeleton(World& w, int pid, Vec3 bones[16]);
 
 } // namespace f99::sim

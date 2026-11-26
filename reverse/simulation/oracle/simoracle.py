@@ -1,0 +1,539 @@
+#!/usr/bin/env python3
+"""Differential oracle: FIFA99.EXE (run in unicorn) vs the native port (f99-sim-port), byte for byte.
+
+Research tool and CTest driver. The exe is never part of the runtime; this script maps the retail
+executable into an emulator, calls the original functions with Watcom register arguments and compares
+every World field that has an exe address (tools/sim-oracle/layout.inc) after each step.
+
+  simoracle.py --port build/tools/sim-oracle/f99-sim-port [--exe FIFA99.EXE] [--seed N] [--only name,...]
+
+Exit 0 all identical, 1 mismatches, 77 when the exe or unicorn is unavailable (CTest skip).
+"""
+import argparse, os, random, struct, subprocess, sys
+
+try:
+    from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_UNMAPPED, UC_HOOK_BLOCK
+    from unicorn.x86_const import (UC_X86_REG_EAX, UC_X86_REG_EBX, UC_X86_REG_ECX, UC_X86_REG_EDX,
+                                   UC_X86_REG_ESI, UC_X86_REG_EDI, UC_X86_REG_EBP, UC_X86_REG_ESP,
+                                   UC_X86_REG_EIP)
+    import pefile
+except ImportError as e:
+    print('skip: %s (pip install unicorn pefile)' % e)
+    sys.exit(77)
+
+STACK = 0x7F000000
+RET = 0x7FF00000
+M32 = 0xFFFFFFFF
+
+
+def s32(v): return v - (1 << 32) if v & 0x80000000 else v
+
+
+class Exe:
+    def __init__(self, path):
+        pe = pefile.PE(path)
+        raw = open(path, 'rb').read()
+        u = Uc(UC_ARCH_X86, UC_MODE_32)
+        u.mem_map(0x400000, 0x2C0000)
+        for s in pe.sections:
+            va = 0x400000 + s.VirtualAddress
+            data = raw[s.PointerToRawData:s.PointerToRawData + s.SizeOfRawData]
+            if data and s.PointerToRawData and va < 0x6B4000:  # .bss has no file data
+                u.mem_write(va, data[:0x6C0000 - va])
+        u.mem_map(STACK - 0x100000, 0x100000)
+        u.mem_map(RET & ~0xFFF, 0x1000)
+        u.mem_map(0x10000000, 0x100000)  # scratch for argument structs
+        u.mem_map(0x20000000, 0x4000000)  # heap: game files, reservememadr 0x456830
+        self.u, self.scratch, self.stubs, self.watch, self.hist, self.heap = u, 0x10000000, {}, {}, [], 0x20000000
+        u.hook_add(UC_HOOK_BLOCK, self._block)
+        u.hook_add(UC_HOOK_MEM_UNMAPPED, self._bad)
+
+    def _bad(self, u, access, addr, size, value, data):
+        print('  exe: unmapped access %x at eip %x' % (addr, u.reg_read(UC_X86_REG_EIP)))
+        return False
+
+    def _block(self, u, addr, size, data):
+        self.hist.append(addr)
+        if len(self.hist) > 64:
+            del self.hist[:32]
+        if addr in self.watch:  # observe only (research tracing)
+            self.watch[addr](self)
+        if addr in self.stubs:  # skip a presentation/IO callee: pop the return address
+            esp = u.reg_read(UC_X86_REG_ESP)
+            ret = struct.unpack('<I', u.mem_read(esp, 4))[0]
+            r = self.stubs[addr](self)
+            if r is not None:
+                u.reg_write(UC_X86_REG_EAX, r & M32)
+            u.reg_write(UC_X86_REG_ESP, esp + 4)
+            u.reg_write(UC_X86_REG_EIP, ret)
+
+    def rd(self, a, n): return bytes(self.u.mem_read(a, n))
+    def wr(self, a, b): self.u.mem_write(a, bytes(b))
+    def r32(self, a): return struct.unpack('<i', self.rd(a, 4))[0]
+    def w32(self, a, v): self.wr(a, struct.pack('<I', v & M32))
+
+    def alloc(self, data):
+        a = self.scratch
+        self.scratch += (len(data) + 15) & ~15
+        self.wr(a, data)
+        return a
+
+    def halloc(self, data):
+        a = self.heap
+        self.heap += (len(data) + 63) & ~63
+        self.wr(a, data)
+        return a
+
+    def vec(self, *v): return self.alloc(struct.pack('<3i', *v))
+
+    def call(self, fn, eax=0, edx=0, ebx=0, ecx=0, args=(), esi=0, edi=0):
+        u = self.u
+        self.scratch_mark = self.scratch
+        esp = STACK - 0x1000
+        for a in reversed(args):
+            esp -= 4
+            self.w32(esp, a)
+        esp -= 4
+        self.w32(esp, RET)
+        for r, v in ((UC_X86_REG_EAX, eax), (UC_X86_REG_EDX, edx), (UC_X86_REG_EBX, ebx), (UC_X86_REG_ECX, ecx),
+                     (UC_X86_REG_ESI, esi), (UC_X86_REG_EDI, edi), (UC_X86_REG_EBP, 0), (UC_X86_REG_ESP, esp)):
+            u.reg_write(r, v & M32)
+        try:
+            u.emu_start(fn, RET, count=50_000_000)
+        except UcError as e:
+            raise RuntimeError('%s at eip %x; last blocks %s; stack %s' % (
+                e, u.reg_read(UC_X86_REG_EIP), ' '.join('%x' % a for a in self.hist[-16:]),
+                ' '.join('%x' % struct.unpack('<I', u.mem_read(u.reg_read(UC_X86_REG_ESP) + 4 * k, 4))[0]
+                         for k in range(24))))
+        if u.reg_read(UC_X86_REG_EIP) != RET:
+            raise RuntimeError('exe stopped at %x' % u.reg_read(UC_X86_REG_EIP))
+        return s32(u.reg_read(UC_X86_REG_EAX))
+
+
+class Port:
+    def __init__(self, path):
+        self.p = subprocess.Popen([path], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True, bufsize=1)
+        self.log = open(os.environ['F99_PORT_LOG'], 'w') if os.environ.get('F99_PORT_LOG') else None  # replay under gdb
+        self.rows = {}
+        for line in self.lines('layout'):
+            n, off, size, addr, kind = line.split()
+            self.rows[n] = (int(size), int(addr), int(kind))
+
+    def cmd(self, line):
+        if self.log:
+            self.log.write(line + '\n')
+            self.log.flush()
+        self.p.stdin.write(line + '\n')
+        r = self.p.stdout.readline().strip()
+        if r.startswith('error'):
+            raise RuntimeError('port: %s (%s)' % (r, line))
+        return r
+
+    def lines(self, line):
+        self.p.stdin.write(line + '\n')
+        out = []
+        while True:
+            r = self.p.stdout.readline().strip()
+            if r == 'end':
+                return out
+            out.append(r)
+
+    def call(self, fn, *a):
+        r = self.cmd(' '.join([fn] + [str(int(x)) for x in a]))
+        return [int(x) for x in r.split()] if r else []
+
+    def dump(self):
+        return {n: bytes.fromhex(h) for n, h in (l.split() for l in self.lines('dump'))}
+
+    def load(self, name, b): self.cmd('load %s %s' % (name, b.hex()))
+
+
+class Oracle:
+    def __init__(self, exe_path, port_path):
+        self.exe_path = exe_path
+        self.port = Port(port_path)
+        self.fail = 0
+        self.passed = []
+
+    def fresh(self):
+        """Fresh exe image (original .data, zero .bss) and a default-constructed port World."""
+        self.exe = Exe(self.exe_path)
+        self.port.cmd('reset')
+
+    def to_exe(self, names=None):
+        for n, b in self.port.dump().items():
+            if names is None or n in names:
+                self.exe.wr(self.port.rows[n][1], b)
+
+    def to_port(self, names):
+        for n in names:
+            size, addr, _ = self.port.rows[n]
+            self.port.load(n, self.exe.rd(addr, size))
+
+    def diff(self, prefixes, what):
+        bad = []
+        for n, b in self.port.dump().items():
+            if not n.startswith(prefixes):
+                continue
+            size, addr, _ = self.port.rows[n]
+            e = self.exe.rd(addr, size)
+            if e != b:
+                i = next(k for k in range(size) if e[k] != b[k])
+                bad.append('%s @%x+%d exe %s port %s' % (n, addr, i, e[i - i % 4:i - i % 4 + 16].hex(),
+                                                         b[i - i % 4:i - i % 4 + 16].hex()))
+        if bad:
+            self.fail += 1
+            print('MISMATCH %s:' % what)
+            for x in bad[:12]:
+                print('   ', x)
+            if len(bad) > 12:
+                print('    ... %d more fields' % (len(bad) - 12))
+        return not bad
+
+    def check(self, cond, what):
+        if not cond:
+            self.fail += 1
+            print('MISMATCH %s' % what)
+        return cond
+
+
+# ------------------------------------------------------------------------------------------- tests
+
+def t_rng(o, rnd):
+    o.fresh()
+    e, p = o.exe, o.port
+    for seed in [0, 1, 0x7F, 0x12345678, 0xFFFFFFFF] + [rnd.getrandbits(32) for _ in range(5)]:
+        e.call(0x4BAFD8, eax=seed)
+        p.call('rng_seed', seed)
+        ev = [e.call(0x4BB000) for _ in range(3000)]
+        pv = [p.call('rng_next')[0] for _ in range(3000)]
+        if not o.check(ev == pv, 'Rng_next seed %x: first diff at %s' %
+                       (seed, next((i for i in range(3000) if ev[i] != pv[i]), None))):
+            return False
+        if not o.diff(('rng.',), 'Rng state seed %x' % seed):
+            return False
+    # 0x10000+ steps exercise the counter ripple (s5 -> s4 wrap)
+    e.call(0x4BAFD8, eax=3)
+    p.call('rng_seed', 3)
+    for _ in range(0x10010):
+        e.call(0x4BB000)
+    for _ in range(0x10010):
+        p.call('rng_next')
+    return o.diff(('rng.',), 'Rng state after 0x10010 steps')
+
+
+def t_math(o, rnd):
+    o.fresh()
+    e, p = o.exe, o.port
+    ok = True
+    out = e.alloc(bytes(16))
+    for a in list(range(-0x420, 0x420, 7)) + [rnd.randint(-0x8000, 0x8000) for _ in range(300)]:
+        e.call(0x46DDB0, eax=a, edx=out, ebx=out + 4)
+        es = struct.unpack('<2i', e.rd(out, 8))
+        ok &= o.check(list(es) == p.call('sincos', a), 'sinCos 0x46DDB0 a=%d exe %s port %s' % (a, es, p.call('sincos', a)))
+    vals = [0, 1, -1, 2, 0x7FFF, -0x8000, 0x10000, -0x10000, 0x7FFFFFFF, -0x7FFFFFFF]
+    pairs = [(x, z) for x in vals for z in vals] + [(rnd.randint(-0x3000000, 0x3000000), rnd.randint(-0x3000000, 0x3000000))
+                                                  for _ in range(800)]
+    for x, z in pairs:
+        if (x, z) != (0, 0):
+            ok &= o.check(e.call(0x4BB8F8, eax=x, edx=z) == p.call('atan2', x, z)[0], 'atan2 0x4BB8F8 (%d,%d)' % (x, z))
+        ok &= o.check(e.call(0x4BAD9C, eax=x, edx=z) == p.call('octlen', x, z)[0], 'octLength 0x4BAD9C (%d,%d)' % (x, z))
+    for v in [0, 1, 2, 3, 4, 0xFF, 0x100, 0xFFFF, 0x10000, 0xFFFFFF, 0x1000000, 0xFFFFFFFF] + \
+            [rnd.getrandbits(rnd.randint(1, 32)) for _ in range(3000)]:
+        ok &= o.check(e.call(0x485800, eax=v) & M32 == p.call('isqrt', v)[0], 'Math_isqrt 0x485800 %x' % v)
+    for a in [rnd.randint(-0x20000, 0x20000) for _ in range(1500)]:
+        ok &= o.check(e.call(0x44F300, eax=a) == p.call('sin16', a)[0], 'Math_sin16 0x44F300 %d' % a)
+        ok &= o.check(e.call(0x44F370, eax=a) == p.call('cos16', a)[0], 'Math_cos16 0x44F370 %d' % a)
+        e.call(0x460BD0, eax=a, edx=out, ebx=out + 4)
+        ok &= o.check(list(struct.unpack('<2i', e.rd(out, 8))) == p.call('sincos16', a), 'Math_sinCos16 0x460BD0 %d' % a)
+    for x, z in pairs:
+        x, z = x >> 4, z >> 4
+        if (x, z) != (0, 0):
+            ok &= o.check(e.call(0x461A10, eax=x, edx=z) == p.call('atan2_16', x, z)[0], 'Math_atan2_16 0x461A10 (%d,%d)' % (x, z))
+        ok &= o.check(e.call(0x479570, eax=x, edx=z) == p.call('mlength', x, z)[0], 'Math_length 0x479570 (%d,%d)' % (x, z))
+    for _ in range(400):
+        f = [rnd.randint(-0x8000000, 0x8000000) for _ in range(3)]
+        t = [rnd.randint(-0x8000000, 0x8000000) for _ in range(3)]
+        e.call(0x4BADD4, eax=e.vec(*f), edx=e.vec(*t), ebx=out)
+        ed = list(struct.unpack('<3i', e.rd(out, 12)))
+        ok &= o.check(ed == p.call('octdist', *f, *t), 'octDistance 0x4BADD4 %s %s' % (f, t))
+        fi, ti = [v >> 12 for v in f], [v >> 12 for v in t]
+        e.call(0x4BAD70, eax=e.vec(*fi), edx=e.vec(*ti), ebx=out)
+        ok &= o.check(list(struct.unpack('<3i', e.rd(out, 12))) == p.call('vecto', *fi, *ti), 'Math_vecTo 0x4BAD70 %s %s' % (fi, ti))
+        sc, a = rnd.randint(-0x400000, 0x400000), rnd.randint(-0x800, 0x800)
+        e.wr(out, bytes(12))
+        e.call(0x4BB0D0, eax=e.vec(*f), edx=sc, ebx=a, ecx=out)
+        eo = struct.unpack('<3i', e.rd(out, 12))
+        ok &= o.check([eo[0], eo[2]] == p.call('offset', *f, sc, a), 'offsetInDirection 0x4BB0D0 %s %d %d' % (f, sc, a))
+        e.scratch = 0x10000000 + 0x100
+    return ok
+
+
+def exe_setup(o, size=2, col=0, row=0):
+    """Exe and port from scratch: options, Pitch_setDimensions 0x455930, Ball_init 0x474E58."""
+    o.fresh()
+    e, p = o.exe, o.port
+    for n, v in (('opt.pitchSize', size), ('opt.surfaceColumn', col), ('opt.surfaceRow', row)):
+        p.load(n, struct.pack('<i', v))
+    o.to_exe([n for n in o.port.rows if n.startswith('opt.')])
+    e.w32(0x65F3E0, 1)  # Match_setupOptions 0x4545D4: entry points wanted
+    e.call(0x455930, eax=size)
+    p.call('pitch_make', size)
+    # DAT_00582E8C = stand-wall handler 0x41DF38, installed by the stadium setup 0x41CEDF (untraced; the
+    # port keeps BallState::stadiumWalls = 1)
+    e.w32(0x582E8C, 0x41DF38)
+
+
+def t_pitch(o, rnd):
+    ok = True
+    for size in range(6):
+        exe_setup(o, size)
+        ok &= o.diff(('pitch.',), 'Pitch_setDimensions 0x455930 size %d' % size)
+    return ok
+
+
+def t_ball_init(o, rnd):
+    ok = True
+    for row in (0, 1):
+        for col in range(5):
+            exe_setup(o, 2, col, row)
+            o.exe.call(0x474E58)
+            o.port.call('ball_init')
+            ok &= o.diff(('ball.',), 'Ball_init 0x474E58 surface %d/%d (tables 0x4BA91C/0x4BAA5C/0x4BAC5C/0x50605C)' % (row, col))
+    return ok
+
+
+def kick_cases(o, rnd):
+    exe_setup(o)
+    P = o.port
+    hl = struct.unpack('<i', P.dump()['pitch.halfLength'])[0]
+    cases = [  # (pos int, vel 16.16, spin, frames, label)
+        ((0, 0, 0), (0x30000, 0x60000, 0x80000), 0, -1, 'lob'),
+        ((0, 0, 0), (0x80000, 0, 0x100000), 0, 180, 'ground pass'),
+        ((0, 0, 0), (0, 0x100000, 0), 0, 180, 'vertical'),
+        ((100, 0, hl - 400), (0x8000, 0x30000, 0x150000), 0x4000, 180, 'shot at goal'),
+        ((-200, 0, hl - 300), (0x28000, 0x20000, 0x140000), 0, 180, 'near post'),
+        ((0, 0, hl - 300), (0, 0x58000, 0x120000), 0, 180, 'crossbar'),
+        ((0, 0, hl - 200), (0x60000, 0x2000, 0x60000), -0x8000, 180, 'curl'),
+        ((1000, 0, 0), (0x150000, 0x10000, 0), 0, 180, 'out of touch'),
+    ]
+    for x0 in (0, -150, 222, -226, 232, -238, 244):  # goal mouth half width 228: inside, post, outside
+        for vy in (0, 0x18000, 0x40000, 0x52000, 0x5c000, 0x60000, 0x64000, 0x80000):  # ground .. crossbar .. over
+            cases.append(((x0, 0, hl - 300), (0, vy, 0x140000), 0, 180, 'goal scan'))
+    for vz, vy in ((0x80000, 0x7C000), (0xA0000, 0x80000), (0xC0000, 0x86000), (0xE0000, 0x90000)):  # crossbar
+        cases.append(((0, 0, hl - 300), (0, vy, vz), 0, 180, 'crossbar scan'))
+    for _ in range(40):
+        cases.append(((rnd.randint(-1500, 1500), 0, rnd.randint(-hl, hl)),
+                      (rnd.randint(-0x200000, 0x200000), rnd.randint(0, 0x180000), rnd.randint(-0x200000, 0x200000)),
+                      rnd.randint(-0x10000, 0x10000), rnd.choice([-1, 60, 120, 180]), 'random'))
+    return cases
+
+
+RING_BITS = {'goal': 0x20, 'out': 0x10, 'bounce': 0x40, 'post': 0x1000, 'bar': 0x2000, 'wall': 0x8000,
+             'in_net': 0x01000000, 'roll': 0x04000000}
+
+
+def t_ball_kick(o, rnd):
+    ok = True
+    seen = 0
+    for pos, vel, spin, frames, label in kick_cases(o, rnd):
+        exe_setup(o)
+        e, p = o.exe, o.port
+        e.call(0x474E58)
+        p.call('ball_init')
+        e.call(0x474F78, eax=e.vec(*pos), edx=0, ebx=0)  # Ball_placeAt (integer position)
+        p.call('ball_place', *pos, 0, 0)
+        if not o.diff(('ball.',), 'Ball_placeAt 0x474F78 %s' % (pos,)):
+            return False
+        e.call(0x475430, eax=0x668494, edx=vel[0], ebx=vel[1], ecx=vel[2], args=(spin & M32, frames & M32))
+        p.call('ball_kick', *vel, spin, frames)
+        ok &= o.diff(('ball.',), 'Ball_kick 0x475430 + Ball_integrateTrajectory 0x4761A4 [%s] pos=%s v=%s spin=%d n=%d' %
+                     (label, pos, vel, spin, frames))
+        for k in range(180):
+            seen |= o.exe.r32(0x668494 + k * 16 + 12)
+        for step in range(30):  # pop and refill like Ball_update does
+            n = 2
+            e.call(0x47576C, eax=0x668430, edx=n)
+            p.call('ball_consume', n)
+            e.call(0x4761A4, eax=0x668430, edx=0x668494, ebx=n)
+            p.call('ball_integrate', n)
+            if not o.diff(('ball.',), 'consume 0x47576C / integrate 0x4761A4 step %d after [%s]' % (step, label)):
+                ok = False
+                break
+            for k in range(180):
+                seen |= o.exe.r32(0x668494 + k * 16 + 12)
+    cov = [n for n, b in RING_BITS.items() if seen & b]
+    print('  ring coverage: %s' % ' '.join(cov))
+    return o.check(all(n in cov for n in ('goal', 'in_net', 'out', 'post', 'bar', 'bounce', 'roll')),
+                   'kick cases must reach goal/in_net/out/post/bar/bounce/roll (seen %s)' % cov) and ok
+
+
+def t_solvers(o, rnd):
+    exe_setup(o)
+    e, p = o.exe, o.port
+    e.call(0x474E58)
+    p.call('ball_init')
+    ok = True
+    for _ in range(300):
+        f = (rnd.randint(-0x6000000, 0x6000000), rnd.randint(0, 0x400000), rnd.randint(-0x9000000, 0x9000000))
+        t = (rnd.randint(-0x6000000, 0x6000000), rnd.randint(0, 0x800000), rnd.randint(-0x9000000, 0x9000000))
+        spin = rnd.randint(-0x10000, 0x10000)
+        out = e.alloc(bytes(12))
+        lift, limit = rnd.randint(0, 40), rnd.randint(0x80000, 0x300000)
+        r = e.call(0x4BA7F8, eax=e.vec(*f), edx=e.vec(*t), ebx=lift, ecx=limit, args=(out,))
+        ok &= o.check([r] + list(struct.unpack('<3i', e.rd(out, 12))) == p.call('solve_ground', *f, *t, lift, limit),
+                      'solveGroundPass 0x4BA7F8 %s %s %d %x' % (f, t, lift, limit))
+        tt = rnd.randint(1, 330)
+        r = e.call(0x4BA21C, eax=e.vec(*f), edx=e.vec(*t), ebx=spin, ecx=tt, args=(out,))
+        ok &= o.check([r] + list(struct.unpack('<3i', e.rd(out, 12))) == p.call('solve_timed', *f, *t, spin, tt),
+                      'solveTimedFlight 0x4BA21C %s %s %d %d' % (f, t, spin, tt))
+        sp, mvy = rnd.randint(0x10000, 0x300000), rnd.randint(0x10000, 0x200000)
+        r = e.call(0x4BA388, eax=e.vec(*f), edx=e.vec(*t), ebx=spin, ecx=sp, args=(mvy, out))
+        ok &= o.check([r] + list(struct.unpack('<3i', e.rd(out, 12))) == p.call('solve_lowarc', *f, *t, spin, sp, mvy),
+                      'solveFlightLowArc 0x4BA388 %s %s' % (f, t))
+        lift16, hi = rnd.randint(0, 0x1000000), rnd.randint(0, 1)
+        r = e.call(0x4BA524, eax=e.vec(*f), edx=e.vec(*t), ebx=spin, ecx=lift16, args=(hi, 0x1E0000, 0x190000, out))
+        ok &= o.check([r] + list(struct.unpack('<3i', e.rd(out, 12))) ==
+                      p.call('solve_target', *f, *t, spin, lift16, hi, 0x1E0000, 0x190000),
+                      'solveFlightToTarget 0x4BA524 %s %s %x %d' % (f, t, lift16, hi))
+        e.scratch = 0x10000000 + 0x100
+        if not ok:
+            break
+    return ok
+
+
+def game_file(game, rel):
+    cur = game
+    for part in rel.split('/'):
+        hit = [n for n in os.listdir(cur) if n.lower() == part.lower()]
+        if not hit:
+            raise RuntimeError('missing %s' % rel)
+        cur = os.path.join(cur, hit[0])
+    return open(cur, 'rb').read()
+
+
+def exe_cstr(e, a):
+    b = bytearray()
+    while True:
+        c = e.rd(a + len(b), 1)[0]
+        if not c:
+            return b.decode('latin1')
+        b.append(c)
+
+
+def exe_sprintf(e):
+    """Str_sprintf 0x43E8BE (cdecl: buf, fmt, args...) for the %s/%d/%x/%c formats the loaders use."""
+    esp = e.u.reg_read(UC_X86_REG_ESP)
+    arg = lambda k: e.r32(esp + 4 + 4 * k) & M32
+    buf, fmt, k, out, i = arg(0), exe_cstr(e, arg(1)), 2, '', 0
+    while i < len(fmt):
+        c = fmt[i]
+        if c != '%':
+            out += c
+            i += 1
+            continue
+        j = i + 1
+        while fmt[j] in '-0123456789.l':
+            j += 1
+        spec, conv = fmt[i:j], fmt[j]
+        v = arg(k)
+        k += 1
+        if conv == 's':
+            out += (spec + 's') % exe_cstr(e, v)
+        elif conv in 'di':
+            out += (spec.replace('l', '') + 'd') % s32(v)
+        elif conv in 'xXuc':
+            out += (spec.replace('l', '') + conv) % (v if conv != 'c' else chr(v & 0xFF))
+        else:
+            raise RuntimeError('sprintf format %r' % fmt)
+        i = j + 1
+    e.wr(buf, out.encode('latin1') + b'\0')
+    return len(out)
+
+
+def match_setup(o, home, away, seed):
+    """Both sides from the same inputs through their own init: options, FE team setup 0x65EF58 + t*0x134
+    (DB record, tactics block, expanded DB players: the front end's output, built by the port's FE layer),
+    Match_setupOptions 0x4544D0 (exe loads GEN4TBLS.T / MOAI.VIV / AISEQS.TBI from memory images),
+    Match_init 0x4546F8, Match_buildPeriodTable 0x454888, Match_startPeriod 0x454B14."""
+    o.fresh()
+    e, p = o.exe, o.port
+    e.stubs[0x456830] = lambda e: e.halloc(bytes(e.u.reg_read(UC_X86_REG_EDX)))  # reservememadr
+    e.stubs[0x456AB0] = lambda e: 0  # purgememadr
+    e.stubs[0x43E8BE] = exe_sprintf   # Str_sprintf (the Watcom CRT formatter uses segment registers)
+    nsq = [int(x) for x in p.cmd('load_data %s %d %d' % (o.game, home, away)).split()]
+    p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
+    o.to_exe([n for n in p.rows if n.startswith('opt.')])
+    for t in (0, 1):
+        b = 0x65EF58 + t * 0x134
+        e.w32(b + 0x00, e.halloc(bytes.fromhex(p.cmd('fe_team %d' % t))))
+        blk = bytearray.fromhex(p.cmd('fe_blk %d' % t))
+        blk[2] = 1  # tags already squad indices: skip the FE DB-id conversion 0x49E970 (team+0x0E)
+        e.w32(b + 0x04, e.halloc(bytes(blk)))
+        for i in range(min(nsq[t], 22)):
+            e.w32(b + 0x08 + 4 * i, e.halloc(bytes.fromhex(p.cmd('fe_dbp %d %d' % (t, i)))))
+            e.w32(b + 0x60 + 4 * i, e.halloc(bytes(0x10)))  # season status: no injury / suspension
+        e.w32(b + 0xEC, min(nsq[t], 22))  # 0x65F044 squad size
+        e.w32(b + 0xF0, 11)               # 0x65F048 players on the pitch
+        for k in range(3):
+            e.w32(b + 0x11C + 4 * k, 0xFFFFFFFF)  # 0x65F074.. no early-decision targets
+    files = [e.halloc(game_file(o.game, 'DATA/CMN/AI/' + f)) for f in ('GEN4TBLS.T', 'MOAI.VIV', 'AISEQS.TBI')]
+    e.w32(0x582E8C, 0x41DF38)  # stand-wall handler (stadium setup 0x41CEDF, untraced)
+    e.call(0x4544D0, eax=files[0], edx=files[1], ebx=files[2])
+    e.call(0x4546F8, eax=seed)
+    e.call(0x454888, eax=0, edx=0)  # Match_run 0x40A414: game mode 0 -> table mode 0
+    p.call('match_init', seed)
+    e.call(0x454B14, eax=0)
+    p.call('start_period')
+
+
+SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt.')
+
+
+def t_match(o, rnd):
+    match_setup(o, 0, 1, 1)
+    if not o.diff(SIM_PREFIXES, 'after Match_init + Match_startPeriod (teams 0/1, seed 1)'):
+        return False
+    for f in range(600):
+        o.exe.call(0x454ED8, eax=0x20000, edx=0x20000, ebx=60)  # Sim_advance (MatchLoop_stepTick 0x41B8AC)
+        o.port.call('sim_advance', 0x20000, 0x20000)
+        if not o.diff(SIM_PREFIXES, 'Sim_advance tick %d' % (f + 1)):
+            return False
+    return True
+
+
+TESTS = [('rng', t_rng), ('math', t_math), ('pitch', t_pitch), ('ball_init', t_ball_init),
+         ('ball_kick', t_ball_kick), ('solvers', t_solvers), ('match', t_match)]
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument('--port', required=True)
+    root = os.environ.get('F99_ORIGINALS_DIR', '/mnt/2nd4TB/FIFA99')
+    ap.add_argument('--exe', default=os.environ.get('F99_EXE', os.path.join(root, 'original/rip/FIFA_99/FIFA99.EXE')))
+    ap.add_argument('--seed', type=int, default=1)
+    ap.add_argument('--game', default=os.environ.get('F99_GAME_DIR', os.path.join(root, 'original/iso/extracted')))
+    ap.add_argument('--only', default='')
+    a = ap.parse_args()
+    if not os.path.isfile(a.exe):
+        print('skip: %s not found (set F99_EXE or F99_ORIGINALS_DIR)' % a.exe)
+        return 77
+    o = Oracle(a.exe, a.port)
+    o.game = a.game
+    only = set(filter(None, a.only.split(',')))
+    for name, fn in TESTS:
+        if only and name not in only:
+            continue
+        fails = o.fail
+        try:
+            res = fn(o, random.Random(a.seed))
+        except RuntimeError as ex:
+            o.fail += 1
+            res = False
+            print('ERROR %s: %s' % (name, ex))
+        print('%-10s %s' % (name, 'identical' if res and o.fail == fails else 'MISMATCH'))
+    return 1 if o.fail else 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

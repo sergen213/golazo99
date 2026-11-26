@@ -2,6 +2,7 @@
 // Frame loop and match driver. Independent of the wall clock: the caller feeds 30 Hz game ticks
 // (the exe derives them from a 100 Hz multimedia timer, MatchLoop_tickTimerCallback 0x41B704).
 #include <cstdint>
+#include <span>
 
 #include "f99/sim/data.hpp"
 #include "f99/sim/world.hpp"
@@ -27,13 +28,25 @@ constexpr Fixed renderInterpolation(std::int32_t msSinceLastTick) {
 
 // Match_run 0x40A664 + MatchLoop_runPeriod 0x41B480 + MatchLoop_stepTick 0x41B8AC without the
 // presentation layer. Owns the world; one tick() = one 30 Hz game tick.
+// A human pad bound at match start: 0x466600(0x4554C0) runs between Match_init (0x40A354) and the
+// first Match_startPeriod (0x40A879) for every configured device, calling Input_assignController
+// (EAX controller, EDX team, ECX device type). Skipped by the exe for gameMode 2 (0x40A6D3).
+struct HumanBinding {
+    int controller = 0;
+    int team = 0;
+    int devType = 0;
+};
+
 class SimRunner {
 public:
-    SimRunner(const MatchData& data, const Options& opt, std::uint32_t seed);
+    SimRunner(const MatchData& data, const Options& opt, std::uint32_t seed,
+              std::span<const HumanBinding> humans = {});
     World& world() { return w_; }
     const World& world() const { return w_; }
     // Set the pad state a controller presents from the next tick on (Input_readPadBits source).
     void setController(int index, const ControllerState& c) { w_.controllers.at(index) = c; }
+    // Platform pad word of a controller from the next tick on (ControllerState::padBits).
+    void setPadBits(int index, std::uint32_t bits) { w_.controllers.at(index).padBits = bits; }
     // Advance one game tick. Returns false once the match is over (DAT_0057c604 == 2).
     bool tick();
     bool finished() const { return finished_; }

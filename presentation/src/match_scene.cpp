@@ -769,14 +769,17 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         rect(1, 3, 78, 1, 0xFFD4D3C7), rect(1, 3, 1, 20, 0xFFD4D3C7);
         rect(2, 23, 78, 1, 0xFF3B3D2E), rect(79, 4, 1, 19, 0xFF3B3D2E);
         int secs = int(hud.clockSeconds);
+        // Popup texts print at the layout x/y (Popup_draw 0x42D3A5): the popup loader 0x42DF60 stores
+        // xposition/yposition at obj+0x2C/+0x30 and zeroes obj+0x24 for `align`, discarding its value, so
+        // the VIS align=1 of HALF/TIM1 has no effect and every text is left-aligned.
         // HUD_scoreClockText 0x4376DC: periods 0/1 print "%d" (0x56DEB8) of period + 1, extra time ET (1)/(2).
-        drawText(hud.period >= 2 ? halfLabel[std::min(hud.period, 3) - 2] : std::to_string(hud.period + 1), 3, 6, kOlive, 33);
-        drawText(std::format("{:02}:{:02}", secs / 60, secs % 60), 39, 6, kOlive, 39);
+        drawText(hud.period >= 2 ? halfLabel[std::min(hud.period, 3) - 2] : std::to_string(hud.period + 1), 3, 6, kOlive);
+        drawText(std::format("{:02}:{:02}", secs / 60, secs % 60), 39, 6, kOlive);
         auto name = [&](int t) { return hud.teamNames[std::size_t(t)].empty() ? names[std::size_t(t)] : hud.teamNames[std::size_t(t)]; };
         drawText(name(0), 84, 6, kWhite);
-        drawText(std::to_string(hud.score[0]), 165, 6, kWhite, 24);
+        drawText(std::to_string(hud.score[0]), 165, 6, kWhite);
         drawText(name(1), 201, 6, kWhite);
-        drawText(std::to_string(hud.score[1]), 282, 6, kWhite, 24);
+        drawText(std::to_string(hud.score[1]), 282, 6, kWhite);
     }
     if (hud.radar) { // Radar_draw 0x417720
         const float W = 640, sx = 180.0f / dims.y, sy = 120.0f / dims.x;
@@ -802,8 +805,8 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         world.quad(m, {p + glm::vec3(0, 0, 40), p + glm::vec3(-40, 0, 0), p + glm::vec3(0, 0, -40), p + glm::vec3(40, 0, 0)}, {0, 0, 1, 1},
                    argbToRgba(exe::kControllerTint[c]));
     }
-    // Shirt number above the ball holder (0x411B06): shadow at +1,+1 in colour 5, then white.
-    if (hud.names && s.possessor >= 0 && s.possessor < int(s.players.size())) {
+    // Shirt number above the ball holder (0x411B06, option Player Numbers 0x633015): shadow at +1,+1 in colour 5, then white.
+    if (hud.numbers && s.possessor >= 0 && s.possessor < int(s.players.size())) {
         const PlayerView& p = s.players[std::size_t(s.possessor)];
         glm::vec4 v = cam.view() * glm::vec4(p.pos.x, 125, p.pos.z, 1);
         if (v.z > 1) {

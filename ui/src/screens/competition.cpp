@@ -1,8 +1,921 @@
-// Owner: FeCompetition. Screen controllers ported from the FIFA99.EXE screen handlers (docs/FRONTEND.md).
+// Season, custom competition and European Dream League screens (docs/FRONTEND.md "Competitions").
+// Controllers ported from the FIFA99.EXE handlers named next to each function; the competition itself is the
+// exact engine in gameplay/ (Competition). The team picker (SPFTEAM/STEAM/ETEAM) is the exe's 0x526xxx module.
+#include "f99/gameplay/team_management.hpp"
+#include "f99/gameplay/team_select.hpp"
 #include "f99/ui/frontend.hpp"
+
+#include <algorithm>
+#include <array>
+#include <format>
+#include <random>
 
 namespace f99::ui {
 
-void registerCompetitionScreens(Registry& r) { (void)r; }
+using gameplay::Game;
+using gameplay::GameMode;
+using u16 = std::uint16_t;
+
+namespace {
+
+std::uint8_t mode(FrontEnd& fe) { return std::uint8_t(fe.game().mode); }
+bool seasonMode(std::uint8_t m) { return m == 3 || (m >= 8 && m <= 11); }
+
+std::string teamName(const Game& g, u16 id) {
+    auto i = g.data.teamIndex(id);
+    return i == std::size_t(-1) ? std::string() : g.data.teamName(i);
+}
+std::string shortName(const Game& g, u16 id) {
+    auto i = g.data.teamIndex(id);
+    return i == std::size_t(-1) ? std::string() : g.data.teamNames.teams.at(i).shortName;
+}
+
+// Competition RNG lanes and the picker's random draws come from the match RNG 0x466FD0 in the exe; its state
+// is not reproduced across the front end, so the app's seed feeds a generator here.
+// shortcut: std::mt19937 instead of 0x466FD0's state, upgrade when the input RNG is ported.
+std::mt19937& inputRng(FrontEnd& fe) {
+    static std::mt19937 r;
+    static std::uint32_t seeded = ~0u;
+    if (seeded != fe.game().seed) r.seed(seeded = fe.game().seed);
+    return r;
+}
+
+int g_dialog = 0; // which dialog (exe EBX of 0x487710) is open; SM_DIALOG_RETURN param1 0 = first button
+
+void quitDialog(FrontEnd& fe) { // 0x48A2C0 / 0x487650: FCLG 0x11C "quit?"
+    g_dialog = 100;
+    fe.messageBox(fe.game().data.string(0x11C), 2);
+}
+bool quitReturn(FrontEnd& fe, const ScreenMsg& m) {
+    if (g_dialog != 100) return false;
+    g_dialog = 0;
+    if (m.param1 == 0) fe.quit(); // 0x45C1C0
+    return true;
+}
+
+// ---- creator settings 0x6796D4..0x6798F4 (defaults 0x4F61E0, set on SEASMENU init) -------------------------
+struct Creator {
+    u16 leagueNew = 0xFFFF, leagueIntl = 0, leagueLegs = 2, leagueMonth = 8;
+    int leagueTeams = 20;
+    std::string leagueName;
+    u16 cupKoOnly = 0, cupIntl = 0, cupGroups = 2, cupLegs = 2, cupQual = 2, cupKoLegs = 2, cupFinalLegs = 1, cupMonth = 8;
+    int cupTeams = 16;
+    std::string cupName;
+} g_cr;
+int g_seasonChoice = 0; // 0x6796C4
+
+// FCLG month names, LST4 of SLECREAT / LST9 of SCPCREAT and fixture dates (table 0x5879C8).
+constexpr int kMonths[12] = {0x4D6, 0x38C, 0x56B, 0x110, 0x582, 0x4E3, 0x4E1, 0x142, 0x88D, 0x678, 0x659, 0x2CA};
+
+void fillList(Screen& s, std::string_view name, const std::vector<std::string>& items, int cur) {
+    if (s.find(name) < 0) return;
+    auto& l = s.list(name);
+    l.reset();
+    for (const auto& i : items) l.add({i});
+    l.selected = std::clamp(cur, 0, std::max(0, l.size() - 1));
+    l.top = l.selected;
+}
+int listCur(Screen& s, std::string_view name) { return s.find(name) < 0 ? 0 : s.list(name).selected; }
+std::string fclg(FrontEnd& fe, int i) { return fe.game().data.string(std::size_t(i)); }
+std::vector<std::string> months(FrontEnd& fe) {
+    std::vector<std::string> v;
+    for (int m : kMonths) v.push_back(fclg(fe, m));
+    return v;
+}
+
+// ---- SEASMENU 0x4F5904 ------------------------------------------------------------------------------
+bool seasonMenu(FrontEnd& fe, const ScreenMsg& m) {
+    auto go = [&](int choice) { // CUP1 mode 10 spfteam, CUP2 mode 8 scpcreat, LEG1 mode 11 spfteam, LEG2 mode 9 slecreat
+        static constexpr std::uint8_t kMode[4] = {10, 8, 11, 9};
+        static constexpr const char* kScreen[4] = {"SPFTEAM", "SCPCREAT", "SPFTEAM", "SLECREAT"};
+        fe.game().mode = GameMode(kMode[choice]); // Game_setMode 0x44E8C4
+        fe.gotoScreen(kScreen[choice]);
+        return true;
+    };
+    static constexpr const char* kButtons[4] = {"CUP1", "CUP2", "LEG1", "LEG2"};
+    switch (m.id) {
+    case SM_INIT: // 0x4F61E0 defaults, choice 0
+        g_cr = Creator{};
+        g_cr.leagueName = fclg(fe, 0x2F8), g_cr.cupName = fclg(fe, 0x2F6);
+        g_seasonChoice = 0;
+        return false;
+    case SM_PROCESS_HIGHLIGHT:
+        for (int i = 0; i < 4; ++i)
+            if (m.from(kButtons[i])) g_seasonChoice = i;
+        return true;
+    case SM_FORWARD: return go(g_seasonChoice);
+    case SM_BACKWARD: fe.gotoScreen("MATCHSEL"); return true;
+    case SM_GOTO_SCREEN:
+        for (int i = 0; i < 4; ++i)
+            if (m.from(kButtons[i])) return go(i);
+        if (m.from("IC02")) fe.gotoScreen("MATCHSEL");
+        if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    default: return false;
+    }
+}
+
+// ---- SLECREAT 0x4F81E0: custom league creator -----------------------------------------------------------
+void leagueCreatorInit(FrontEnd& fe) { // 0x4F8424
+    Screen& s = fe.screen();
+    fillList(s, "LST1", {fclg(fe, 0x20B), fclg(fe, 0x4C6)}, g_cr.leagueIntl);
+    std::vector<std::string> n;
+    for (int i = 2; i <= 24; ++i) n.push_back(std::to_string(i));
+    fillList(s, "LST2", n, g_cr.leagueTeams - 2);
+    std::vector<std::string> legs; // "1" only from 4 teams on
+    if (g_cr.leagueTeams >= 4) legs.push_back("1");
+    legs.push_back("2"), legs.push_back("4");
+    fillList(s, "LST3", legs, g_cr.leagueLegs / 2 - (g_cr.leagueTeams < 4 ? 1 : 0));
+    fillList(s, "LST4", months(fe), g_cr.leagueMonth);
+    s.setText("CPNM", g_cr.leagueName);
+}
+void leagueCreatorRead(FrontEnd& fe) { // 0x4F8BB4
+    Screen& s = fe.screen();
+    static constexpr u16 kLegs[3] = {1, 2, 4};
+    g_cr.leagueNew = 1;
+    g_cr.leagueIntl = u16(listCur(s, "LST1"));
+    g_cr.leagueTeams = listCur(s, "LST2") + 2;
+    g_cr.leagueLegs = kLegs[std::min(2, listCur(s, "LST3") + (g_cr.leagueTeams < 4 ? 1 : 0))];
+    g_cr.leagueMonth = u16(listCur(s, "LST4"));
+}
+bool leagueCreator(FrontEnd& fe, const ScreenMsg& m) {
+    switch (m.id) {
+    case SM_INIT: leagueCreatorInit(fe); return false;
+    case SM_PROCESS_SELECTION: // AR03/AR04/LST2 -> 0x4F8CC4 rebuilds LST3 when the count crosses 3/4 teams
+        leagueCreatorRead(fe);
+        leagueCreatorInit(fe);
+        return true;
+    case SM_FORWARD: leagueCreatorRead(fe); fe.gotoScreen("STEAM"); return true;
+    case SM_BACKWARD: fe.gotoScreen("SEASMENU"); return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) return leagueCreator(fe, {.id = SM_FORWARD});
+        if (m.from("IC02")) fe.gotoScreen("SEASMENU");
+        if (m.from("IC01")) quitDialog(fe);
+        return true; // IC04 help 0x4876A0
+    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    default: return false;
+    }
+}
+
+// ---- SCPCREAT 0x4F6344: custom cup creator ----------------------------------------------------------------
+// Lists (0x4F670C): LST1 League and Knock-Out / Knock-Out Only, LST2 Club / International, LST3 teams, LST4 groups,
+// LST5 group legs, LST6 qualifiers per group, LST7 knock-out legs, LST8 final legs, LST9 start month, LS10 name.
+void cupCreatorInit(FrontEnd& fe) {
+    Screen& s = fe.screen();
+    auto& c = g_cr;
+    fillList(s, "LST1", {fclg(fe, 0x51F), fclg(fe, 0x4F6)}, c.cupKoOnly);
+    fillList(s, "LST2", {fclg(fe, 0x20B), fclg(fe, 0x4C6)}, c.cupIntl);
+    std::vector<std::string> teams = {"4", "8", "16"};
+    if (c.cupKoOnly == 0) teams.push_back("24");
+    teams.push_back("32");
+    int tc = c.cupTeams / 8;
+    if (c.cupKoOnly && tc > 2) --tc;
+    fillList(s, "LST3", teams, tc);
+    std::vector<std::string> groups;
+    for (int i = 1; i < c.cupTeams && i <= 8; i *= 2) groups.push_back(std::to_string(i));
+    int gc = 0;
+    for (int v : {1, 2, 4, 8}) { if (v == c.cupGroups) break; ++gc; }
+    fillList(s, "LST4", groups, gc);
+    fillList(s, "LST5", {"1", "2", "4"}, c.cupLegs / 2);
+    int tpg = c.cupGroups ? c.cupTeams / c.cupGroups : 0;
+    std::vector<std::string> q;
+    if (c.cupGroups != 1) q.push_back("1");
+    if (tpg >= 4) q.push_back("2");
+    if (tpg >= 8) q.push_back("4");
+    if (tpg >= 16) q.push_back("8");
+    fillList(s, "LST6", q, c.cupQual / 2 - (c.cupQual / 2 == 4 ? 1 : 0));
+    fillList(s, "LST7", {"1", "2"}, c.cupKoLegs - 1);
+    fillList(s, "LST8", {"1", "2"}, c.cupFinalLegs - 1);
+    fillList(s, "LST9", months(fe), c.cupMonth);
+    s.setText("LS10", c.cupName);
+    bool ko = c.cupKoOnly == 1; // knock-out only: group rows disabled (0x33), their arrows hidden (0x36)
+    for (const char* n : {"LST4", "LST5", "LST6"}) s.enable(n, !ko);
+    for (const char* n : {"AR07", "AR08", "AR09", "AR10", "AR11", "AR12"}) s.show(n, !ko);
+    bool direct = c.cupQual * c.cupGroups == 2 && !ko; // two qualifiers go straight to the final
+    s.enable("LST7", !direct);
+    s.show("AR13", !direct), s.show("AR14", !direct);
+}
+void cupCreatorRead(FrontEnd& fe) { // 0x4F7E50 (value tables 0x4F62C0..0x4F6304)
+    Screen& s = fe.screen();
+    auto& c = g_cr;
+    static constexpr int kTeams[5] = {4, 8, 16, 24, 32};
+    static constexpr u16 kPow[5] = {1, 2, 4, 8, 0}, kLegs[3] = {1, 2, 4}, kTwo[2] = {1, 2};
+    c.leagueNew = 0;
+    c.cupKoOnly = u16(listCur(s, "LST1"));
+    c.cupIntl = u16(listCur(s, "LST2"));
+    int t = listCur(s, "LST3");
+    if (c.cupKoOnly == 1 && t == 3) t = 4;
+    c.cupTeams = kTeams[std::clamp(t, 0, 4)];
+    c.cupGroups = kPow[std::clamp(listCur(s, "LST4"), 0, 4)];
+    c.cupLegs = kLegs[std::clamp(listCur(s, "LST5"), 0, 2)];
+    c.cupQual = kPow[std::clamp(listCur(s, "LST6") + (c.cupGroups == 1 ? 1 : 0), 0, 3)];
+    c.cupKoLegs = kTwo[std::clamp(listCur(s, "LST7"), 0, 1)];
+    c.cupFinalLegs = kTwo[std::clamp(listCur(s, "LST8"), 0, 1)];
+    c.cupMonth = u16(listCur(s, "LST9"));
+}
+bool cupCreator(FrontEnd& fe, const ScreenMsg& m) {
+    switch (m.id) {
+    case SM_INIT: cupCreatorInit(fe); return false;
+    case SM_PROCESS_SELECTION:
+        // AR01..AR18 / LST1..LST9: 0x4F7E50 commit, then the dependent-list fix-ups 0x4F7378/0x4F7210/0x4F729C/
+        // 0x4F7338/0x4F725C + 0x4F8084, reduced here to rebuilding every list from the committed values.
+        cupCreatorRead(fe);
+        if (g_cr.cupGroups == 0 || g_cr.cupGroups >= g_cr.cupTeams) g_cr.cupGroups = 1;
+        if (g_cr.cupGroups == 1 && g_cr.cupQual == 1) g_cr.cupQual = 2;
+        while (g_cr.cupQual > 1 && g_cr.cupQual * 2 > g_cr.cupTeams / g_cr.cupGroups) g_cr.cupQual /= 2;
+        cupCreatorInit(fe);
+        return true;
+    case SM_FORWARD: cupCreatorRead(fe); fe.gotoScreen("STEAM"); return true;
+    case SM_BACKWARD: fe.gotoScreen("SEASMENU"); return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) return cupCreator(fe, {.id = SM_FORWARD});
+        if (m.from("IC02")) fe.gotoScreen("SEASMENU");
+        if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    default: return false;
+    }
+}
+
+// ---- team picker 0x526xxx (globals 0x6806C4..0x681262) ------------------------------------------------------
+struct Picker {
+    int mode = 0;        // 0x6806C4: 0 toggle human (SPFTEAM/ETEAM), 1 none -> CPU -> human (STEAM)
+    int kind = 1;        // 0x6806DC: 0 Dream League, 1 club leagues, 2 national teams, 3 European cups
+    int league = 0;      // 0x6806D8 (LI01)
+    int top = 0;         // 0x6806E8
+    int hilite = 1;      // 0x6806E0
+    int count = 0, need = 0, humans = 0, maxHumans = 24; // 0x6806F4, 0x6806F8, 0x6806FC, 0x680700
+    std::vector<u16> leagues;                     // 0x681148
+    std::vector<std::vector<u16>> teams;          // 0x680AC8 (64 per league)
+    std::vector<std::array<std::int8_t, 64>> state; // 0x680788
+
+    static constexpr int kRows = 9; // 0x6806D0
+
+    // 0x5269E4: team ids of one picker league. 0xD5 / 0xE6 are unions of the leagues at 0x593244 (17) / 0x593288 (2);
+    // others are the league's DB list sorted by 0x4A9588 (table key = team id).
+    static std::vector<u16> leagueList(const Game& g, u16 id) {
+        std::vector<u16> v;
+        auto add = [&](u16 l) {
+            auto li = gameplay::leagueIndex(g.data, l);
+            if (li != std::size_t(-1))
+                for (auto t : g.data.db.leagues[li].teamIds) v.push_back(t);
+        };
+        if (id == 0xD5) for (u16 l = 0xD5; l <= 0xE5; ++l) add(l);
+        else if (id == 0xE6) add(0xE6), add(0xE7);
+        else add(id), std::ranges::sort(v);
+        if (v.size() > 64) v.resize(64);
+        return v;
+    }
+    // 0x526B0C
+    void build(FrontEnd& fe) {
+        const Game& g = fe.game();
+        leagues.clear();
+        if (kind == 0) leagues = {0xC5};
+        else if (kind == 2) leagues = {0x2D};
+        else if (kind == 3) leagues = {0xE9, 0xEA, 0xE8};
+        else {
+            auto order = gameplay::teamSelectLeagues(g.options[gameplay::opt::Language]); // 0x48DC58
+            int n = mode == 0 ? 12 : 13; // modes 10/11 (SPFTEAM) offer 12, the custom creators 13
+            for (int i = 0; i < n && i < int(order.size()); ++i)
+                if (order[std::size_t(i)] != 0x2D) leagues.push_back(order[std::size_t(i)]);
+        }
+        teams.clear(), state.assign(leagues.size(), {});
+        for (auto l : leagues) teams.push_back(leagueList(g, l));
+        count = humans = 0;
+    }
+    int size() const { return league < int(teams.size()) ? int(teams[std::size_t(league)].size()) : 0; }
+    // 0x5264F4: BTNn pressed (row = n - 1).
+    void press(int row) {
+        int i = top + row;
+        if (i >= size()) return;
+        auto& st = state[std::size_t(league)][std::size_t(i)];
+        if (mode == 0) {
+            if (st == 0) { if (humans < maxHumans) st = 1, ++humans; }
+            else st = 0, --humans;
+        } else if (st == 2) st = 0, --humans, --count;
+        else if (st == 1) {
+            if (humans < maxHumans) st = 2, ++humans;
+            else st = 0, --count;
+        } else if (count < need) st = 1, ++count;
+    }
+    // 0x52703C: fill up to `need` with random teams of random leagues.
+    void fillRandom(FrontEnd& fe) {
+        auto& r = inputRng(fe);
+        while (count < need) {
+            auto l = r() % leagues.size();
+            if (teams[l].empty()) continue;
+            auto t = r() % teams[l].size();
+            if (state[l][t] == 0) state[l][t] = 1, ++count;
+        }
+    }
+    // 0x5271FC: chosen teams (current league first) and the human ones.
+    void collect(std::vector<u16>& all, std::vector<u16>& human) const {
+        all.clear(), human.clear();
+        auto take = [&](std::size_t l) {
+            for (std::size_t t = 0; t < teams[l].size(); ++t)
+                if (state[l][t] > 0) {
+                    all.push_back(teams[l][t]);
+                    if (state[l][t] == 2) human.push_back(teams[l][t]);
+                }
+        };
+        take(std::size_t(league));
+        for (std::size_t l = 0; l < teams.size(); ++l)
+            if (int(l) != league) take(l);
+    }
+    // Rows 0x526130, LI01 0x526CC4, counters 0x526FAC, chosen list 0x5270CC.
+    void paint(FrontEnd& fe) {
+        Screen& s = fe.screen();
+        const Game& g = fe.game();
+        if (s.find("LI01") >= 0) {
+            auto& l = s.list("LI01");
+            if (l.size() != int(leagues.size())) {
+                l.reset();
+                for (auto id : leagues) {
+                    std::string n;
+                    if (id == 0xE8 || id == 0xE9 || id == 0xEA) n = fclg(fe, id == 0xE9 ? 0x1F6 : id == 0xEA ? (g.options[gameplay::opt::Language] == 2 ? 0x290 : 0x291) : 0x302); // 0x526CC4
+                    else if (auto li = gameplay::leagueIndex(g.data, id); li < g.data.teamNames.leagues.size()) n = g.data.teamNames.leagues[li];
+                    l.add({n});
+                }
+                l.selected = l.top = league;
+            }
+        }
+        for (int r = 0; r < kRows; ++r) {
+            int i = top + r;
+            bool on = i < size();
+            std::string tx = std::format("TX{:02d}", r + 1);
+            for (auto n : {tx, std::format("FLG{}", r + 1), std::format("BTN{}", r + 1), std::format("TM{:02d}", r + 1)}) s.show(n, on);
+            if (!on) continue;
+            int st = state[std::size_t(league)][std::size_t(i)];
+            // BTNn shows the state with its shape set (OMBUT_NEXTSET, not modelled): the name colour stands in
+            // for it, using 0x5270CC's colours (human {c2}, CPU {c4}).
+            bool human = mode == 0 ? st == 1 : st == 2;
+            s.setText(tx, (human ? "{c2}" : st ? "{c4}" : "") + teamName(g, teams[std::size_t(league)][std::size_t(i)]));
+        }
+        s.setText("NB01", std::to_string(count));
+        s.setText("NB02", std::to_string(need));
+        if (s.find("LST1") >= 0) {
+            std::vector<u16> all, human;
+            collect(all, human);
+            auto& l = s.list("LST1");
+            l.reset();
+            for (auto t : all) {
+                bool h = std::ranges::find(human, t) != human.end();
+                std::string n = teamName(g, t);
+                if (n.size() >= 13) n = shortName(g, t); // 0x5270CC: full name under 13 characters, else the short one
+                l.add({(h ? "{c2}" : "{c4}") + n});
+            }
+        }
+    }
+    bool handle(FrontEnd& fe, const ScreenMsg& m) {
+        auto btn = [&]() -> int {
+            if (m.senderName.size() == 4 && m.senderName.starts_with("BTN") && m.senderName[3] >= '1' && m.senderName[3] <= '9') return m.senderName[3] - '1';
+            return -1;
+        };
+        if (m.id == SM_PROCESS_SELECTION) {
+            if (int b = btn(); b >= 0) {
+                press(b);
+                if (mode == 1 && m.param2 == 2) press(b); // 0x526700: EBX 2 = backwards = two steps of the 3-cycle
+            } else if (m.from("BTL1") || m.from("BTR1") || m.from("LI01")) { // 0x526D98
+                league = std::clamp(fe.screen().list("LI01").selected, 0, int(leagues.size()) - 1);
+                top = 0;
+            } else return false;
+            paint(fe);
+            return true;
+        }
+        if (m.id == SM_PROCESS_HIGHLIGHT) {
+            if (int b = btn(); b >= 0) hilite = top + b; // 0x526730 (rating bars 0x48D6B4 untraced)
+            return true;
+        }
+        if (m.id == SM_PROCESS_SCROLL) { // 0x526E98: BTN1 up, BTN8/BTN9 down
+            if (m.from("BTN1") && top > 0) --top;
+            else if ((m.from("BTN8") || m.from("BTN9")) && top < size() - kRows) ++top;
+            paint(fe);
+            return true;
+        }
+        return false;
+    }
+} g_picker;
+
+void startCompetition(FrontEnd& fe, gameplay::CompetitionSetup s) {
+    auto& r = inputRng(fe);
+    for (int i = 0; i < 6; ++i) { // +0x44: six lanes from 0x466FD0
+        std::uint32_t v = r();
+        for (int k = 0; k < 4; ++k) s.raw[std::size_t(0x44 + i * 4 + k)] = std::uint8_t(v >> (8 * k));
+    }
+    fe.game().competition.create(fe.game(), s); // 0x4A99D8 -> 0x4AA5C0
+}
+void putTeams(gameplay::CompetitionSetup& s, std::size_t off, const std::vector<u16>& ids) {
+    for (std::size_t i = 0; i < ids.size(); ++i) s.raw[off + i * 2] = std::uint8_t(ids[i]), s.raw[off + i * 2 + 1] = std::uint8_t(ids[i] >> 8);
+}
+
+// ---- STEAM 0x4F3128: teams for the custom league / cup -----------------------------------------------------
+bool customTeams(FrontEnd& fe, const ScreenMsg& m) {
+    auto& p = g_picker;
+    bool league = mode(fe) == 9;
+    auto forward = [&] {
+        // 0x4F3840
+        if (p.count < p.need) p.fillRandom(fe);
+        std::vector<u16> all, human;
+        p.collect(all, human);
+        if (human.empty() && !all.empty()) human.push_back(all[inputRng(fe)() % all.size()]); // 0x4F3878
+        gameplay::CompetitionSetup s;
+        s.raw[1] = league ? 0x15 : 0x14;
+        s.raw[2] = std::uint8_t(human.size());
+        putTeams(s, 4, human);
+        putTeams(s, 0x5C, all);
+        s.raw[0x9D] = std::uint8_t(all.size());
+        s.raw[0x9E] = std::uint8_t(g_cr.cupGroups), s.raw[0x9F] = std::uint8_t(g_cr.cupQual);
+        s.raw[0xA0] = std::uint8_t(g_cr.cupKoLegs), s.raw[0xA1] = std::uint8_t(g_cr.cupFinalLegs);
+        s.raw[0xA2] = std::uint8_t(league ? g_cr.leagueMonth : g_cr.cupMonth);
+        s.raw[0xA3] = std::uint8_t(league ? g_cr.leagueLegs : g_cr.cupLegs);
+        const std::string& name = league ? g_cr.leagueName : g_cr.cupName;
+        std::copy_n(name.begin(), std::min<std::size_t>(name.size(), 0x13), s.raw.begin() + 0xA4);
+        s.raw[0x9C] = g_cr.leagueNew == 1 ? 0 : g_cr.cupKoOnly == 0 ? 1 : 2;
+        startCompetition(fe, s);
+        if (league) fe.gotoScreen("SLEASTND");
+        else if (g_cr.cupKoOnly) fe.gotoScreen("SCPBRACK");
+        else if (g_cr.cupGroups == 1) fe.gotoScreen("SCUPSTND");
+        else fe.gotoScreen("SCGROUP");
+    };
+    switch (m.id) {
+    case SM_INIT: // 0x4F3760
+        p = Picker{};
+        p.mode = 1;
+        p.kind = (league ? g_cr.leagueIntl : g_cr.cupIntl) == 0 ? 1 : 2;
+        p.need = league ? g_cr.leagueTeams : g_cr.cupTeams;
+        p.build(fe);
+        p.paint(fe);
+        return false;
+    case SM_FORWARD: forward(); return true;
+    case SM_BACKWARD: fe.gotoScreen(league ? "SLECREAT" : "SCPCREAT"); return true;
+    case SM_PROCESS_SELECTION:
+        if (m.from("CPUS")) { g_dialog = 1; fe.messageBox(fclg(fe, 0x121), 2); return true; } // CPU select
+        return p.handle(fe, m);
+    case SM_PROCESS_HIGHLIGHT: case SM_PROCESS_SCROLL: return p.handle(fe, m);
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) forward();
+        else if (m.from("IC02")) customTeams(fe, {.id = SM_BACKWARD});
+        else if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN:
+        if (quitReturn(fe, m)) return true;
+        if (g_dialog == 1 && m.param1 == 0) p.fillRandom(fe), p.paint(fe); // 0x5270A0
+        g_dialog = 0;
+        return true;
+    default: return false;
+    }
+}
+
+// ---- SPFTEAM 0x4F3B48: predefined league season (mode 11) / European cup (mode 10) --------------------------
+bool predefinedTeams(FrontEnd& fe, const ScreenMsg& m) {
+    auto& p = g_picker;
+    bool leagues = mode(fe) == 11;
+    auto forward = [&] { // 0x4F418C
+        Game& g = fe.game();
+        std::vector<u16> human;
+        for (std::size_t t = 0; t < p.teams[std::size_t(p.league)].size(); ++t)
+            if (p.state[std::size_t(p.league)][t] == 1) human.push_back(p.teams[std::size_t(p.league)][t]);
+        if (human.empty() && p.hilite < p.size()) human.push_back(p.teams[std::size_t(p.league)][std::size_t(p.hilite)]);
+        // Types: league seasons table 0x4F3AC0 by 0x48DBD8 (language order index), European 0x4F3AF4 {17,18,19}.
+        static constexpr std::uint8_t kLeagueTypes[13] = {15, 5, 4, 7, 6, 8, 9, 10, 11, 12, 13, 14, 15};
+        std::uint8_t type;
+        if (leagues) {
+            auto order = gameplay::teamSelectLeagues(1);
+            u16 id = p.leagues[std::size_t(p.league)];
+            std::size_t idx = std::size_t(std::ranges::find(order, id) - order.begin());
+            type = kLeagueTypes[std::min<std::size_t>(idx, 12)];
+        } else type = std::uint8_t(17 + p.league);
+        gameplay::CompetitionSetup s;
+        s.raw[1] = type;
+        s.raw[2] = std::uint8_t(human.size());
+        putTeams(s, 4, human);
+        startCompetition(fe, s);
+        if (leagues) { fe.gotoScreen("SLEASTND"); return; }
+        static constexpr u16 kGroupTeams[8] = {0xCB, 0xC7, 0x62, 0x8C, 0x79, 0x323, 0x9D, 0x4A}; // 0x4F42E4
+        bool groups = p.league == 0 && std::ranges::all_of(g.competition.humanTeams(), [](u16 t) { return std::ranges::find(kGroupTeams, t) != std::end(kGroupTeams); });
+        if (groups) g.competition.advance(g), fe.gotoScreen("SCUPSTND");
+        else fe.gotoScreen("SCPBRACK");
+    };
+    switch (m.id) {
+    case SM_INIT: // 0x4F40DC
+        p = Picker{};
+        p.mode = 0;
+        p.kind = leagues ? 1 : 3;
+        p.need = 0x10;
+        p.build(fe);
+        p.paint(fe);
+        return false;
+    case SM_FORWARD: forward(); return true;
+    case SM_BACKWARD: fe.gotoScreen("SEASMENU"); return true;
+    case SM_PROCESS_SELECTION: case SM_PROCESS_HIGHLIGHT: case SM_PROCESS_SCROLL:
+        if (m.id == SM_PROCESS_SELECTION && (m.from("BTL1") || m.from("BTR1") || m.from("LI01"))) { // 0x527358 clears all
+            for (auto& st : p.state) st.fill(0);
+            p.humans = 0;
+        }
+        return p.handle(fe, m);
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) forward();
+        else if (m.from("IC02")) fe.gotoScreen("SEASMENU");
+        else if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    default: return false;
+    }
+}
+
+// ---- ETEAM 0x4F2B6C: Dream League teams (league 0xC5) -------------------------------------------------------
+bool dreamTeams(FrontEnd& fe, const ScreenMsg& m) {
+    auto& p = g_picker;
+    auto forward = [&] { // 0x4F2FE8: type 16
+        std::vector<u16> human;
+        for (std::size_t t = 0; t < p.teams[0].size(); ++t)
+            if (p.state[0][t] == 1) human.push_back(p.teams[0][t]);
+        if (human.empty() && p.hilite < p.size()) human.push_back(p.teams[0][std::size_t(p.hilite)]);
+        gameplay::CompetitionSetup s;
+        s.raw[1] = 0x10;
+        s.raw[2] = std::uint8_t(human.size());
+        putTeams(s, 4, human);
+        startCompetition(fe, s);
+        fe.gotoScreen("EGROUP");
+    };
+    switch (m.id) {
+    case SM_INIT: // 0x4F2F74; Game_setMode(3)
+        fe.game().mode = GameMode::DreamLeague;
+        p = Picker{};
+        p.mode = 0, p.kind = 0, p.need = 0;
+        p.build(fe);
+        p.paint(fe);
+        return false;
+    case SM_FORWARD: forward(); return true;
+    case SM_BACKWARD: fe.gotoScreen("MATCHSEL"); return true;
+    case SM_PROCESS_SELECTION: case SM_PROCESS_HIGHLIGHT: case SM_PROCESS_SCROLL: return p.handle(fe, m);
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) forward();
+        else if (m.from("IC02")) fe.gotoScreen("MATCHSEL");
+        else if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    default: return false;
+    }
+}
+
+// ---- EGROUP 0x4EEF78: the two Dream League groups, RANDOMISE -------------------------------------------------
+void paintDreamGroups(FrontEnd& fe) { // 0x4EF198: GA00..GA09 / GB00..GB09
+    Screen& s = fe.screen();
+    auto ph = fe.game().competition.phases();
+    for (int gi = 0; gi < 2; ++gi)
+        for (int i = 0; i < 10; ++i) {
+            std::string n = std::format("G{}{:02d}", gi ? 'B' : 'A', i);
+            const auto* t = gi < int(ph.size()) && i < int(ph[std::size_t(gi)].teams.size()) ? &ph[std::size_t(gi)].teams[std::size_t(i)] : nullptr;
+            s.setText(n, t ? teamName(fe.game(), *t) : std::string());
+        }
+}
+bool dreamGroups(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    switch (m.id) {
+    case SM_INIT: paintDreamGroups(fe); return false;
+    case SM_PROCESS_SELECTION: // RND1
+        if (g.competition.randomiseCount() < 100) g.competition.randomiseGroups(g), paintDreamGroups(fe);
+        else g_dialog = 2, fe.messageBox(fclg(fe, 0xA16), 1);
+        return true;
+    case SM_FORWARD: fe.gotoScreen("ESTAND"); return true;
+    case SM_BACKWARD: fe.gotoScreen("ETEAM"); return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) fe.gotoScreen("ESTAND");
+        else if (m.from("IC02")) fe.gotoScreen("ETEAM");
+        else if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN:
+        if (quitReturn(fe, m)) return true;
+        g_dialog = 0;
+        return true;
+    default: return false;
+    }
+}
+
+// ---- standings 0x4F1520: SLEASTND, SCUPSTND, SFLESTND, SCPFSTND, ESTAND, EFINSTND ----------------------------
+int g_tableState = 0; // 0x6796B8
+int g_group = 0;      // GRUP list selection
+std::uint8_t g_fixRound = 0; // 0x5879FC
+
+void paintTable(FrontEnd& fe) { // 0x4F1D28: "{c2}%s;%d;%d;%d;%d;%d;%d;%d" rows of the selected phase
+    Screen& s = fe.screen();
+    if (s.find("STAT") < 0) return;
+    Game& g = fe.game();
+    auto ph = g.competition.phases();
+    auto& l = s.list("STAT");
+    l.reset();
+    if (ph.empty()) return;
+    std::size_t p = std::size_t(std::clamp(g_group, 0, int(ph.size()) - 1));
+    auto humans = g.competition.humanTeams();
+    for (const auto& r : ph[p].table) {
+        bool h = std::ranges::find(humans, r.team) != humans.end();
+        l.add({(h ? "{c2}" : "") + teamName(g, r.team), std::to_string(r.played), std::to_string(r.won), std::to_string(r.drawn),
+               std::to_string(r.lost), std::to_string(r.goalsFor), std::to_string(r.goalsAgainst), std::to_string(r.points)});
+    }
+}
+
+bool standings(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    auto& c = g.competition;
+    std::uint8_t md = mode(fe);
+    switch (m.id) {
+    case SM_INIT: { // 0x4F18E4
+        g_tableState = 0;
+        std::uint8_t kind = c.structureKind();
+        if (c.finished()) g_tableState = 1;
+        else if (c.waitingForTable()) {
+            bool out = c.humansOut();
+            if (kind == 2) {
+                if (out) g_tableState = 1;
+                else if (c.type() == 0x11) g_tableState = 3;
+                else if (c.type() == 0x12 || c.type() == 0x13) g_tableState = 2;
+            } else g_tableState = out ? 1 : 2;
+        }
+        if (c.matchDay() == 0) fe.screen().enable("IC05", false); // nothing to save before the first match day
+        Screen& s = fe.screen();
+        if (s.find("GRUP") >= 0) { // 0x4F1C84: FCLG 0x3FA + g per phase (table 0x58E190)
+            auto ph = c.phases();
+            std::vector<std::string> names;
+            for (std::size_t i = 0; i < ph.size() && i < 8; ++i) names.push_back(fclg(fe, int(0x3FA + i)));
+            g_group = std::clamp(int(c.currentPhase()), 0, std::max(0, int(names.size()) - 1));
+            fillList(s, "GRUP", names, g_group);
+            s.show("AR03", names.size() >= 2), s.show("AR04", names.size() >= 2);
+        } else g_group = c.currentPhase();
+        paintTable(fe);
+        return false;
+    }
+    case SM_PROCESS_SELECTION: // AR03 / AR04 / GRUP: another group's table
+        if (fe.screen().find("GRUP") >= 0) g_group = fe.screen().list("GRUP").selected;
+        paintTable(fe);
+        return true;
+    case SM_FORWARD: {
+        if (!seasonMode(md)) return true;
+        switch (g_tableState) {
+        case 0: c.advance(g), fe.gotoScreen(md == 3 ? "ESTADIUM" : "SSTADIUM"); break; // next human match
+        case 1: fe.gotoScreen("MATCHSEL"); break; // 0x4AF920: matchsel (human champion: trophy cut-scene via sfload/efload, untraced)
+        case 2: c.continueAfterTable(g), fe.gotoScreen(md == 3 ? "ESTDPLAY" : "SCPKNOC"); break;
+        case 3: c.continueAfterTable(g), fe.gotoScreen("SCUPSTND"); break;
+        }
+        return true;
+    }
+    case SM_GOTO_SCREEN:
+        if (m.from("IC10")) fe.gotoScreen(md == 3 ? "EFIXTURE" : "SFIXTURE");
+        else if (m.from("IC11")) fe.gotoScreen(md == 3 ? "ERESULTS" : "SRESULTS");
+        else if (m.from("IC12")) fe.gotoScreen(md == 3 ? "EPCHART" : "SPCHARTS");
+        else if (m.from("IC13")) fe.gotoScreen("FOPTION");
+        else if (m.from("IC05")) fe.gotoScreen("SAVEGAME");
+        else if (m.from("IC08")) fe.gotoScreen("TMMENU");
+        else if (m.from("IC03")) standings(fe, {.id = SM_FORWARD});
+        else if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    default: return false;
+    }
+}
+
+// ---- fixtures 0x4AE890: SFIXTURE / EFIXTURE -------------------------------------------------------------
+// Rows 0x4AEB28: "%2d. %s;%2d.%02d;{c%d}%s;{c4}%s-%s;{c%d}%s" (day, month, kick-off, home, score, away; human teams
+// in colour 2). The list holds every fixture in date order (0x4C9C48); the exe's paging window (0x4AB290/0x4AB2A4)
+// is not modelled.
+void paintFixtures(FrontEnd& fe) {
+    Screen& s = fe.screen();
+    if (s.find("LIST") < 0) return;
+    Game& g = fe.game();
+    auto& l = s.list("LIST");
+    l.reset();
+    auto humans = g.competition.humanTeams();
+    auto col = [&](u16 t) { return std::ranges::find(humans, t) != humans.end() ? 2 : 0; };
+    const auto* cur = g.competition.currentMatch();
+    for (const auto& mt : g.competition.matchesInDateOrder()) {
+        if (cur && mt.index == cur->index) l.selected = l.top = l.size();
+        l.add({std::format("{:2d}. {}", mt.day, fclg(fe, kMonths[mt.month % 12])), std::format("{:2d}.{:02d}", mt.kickoff, mt.minutes),
+               std::format("{{c{}}}{}", col(mt.home), teamName(g, mt.home)),
+               mt.played ? std::format("{{c4}}{}-{}", mt.homeGoals, mt.awayGoals) : std::string("{c4}-"),
+               std::format("{{c{}}}{}", col(mt.away), teamName(g, mt.away))});
+    }
+}
+void fixturesForward(FrontEnd& fe, bool fromForward) { // 0x4AF1C0
+    Game& g = fe.game();
+    auto& c = g.competition;
+    std::uint8_t kind = c.structureKind(), md = mode(fe);
+    bool roundChanged = kind == 1 && c.roundClass() != g_fixRound; // 0x4AAFA4 vs 0x5879FC
+    bool fin = c.finished(), wait = c.waitingForTable();
+    if (!fin && !wait && !roundChanged) {
+        if (fromForward) fe.back(); // 0x45B5C8
+        return;
+    }
+    if (md == 8 || md == 10) fe.gotoScreen((kind == 1 || kind == 2) && fin ? "SCPFKNOC" : fin ? "SCPFSTND" : "SCUPSTND");
+    else if (md == 9 || md == 11) fe.gotoScreen("SFLESTND");
+    else if (md == 3) fe.gotoScreen(kind == 1 && fin ? "EFSTPLAY" : fin ? "EFINSTND" : "ESTAND");
+}
+bool fixtures(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    auto& c = g.competition;
+    switch (m.id) {
+    case SM_INIT: // 0x4AF65C + advance 0x4AAA00 + painters; 0x5879FC = round class at entry
+        g_fixRound = c.roundClass();
+        c.advance(g);
+        paintFixtures(fe);
+        if (const auto* cur = c.currentMatch(); cur && !c.finished()) // 0x4AF3C4 next-match line ("%s v %s" FCLG 0xA3F)
+            fe.screen().setText("SUBT", teamName(g, cur->home) + " " + fclg(fe, 0xA3F) + " " + teamName(g, cur->away));
+        return false;
+    case SM_FORWARD: c.advance(g), fixturesForward(fe, true); return true;
+    case SM_BACKWARD: fe.back(); return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("SIMU")) { // simulate the human match
+            if (!c.finished() && !c.waitingForTable()) g_dialog = 3, fe.messageBox(fclg(fe, 0x11F), 2);
+            return true;
+        }
+        if (m.from("IC03") || m.from("IC02")) return fixtures(fe, {.id = SM_FORWARD});
+        if (m.from("IC01")) quitDialog(fe);
+        return true;
+    case SM_DIALOG_RETURN: {
+        if (quitReturn(fe, m)) return true;
+        bool sim = g_dialog == 3 && m.param1 == 0;
+        g_dialog = 0;
+        if (!sim) return true;
+        // 0x4AF16C: CPU result for the human match (0x4AB5CC), advance, result message 0x4AF984 ("%s %s %s %d - %d")
+        const auto* cur = c.currentMatch();
+        {
+            u16 idx = cur ? cur->index : 0;
+            c.simulateUserMatch(g);
+            c.advance(g);
+            auto r = c.match(idx);
+            paintFixtures(fe);
+            g_dialog = 4;
+            fe.messageBox(std::format("{} {} {} {} - {}", teamName(g, r.home), fclg(fe, 0xA3F), teamName(g, r.away), r.homeGoals, r.awayGoals), 1);
+        }
+        return true;
+    }
+    default: return false;
+    }
+}
+
+// ---- results 0x4FDC04 / 0x4FD534: played matches (TM02 dates, TM03 "home;score;away") ------------------------
+bool results(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    if (m.id == SM_INIT) {
+        Screen& s = fe.screen();
+        if (s.find("TM03") < 0) return false;
+        auto& dates = s.list("TM02");
+        auto& rows = s.list("TM03");
+        dates.reset(), rows.reset();
+        for (const auto& mt : g.competition.matchesInDateOrder())
+            if (mt.played) {
+                dates.add({std::format("{:2d}. {}", mt.day, fclg(fe, kMonths[mt.month % 12]))});
+                rows.add({teamName(g, mt.home), std::format("{}-{}", mt.homeGoals, mt.awayGoals), teamName(g, mt.away)});
+            }
+        return false;
+    }
+    if (m.id == SM_BACKWARD || (m.id == SM_GOTO_SCREEN && (m.from("IC02") || m.from("IC03")))) { fe.back(); return true; }
+    if (m.id == SM_GOTO_SCREEN && m.from("IC01")) { quitDialog(fe); return true; }
+    if (m.id == SM_DIALOG_RETURN) return quitReturn(fe, m);
+    return m.id == SM_FORWARD ? (fe.back(), true) : false;
+}
+
+// ---- charts 0x4F0564 / 0x4EF594: top scorers and cards from table 8 --------------------------------------
+bool charts(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    if (m.id == SM_INIT) {
+        Screen& s = fe.screen();
+        auto st = g.competition.playerStats();
+        std::ranges::stable_sort(st, [](const auto& a, const auto& b) { return a.goals > b.goals; });
+        for (const char* n : {"NMBR", "PLY1", "TEM1", "GOL2", "YCRD", "RCRD"})
+            if (s.find(n) >= 0) s.list(n).reset();
+        int k = 0;
+        for (const auto& p : st) {
+            auto pi = g.data.playerIndex(p.player);
+            if (s.find("NMBR") >= 0) s.list("NMBR").add({std::to_string(++k)});
+            if (s.find("PLY1") >= 0) s.list("PLY1").add({pi == std::size_t(-1) ? std::string() : g.data.playerName(pi)});
+            if (s.find("TEM1") >= 0) s.list("TEM1").add({p.team < g.data.db.teams.size() ? shortName(g, g.data.db.teams[p.team].id) : std::string()});
+            if (s.find("GOL2") >= 0) s.list("GOL2").add({std::to_string(p.goals)});
+            if (s.find("YCRD") >= 0) s.list("YCRD").add({std::to_string(p.yellow)});
+            if (s.find("RCRD") >= 0) s.list("RCRD").add({std::to_string(p.redCards)});
+        }
+        return false;
+    }
+    return results(fe, m);
+}
+
+// ---- SCGROUP 0x4F9774 / SCPBRACK 0x4F8EE4: group draw and knock-out draw after creation --------------------
+bool groupDraw(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    auto& c = g.competition;
+    if (m.id == SM_INIT) {
+        Screen& s = fe.screen();
+        auto ph = c.phases();
+        for (auto [name, from] : {std::pair{"GRA1", 0}, std::pair{"GRE5", 4}}) { // groups A-D left, E-H right
+            if (s.find(name) < 0) continue;
+            auto& l = s.list(name);
+            l.reset();
+            for (int gi = from; gi < from + 4 && gi < int(ph.size()); ++gi)
+                for (std::size_t t = 0; t < ph[std::size_t(gi)].teams.size(); ++t)
+                    l.add({t == 0 ? fclg(fe, 0x3FA + gi) : std::string(), teamName(g, ph[std::size_t(gi)].teams[t])});
+        }
+        for (const char* name : {"TXT1", "TXT2"}) // SCPBRACK: first-round pairs, left / right half
+            if (s.find(name) >= 0) s.list(name).reset();
+        if (s.find("TXT1") >= 0 && !ph.empty()) {
+            const auto& ms = ph[0].matches;
+            for (std::size_t i = 0; i < ms.size(); ++i) {
+                auto& l = s.list(i < (ms.size() + 1) / 2 ? "TXT1" : "TXT2");
+                l.add({teamName(g, ms[i].home)}), l.add({teamName(g, ms[i].away)});
+            }
+        }
+        return false;
+    }
+    if (m.id == SM_PROCESS_SELECTION && m.from("RND1")) { // RANDOMISE 0x4ABB24 (refused from 100 on, FCLG 0xA16)
+        if (c.randomiseCount() < 100) c.randomiseGroups(g), groupDraw(fe, {.id = SM_INIT});
+        else g_dialog = 2, fe.messageBox(fclg(fe, 0xA16), 1);
+        return true;
+    }
+    bool bracket = fe.currentName() == "SCPBRACK";
+    if (m.id == SM_FORWARD || (m.id == SM_GOTO_SCREEN && m.from("IC03"))) { // SCGROUP -> scupstnd; SCPBRACK 0x4F970C -> scpknoc
+        fe.gotoScreen(bracket ? "SCPKNOC" : "SCUPSTND");
+        return true;
+    }
+    if (m.id == SM_BACKWARD || (m.id == SM_GOTO_SCREEN && m.from("IC02"))) { // 0x4F970C: European types back to spfteam
+        std::uint8_t t = c.type();
+        fe.gotoScreen(bracket && t >= 0x11 && t <= 0x13 ? "SPFTEAM" : "STEAM");
+        return true;
+    }
+    if (m.id == SM_GOTO_SCREEN && m.from("IC01")) { quitDialog(fe); return true; }
+    if (m.id == SM_DIALOG_RETURN) return quitReturn(fe, m);
+    return false;
+}
+
+// ---- SCPKNOC / SCPFKNOC 0x4F5C54: knock-out rounds; EFSTPLAY / ESTDPLAY 0x4F1F24: Dream League play-offs ----
+// The bracket is drawn into AREA (object type 17) by code not traced; the round's ties are shown in SUBT.
+bool knockout(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    auto& c = g.competition;
+    std::uint8_t md = mode(fe);
+    if (m.id == SM_INIT) {
+        Screen& s = fe.screen();
+        auto ph = c.phases();
+        std::size_t p = std::min<std::size_t>(c.currentPhase(), ph.empty() ? 0 : ph.size() - 1);
+        int row = 1;
+        if (!ph.empty())
+            for (const auto& mt : ph[p].matches) { // EFSTPLAY/ESTDPLAY: TM01..TM06 teams, SC01..SC10 scores
+                if (row > 3) break;
+                s.setText(std::format("TM{:02d}", row * 2 - 1), teamName(g, mt.home));
+                s.setText(std::format("TM{:02d}", row * 2), teamName(g, mt.away));
+                if (mt.played) s.setText(std::format("SC{:02d}", row * 2 - 1), std::to_string(mt.homeGoals)), s.setText(std::format("SC{:02d}", row * 2), std::to_string(mt.awayGoals));
+                ++row;
+            }
+        return false;
+    }
+    if (m.id == SM_FORWARD || (m.id == SM_GOTO_SCREEN && m.from("IC03"))) {
+        if (c.finished()) { fe.gotoScreen("MATCHSEL"); return true; } // 0x4AF920
+        c.advance(g);
+        fe.gotoScreen(md == 3 ? "ESTADIUM" : "SSTADIUM");
+        return true;
+    }
+    if (m.id == SM_GOTO_SCREEN) {
+        if (m.from("IC10")) fe.gotoScreen(md == 3 ? "EFIXTURE" : "SFIXTURE");
+        else if (m.from("IC11")) fe.gotoScreen(md == 3 ? "ERESULTS" : "SRESULTS");
+        else if (m.from("IC12")) fe.gotoScreen(md == 3 ? "EPCHART" : "SPCHARTS");
+        else if (m.from("IC13")) fe.gotoScreen("FOPTION");
+        else if (m.from("IC05")) fe.gotoScreen("SAVEGAME");
+        else if (m.from("IC08")) fe.gotoScreen("TMMENU");
+        else if (m.from("IC01")) quitDialog(fe);
+        return true;
+    }
+    if (m.id == SM_DIALOG_RETURN) return quitReturn(fe, m);
+    return false;
+}
+
+} // namespace
+
+// Post-match return (the exe's return screen after a competition match is untraced): the mode's table hub.
+void FrontEnd::matchFinished(bool played) {
+    (void)played;
+    std::uint8_t m = std::uint8_t(game_->mode);
+    if (!game_->competition.active() || !seasonMode(m)) { gotoScreen("MATCHSEL"); return; }
+    if (m == 3) gotoScreen("ESTAND");
+    else if (m == 9 || m == 11) gotoScreen("SLEASTND");
+    else gotoScreen(game_->competition.structureKind() ? "SCUPSTND" : "SCPKNOC");
+}
+
+void registerCompetitionScreens(Registry& r) {
+    add(r, "SEASMENU", 0x4F5904, seasonMenu);
+    add(r, "SLECREAT", 0x4F81E0, leagueCreator);
+    add(r, "SCPCREAT", 0x4F6344, cupCreator);
+    add(r, "STEAM", 0x4F3128, customTeams);
+    add(r, "SPFTEAM", 0x4F3B48, predefinedTeams);
+    add(r, "ETEAM", 0x4F2B6C, dreamTeams);
+    add(r, "EGROUP", 0x4EEF78, dreamGroups);
+    for (const char* s : {"SLEASTND", "SCUPSTND", "SFLESTND", "SCPFSTND", "ESTAND", "EFINSTND"}) add(r, s, 0x4F1520, standings);
+    for (const char* s : {"SFIXTURE", "EFIXTURE"}) add(r, s, 0x4AE890, fixtures);
+    add(r, "SRESULTS", 0x4FDC04, results);
+    add(r, "ERESULTS", 0x4FD534, results);
+    add(r, "SPCHARTS", 0x4F0564, charts);
+    add(r, "EPCHART", 0x4EF594, charts);
+    add(r, "SCGROUP", 0x4F9774, groupDraw);
+    add(r, "SCPBRACK", 0x4F8EE4, groupDraw);
+    for (const char* s : {"SCPKNOC", "SCPFKNOC"}) add(r, s, 0x4F5C54, knockout);
+    for (const char* s : {"EFSTPLAY", "ESTDPLAY"}) add(r, s, 0x4F1F24, knockout);
+}
 
 } // namespace f99::ui

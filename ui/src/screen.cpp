@@ -196,13 +196,23 @@ std::vector<DrawCommand> Screen::draw() {
             ++resolved_;
             out.push_back({o.z, int(i), DrawImage{f, b, {0, 0, b->width, b->height}, {x, y, b->width, b->height}, blend}});
         };
-        auto drawString = [&](const std::string& str, int fontId, int colourId, TextAlign align, Rect box) {
+        auto drawString = [&](const std::string& in, int fontId, int colourId, TextAlign align, Rect box) {
+            // The exe's text printer takes inline "{c<n>}" colour codes (e.g. fixture rows 0x573624, standings
+            // "{c2}%s" 0x575418); a leading code selects the colour id for the rest of the string.
+            std::string_view str = in;
+            if (str.starts_with("{c")) {
+                auto end = str.find('}');
+                if (end != std::string_view::npos) {
+                    colourId = std::atoi(std::string(str.substr(2, end - 2)).c_str());
+                    str.remove_prefix(end + 1);
+                }
+            }
             if (str.empty()) return;
             auto font = res_->font(ref_.kind, fontId);
             if (!font) return miss("font", std::to_string(fontId));
             ++resolved_;
             auto [argb, shadow] = textColour(colourId);
-            out.push_back({o.z, int(i), DrawText{str, font, argb, shadow, align, box}});
+            out.push_back({o.z, int(i), DrawText{std::string(str), font, argb, shadow, align, box}});
         };
         // Runtime text (OMTEXT_SETTEXT / SETTEXTID) wins over the layout's textID.
         auto text = [&](int textId, int fontId, int colourId, int align, Rect box) {

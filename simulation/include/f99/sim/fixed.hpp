@@ -30,13 +30,17 @@ struct Vec3 {
     friend constexpr bool operator==(const Vec3&, const Vec3&) = default;
 };
 
-constexpr std::int32_t iabs(std::int32_t v) { return v < 0 ? -v : v; }
+// `neg` semantics: wraps (iabs(INT_MIN) == INT_MIN) instead of signed-overflow UB.
+constexpr std::int32_t iabs(std::int32_t v) { return v < 0 ? static_cast<std::int32_t>(0u - static_cast<std::uint32_t>(v)) : v; }
 
 // Math_vecLength2 0x4BAD9C: octagonal length |a| + |b| - min(|a|,|b|)/2 (sar = floor).
+// The adds wrap like the 32-bit `add`/`sub` (verified against 0x4BAD9C with extreme inputs).
 constexpr std::int32_t octLength(std::int32_t a, std::int32_t b) {
     a = iabs(a);
     b = iabs(b);
-    return a > b ? a + b - (b >> 1) : a + b - (a >> 1);
+    const std::int32_t m = a > b ? b : a;
+    return static_cast<std::int32_t>(static_cast<std::uint32_t>(a) + static_cast<std::uint32_t>(b) -
+                                     static_cast<std::uint32_t>(m >> 1));
 }
 
 struct OctDist {
@@ -45,7 +49,10 @@ struct OctDist {
 // Math_octDistance 0x4BADD4: from->to on the x/z plane (EAX = from, EDX = to; result at EBX:
 // [0] dist, [1] dx, [2] dz).
 constexpr OctDist octDistance(const Vec3& from, const Vec3& to) {
-    const std::int32_t dx = to.x - from.x, dz = to.z - from.z;
+    const auto sub = [](std::int32_t a, std::int32_t b) {
+        return static_cast<std::int32_t>(static_cast<std::uint32_t>(a) - static_cast<std::uint32_t>(b));
+    };
+    const std::int32_t dx = sub(to.x, from.x), dz = sub(to.z, from.z);
     return {octLength(dx, dz), dx, dz};
 }
 

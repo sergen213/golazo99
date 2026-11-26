@@ -1,0 +1,174 @@
+// Playable match glue (app/match_play): World -> MatchSnapshot mapping (render record FUN_004688CC /
+// FUN_00504730), render-rate independent sim stepping (TickClock), result -> gameplay::ingestResult.
+#include "check.hpp"
+#include "match_play.hpp"
+
+#include "f99/gameplay/competition.hpp"
+#include "f99/gameplay/game.hpp"
+
+#include <cmath>
+#include <cstdio>
+
+using namespace f99;
+using namespace f99::app;
+
+namespace {
+
+void mapping() {
+    sim::World w;
+    sim::MatchData data;
+    for (int t = 0; t < 2; ++t) {
+        data.sheets[t].team.id = std::uint16_t(500 + t);
+        for (int i = 0; i < 11; ++i) {
+            formats::FcdbPlayer p;
+            p.id = std::uint16_t(1000 + t * 100 + i);
+            data.sheets[t].squad.push_back(p);
+        }
+    }
+    w.data = &data;
+    for (int t = 0; t < 2; ++t) {
+        auto& T = w.teams[std::size_t(t)];
+        T.side = t;
+        T.playerCount = t == 0 ? 11 : 10; // team 1 has had player 21 sent off
+        for (int i = 0; i < 11; ++i) T.players[i] = t * 11 + i;
+        for (int i = 0; i < 11; ++i) {
+            auto& P = w.players[std::size_t(t * 11 + i)];
+            P.team = t, P.index = i, P.slot = i, P.dbPlayer = i;
+        }
+    }
+    auto& p3 = w.players[3];
+    p3.pos = {100 << 16, 0, -200 << 16};
+    p3.anim.inst = 1;
+    auto& a = w.anim.inst[0];
+    a.clip = 5, a.time = 0x300, a.flags = 1 | 4, a.angle = 0x523; // angle wraps to 0x123
+    w.players[4].pos = {33000 << 16, 0, 0};                     // out of range -> parked at 0x7D10
+    w.players[sim::kReferee].pos = {-450 << 16, 0, 180 << 16};
+    w.ball.posI = {12, 5, -34};
+    w.ball.rollPhase = 6, w.ball.heading = 0x500, w.ball.possessor = 3;
+    w.match.score[0] = 2, w.match.score[1] = 1;
+    w.match.periodIndex = 1;
+    w.controllers[0].player = 4;
+    ClipMap clips(10, kNoClip);
+    clips[5] = 42;
+    presentation::MatchSnapshot base;
+    base.hud.teamNames = {"HOME", "AWAY"};
+    const sim::HumanBinding humans[1] = {{0, 0, 0}};
+    const auto s = snapshotOf(w, clips, base, humans);
+
+    const auto& v = s.players[3];
+    CHECK(v.visible && v.pos == glm::vec3(100, 0, -200));
+    CHECK(v.clip == 42 && std::abs(v.clipTime - 3.0f) < 1e-6f && v.mirror && v.facing == float(0x123));
+    CHECK(v.team == 0 && v.role == presentation::Role::Outfield && s.players[0].role == presentation::Role::Goalkeeper);
+    CHECK(s.players[4].pos == glm::vec3(0x7D10, 0, 0x7D10));
+    CHECK(!s.players[21].visible && s.players[20].visible && s.players[20].team == 1);
+    CHECK(s.players[0].clip == 0 && s.players[0].clipTime == 0); // no instance: zero record block 0x58E960
+    CHECK(s.officialCount == 1 && s.officials[0].role == presentation::Role::Referee && s.officials[0].pos == glm::vec3(-450, 0, 180));
+    CHECK(s.ball.pos == glm::vec3(12, 5, -34) && s.ball.rollPhase == 2 && s.ball.heading == float(0x100) && s.possessor == 3);
+    CHECK(s.attackDir[0] == 1 && s.attackDir[1] == -1);
+    CHECK(s.hud.score[0] == 2 && s.hud.score[1] == 1 && s.hud.period == 1 && s.hud.controlled[0] == 3 && s.hud.controlled[1] == -1);
+    CHECK(s.hud.teamNames[1] == "AWAY");
+    // A clip missing from MOAI.VIV cannot be posed.
+    a.clip = 6;
+    CHECK(!snapshotOf(w, clips, base, humans).players[3].visible);
+
+    // Setup mapping: stadium records 0x57C688, "ddnn" time of day, Training forces record 0x13.
+    CHECK(stadiumDir(1) == "MANC" && stadiumDir(11) == "PARI" && stadiumDir(19) == "PRAC" && stadiumDir(99) == "GEN1");
+    gameplay::MatchSetup ms;
+    ms.stadium = 3, ms.timeOfDay = 2, ms.options.surfaceColumn = 4, ms.teams = {7, 8};
+    auto ps = presentationSetup(ms);
+    CHECK(ps.stadium == "MILA" && ps.time == presentation::TimeOfDay::Night && ps.pitch == presentation::Pitch::W && ps.teamIndex[1] == 8);
+    ms.timeOfDay = 1, ms.mode = 5;
+    ps = presentationSetup(ms);
+    CHECK(ps.stadium == "PRAC" && ps.time == presentation::TimeOfDay::Day);
+
+    // Result from the event stream (FCDB ids via dbPlayer -> sheet squad).
+    using T = sim::EventType;
+    w.emit(T::PeriodStart, 0, -1, 0, 0);
+    w.emit(T::Goal, 0, 9, 1234, 0);
+    w.emit(T::YellowCard, 1, 15, 0, 0);
+    w.emit(T::OwnGoal, 1, 13, 2000, 0);
+    w.emit(T::PeriodStart, 1, -1, 2, 2);
+    w.emit(T::RedCard, 1, 15, 0, 1);
+    const auto r = resultOf(w);
+    CHECK(r.goals[0] == 2 && r.goals[1] == 1 && r.extraTime && !r.goldenGoal);
+    CHECK(r.scorers.size() == 2 && r.scorers[0].playerId == 1009 && r.scorers[0].gameSeconds == 1234 && !r.scorers[0].ownGoal);
+    CHECK(r.scorers[1].ownGoal && r.scorers[1].playerId == 1102 && r.scorers[1].side == 1);
+    CHECK(r.cards.size() == 2 && r.cards[0].playerId == 1104 && !r.cards[0].red && r.cards[1].red);
+
+    // TickClock: 30 ticks per second whatever the frame period.
+    for (int ms : {7, 16, 33, 50, 500}) {
+        TickClock c;
+        int n = 0;
+        for (int t = 0; t < 3000; t += ms) n += c.advance(std::uint64_t(ms));
+        const int expect = (3000 / ms + (3000 % ms ? 1 : 0)) * ms * 30 / 1000;
+        CHECK(n == expect);
+    }
+}
+
+// Ingestion: a competition human match receives the score and the scorer's stats.
+void ingestion(const std::filesystem::path& root) {
+    gameplay::Game g = gameplay::Game::load(root);
+    std::uint16_t human[1] = {79};
+    g.competition.create(g, gameplay::CompetitionSetup::make(19, human, {1, 2, 3, 4, 5, 6}));
+    g.competition.advance(g);
+    const gameplay::CompetitionMatch* cm = g.competition.currentMatch();
+    CHECK(cm && cm->user && !cm->played);
+    const auto idx = cm->index;
+    gameplay::MatchSetup s;
+    s.teams = {std::int32_t(g.data.teamIndex(cm->home)), std::int32_t(g.data.teamIndex(cm->away))};
+    s.competitionFixture = idx;
+    const auto& roster = g.data.db.teams[std::size_t(s.teams[0])].roster;
+    CHECK(!roster.empty());
+    gameplay::MatchResult r;
+    r.goals = {3, 1};
+    r.scorers.push_back({0, std::int32_t(roster[0]), 600, false, false});
+    g.competition.beforeUserMatch(g);
+    gameplay::ingestResult(g, s, r);
+    const auto m = g.competition.match(idx);
+    CHECK(m.played && m.homeGoals == 3 && m.awayGoals == 1);
+    CHECK(g.competition.playerStats(roster[0]).goals >= 1);
+}
+
+// Render-rate independence: the same pad script fed per tick gives the same sim state whatever the
+// frame period driving the TickClock.
+void determinism(const std::filesystem::path& root) {
+    gameplay::Game g = gameplay::Game::load(root);
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
+    g.selection.controllerSides = {-1};
+    g.seed = 0x1234;
+    const auto setup = gameplay::makeMatchSetup(g);
+    constexpr long kTicks = 1800; // 60 s of game time
+    auto pad = [](long t) -> std::uint32_t { // run up-right, tap pass / shoot now and then
+        std::uint32_t b = (t / 90) % 2 ? 1 | 4 : 1 | 8;
+        if (t % 120 < 3) b |= 0x20;
+        if (t % 400 < 2) b |= 0x40;
+        return b;
+    };
+    std::vector<std::uint64_t> hashes;
+    for (int ms : {7, 16, 33, 50}) {
+        MatchPlay m(root, setup, {{0, 0, 0}});
+        const sim::Vec3 ball0 = m.world().ball.posI;
+        TickClock c;
+        while (m.ticks() < kTicks && !m.finished())
+            for (int n = c.advance(std::uint64_t(ms)); n > 0 && m.ticks() < kTicks; --n) {
+                m.setPad(0, pad(m.ticks()));
+                m.tick();
+            }
+        hashes.push_back(sim::stateHash(m.world()));
+        std::printf("frame %2d ms: %ld ticks, hash %016llx, %zu events, ball %d,%d\n", ms, m.ticks(), static_cast<unsigned long long>(hashes.back()),
+                    m.world().events.size(), m.world().ball.posI.x, m.world().ball.posI.z);
+        CHECK(m.ticks() == kTicks && !(m.world().ball.posI == ball0) && !m.world().events.empty());
+    }
+    for (auto h : hashes) CHECK(h == hashes[0]);
+}
+
+} // namespace
+
+int main() {
+    mapping();
+    const auto root = gameDirOrSkip();
+    ingestion(root);
+    determinism(root);
+    return 0;
+}

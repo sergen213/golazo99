@@ -59,7 +59,8 @@ struct HudView {
     int period = 0;                       // 0/1 halves ("%d" of period + 1), 2/3 extra time ("ET (1)"/"ET (2)")
     std::array<std::string, 2> teamNames; // short names / abbreviations
     std::array<int, 2> controlled{-1, -1}; // player index controlled by user 1 / 2 (indicator arrows)
-    bool radar = true, scoreboard = true, names = true;
+    // Options defaults 0x44E294: Radar (+0x2A, 0x633014) and Player Numbers (+0x2B, 0x633015) off.
+    bool radar = false, scoreboard = true, numbers = false;
 };
 
 struct MatchSnapshot {
@@ -74,6 +75,7 @@ struct MatchSnapshot {
     Pitch pitch = Pitch::C;
     std::uint8_t pitchSize = 2; // Pitch_setDimensions index (0..3; 4 = 2)
     HudView hud;
+    int phase = 9; // match phase DAT_0065F22C (0 = kick-off waiting, 9 = in play); gates the camera's possession lead
 };
 
 // Game pitch dimensions for a size index (Pitch_setDimensions 0x455930): {width (x), length (z)}.

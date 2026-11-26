@@ -55,6 +55,9 @@ void check(VkResult r, const char* what) {
 
 constexpr std::uint32_t kFramesInFlight = 2;
 constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
+// Original mode renders into a 16-bit target like the THRASH D3D path (an RGB565 primary surface; the
+// reference captures have exactly 32/64/32 levels). R5G6B5 colour attachments with blending are mandatory.
+constexpr VkFormat kColor16Format = VK_FORMAT_R5G6B5_UNORM_PACK16;
 // ponytail: fixed descriptor pool sized for 4096 live textures; grow into a pool list when exceeded.
 constexpr std::uint32_t kMaxTextures = 4096;
 
@@ -179,6 +182,7 @@ private:
     VkSampleCountFlagBits currentSamples() const {
         return settings_.mode == PresentMode::Enhanced && settings_.msaa ? maxSamples_ : VK_SAMPLE_COUNT_1_BIT;
     }
+    VkFormat sceneFormat() const { return settings_.mode == PresentMode::Original ? kColor16Format : kColorFormat; }
 
     // --- frame ---
     void recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkExtent2D outExt, VkImageLayout finalLayout, const Buffer* readback);
@@ -233,6 +237,7 @@ private:
         Img color, resolve, depth;
         std::uint32_t w = 0, h = 0;
         VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT;
+        VkFormat format = VK_FORMAT_UNDEFINED;
     } targets_;
 
     std::vector<Texture> textures_; // index = TextureId; slot 0 is the built-in white texture
@@ -874,7 +879,8 @@ void VulkanRenderer::destroyMesh(MeshId id) {
 }
 
 VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples) {
-    std::uint32_t key = static_cast<std::uint32_t>(k) << 8 | samples;
+    const VkFormat format = sceneFormat();
+    std::uint32_t key = static_cast<std::uint32_t>(k) << 8 | samples | std::uint32_t(format == kColor16Format) << 16;
     if (auto it = pipelines_.find(key); it != pipelines_.end()) return it->second;
     const bool skin = k == Kind::SkinOpaque || k == Kind::SkinAlpha;
     const bool opaque = k == Kind::Opaque || k == Kind::SkinOpaque;
@@ -935,7 +941,7 @@ VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples) {
     dy.pDynamicStates = dyn.data();
     VkPipelineRenderingCreateInfo ri{VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO};
     ri.colorAttachmentCount = 1;
-    ri.pColorAttachmentFormats = &kColorFormat;
+    ri.pColorAttachmentFormats = &format;
     ri.depthAttachmentFormat = depthFormat_;
 
     VkGraphicsPipelineCreateInfo ci{VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO, &ri};
@@ -968,19 +974,20 @@ void VulkanRenderer::writeJointDescriptor(PerFrame& pf) {
 }
 
 void VulkanRenderer::ensureTargets(std::uint32_t w, std::uint32_t h, VkSampleCountFlagBits samples) {
-    if (targets_.w == w && targets_.h == h && targets_.samples == samples) return;
+    const VkFormat format = sceneFormat();
+    if (targets_.w == w && targets_.h == h && targets_.samples == samples && targets_.format == format) return;
     vkDeviceWaitIdle(device_);
     destroyImage(targets_.color), destroyImage(targets_.resolve), destroyImage(targets_.depth);
     bool msaa = samples != VK_SAMPLE_COUNT_1_BIT;
-    targets_.color = createImage(w, h, 1, samples, kColorFormat,
+    targets_.color = createImage(w, h, 1, samples, format,
                                  VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | (msaa ? VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT : VK_IMAGE_USAGE_TRANSFER_SRC_BIT),
                                  VK_IMAGE_ASPECT_COLOR_BIT);
     if (msaa)
-        targets_.resolve = createImage(w, h, 1, VK_SAMPLE_COUNT_1_BIT, kColorFormat, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
+        targets_.resolve = createImage(w, h, 1, VK_SAMPLE_COUNT_1_BIT, format, VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
                                        VK_IMAGE_ASPECT_COLOR_BIT);
     targets_.depth = createImage(w, h, 1, samples, depthFormat_, VK_IMAGE_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | VK_IMAGE_USAGE_TRANSIENT_ATTACHMENT_BIT,
                                  VK_IMAGE_ASPECT_DEPTH_BIT);
-    targets_.w = w, targets_.h = h, targets_.samples = samples;
+    targets_.w = w, targets_.h = h, targets_.samples = samples, targets_.format = format;
 }
 
 // ---------------------------------------------------------------- frame
@@ -1007,7 +1014,8 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkEx
     ubo.view = f.camera.view();
     const bool fog = f.fog.end > f.fog.start;
     ubo.fogColor = glm::vec4(f.fog.color, fog ? 1.0f : 0.0f);
-    ubo.fogRange = glm::vec4(f.fog.start, f.fog.end, 0, 0);
+    // z = 1: 16-bit target, ordered dither (THRASH D3DA sets D3DRENDERSTATE_DITHERENABLE (26) = TRUE at 0x60004358).
+    ubo.fogRange = glm::vec4(f.fog.start, f.fog.end, sceneFormat() == kColor16Format ? 1.0f : 0.0f, 0);
     std::memcpy(pf.ubo.mapped, &ubo, sizeof ubo);
 
     // Host-visible per-frame streams; this frame's fence was waited on, so its buffers are idle.

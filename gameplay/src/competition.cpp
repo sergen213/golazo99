@@ -2646,4 +2646,122 @@ bool Competition::waitingForTable() const { return (object[0x114EC] | object[0x1
 bool Competition::finished() const { return active_ && (object[0x163CC] | object[0x163CD] | object[0x163CE] | object[0x163CF]) != 0; }
 std::uint8_t Competition::type() const { return object[0x11444]; }
 
+// Front-end queries (stage reads write the stage back-pointer, so they run on a copy).
+std::uint8_t Competition::structureKind() const {
+    Competition copy = *this;
+    Game dummy{};
+    CompetitionEngine e(copy, dummy);
+    return e.structureKind(kObj, 0);
+}
+std::uint8_t Competition::roundClass() const {
+    Competition copy = *this;
+    Game dummy{};
+    CompetitionEngine e(copy, dummy);
+    return e.roundClass(kObj);
+}
+bool Competition::humansOut() const { // 0x4509F4 (called through 0x4AAE30)
+    Competition copy = *this;
+    Game dummy{};
+    CompetitionEngine e(copy, dummy);
+    for (std::uint16_t s = 0; s < e.h(kObj + 0x11446); ++s) {
+        A st = e.stageOf(kObj, s);
+        for (std::uint16_t i = 0; i < e.b(st + 8); ++i)
+            if (e.humanMark(st, e.h(st + 0x10 + std::uint32_t(i) * 2))) return false;
+    }
+    return true;
+}
+void Competition::randomiseGroups(const Game& g) { // EGROUP RND1 -> 0x4EF380 -> 0x4ABB24
+    CompetitionEngine e(*this, g);
+    e.randomiseGroups(kObj);
+}
+std::uint16_t Competition::randomiseCount() const { return std::uint16_t(object[0x1152C] | object[0x1152D] << 8); }
+
+namespace {
+std::uint16_t rd16(const std::vector<std::uint8_t>& m, std::uint32_t o) { return std::uint16_t(m[o] | m[o + 1] << 8); }
+std::uint32_t rd32(const std::vector<std::uint8_t>& m, std::uint32_t o) { return rd16(m, o) | std::uint32_t(rd16(m, o + 2)) << 16; }
+constexpr std::uint32_t kStage0 = 4; // 0x4C6090 stage 0 = object +4
+} // namespace
+
+// Accessors read stage 0 of the object (screens only show the main stage).
+std::vector<std::uint16_t> Competition::humanTeams() const {
+    std::vector<std::uint16_t> v;
+    for (std::uint32_t i = 0; i < object[kStage0 + 8]; ++i) v.push_back(rd16(object, kStage0 + 0x10 + i * 2));
+    return v;
+}
+std::uint8_t Competition::currentPhase() const { return std::uint8_t(rd16(object, kStage0 + 0x11E)); }
+std::uint16_t Competition::matchDay() const { return rd16(object, 0x1145A); }
+CompetitionMatch Competition::match(std::uint16_t index) const { // record layout as unpacked by 0x4AF34C
+    std::uint32_t r = kStage0 + 0x68D4 + std::uint32_t(index) * 0x14;
+    CompetitionMatch m;
+    m.index = index;
+    m.home = rd16(object, r), m.away = rd16(object, r + 2);
+    m.homeGoals = object[r + 6], m.awayGoals = object[r + 7];
+    m.user = object[r + 8] & 1, m.played = object[r + 8] >> 1 & 1;
+    m.minutes = std::uint8_t(object[r + 8] >> 2);
+    m.phase = object[r + 0xB] & 0x3F;
+    m.day = std::uint8_t((object[r + 9] << 1 & 0xFF) >> 3), m.year = object[r + 9] & 3;
+    m.month = std::uint8_t(rd16(object, r + 4) >> 12);
+    m.weekday = object[r + 0xA] >> 5, m.kickoff = object[r + 0xA] & 0x1F;
+    return m;
+}
+const CompetitionMatch* Competition::currentMatch() const { // 0x4AAD78: stage(+0x11448) record +0x11C (one stage fits)
+    static thread_local CompetitionMatch cur;
+    if (!active_) return nullptr;
+    cur = match(rd16(object, kStage0 + 0x11C));
+    return &cur;
+}
+std::vector<CompetitionMatch> Competition::matchesInDateOrder() const { // stage +0x103E8, count +0x1CA (0x4C9C48)
+    std::vector<CompetitionMatch> v;
+    for (std::uint32_t i = 0; i < rd16(object, kStage0 + 0x1CA); ++i) v.push_back(match(rd16(object, kStage0 + 0x103E8 + i * 2)));
+    return v;
+}
+std::vector<CompetitionPhase> Competition::phases() const { // phase records 0x2D0 bytes at stage +0xBF4 (0x4AAD44)
+    std::vector<CompetitionPhase> out;
+    for (std::uint32_t p = 0; p < object[kStage0 + 0x34C]; ++p) {
+        std::uint32_t ph = kStage0 + 0xBF4 + p * 0x2D0;
+        CompetitionPhase c;
+        c.index = std::uint8_t(p);
+        c.teamCount = object[ph], c.legs = object[ph + 1];
+        c.pointsWin = object[ph + 2], c.pointsDraw = object[ph + 3], c.pointsLoss = object[ph + 4];
+        c.code = object[ph + 0x5C];
+        c.knockout = rd32(object, ph + 8) != 0;
+        c.matchCount = rd16(object, ph + 0xE);
+        for (std::uint32_t t = 0; t < c.teamCount; ++t) c.teams.push_back(rd16(object, ph + 0x16 + t * 2));
+        for (std::uint32_t t = 0; t < c.teamCount; ++t) { // rows +0x62 + i*0x12 (painter 0x4F1D28 field order)
+            std::uint32_t r = ph + 0x62 + t * 0x12;
+            CompetitionRow row;
+            row.team = rd16(object, r), row.mark = object[r + 2], row.played = object[r + 3], row.won = object[r + 4];
+            row.wonAway = object[r + 5], row.lost = object[r + 6], row.drawn = object[r + 7];
+            row.points = std::int16_t(rd16(object, r + 8));
+            row.goalsFor = rd16(object, r + 0xA), row.goalsAgainst = rd16(object, r + 0xC);
+            row.homeGoals = rd16(object, r + 0xE), row.awayGoals = rd16(object, r + 0x10);
+            c.table.push_back(row);
+        }
+        for (std::uint16_t i = 0; i < c.matchCount; ++i) {
+            c.matches.push_back(match(std::uint16_t(rd16(object, ph + 0x56) + i)));
+            c.playedCount = std::uint16_t(c.playedCount + c.matches.back().played);
+        }
+        out.push_back(std::move(c));
+    }
+    return out;
+}
+std::vector<PlayerSeasonStats> Competition::playerStats() const { // table 8 records, unpacked as 0x4A7B10
+    std::vector<PlayerSeasonStats> v;
+    for (const auto& r : stats) {
+        auto w = [&](int i) { return std::uint16_t(r[std::size_t(i * 2)] | r[std::size_t(i * 2 + 1)] << 8); };
+        PlayerSeasonStats s;
+        s.player = std::uint16_t(w(2) >> 2), s.team = w(0) & 0x3FF;
+        s.goals = std::uint16_t((w(0) >> 13) * 0x100 + (w(1) & 0xFF));
+        s.yellow = std::uint8_t(w(1) >> 8 & 0xF), s.redCards = std::uint8_t(w(1) >> 12);
+        s.suspended = std::uint8_t(w(0) >> 10 & 7), s.injuryGames = std::uint8_t(w(2) & 3), s.injured = s.injuryGames != 0;
+        v.push_back(s);
+    }
+    return v;
+}
+PlayerSeasonStats Competition::playerStats(std::uint16_t player) const {
+    for (const auto& s : playerStats())
+        if (s.player == player) return s;
+    return {.player = player};
+}
+
 } // namespace f99::gameplay

@@ -5,10 +5,9 @@ match simulation. Every function names its exe address in the source. Exe numeri
 byte-exact with `tools/sim-tables/dump.py` and keep their `// exe 0xADDR` comment. Large data is
 loaded from the user's game files: FCDB.DBI, GEN4TBLS.T, AISEQS.TBI and MOAI.VIV.
 
-Status: **f99_sim does not link yet.** The player state handlers, the on-ball AI and the input layer
-are still being ported, so no headless match has been run. There is no measured event count, hash
-determinism has not been tested on a real match, and `f99-simrun` does not build yet. See
-"Remaining work".
+Status: **f99_sim links** (with `-DF99_SIM_LINKS=ON`; nm over libf99_sim.a shows no unresolved `f99::sim`
+symbols, and test_sim_players / test_sim_team / f99-simrun link). Match results (event counts, hash
+determinism on a real match) are not recorded here yet. See "Remaining work".
 
 Legend: **exact** = transcribed instruction by instruction; **partial** = exact except what is
 listed; **untraced** = isolated behind a named `untraced_*` function (or absent).
@@ -107,9 +106,34 @@ Ported by Simulation from the disassembly, exact:
 - Synced-locomotion phase match 0x545530/0x50093C, mirror foot flags 0x500650.
 - Load passes 0x4CBD9C/0x4CBDD4/0x4CBEA0 (they run once on MatchData in `loadMatchAnimData`).
 
+Skeleton (src/skeleton.cpp + glue in anim.cpp), exact:
+- Key decode 0x5034F0 for channels 9.. (raw blocks 0x5006B0/0x5006FC, delta codecs 0x54CDE4 and 0x54CEB4 with
+  tables 0x54CC40/0x54CDA4), done for every key at load (the per-instance 4-key window gives the same keys).
+- Pose sampling 0x500BB0 / 0x501B58 (store) and 0x501178 / 0x502338 (cross-fade blend, hemisphere 0x5010C4):
+  clip masks +0x1C/+0x20, mirror slot table 0x58E4D8, slot-0 turn by -angle (half angle for the quaternion).
+  The single-key functions are the 16-step lerp at t = 0, so one routine covers all four.
+- Normalise 0x5019F4 (isqrt 0x485800), head yaw 0x502EDC, head pitch 0x503084, FK 0x503430 / 0x5032AC /
+  0x46DF80 / 0x54CBC4 (parents 0x58E518, truncating `shrd` translation).
+- Instance glue: Anim_evalSkeleton 0x460ACC, 0x4609B4 / 0x460854 / 0x4608F0 (blend flag [0x580A18]+0x28 is
+  always 1: set by 0x45F648, setter 0x45F704 has no caller); Anim_poseExtent 0x4CDD54 with 0x4CDA80 / 0x500AC8 /
+  0x500710 / 0x4BAE64, feeding the PlayerAI_reset keeper-table bytes and 0x535384.
+- Pose scratch 0x6757FC = `AnimShared::pose` (hashed), shared by every player like in the exe; 0x4CC6B0 fills it
+  from clip AAAAAA key 0 (0x45F960) and only masked slots are ever rewritten (MOAI masks 0x2491 / 0xFDBF).
+- tests/test_sim_skeleton.cpp: all 637 MOAI clips decode identically to formats/anim; bones of plain,
+  interpolated, turned, mirrored and cross-faded instances match a double-precision model within 0.0022 gu.
+
+Untraced / deviations (skeleton):
+- The exe's renderer rescales the shared scratch's static slots 1/11/14 x (0x468220 -> 0x503220, per drawn player
+  height) and runs its own pose evaluations through it, so the keeper block test 0x5437D4 sees the last drawn
+  player's scale. Headless there is no renderer: the scratch keeps the unscaled AAAAAA values.
+- Codec 0x54CEB4 step indices start at 0xF only for clips with flag 0x4000; otherwise the exe keeps stale instance
+  memory (0 here). No MOAI key uses this codec.
+- 0x4CDD54 exe faults kept out: uninitialised stack bones when the mark-2 time is negative (zero here), bone record
+  -1 when no bone is within 0x7530 (outputs 0), an unset displacement vector when no frame differs (start point,
+  outputs 0), and an endless loop past the last key in the forward direction (stopped there).
+- `Anim_evalSkeleton` with no instance returns without writing (the exe dereferences null).
+
 Untraced:
-- `untraced_Anim_poseExtent` 0x4CDD54: needs the renderer's 14-quaternion skeleton.
-- `Anim_evalSkeleton` 0x460ACC: not written.
 - Script-registered anims (id >= 0x1C4, cut-scenes) 0x4CC810.
 
 ## Players (src/player.cpp, motion.cpp, player_states*.cpp, keeper*.cpp)
@@ -191,10 +215,6 @@ now-mutable keeper table in keeper_data.cpp), PlayerAttr 0x478D18/0x478E60/0x478
 field was removed). Not modelled in input: analog sticks (controller +0x30 is never set on PC), player shouts.
 
 Still open:
-1. **Anim_evalSkeleton 0x460ACC** (keeper body blocks) and the real `untraced_Anim_poseExtent` 0x4CDD54 (feeds
-   the keeper-table bytes written by PlayerAI_reset). Needs the full-channel key decode (0x5034F0 with codecs
-   0x54CDE4 and 0x54CEB4 for keys with ch0 bit 13), pose eval 0x500BB0/0x501B58 (traced, not written), blend
-   0x4608F0/0x502338 + normalise 0x5019F4, head yaw/pitch 0x502EDC/0x503084 and FK 0x503430/0x5032AC/0x46DF80/
-   0x54CBC4 (traced). This is the only symbol f99_sim still lacks (nm check of all objects).
+1. (done) Anim_evalSkeleton 0x460ACC and Anim_poseExtent 0x4CDD54, see "Animation engine".
 2. f99-simrun JSON log / per-tick hash / `--input` with `Input_assignController`, tests in tests/sim.cmake, and
    measured match results: not done. No match has been run; there are no event counts or determinism results.

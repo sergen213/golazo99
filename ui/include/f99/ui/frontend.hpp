@@ -97,6 +97,10 @@ public:
     // Match hand-off.
     void requestMatch(gameplay::MatchSetup s) { match_ = std::move(s); }
     std::optional<gameplay::MatchSetup> takeMatchRequest() { return std::exchange(match_, std::nullopt); }
+    // The app calls this after the match scene returns (after gameplay::ingestResult when played): goes to the
+    // screen the front end resumes on (competition modes: the mode's table screen; else Match Select).
+    void matchFinished(bool played);
+    [[nodiscard]] const std::string& previousName() const { return previous_; } // what back() returns to
 
     // Input (640x480 virtual coordinates). Mouse is the primary FE input; keys are FEJ bits.
     void pointerMove(int x, int y);

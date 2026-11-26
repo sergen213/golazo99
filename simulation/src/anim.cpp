@@ -14,6 +14,7 @@
 #include "f99/sim/ball.hpp"
 #include "f99/sim/data.hpp"
 #include "f99/sim/world.hpp"
+#include "skeleton.hpp"
 
 namespace f99::sim {
 
@@ -518,7 +519,7 @@ bool parseClip(AnimClip& c, const std::vector<std::uint8_t>& d) {
         if (sz == 0) return false;
         o += sz;
     }
-    return true;
+    return Skel_decodeClip(c, d); // channels 9.. for the skeleton (0x5034F0)
 }
 
 bool sameName(const std::string& a, std::string_view b) {
@@ -630,13 +631,23 @@ void Anim_initEngine(World& w) { // 0x4CC6B0 state part: memset 0x6757C8, pool 0
     s.freeHead = 1;
     s.freeCount = kAnimInstances;
     s.clock = 0;
+    // 0x45F960(0x6757FC): clip AAAAAA (0x56FEF0, 16 triplets / 16 quaternions) key 0, no mirror,
+    // angle 0, through 0x500BB0. (Its copy into block +0x3C only feeds the renderer's 0x503220.)
+    if (w.data)
+        for (const AnimClip& c : AD(w).clips)
+            if (sameName(c.name, "AAAAAA")) {
+                Pose_sample(s.pose, c, 0, 0, 0, false, 0, nullptr);
+                break;
+            }
 }
 void Anim_initTables_4CC6B0(World& w) { Anim_initEngine(w); }
 void Anim_resetEngine_45F648(World& w) { // pool reset only
     const std::int32_t aim = w.anim.aimRate, mp = w.anim.motionPid;
+    const AnimPose pose = w.anim.pose; // 0x45F648 leaves the 0x6757FC scratch alone
     Anim_initEngine(w);
     w.anim.aimRate = aim;
     w.anim.motionPid = mp;
+    w.anim.pose = pose;
 }
 
 void Players_animate(World& w, Fixed simDt) { // 0x4CC8F4
@@ -1127,8 +1138,131 @@ int Anim_playScripted(World& w, int pid, int animId, std::int32_t startFrame, st
     return id;
 }
 
-void untraced_Anim_poseExtent(const World&, int, int, std::int8_t* outX, std::int8_t* outY, std::int8_t* outZ) {
+// ---------------------------------------------------------------------------------------------
+// Skeleton (pose maths in skeleton.cpp)
+
+namespace {
+
+// 0x460854 (EAX instance, EDX pose): the newest instance stored into the pose (mirror, yaw base).
+void poseStore(World& w, AnimInstance& a, AnimPose& pose) {
+    if (a.clip < 0) return;
+    std::int32_t ang = a.angle;
+    if (a.flags & 0x1000) {
+        if (!(a.cache & 4)) yaw(w, a);
+        ang = a.angle - a.yaw;
+    }
+    if (!(a.cache & 8)) keys(w, a);
+    Pose_sample(pose, *clipOf(w, a.clip), a.keyA, a.keyB, a.frac, (a.flags & 1) != 0, ang, nullptr);
+}
+
+// 0x4608F0 (EAX instance, EDX pose, EBX head yaw/pitch, ECX weight): an older instance blended in.
+// The fixed-yaw base uses +0x60 as cached (no 0x45FC9C here).
+void poseBlend(World& w, AnimInstance& a, AnimPose& pose, std::int32_t head[2], Fixed weight) {
+    if (a.clip < 0) return;
+    const std::int32_t ang = (a.flags & 0x1000) ? a.angle - a.yaw : a.angle;
+    if (!(a.cache & 8)) keys(w, a);
+    Pose_sample(pose, *clipOf(w, a.clip), a.keyA, a.keyB, a.frac, (a.flags & 1) != 0, ang, &weight);
+    head[0] += fx(a.headYaw - head[0], weight);
+    head[1] += fx(a.headPitch - head[1], weight);
+}
+
+// 0x4609B4 (EAX instance, EDX pose): newest instance, then every older one at 1 - newest weight
+// ([0x580A18]+0x28 is set to 1 by 0x45F648 and its setter 0x45F704 has no caller), normalise,
+// blended head yaw / pitch.
+void poseEval(World& w, AnimInstance& a, AnimPose& pose) {
+    if (a.clip < 0) return;
+    std::int32_t head[2] = {a.headYaw, a.headPitch};
+    poseStore(w, a, pose);
+    const Fixed old = 0x10000 - a.weight;
+    if (a.prev) {
+        for (int p = a.prev; p; p = I(w, p).prev) poseBlend(w, I(w, p), pose, head, old);
+        Pose_normalize(pose);
+    }
+    if (head[0]) Pose_headYaw(pose, head[0]);
+    if (head[1]) Pose_headPitch(pose, head[1]);
+}
+
+// 0x4CDA80 (EAX anim, EDX selector, EBX out): skeleton of an anim at a selector time (0x4CD3B0
+// selectors) through 0x500AC8 into the pose scratch. False (nothing written) for a negative time.
+bool animSkeletonAt(World& w, int animId, int sel, SkelBone out[16]) {
+    const AnimSeq& s = seqRec(w, Anim_resolveId(w, animId));
+    const AnimClip& c = *clipOf(w, s.clip);
+    const std::int32_t time = selTime(c, sel);
+    if (time < 0) return false;
+    const bool mirror = (s.flags & 0x8000) != 0;
+    // 0x500AC8: root = clip root at time - root at 0 + vector 0x4CBD90 (0, 0, 0); y 0.
+    const Vec3 r0 = clipPoint(c, 0, false, mirror), r1 = clipPoint(c, time, false, mirror);
+    const Vec3 root{r1.x - r0.x, 0, r1.z - r0.z};
+    // 0x500710: a fresh key cache; yaw = record +6 as stored (not negated when mirrored).
+    const std::int32_t kp = (time >> (keyShift(c) + 1)) << 8;
+    Pose_sample(w.anim.pose, c, kp >> 16, (kp >> 16) + 1, kp & 0xffff, mirror, s.angle, nullptr);
+    Skel_forward(out, w.anim.pose, root);
+    return true;
+}
+
+Vec3 boneInt(const SkelBone& b) { return {b.pos.x >> 16, b.pos.y >> 16, b.pos.z >> 16}; }
+
+} // namespace
+
+void Anim_evalSkeleton(World& w, int pid, Vec3 bones[16]) { // 0x460ACC
+    const int ref = C(w, pid).inst;
+    if (!ref) return; // ponytail: the exe dereferences the null instance; callers always have one
+    AnimInstance& a = I(w, ref);
+    if (!(a.cache & 1)) root(w, a, false);
+    const Vec3 at{a.root.x, 0, a.root.z};
+    poseEval(w, a, w.anim.pose);
+    SkelBone b[16];
+    Skel_forward(b, w.anim.pose, at);
+    for (int i = 0; i < 16; ++i) bones[i] = b[i].pos;
+}
+
+void Anim_poseExtent(World& w, int animId, int dir, std::int8_t* outX, std::int8_t* outY, std::int8_t* outZ) { // 0x4CDD54
+    const int mark = Anim_markFrame2(w, animId);
+    // untraced: on a negative mark time 0x4CDA80 writes nothing and the exe reads uninitialised
+    // stack bones; zero here.
+    SkelBone b[16] = {};
+    animSkeletonAt(w, animId, mark, b);
+    std::int32_t dist = 0, ang = 0;
+    Anim_contactInfo(w, animId, 0, 0, mark, 1, &dist, &ang);
+    const std::int32_t h = Anim_boneHeightAt(w, animId, mark);
+    const SinCos sc = sinCos(ang);
+    const Vec3 target{fx(sc.s, dist << 16) >> 16, h + w.ball.radius, fx(sc.c, dist << 16) >> 16};
+    std::int32_t best = 0x7530, bi = -1;
+    Vec3 bp{};
+    for (int i = 0; i < 16; ++i) { // 0x4BAE64: isqrt(dx^2 + dy^2 + dz^2), 32-bit
+        const Vec3 p = boneInt(b[i]);
+        const u32 dx = static_cast<u32>(target.x - p.x), dy = static_cast<u32>(target.y - p.y),
+                  dz = static_cast<u32>(target.z - p.z);
+        const std::int32_t d = static_cast<std::int32_t>(Math_isqrt(dx * dx + dy * dy + dz * dz));
+        if (d < best) {
+            best = d;
+            bi = i;
+            bp = p;
+        }
+    }
     *outX = *outY = *outZ = 0;
+    if (bi < 0) return; // ponytail: the exe would read bone record -1 (outside its buffer)
+    const int step = dir ? -4 : 4;
+    const AnimClip& c = *clipOf(w, seqRec(w, Anim_resolveId(w, animId)).clip);
+    int f = mark + step;
+    // untraced: when no frame differs the exe divides by an unset stack vector; the start point here.
+    Vec3 q = bp;
+    while (f >= 0) {
+        animSkeletonAt(w, animId, f, b);
+        const Vec3 p = boneInt(b[bi]);
+        if (!(p == bp)) {
+            q = p;
+            break;
+        }
+        // ponytail: from the last key on (keys clamp) nothing changes and the exe loops forever (dir 0).
+        if (!dir && ((f << 8) >> (keyShift(c) + 1)) >> 8 >= c.keyCount - 1) break;
+        f += step;
+    }
+    const std::int32_t n = dir ? mark - f : f - mark;
+    const Vec3 d = dir ? Vec3{bp.x - q.x, bp.y - q.y, bp.z - q.z} : Vec3{q.x - bp.x, q.y - bp.y, q.z - bp.z};
+    *outX = static_cast<std::int8_t>(d.x / n);
+    *outY = static_cast<std::int8_t>(d.y / n);
+    *outZ = static_cast<std::int8_t>(d.z / n);
 }
 
 // ---------------------------------------------------------------------------------------------

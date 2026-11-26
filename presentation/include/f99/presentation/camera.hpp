@@ -45,6 +45,9 @@ private:
     int fov_ = 3200, fovFrom_ = 3200, fovTo_ = 3200;
     float fovGlide_ = 1.5f;  // seconds into the 1.5 s glide
     int ballSide_ = -1;      // Ball Cam attacking side
+    // Possession-lead gate DAT_00589EA0: the kick-off camera mode 19 (init 0x48C334) sets it to frame + 60;
+    // FollowCam_computeLookat 0x4C30D8 applies no lead until frame >= gate and the phase is not 0.
+    int frame_ = 0, leadGate_ = 0, lastPhase_ = -1;
 };
 
 } // namespace f99::presentation

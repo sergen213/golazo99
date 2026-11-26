@@ -38,4 +38,12 @@ std::optional<OptionsBlock> loadOptions(const std::filesystem::path& p = dataDir
 // Import of an original user\options.sav (Options_load 0x43B0E8 semantics); the original is not modified.
 OptionsBlock importOriginalOptions(const std::filesystem::path& originalOptionsSav);
 
+// Original game%04d.sav (writer 0x43A3D8 / loader 0x43A744, docs/formats/SAVEGAME.md): 0xA0 header,
+// RefPack(competition block 0x25EE0), RefPack(FCDB user-table blob). Only xfer.db is carried in the blob;
+// tmmng/custom/cusplyr sections are written empty and ignored on import. Both throw std::runtime_error.
+std::vector<std::uint8_t> exportOriginalSave(const Game& g);
+void importOriginalSave(std::span<const std::uint8_t> data, Game& g); // g untouched on failure
+// 0x43A64C: competition title shown in save lists (FCLG name of the type, or the custom setup name).
+std::string competitionTitle(const Game& g);
+
 } // namespace f99::gameplay

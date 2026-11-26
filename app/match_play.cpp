@@ -1,0 +1,560 @@
+#include "match_play.hpp"
+
+#include "f99/audio/mixer.hpp"
+#include "f99/file.hpp"
+#include "f99/formats/png.hpp"
+#include "f99/gameplay/game.hpp"
+#include "f99/gameplay/options.hpp"
+#include "f99/gameplay/save.hpp"
+#include "f99/input/input.hpp"
+#include "f99/log.hpp"
+#include "f99/platform/window.hpp"
+#include "f99/presentation/kits.hpp"
+#include "f99/ui/frontend.hpp"
+#include "f99/ui/ui.hpp"
+
+#include <SDL3/SDL_events.h>
+#include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_vulkan.h>
+
+#include <algorithm>
+#include <cctype>
+#include <format>
+#include <fstream>
+#include <map>
+#include <sstream>
+#include <stdexcept>
+
+namespace f99::app {
+
+namespace pr = presentation;
+
+// ------------------------------------------------------------------------------------ setup mapping
+
+std::string stadiumDir(int code) {
+    // Name pointers of the 20 stadium records at 0x57C688 (stride 0x30), strings at 0x56CABC..0x56CB0C.
+    static constexpr const char* kDirs[20] = {"GEN1", "MANC", "GEN6", "MILA", "GEN5", "GEN3", "MUNI", "GEN1", "GEN1", "GEN5",
+                                              "GEN4", "PARI", "GEN3", "GEN4", "GEN1", "GEN2", "GEN3", "GEN2", "GEN2", "PRAC"};
+    return kDirs[code >= 0 && code < 20 ? code : 0];
+}
+
+pr::MatchSetup presentationSetup(const gameplay::MatchSetup& s) {
+    pr::MatchSetup p;
+    // 0x41C3C8: Training (mode 1 in 0x65EEC8) forces record 0x13; FE mode 5 is Training.
+    p.stadium = stadiumDir(s.mode == 5 ? 0x13 : s.stadium);
+    p.time = (s.timeOfDay & 3) >= 2 ? pr::TimeOfDay::Night : pr::TimeOfDay::Day; // "ddnn"[0x65EF10]
+    p.pitch = pr::Pitch(std::clamp(s.options.surfaceColumn, 0, 4));             // "chrsw"[0x65EED4]
+    p.pitchSize = std::uint8_t(s.options.pitchSize);
+    p.teamIndex = {s.teams[0], s.teams[1]};
+    return p;
+}
+
+ClipMap makeClipMap(const sim::AnimData& anim, const pr::MatchScene& scene) {
+    ClipMap m(anim.clips.size(), kNoClip);
+    for (std::size_t i = 0; i < anim.clips.size(); ++i) {
+        if (!anim.clips[i].loaded) continue;
+        std::string name = anim.clips[i].name;
+        for (auto& c : name) c = char(std::toupper(static_cast<unsigned char>(c)));
+        try {
+            m[i] = scene.clipIndex(name);
+        } catch (const std::exception&) {
+        }
+    }
+    return m;
+}
+
+// --------------------------------------------------------------------------------- World -> snapshot
+
+namespace {
+
+// FUN_004688CC: positions are pos (+0xBC, 16.16) >> 16; out-of-range objects are parked at 0x7D10.
+glm::vec3 recordPos(const sim::Vec3& p) {
+    int x = p.x >> 16, y = p.y >> 16, z = p.z >> 16;
+    if (x > 32000 || x < -32000 || z > 32000 || z < -32000) x = z = 0x7D10;
+    return {float(x), float(y), float(z)};
+}
+
+// FUN_00504730: the newest engine instance of the controller (head of ctl+0x10) gives the clip
+// (name record +0x0A), mirror (+0x20 bit 0), time (+0x28) and base yaw (+0x50). A cross-fade partner
+// (+0x04) is recorded with its weight; presentation draws one clip, so only the newest is shown.
+void animOf(const sim::World& w, const sim::AnimCtl& ctl, const ClipMap& clips, pr::PlayerView& v) {
+    v.clip = 0, v.clipTime = 0, v.mirror = false; // no instance: the record is the zero block 0x58E960
+    if (ctl.inst <= 0 || ctl.inst > sim::kAnimInstances) return;
+    const sim::AnimInstance& a = w.anim.inst[std::size_t(ctl.inst - 1)];
+    if (a.clip >= 0 && std::size_t(a.clip) < clips.size() && clips[std::size_t(a.clip)] != kNoClip) v.clip = clips[std::size_t(a.clip)];
+    else v.visible = false; // clip not in MOAI.VIV: nothing the renderer could pose
+    v.clipTime = float(a.time) / 256.0f; // 8.8 sim frames (60 Hz)
+    v.mirror = (a.flags & 1) != 0;
+    v.facing = float(a.angle & 0x3FF);
+}
+
+} // namespace
+
+pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr::MatchSnapshot& base, std::span<const sim::HumanBinding> humans) {
+    pr::MatchSnapshot s = base;
+    for (auto& p : s.players) p.visible = false;
+    for (int t = 0; t < 2; ++t) {
+        const sim::TeamState& T = w.teams[std::size_t(t)];
+        // Record player lists 0x65A454 / 0x65A81C: playerCount (& 0xF) entries of the team list.
+        for (int k = 0; k < (T.playerCount & 0xF) && k < sim::kPlayersPerTeam; ++k) {
+            const int pid = T.players[k];
+            if (pid < 0 || pid >= sim::kPlayers) continue;
+            const sim::PlayerState& P = w.players[std::size_t(pid)];
+            pr::PlayerView& v = s.players[std::size_t(pid)];
+            v.visible = true;
+            v.pos = recordPos(P.pos);
+            v.team = std::uint8_t(t);
+            v.role = P.slot == 0 ? pr::Role::Goalkeeper : pr::Role::Outfield;
+            animOf(w, P.anim, clips, v);
+            if (w.data && P.dbPlayer >= 0 && std::size_t(P.dbPlayer) < w.data->sheets[t].squad.size()) {
+                const pr::Look look = pr::lookOf(w.data->sheets[t].squad[std::size_t(P.dbPlayer)]);
+                v.shirtNumber = std::uint8_t(look.number);
+                v.skinTone = std::int8_t(look.skin);
+            }
+        }
+        s.attackDir[std::size_t(t)] = T.side == 0 ? 1 : -1; // side 0 defends goalLineZ[0] = -halfLength
+    }
+    // Referee: M 0x66764C (pos 0x667650, recorded at +0x2D8) and controller 0x6675F8.
+    pr::PlayerView& ref = s.officials[0];
+    const sim::PlayerState& R = w.players[sim::kReferee];
+    ref.visible = true;
+    ref.role = pr::Role::Referee;
+    ref.pos = recordPos(R.pos);
+    animOf(w, R.anim, clips, ref);
+    s.officialCount = 1;
+    // Ball: posI 0x669148, roll phase 0x6691DC, heading 0x6691E0 (record +0x2E0..+0x2E8).
+    s.ball.pos = {float(w.ball.posI.x), float(w.ball.posI.y), float(w.ball.posI.z)};
+    s.ball.rollPhase = w.ball.rollPhase & 3;
+    s.ball.heading = float(w.ball.heading & 0x3FF);
+    s.possessor = w.ball.possessor; // 0x669254 (Cam_getPossessor 0x4C2E50)
+    s.phase = w.match.phase;        // DAT_0065F22C (camera kick-off lead gate)
+    // HUD (HUD_drawScoreClock 0x4379FC): score 0x65E050, game time 0x437BF8, half 0x65F224.
+    s.hud.score = {w.match.score[0], w.match.score[1]};
+    {
+        // 0x437BF8 writes the added-time global 0x57EC24; evaluate on a copy so the sim state stays
+        // independent of the HUD.
+        sim::World tmp;
+        tmp.match = w.match;
+        s.hud.clockSeconds = float(sim::MatchClock_toGameSeconds(tmp, w.match.elapsedSec));
+    }
+    s.hud.period = w.match.periodIndex;
+    s.hud.controlled = {-1, -1};
+    for (std::size_t k = 0; k < humans.size() && k < 2; ++k) {
+        const int c = humans[k].controller;
+        if (c >= 0 && c < sim::kMaxControllers) s.hud.controlled[k] = w.controllers[std::size_t(c)].player - 1;
+    }
+    return s;
+}
+
+// --------------------------------------------------------------------------------- result / audio
+
+namespace {
+
+std::int32_t fcdbId(const sim::World& w, int pid) {
+    if (!w.data || pid < 0 || pid >= sim::kPlayers) return -1;
+    const sim::PlayerState& P = w.players[std::size_t(pid)];
+    const auto& squad = w.data->sheets[P.team & 1].squad;
+    return P.dbPlayer >= 0 && std::size_t(P.dbPlayer) < squad.size() ? squad[std::size_t(P.dbPlayer)].id : -1;
+}
+
+} // namespace
+
+gameplay::MatchResult resultOf(const sim::World& w) {
+    using T = sim::EventType;
+    gameplay::MatchResult r;
+    r.goals = {w.match.score[0], w.match.score[1]};
+    int periodType = 0;
+    const sim::SimEvent* last = nullptr;
+    for (const sim::SimEvent& e : w.events) {
+        switch (e.type) {
+        case T::PeriodStart:
+            periodType = e.b;
+            if (e.b == 2) r.extraTime = true; // period type 2 = extra time (MatchClock_toGameSeconds 0x437BF8: 15 min scale)
+            break;
+        case T::Goal:
+        case T::OwnGoal:
+            r.scorers.push_back({e.team, fcdbId(w, e.player), e.a, e.type == T::OwnGoal, e.b != 0});
+            break;
+        case T::YellowCard:
+        case T::RedCard:
+            r.cards.push_back({e.team, fcdbId(w, e.player), 0, e.type == T::RedCard});
+            break;
+        case T::Injury: r.injuries.push_back({e.team, fcdbId(w, e.player), 0}); break;
+        case T::ShootoutGoal:
+        case T::ShootoutMiss: r.penalties = {e.a, e.b}; break;
+        case T::MatchEnd:
+            // Decided by a goal in extra time (sudden death 0x470EFC ends the period at the goal).
+            r.goldenGoal = periodType == 2 && last && (last->type == T::Goal || last->type == T::OwnGoal) && last->frame == e.frame;
+            break;
+        default: break;
+        }
+        if (e.type != T::PeriodEnd && e.type != T::MatchEnd) last = &e;
+    }
+    return r;
+}
+
+audio::match::MatchEvent audioEvent(const sim::World& w, const sim::SimEvent& e) {
+    audio::match::MatchEvent m;
+    m.ev = e;
+    m.ballX = w.ball.posI.x, m.ballY = w.ball.posI.y, m.ballZ = w.ball.posI.z;
+    m.ballSpeed = w.ball.speed;       // 0x668460
+    m.apexHeight = w.ball.apexHeight; // 0x668470
+    using T = sim::EventType;
+    if ((e.type == T::Goal || e.type == T::OwnGoal) && e.player >= 0 && e.player < sim::kPlayers) {
+        // 0x4D7FE8 measures from the scorer's posI (+0xD4) when he is not the remembered commentary
+        // kicker 0x667294 (that memory, 0x4D61BC, is not simulated) to the goal the ball entered.
+        const sim::Vec3 goal{0, 0, w.pitch.goalLineZ[w.ball.posI.z > 0 ? 1 : 0]};
+        const sim::OctDist d = sim::octDistance(w.players[std::size_t(e.player)].posI, goal);
+        m.shotDistance = d.dist;
+        m.shotLateral = sim::iabs(d.dx);
+    }
+    if (e.type == T::Pass || e.type == T::Cross || e.type == T::Shot || e.type == T::Header || e.type == T::Clearance) {
+        if (e.player >= 0 && e.player < sim::kPlayers) m.kickPower = w.players[std::size_t(e.player)].kick.vec.dist; // player +0x198
+    }
+    return m;
+}
+
+// ------------------------------------------------------------------------------------------ MatchPlay
+
+MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup, std::vector<sim::HumanBinding> humans)
+    : gameDir_(gameDir), setup_(setup), humans_(std::move(humans)) {
+    data_ = std::make_unique<sim::MatchData>(gameplay::makeMatchData(setup_, gameDir_));
+    if (!sim::loadMatchAnimData(*data_, gameDir_)) throw std::runtime_error("AISEQS.TBI / MOAI.VIV not found under " + gameDir_.string());
+    sim::Options opt = setup_.options;
+    opt.rules |= 0x10; // match loader 0x41085F
+    runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_);
+}
+
+MatchPlay::~MatchPlay() = default;
+
+void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode) {
+    gameData_ = std::make_unique<pr::GameData>(gameDir_);
+    const pr::MatchSetup ps = presentationSetup(setup_);
+    scene_ = std::make_unique<pr::MatchScene>(r, *gameData_, ps);
+    clips_ = makeClipMap(data_->anim, *scene_);
+    base_ = {};
+    base_.time = ps.time;
+    base_.pitch = ps.pitch;
+    base_.pitchSize = ps.pitchSize;
+    base_.hud.teamNames = scene_->teamNames();
+    base_.camera.mode = mode;
+    camera.setMode(mode);
+    cur_ = prev_ = snapshotOf(world(), clips_, base_, humans_);
+    camera.tick(cur_, 0); // kick-off snap before the first tick (reset flags of Cam_applyPendingMode 0x45A578)
+}
+
+void MatchPlay::attachAudio(audio::Mixer* mixer) {
+    audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_));
+    audio::match::Teams teams;
+    for (int t = 0; t < 2; ++t) teams.team[std::size_t(t)] = data_->sheets[t].team.id;
+    for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
+    audio::match::Options o;
+    o.seed = setup_.seed;
+    o.halfWidth = world().pitch.halfWidth, o.halfLength = world().pitch.halfLength;
+    director_ = std::make_unique<audio::match::Director>(*audioData_, teams, o);
+    if (mixer) audioPlayer_ = std::make_unique<audio::match::Player>(*mixer, *audioData_);
+}
+
+bool MatchPlay::tick() {
+    if (runner_->finished()) return false;
+    const bool more = runner_->tick();
+    ++ticks_;
+    const sim::World& w = world();
+    if (director_) {
+        for (; eventsSeen_ < w.events.size(); ++eventsSeen_) director_->onEvent(audioEvent(w, w.events[eventsSeen_]));
+        director_->update(std::uint32_t(w.time.totalFrames));
+        if (audioPlayer_) audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
+    } else eventsSeen_ = w.events.size();
+    if (scene_) {
+        prev_ = cur_;
+        base_.camera.mode = camera.mode();
+        cur_ = snapshotOf(w, clips_, base_, humans_);
+        camera.tick(cur_, std::max(0, w.time.simFrames)); // 60 Hz frames of this tick (DAT_0065F1E0)
+    }
+    return more;
+}
+
+const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
+    if (!scene_) throw std::logic_error("MatchPlay::frame without attachRenderer");
+    const pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
+    return scene_->build(s, camera.camera(), enhanced, camera.yaw());
+}
+
+// ------------------------------------------------------------------------------------- bindings
+
+std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const std::int8_t> sides, std::vector<std::uint32_t>& deviceIds) {
+    const auto& devs = in.devices();
+    for (std::size_t i = 0; i < devs.size(); ++i) {
+        const int s = i < sides.size() ? sides[i] : 0;
+        in.assign(devs[i].id, s < 0 ? input::Side::Home : s > 0 ? input::Side::Away : input::Side::None);
+    }
+    std::vector<sim::HumanBinding> out;
+    deviceIds.clear();
+    for (const input::Device* d : in.humans()) {
+        if (int(out.size()) >= sim::kMaxControllers) break;
+        out.push_back({int(out.size()), d->side == input::Side::Home ? 0 : 1, 0});
+        deviceIds.push_back(d->id);
+    }
+    return out;
+}
+
+// ------------------------------------------------------------------------------------- windowed
+
+namespace {
+
+// The original in-match pause menu (DATA/BEART/PMPAUSG): Resume Match (RESM), Quit Match (QUIT),
+// Exit to Windows (EXIT). The other entries (replay, camera/controller select, team management,
+// options, statistics, restart) are not wired.
+class PauseMenu {
+public:
+    explicit PauseMenu(const std::filesystem::path& gameDir) : res_(gameDir, ui::Language::English) {
+        for (const auto& ref : ui::listScreens(gameDir))
+            if (ref.name == "PMPAUSG") screen_ = std::make_unique<ui::Screen>(ui::Screen::load(res_, ref));
+        if (!screen_) throw std::runtime_error("PMPAUSG layout not found");
+        reset();
+    }
+    void reset() { screen_->setFocus(screen_->find("RESM")); }
+    enum class Choice { None, Resume, Quit };
+    Choice key(std::string_view fej) {
+        if (fej != "FEJ_BUTC") {
+            screen_->navigate(fej);
+            return Choice::None;
+        }
+        return choose(screen_->focus());
+    }
+    Choice click(int x, int y) {
+        const int o = screen_->hitTest(x, y);
+        if (o >= 0) screen_->setFocus(o);
+        return choose(o);
+    }
+    void hover(int x, int y) {
+        if (int o = screen_->hitTest(x, y); o >= 0) screen_->setFocus(o);
+    }
+    render::Image image() { return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw())}; }
+
+private:
+    Choice choose(int o) {
+        if (o < 0) return Choice::None;
+        const std::string& n = screen_->name(o);
+        if (n == "RESM") return Choice::Resume;
+        if (n == "QUIT" || n == "EXIT") return Choice::Quit;
+        return Choice::None;
+    }
+    ui::Resources res_;
+    std::unique_ptr<ui::Screen> screen_;
+};
+
+} // namespace
+
+std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Window& window, input::Input& in,
+                                               const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup,
+                                               const MatchPlayOptions& opt) {
+    std::vector<std::uint32_t> devices;
+    const auto humans = bindHumans(in, setup.controllerSides, devices);
+    std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
+    MatchPlay match(gameDir, setup, humans);
+    match.attachRenderer(r, opt.camera);
+    if (opt.audio) {
+        try {
+            mixer = std::make_unique<audio::Mixer>();
+            match.attachAudio(mixer.get());
+        } catch (const std::exception& e) {
+            log::warn("match audio disabled: {}", e.what());
+        }
+    }
+    PauseMenu pause(gameDir);
+    bool paused = false;
+    render::TextureId pauseTex = 0;
+    render::SpriteBatch overlay;
+    TickClock clock;
+    std::uint64_t last = SDL_GetTicks();
+    std::uint32_t prevPad = 0;
+    log::info("match: kick-off, {} human controller(s)", humans.size());
+    while (!match.finished() && (opt.maxTicks <= 0 || match.ticks() < opt.maxTicks)) {
+        SDL_Event e;
+        auto [w, h] = window.pixelSize();
+        const float scale = SDL_GetWindowPixelDensity(window.sdl());
+        bool quit = false;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) quit = true;
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
+                const SDL_Keycode k = e.key.key;
+                if (k == SDLK_F11 || (k == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
+                    window.toggleFullscreen();
+                    continue;
+                }
+                if (k == SDLK_ESCAPE) { // Match_handleKeys 0x41AF54: pause
+                    paused = !paused;
+                    pause.reset();
+                    continue;
+                }
+                if (!paused && k >= SDLK_F1 && k <= SDLK_F8) match.camera.setMode(pr::CameraMode(k - SDLK_F1)); // camera ids 0..7
+                if (paused) {
+                    const char* fej = k == SDLK_UP ? "FEJ_UP" : k == SDLK_DOWN ? "FEJ_DOWN" : (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) ? "FEJ_BUTC" : nullptr;
+                    if (fej) {
+                        auto c = pause.key(fej);
+                        if (c == PauseMenu::Choice::Resume) paused = false;
+                        if (c == PauseMenu::Choice::Quit) quit = true;
+                    }
+                    continue;
+                }
+            }
+            if (paused && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
+                const float mx = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, my = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
+                render::Rect rr = render::fit4x3(w, h);
+                if (rr.w && rr.h) {
+                    const int vx = int((mx * scale - float(rr.x)) * 640 / float(rr.w)), vy = int((my * scale - float(rr.y)) * 480 / float(rr.h));
+                    if (e.type == SDL_EVENT_MOUSE_MOTION) pause.hover(vx, vy);
+                    else if (e.button.button == SDL_BUTTON_LEFT) {
+                        auto c = pause.click(vx, vy);
+                        if (c == PauseMenu::Choice::Resume) paused = false;
+                        if (c == PauseMenu::Choice::Quit) quit = true;
+                    }
+                }
+                continue;
+            }
+            if (!paused) in.handle(e);
+        }
+        if (quit) {
+            if (pauseTex) r.destroyTexture(pauseTex);
+            log::info("match: quit at tick {}", match.ticks());
+            return std::nullopt;
+        }
+        const std::uint64_t now = SDL_GetTicks();
+        const std::uint64_t dt = now - last;
+        last = now;
+        if (!paused) {
+            for (int n = clock.advance(dt); n > 0 && !match.finished(); --n) {
+                for (std::size_t c = 0; c < devices.size(); ++c) {
+                    const std::uint32_t bits = in.sample(devices[c]);
+                    if (c == 0) {
+                        if ((bits & 0x2000) && !(prevPad & 0x2000)) paused = true; // pad pause bit
+                        prevPad = bits;
+                    }
+                    match.setPad(int(c), bits);
+                }
+                if (paused) break;
+                match.tick();
+            }
+        }
+        render::Frame f = match.frame(paused ? 1.0f : clock.alpha(), opt.enhanced);
+        if (paused) {
+            if (pauseTex) r.destroyTexture(pauseTex);
+            pauseTex = r.createTexture(pause.image(), render::Wrap::Clamp);
+            overlay = f.ui ? *f.ui : render::SpriteBatch{};
+            overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
+            f.ui = &overlay;
+        }
+        if (window.minimized() || !r.present(f)) SDL_Delay(16);
+    }
+    if (pauseTex) r.destroyTexture(pauseTex);
+    const auto res = match.result();
+    log::info("match: {} {}-{} after {} ticks, {} sim events", match.finished() ? "full time" : "stopped (tick limit)", res.goals[0], res.goals[1],
+              match.ticks(), match.world().events.size());
+    return res;
+}
+
+// ------------------------------------------------------------------------------------- offscreen
+
+gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setup, const MatchOffscreen& o) {
+    // Script: "<tick> <controller> <bits hex>" sets the pad word from that tick on.
+    std::multimap<long, std::pair<int, std::uint32_t>> script;
+    if (!o.inputScript.empty()) {
+        std::ifstream f(o.inputScript);
+        if (!f) throw std::runtime_error("cannot open " + o.inputScript);
+        std::string line;
+        while (std::getline(f, line)) {
+            if (line.empty() || line[0] == '#') continue;
+            std::istringstream ls(line);
+            long t = 0;
+            int c = 0;
+            std::uint32_t bits = 0;
+            ls >> t >> c >> std::hex >> bits;
+            if (ls) script.emplace(t, std::pair{c, bits});
+        }
+    }
+    std::vector<sim::HumanBinding> humans;
+    for (std::size_t i = 0; i < setup.controllerSides.size() && humans.size() < std::size_t(sim::kMaxControllers); ++i)
+        if (setup.controllerSides[i]) humans.push_back({int(humans.size()), setup.controllerSides[i] < 0 ? 0 : 1, 0});
+    MatchPlay match(o.gameDir, setup, humans);
+    match.attachRenderer(r, o.camera);
+    match.attachAudio(nullptr);
+    std::vector<long> shots = o.shotTicks;
+    std::sort(shots.begin(), shots.end());
+    auto shoot = [&](long t) {
+        const std::string path = std::format("{}_t{:06d}.png", o.shotStem, t);
+        render::Image img = r.renderOffscreen(match.frame(1.0f, o.enhanced), o.width, o.height);
+        writeFile(path, formats::encodePng(img.width, img.height, img.rgba));
+        const auto& s = match.snapshot();
+        log::info("wrote {} (tick {}, clock {:.0f}s, score {}-{}, ball {:.0f},{:.0f},{:.0f}, possessor {})", path, t, s.hud.clockSeconds, s.hud.score[0],
+                  s.hud.score[1], s.ball.pos.x, s.ball.pos.y, s.ball.pos.z, s.possessor);
+    };
+    std::size_t nextShot = 0;
+    while (nextShot < shots.size() && shots[nextShot] <= 0) shoot(0), ++nextShot;
+    while (!match.finished() && (o.maxTicks <= 0 || match.ticks() < o.maxTicks)) {
+        for (auto [it, end] = script.equal_range(match.ticks()); it != end; ++it) match.setPad(it->second.first, it->second.second);
+        match.tick();
+        while (nextShot < shots.size() && shots[nextShot] <= match.ticks()) shoot(match.ticks()), ++nextShot;
+    }
+    const auto res = match.result();
+    log::info("match: stopped at tick {} ({}), score {}-{}, {} sim events, {} audio cues, state hash {:016x}", match.ticks(),
+              match.finished() ? "full time" : "tick limit", res.goals[0], res.goals[1], match.world().events.size(),
+              match.director() ? match.director()->timeline().size() : 0, sim::stateHash(match.world()));
+    if (!o.audioWav.empty() && match.director()) {
+        const auto pcm = audio::match::renderOffline(audio::match::AudioData::load(o.gameDir), match.director()->timeline(),
+                                                     std::uint32_t(match.world().time.totalFrames));
+        writeFile(o.audioWav, formats::toWav(pcm));
+        log::info("wrote {} ({} s of match audio)", o.audioWav, pcm.frames() / std::max(1u, pcm.sampleRate));
+    }
+    return res;
+}
+
+// ------------------------------------------------------------------------------------- --scene match
+
+int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config) {
+    gameplay::Game g = gameplay::Game::load(run.gameDir);
+    if (auto o = gameplay::loadOptions()) g.options = *o;
+    if (run.halfIndex >= 0) g.options.raw[gameplay::opt::HalfLength] = std::uint8_t(run.halfIndex);
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = run.home;
+    g.selection.sides[1].team = run.away;
+    g.selection.sides[1].kit = 1;
+    g.selection.controllerSides = {-1}; // keyboard on the home side
+    g.seed = run.seed ? run.seed : std::uint32_t(SDL_GetTicksNS());
+    const gameplay::MatchSetup setup = gameplay::makeMatchSetup(g);
+    log::info("match: {} v {}, seed {:#x}, {} min halves", g.data.teamName(std::size_t(run.home)), g.data.teamName(std::size_t(run.away)), setup.seed,
+              setup.options.halfLengthMinutes);
+    if (!run.windowed) {
+        auto renderer = render::createVulkanRenderer(cfg, settings);
+        MatchOffscreen o = run.offscreen;
+        o.gameDir = run.gameDir;
+        o.camera = run.camera;
+        o.enhanced = settings.mode == render::PresentMode::Enhanced;
+        if (o.shotStem.empty()) o.shotStem = "match";
+        if (o.shotTicks.empty()) o.shotTicks.push_back(o.maxTicks > 0 ? o.maxTicks : 1L << 30);
+        runMatchOffscreen(*renderer, setup, o);
+        renderer.reset();
+        return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
+    }
+    platform::Window window("FIFA 99", int(run.offscreen.width), int(run.offscreen.height), run.fullscreen);
+    cfg.instanceExtensions = platform::Window::vulkanInstanceExtensions();
+    cfg.createSurface = [&](VkInstance inst) {
+        VkSurfaceKHR surface = VK_NULL_HANDLE;
+        if (!SDL_Vulkan_CreateSurface(window.sdl(), inst, nullptr, &surface)) log::error("SDL_Vulkan_CreateSurface: {}", SDL_GetError());
+        return surface;
+    };
+    cfg.drawableSize = [&] { return window.pixelSize(); };
+    auto renderer = render::createVulkanRenderer(cfg, settings);
+    input::Input in(config);
+    MatchPlayOptions mo;
+    mo.camera = run.camera;
+    mo.enhanced = settings.mode == render::PresentMode::Enhanced;
+    mo.audio = run.audio;
+    if (run.windowed) mo.maxTicks = run.offscreen.maxTicks;
+    auto res = playMatch(*renderer, window, in, run.gameDir, setup, mo);
+    if (res) gameplay::ingestResult(g, setup, *res);
+    renderer.reset();
+    return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
+}
+
+} // namespace f99::app

@@ -2331,7 +2331,12 @@ void MatchSeq_run(World& w, int id) { // table 0x581008
 
 int SeqTrigger_busy(const World&, int) { return 0; } // PTR 0x581BB4: presentation triggers never block
 
-void CutScene_play(World& w, int) { w.match.cutScene = 1; } // 0x4643F0 prologue; no script selected
+// 0x4643F0 with DAT_0065EF54 & 0x40 clear (the script path 0x46442B is not modelled): DAT_0066341C = 1,
+// then 0x4644BE.. state 4 (Script_tick 0x463DD4 returns it to idle on the next tick).
+void CutScene_play(World& w, int) {
+    w.match.cutScene = 1;
+    w.match.scriptState = 4; // 0x4644E5
+}
 
 int CutScene_isReady(const World& w) { return (w.match.scriptState & 2) ? 0 : -1; } // 0x46520C, no script
 // 0x465294 (EAX = player): with no script loaded (DAT_006648BC == 0, the CutScene_play path the port

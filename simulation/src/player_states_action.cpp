@@ -96,15 +96,15 @@ bool Action_turnToOpponentTarget(World& w, int pid, std::int32_t n) {
 
 // 0x53DF6C state 0x300: kick in progress — approach the ball, arm and release the planned kick
 // (sub-steps via jump table 0x53DF4C), then hand the restart/out-of-play event to the referee.
-// `esi` mirrors the exe register: the "run again" test after most sub-steps (set to 1 by sub 0,
-// overwritten with the kick's contact frame by sub 2) and the value stored into stateTimer by
-// subs 1 and 5.
+// `esi` mirrors the exe register: cleared at the loop head 0x53DFC8 on every pass (the loop jumps
+// back to 0x53DFC5), set to 1 by sub 0 (one more pass) and to the kick's contact frame by sub 2; subs
+// 1 and 5 store it into stateTimer.
 void State300(World& w, int pid) {
     PlayerState& p = P(w, pid);
     const int animId0 = static_cast<int>(p.kick.animId); // [esp+0x40]
     const int kind = p.kick.kind;                        // [esp+0x4C] byte +0x1E0
-    std::int32_t esi = 0;
     for (;;) {
+        std::int32_t esi = 0; // 0x53DFC8 xor esi, esi
         switch (p.stateSub2) {
         case 0: // 0x53DFD6
             esi = 1;

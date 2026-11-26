@@ -15,8 +15,11 @@ namespace {
 struct Slot {
     int x, z, faceBall; // faceBall: angle (1024/turn) toward the centre spot for side 0
 };
+// F0/F1 are then replaced by the kick-off pair's walk targets: taker State180 0x535F4A (ball +-0x20 x toward
+// his own side, -6 z; the clip-0x151 branch is skipped when that clip exists), partner State181 0x536088
+// (x -+0x80 away from the taker's target, -0x10 z). Both face the ball.
 constexpr Slot kKicking[11] = {{0, -2300, 0},    {541, -1271, 958}, {232, -1271, 995}, {-270, -1301, 33}, {-618, -1271, 74}, {1081, -605, 851},
-                               {309, -636, 950}, {-270, -726, 58},  {-1081, -605, 173}, {154, -30, 799},  {-154, -30, 225}};
+                               {309, -636, 950}, {-270, -726, 58},  {-1081, -605, 173}, {32, -6, 798},    {-128, -16, 236}};
 constexpr Slot kDefending[11] = {{0, -2361, 0},    {656, -1392, 952}, {232, -1453, 998}, {-193, -1422, 22}, {-618, -1392, 68}, {965, -666, 866},
                                  {386, -757, 947}, {-193, -726, 42},  {-1043, -666, 163}, {348, -212, 857}, {-270, -303, 119}};
 
@@ -51,7 +54,8 @@ MatchDemo::MatchDemo(render::Renderer& r, const std::filesystem::path& gameDir, 
     ref.clip = idle;
     snapshot.officialCount = 1;
     snapshot.ball.pos = {0, 0, 0};
-    snapshot.possessor = 9; // the kick-off taker stands at the ball
+    snapshot.possessor = 9; // the kick-off taker (SetPiece_begin 0x44C3E0 gives him possession)
+    snapshot.phase = 0;     // kick-off waiting: Match_resetPhase 0x454CFC via MatchSeq_takeRestart 0x472ED8
     snapshot.hud.controlled = {9, -1};
     snapshot.hud.teamNames = scene->teamNames();
     snapshot.camera.mode = mode;

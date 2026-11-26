@@ -44,7 +44,8 @@ struct CompetitionMatch {
     bool played = false;                // +8 bit 1 (set by 0x44FD5C)
     std::uint8_t phase = 0;             // +0xB low 6 bits
     std::uint8_t day = 0, month = 0, year = 0, weekday = 0; // +9 bits 2..6, word +4 high 4 bits, +9 bits 0..1, +0xA bits 5..7
-    std::uint8_t kickoff = 0;           // +0xA low 5 bits (time code 0xC/0xD/0x13...)
+    std::uint8_t kickoff = 0;           // +0xA low 5 bits: kick-off hour (fixtures column "%2d.%02d", 0x4AEB28)
+    std::uint8_t minutes = 0;           // +8 >> 2: kick-off minutes as unpacked by 0x4AF34C (+0xB)
 };
 
 // League table row (phase +0x62 + i*0x12).
@@ -110,7 +111,15 @@ public:
     [[nodiscard]] std::vector<std::uint16_t> humanTeams() const; // stage +0x10
     [[nodiscard]] std::vector<CompetitionPhase> phases() const;
     [[nodiscard]] std::uint8_t currentPhase() const; // stage +0x11E
-    [[nodiscard]] const CompetitionMatch* currentMatch() const; // object +0 (0x4AAD78)
+    [[nodiscard]] const CompetitionMatch* currentMatch() const; // stage +0x11C (0x4AAD78)
+    // Front-end queries: 0x4AACAC structure kind of stage 0 (1 / 2 = league / group phases, else 0),
+    // 0x4AAFA4 round class (0..5), 0x4509F4 (via 0x4AAE30) true when no human team holds a qualification mark.
+    [[nodiscard]] std::uint8_t structureKind() const;
+    [[nodiscard]] std::uint8_t roundClass() const;
+    [[nodiscard]] bool humansOut() const;
+    // Dream League RANDOMISE (EGROUP 0x4EF380 -> 0x4ABB24); object +0x1152C counts them (EGROUP refuses at 100).
+    void randomiseGroups(const Game& g);
+    [[nodiscard]] std::uint16_t randomiseCount() const;
     [[nodiscard]] CompetitionMatch match(std::uint16_t index) const;
     [[nodiscard]] std::vector<CompetitionMatch> matchesInDateOrder() const; // stage +0x103E8 (0x4C9C48)
     [[nodiscard]] std::uint16_t matchDay() const;    // object +0x1145A

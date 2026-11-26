@@ -1,9 +1,17 @@
 // f99-simrun: runs a full headless match of the reconstructed FIFA 99 simulation between two
-// original database teams, printing events and (optionally) a state hash per tick.
-//   f99-simrun [--game DIR] [--home N] [--away N] [--seed N] [--half IDX] [--speed N]
-//              [--pitch N] [--mode N] [--hash] [--json out.json] [--inputs script.txt] [--max-ticks N]
+// original database teams and writes the event log, the final score and optionally a state hash
+// per tick.
+//   f99-simrun [--game DIR] [--home N] [--away N] [--seed N] [--half-minutes M] [--speed N]
+//              [--pitch N] [--mode N] [--json out.json] [--hashes out.txt] [--input script.txt]
+//              [--max-ticks N] [--quiet] [--trace N]
 // DIR defaults to $F99_GAME_DIR. Teams are FCDB team indices (see f99-dbexplorer --teams).
-// Script lines: "<tick> <controller> <team> <pad-bits hex>" (pad bits as Input_readPadBits 0x4664F8).
+// --half-minutes must be one of the front-end choices 4 6 8 10 20 45 120 (0x44E330).
+// Input script (human pads, one controller per human; AI plays every unbound side):
+//   bind <controller> <team 0|1> <device type 0..8>      Input_assignController 0x4554C0 at match start
+//   <tick> <controller> <pad word hex>                  ControllerState::padBits from that tick on
+// Pad word bits as Input_readPadBits 0x4664F8 (docs/INPUT.md): 1 up 2 down 4 right 8 left, 0x10 lob,
+// 0x20 pass, 0x40 shoot, 0x100 sprint, ...
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -12,6 +20,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "f99/sim/sim.hpp"
 
@@ -20,25 +29,49 @@ using namespace f99::sim;
 
 namespace {
 
-struct ScriptEntry {
-    int controller, team;
-    std::uint32_t bits;
+struct Script {
+    std::vector<HumanBinding> binds;
+    std::multimap<long, std::pair<int, std::uint32_t>> pads; // tick -> {controller, pad word}
 };
 
-std::multimap<long, ScriptEntry> loadScript(const std::string& path) {
-    std::multimap<long, ScriptEntry> m;
+Script loadScript(const std::string& path) {
+    Script s;
     std::ifstream in(path);
     if (!in) throw std::runtime_error("cannot open " + path);
     std::string line;
+    int lineNo = 0;
     while (std::getline(in, line)) {
-        if (line.empty() || line[0] == '#') continue;
+        ++lineNo;
+        if (const auto h = line.find('#'); h != std::string::npos) line.resize(h);
         std::istringstream ls(line);
-        long tick;
-        ScriptEntry e{};
-        ls >> tick >> e.controller >> e.team >> std::hex >> e.bits;
-        if (ls) m.emplace(tick, e);
+        std::string first;
+        if (!(ls >> first)) continue;
+        if (first == "bind") {
+            HumanBinding b;
+            if (!(ls >> b.controller >> b.team >> b.devType) || b.controller < 0 || b.controller >= kMaxControllers ||
+                b.devType < 0 || b.devType > 8)
+                throw std::runtime_error(path + ":" + std::to_string(lineNo) + ": bad bind line");
+            s.binds.push_back(b);
+            continue;
+        }
+        int c = 0;
+        std::uint32_t bits = 0;
+        const long tick = std::stol(first);
+        if (!(ls >> c >> std::hex >> bits) || c < 0 || c >= kMaxControllers || tick < 0)
+            throw std::runtime_error(path + ":" + std::to_string(lineNo) + ": bad pad line");
+        s.pads.emplace(tick, std::pair{c, bits});
     }
-    return m;
+    return s;
+}
+
+std::string jsonString(std::string_view s) {
+    std::string o = "\"";
+    for (const char ch : s) {
+        if (ch == '"' || ch == '\\') o += '\\';
+        if (static_cast<unsigned char>(ch) < 0x20) continue;
+        o += ch;
+    }
+    return o + '"';
 }
 
 } // namespace
@@ -49,68 +82,114 @@ int main(int argc, char** argv) {
         fs::path game = env ? env : "";
         std::size_t home = 0, away = 1;
         std::uint32_t seed = 1;
-        long maxTicks = 30 * 60 * 60 * 6; // safety cap: 6 h of game ticks
-        bool hash = false;
-        std::string jsonOut, script;
+        long maxTicks = 30L * 60 * 60 * 6; // safety cap: 6 h of game ticks
+        long traceEvery = 0;
+        bool quiet = false;
+        std::string jsonOut, hashOut, scriptPath;
         Options opt;
         for (int i = 1; i < argc; ++i) {
-            std::string a = argv[i];
-            auto next = [&] { if (i + 1 >= argc) throw std::runtime_error(a + " needs a value"); return std::string(argv[++i]); };
+            const std::string a = argv[i];
+            auto next = [&] {
+                if (i + 1 >= argc) throw std::runtime_error(a + " needs a value");
+                return std::string(argv[++i]);
+            };
             if (a == "--game") game = next();
             else if (a == "--home") home = std::stoul(next());
             else if (a == "--away") away = std::stoul(next());
             else if (a == "--seed") seed = static_cast<std::uint32_t>(std::stoul(next(), nullptr, 0));
-            else if (a == "--half") opt.halfLengthMinutes = kHalfLengthMinutes[std::stoi(next()) % 7];
+            else if (a == "--half-minutes") {
+                const int m = std::stoi(next());
+                if (std::find(std::begin(kHalfLengthMinutes), std::end(kHalfLengthMinutes), m) == std::end(kHalfLengthMinutes))
+                    throw std::runtime_error("--half-minutes must be 4, 6, 8, 10, 20, 45 or 120");
+                opt.halfLengthMinutes = m;
+            }
             else if (a == "--speed") opt.gameSpeed = std::stoi(next());
             else if (a == "--pitch") opt.pitchSize = std::stoi(next());
             else if (a == "--mode") opt.gameMode = std::stoi(next());
-            else if (a == "--hash") hash = true;
             else if (a == "--json") jsonOut = next();
-            else if (a == "--inputs") script = next();
+            else if (a == "--hashes") hashOut = next();
+            else if (a == "--input") scriptPath = next();
             else if (a == "--max-ticks") maxTicks = std::stol(next());
+            else if (a == "--quiet") quiet = true;
+            else if (a == "--trace") traceEvery = std::stol(next());
             else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 2; }
         }
         if (game.empty()) { std::fprintf(stderr, "set --game or F99_GAME_DIR\n"); return 2; }
+        opt.rules |= 0x10; // the match loader sets it (0x41085F): referee walks instead of warping
+
         const auto db = loadFcdb(game);
+        if (home >= db.teams.size() || away >= db.teams.size()) throw std::runtime_error("team index out of range");
         MatchData data;
         data.sheets[0] = makeTeamSheet(db, home);
         data.sheets[1] = makeTeamSheet(db, away);
-        loadMatchTables(data, game);
-        const auto inputs = script.empty() ? std::multimap<long, ScriptEntry>{} : loadScript(script);
+        if (!loadFormationTables(data, game)) throw std::runtime_error("cannot load GEN4TBLS.T");
+        if (!loadMatchAnimData(data, game)) throw std::runtime_error("cannot load AISEQS.TBI / MOAI.VIV");
+        const Script script = scriptPath.empty() ? Script{} : loadScript(scriptPath);
 
-        SimRunner run(data, opt, seed);
+        SimRunner run(data, opt, seed, script.binds);
+        std::ofstream hashes;
+        if (!hashOut.empty()) {
+            hashes.open(hashOut);
+            if (!hashes) throw std::runtime_error("cannot write " + hashOut);
+        }
         std::size_t printed = 0;
         long tick = 0;
         auto flush = [&] {
             const auto& ev = run.world().events;
             for (; printed < ev.size(); ++printed) {
                 const SimEvent& e = ev[printed];
-                std::printf("%7u %-14.*s team=%2d player=%3d a=%d b=%d\n", e.frame, static_cast<int>(eventName(e.type).size()),
+                if (quiet || e.type == EventType::Possession) continue;
+                std::printf("%7u %-13.*s team=%2d player=%3d a=%d b=%d\n", e.frame, static_cast<int>(eventName(e.type).size()),
                             eventName(e.type).data(), e.team, e.player, e.a, e.b);
             }
         };
         while (tick < maxTicks) {
-            for (auto [it, end] = inputs.equal_range(tick); it != end; ++it)
-                setPadBits(run.world(), it->second.controller, it->second.team, it->second.bits);
+            for (auto [it, end] = script.pads.equal_range(tick); it != end; ++it)
+                run.setPadBits(it->second.first, it->second.second);
             const bool more = run.tick();
             ++tick;
             flush();
-            if (hash) std::printf("hash %ld %016llx\n", tick, static_cast<unsigned long long>(stateHash(run.world())));
+            if (traceEvery > 0 && tick % traceEvery == 0) {
+                const World& tw = run.world();
+                const BallState& b = tw.ball;
+                std::printf("trace t=%ld f=%d phase=%d status=%x seq=%d/%d sec=%d+%d ball=(%d,%d,%d) poss=%d lt=%d pw=%d/%d st:",
+                            tick, tw.time.totalFrames, tw.match.phase, tw.match.status, tw.match.seqId, tw.match.seqStep,
+                            tw.match.elapsedSec, tw.match.injurySec, b.posI.x, b.posI.y, b.posI.z,
+                            b.possessor, b.lastToucher, tw.teams[0].possWinner, tw.teams[1].possWinner);
+                for (int i = 0; i < kPlayers; ++i) std::printf(" %x.%d", tw.players[i].state, tw.players[i].stateSub2);
+                std::printf("\n");
+            }
+            if (hashes) hashes << tick << ' ' << std::hex << stateHash(run.world()) << std::dec << '\n';
             if (!more) break;
         }
-        const MatchResult r = matchResult(run.world());
-        std::printf("final %d-%d after %ld ticks (%d periods)%s\n", r.goals[0], r.goals[1], tick, run.periodIndex(),
-                    run.finished() ? "" : " [not finished]");
+        const World& w = run.world();
+        std::map<std::string_view, int> counts;
+        for (const SimEvent& e : w.events) ++counts[eventName(e.type)];
+        std::printf("final %d-%d after %ld ticks (%d periods)%s\n", w.match.score[0], w.match.score[1], tick,
+                    run.periodIndex(), run.finished() ? "" : " [not finished]");
+        for (const auto& [name, n] : counts) std::printf("  %-13.*s %d\n", static_cast<int>(name.size()), name.data(), n);
+
         if (!jsonOut.empty()) {
             std::ofstream o(jsonOut);
-            o << "{\"home\":" << home << ",\"away\":" << away << ",\"seed\":" << seed << ",\"ticks\":" << tick
-              << ",\"score\":[" << r.goals[0] << ',' << r.goals[1] << "],\"finalHash\":\"" << std::hex
-              << stateHash(run.world()) << std::dec << "\",\"events\":[";
-            const auto& ev = run.world().events;
-            for (std::size_t k = 0; k < ev.size(); ++k)
-                o << (k ? ",\n" : "\n") << "{\"frame\":" << ev[k].frame << ",\"type\":\"" << eventName(ev[k].type)
-                  << "\",\"team\":" << int(ev[k].team) << ",\"player\":" << int(ev[k].player) << ",\"a\":" << ev[k].a
-                  << ",\"b\":" << ev[k].b << '}';
+            if (!o) throw std::runtime_error("cannot write " + jsonOut);
+            o << "{\"home\":{\"index\":" << home << ",\"id\":" << data.sheets[0].team.id
+              << "},\"away\":{\"index\":" << away << ",\"id\":" << data.sheets[1].team.id
+              << "},\"seed\":" << seed << ",\"halfMinutes\":" << opt.halfLengthMinutes << ",\"ticks\":" << tick
+              << ",\"finished\":" << (run.finished() ? "true" : "false") << ",\"periods\":" << run.periodIndex()
+              << ",\"score\":[" << w.match.score[0] << ',' << w.match.score[1] << "],\"finalHash\":\"" << std::hex
+              << stateHash(w) << std::dec << "\",\"counts\":{";
+            bool firstCount = true;
+            for (const auto& [name, n] : counts) {
+                o << (firstCount ? "" : ",") << jsonString(name) << ':' << n;
+                firstCount = false;
+            }
+            o << "},\"events\":[";
+            for (std::size_t k = 0; k < w.events.size(); ++k) {
+                const SimEvent& e = w.events[k];
+                o << (k ? ",\n" : "\n") << "{\"frame\":" << e.frame << ",\"type\":" << jsonString(eventName(e.type))
+                  << ",\"team\":" << int(e.team) << ",\"player\":" << int(e.player) << ",\"a\":" << e.a << ",\"b\":" << e.b
+                  << '}';
+            }
             o << "\n]}\n";
         }
         return run.finished() ? 0 : 1;

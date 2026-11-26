@@ -2,6 +2,7 @@
 //   fifa99 --scene pitch                       window (F11 / Alt+Enter fullscreen, ESC quits)
 //   fifa99 --screenshot out.png --scene ui     offscreen render to PNG, no window
 #include "match_demo.hpp"
+#include "match_play.hpp"
 #include "frontend.hpp"
 #include "scenes.hpp"
 
@@ -28,7 +29,8 @@ using namespace f99;
 namespace {
 
 constexpr const char* kUsage =
-    "usage: fifa99 [--scene pitch|ui|match-demo|frontend] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
+    "usage: fifa99 [--scene pitch|ui|match-demo|match|frontend] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
+    "              [--home N --away N --seed N --half 0..6 --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
     "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
     "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa]\n"
     "              [--screenshot out.png --width W --height H] [--fullscreen] [--frames N] [--smoke]\n"
@@ -36,7 +38,9 @@ constexpr const char* kUsage =
     "  Defaults come from settings.ini (fifa99-launcher; $F99_CONFIG overrides its path); the\n"
     "  game directory from [game] data, F99_GAME_DIR or --game-dir (later wins), as do flags.\n"
     "  Validation is also enabled by F99_VK_VALIDATION=1. --smoke resizes and toggles\n"
-    "  fullscreen during the first 90 frames (swapchain recreation check).\n";
+    "  fullscreen during the first 90 frames (swapchain recreation check).\n"
+    "  --scene match: playable match (FCDB team indices --home/--away, default 110 v 69); with\n"
+    "  --screenshot or --match-ticks it runs offscreen: N ticks (0 = full time), PNGs <stem>_t<tick>.png.\n";
 
 std::uint32_t parseUint(std::string_view s) {
     std::uint32_t v = 0;
@@ -47,6 +51,8 @@ std::uint32_t parseUint(std::string_view s) {
 
 int run(int argc, char** argv) {
     std::string scene = "pitch", screenshot, pitch = "NM", gameDir, feScript, feStart = "LEGALSCR";
+    app::MatchSceneRun matchRun;
+    bool matchOffscreen = false;
     presentation::MatchSetup match;
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     std::uint32_t width = 1280, height = 960, frames = 0;
@@ -97,6 +103,22 @@ int run(int argc, char** argv) {
         else if (a == "--fe-script") feScript = next();
         else if (a == "--fe-start") feStart = next();
         else if (a == "--smoke") smoke = true;
+        else if (a == "--home") matchRun.home = std::stoi(std::string(next()));
+        else if (a == "--away") matchRun.away = std::stoi(std::string(next()));
+        else if (a == "--seed") matchRun.seed = std::uint32_t(std::stoul(std::string(next()), nullptr, 0));
+        else if (a == "--half") matchRun.halfIndex = std::stoi(std::string(next()));
+        else if (a == "--match-ticks") matchRun.offscreen.maxTicks = std::stol(std::string(next())), matchOffscreen = true;
+        else if (a == "--match-input") matchRun.offscreen.inputScript = next();
+        else if (a == "--match-audio") matchRun.offscreen.audioWav = next();
+        else if (a == "--no-audio") matchRun.audio = false;
+        else if (a == "--match-shots") {
+            std::string v(next());
+            for (std::size_t p = 0; p < v.size();) {
+                std::size_t c = v.find(',', p);
+                matchRun.offscreen.shotTicks.push_back(std::stol(v.substr(p, c - p)));
+                p = c == std::string::npos ? v.size() : c + 1;
+            }
+        }
         else if (a == "--no-msaa") settings.msaa = false;
         else if (a == "--vk-validation") cfg.validation = true;
         else if (a == "--mode") {
@@ -115,7 +137,19 @@ int run(int argc, char** argv) {
         } else throw std::invalid_argument("unknown argument '" + std::string(a) + "'\n" + kUsage);
     }
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
-    if (scene == "frontend") return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen}, cfg, settings);
+    if (scene == "frontend") return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen, matchOffscreen ? matchRun.offscreen.maxTicks : -1}, cfg, settings);
+    if (scene == "match") {
+        matchRun.gameDir = gameDir;
+        matchRun.camera = camera;
+        matchRun.fullscreen = fullscreen;
+        matchRun.offscreen.width = width, matchRun.offscreen.height = height;
+        if (!screenshot.empty()) {
+            matchOffscreen = true;
+            matchRun.offscreen.shotStem = screenshot.ends_with(".png") ? screenshot.substr(0, screenshot.size() - 4) : screenshot;
+        }
+        matchRun.windowed = !matchOffscreen || smoke; // --smoke: window run limited by --match-ticks
+        return app::runMatchScene(matchRun, cfg, settings, loaded.settings);
+    }
 
     // Frame source: the asset demo scenes are static; match-demo ticks at 30 Hz (F1..F8 cameras, F9 replay orbit).
     auto makeSource = [&](render::Renderer& r) {

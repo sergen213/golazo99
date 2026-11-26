@@ -1,7 +1,6 @@
 # Match simulation tests (area: sim). Needs the f99_sim target (root add_subdirectory(simulation)).
-# F99_SIM_LINKS: f99_sim does not fully link yet (Anim_evalSkeleton 0x460ACC is unported, see
-# docs/SIMULATION_STATUS.md). Tests/tools that pull the whole player pipeline are gated until it does.
-option(F99_SIM_LINKS "Build sim targets that need the fully linked simulation" OFF)
+# F99_SIM_LINKS: build the targets that need the fully linked simulation (default ON; f99_sim links).
+option(F99_SIM_LINKS "Build sim targets that need the fully linked simulation" ON)
 if(TARGET f99_sim)
   set(_sim_tests test_sim_core test_gen4tbls)
   if(F99_SIM_LINKS)

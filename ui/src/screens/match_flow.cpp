@@ -202,7 +202,8 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
         return true;
     }
     case SM_BACKWARD: // 0x4ECCD4
-        fe.gotoScreen(g.mode == GameMode::GoldenGoal ? "GTEAM" : "FTEAM");
+        if (g.mode == GameMode::DreamLeague || std::uint8_t(g.mode) >= 8) fe.back(); // seasons: back to the table screen
+        else fe.gotoScreen(g.mode == GameMode::GoldenGoal ? "GTEAM" : "FTEAM");
         return true;
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) return stadium(fe, {.id = SM_FORWARD});
@@ -272,8 +273,17 @@ bool load(FrontEnd& fe, const ScreenMsg& m) {
             g.selection.sides[0].team = int(g.data.teamIndex(d[1]));
             g.selection.sides[1].team = int(g.data.teamIndex(d[2]));
         }
-        fe.requestMatch(gameplay::makeMatchSetup(g));
-        fe.gotoScreen("MATCHSEL"); // the exe returns to the mode's screen after the match
+        std::uint8_t md = std::uint8_t(g.mode);
+        const auto* cm = g.competition.active() && (md == 3 || (md >= 8 && md <= 11)) ? g.competition.currentMatch() : nullptr;
+        if (cm) { // competition: the current human fixture (0x4AAD78), synced first (0x4A9DA4 + 0x52D530 part)
+            g.selection.sides[0].team = int(g.data.teamIndex(cm->home));
+            g.selection.sides[1].team = int(g.data.teamIndex(cm->away));
+            g.competition.beforeUserMatch(g);
+        }
+        auto setup = gameplay::makeMatchSetup(g);
+        if (cm) setup.competitionFixture = cm->index;
+        fe.requestMatch(std::move(setup));
+        fe.matchFinished(false); // screen to resume on; the app calls matchFinished again after the match
         return true;
     }
     default: return true;

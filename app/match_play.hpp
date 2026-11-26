@@ -1,0 +1,168 @@
+#pragma once
+// Playable match: gameplay::MatchSetup -> f99_sim (SimRunner, 30 Hz ticks independent of the render
+// rate) with human pad words from f99_input, World -> presentation::MatchSnapshot per tick exactly as
+// the exe's replay/render record reads player state (FUN_004688CC + FUN_00504730, read back by
+// FUN_00468370 for Players_draw 0x411F64), match audio from the sim event stream, the original pause
+// screen (PMPAUSG), F1..F8 cameras, and the MatchResult back to the front end. See docs/MATCH_PLAY.md.
+#include "f99/audio/match_audio.hpp"
+#include "f99/config/settings.hpp"
+#include "f99/gameplay/match_setup.hpp"
+#include "f99/presentation/camera.hpp"
+#include "f99/presentation/match_scene.hpp"
+#include "f99/renderer/vulkan.hpp"
+#include "f99/sim/sim.hpp"
+
+#include <cstdint>
+#include <filesystem>
+#include <memory>
+#include <optional>
+#include <span>
+#include <string>
+#include <vector>
+
+namespace f99::audio {
+class Mixer;
+}
+namespace f99::input {
+class Input;
+}
+namespace f99::platform {
+class Window;
+}
+
+namespace f99::app {
+
+// Stadium directory under DATA/STADIUM for the stadium code (options +0x21): the 0x30-byte records
+// at 0x57C688 indexed by the loader FUN_0041C3C8 (EAX = code, name pointer at record +0).
+[[nodiscard]] std::string stadiumDir(int code);
+// Presentation setup of a front-end match: stadium, time of day (loader "ddnn"[0x65EF10]), pitch
+// surface letter (0x65EED4 -> "chrsw"), pitch size and the FCDB teams.
+[[nodiscard]] presentation::MatchSetup presentationSetup(const gameplay::MatchSetup& s);
+
+// sim clip index (AnimData::clips, AISEQS name table) -> MOAI.VIV entry index (the record's u16 name
+// record +0x0A index, FUN_00504730); kNoClip when MOAI.VIV has no such member.
+inline constexpr std::uint16_t kNoClip = 0xFFFF;
+using ClipMap = std::vector<std::uint16_t>;
+[[nodiscard]] ClipMap makeClipMap(const sim::AnimData& anim, const presentation::MatchScene& scene);
+
+// One tick's snapshot of `w`. `base` provides the static fields (time of day, pitch, team names,
+// camera mode); `humans` lists the bound controllers (HUD indicator for the first two).
+[[nodiscard]] presentation::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const presentation::MatchSnapshot& base,
+                                                     std::span<const sim::HumanBinding> humans);
+// Result of a finished (or abandoned) match from the sim state and its event stream. Player ids are
+// FCDB player ids (what gameplay::ingestResult expects).
+[[nodiscard]] gameplay::MatchResult resultOf(const sim::World& w);
+// Director input for a sim event (the world values the exe's audio detectors read at that point).
+[[nodiscard]] audio::match::MatchEvent audioEvent(const sim::World& w, const sim::SimEvent& e);
+
+// Wall clock -> 30 Hz game ticks (MatchLoop_tickTimerCallback 0x41B704 feeds the loop from a timer);
+// alpha() = fraction of the next tick elapsed (render interpolation, DAT_0057F5E4 in 16.16).
+struct TickClock {
+    std::uint64_t acc = 0; // ms * 30, remainder below one tick
+    int advance(std::uint64_t ms) {
+        acc += ms * 30;
+        // shortcut: drops backlog beyond 15 ticks (0.5 s, e.g. a stalled window); upgrade if the exe's catch-up rule gets traced.
+        if (acc > 15'000) acc = 15'000 + acc % 1000;
+        const int n = int(acc / 1000);
+        acc %= 1000;
+        return n;
+    }
+    [[nodiscard]] float alpha() const { return float(acc) / 1000.0f; }
+};
+
+class MatchPlay {
+public:
+    // Loads the sim inputs (sheets, GEN4TBLS.T, AISEQS.TBI + MOAI.VIV), binds the human controllers
+    // and kicks off.
+    MatchPlay(const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup, std::vector<sim::HumanBinding> humans);
+    ~MatchPlay();
+    MatchPlay(const MatchPlay&) = delete;
+    MatchPlay& operator=(const MatchPlay&) = delete;
+
+    // Rendering: loads the stadium/players/HUD art. Without it tick() only simulates.
+    void attachRenderer(render::Renderer& r, presentation::CameraMode mode);
+    // Audio: loads DATA/AUDIO and starts the director; `mixer` null keeps the cue timeline only.
+    void attachAudio(audio::Mixer* mixer);
+
+    void setPad(int controller, std::uint32_t bits) { runner_->setPadBits(controller, bits); }
+    // One 30 Hz game tick: sim step, snapshot, camera, audio. False once the match is over.
+    bool tick();
+    // Frame interpolated `alpha` (0..1) from the previous to the current tick (attachRenderer first).
+    const render::Frame& frame(float alpha, bool enhanced);
+
+    [[nodiscard]] bool finished() const { return runner_->finished(); }
+    [[nodiscard]] long ticks() const { return ticks_; }
+    [[nodiscard]] const sim::World& world() const { return runner_->world(); }
+    [[nodiscard]] std::span<const sim::HumanBinding> humans() const { return humans_; }
+    [[nodiscard]] const presentation::MatchSnapshot& snapshot() const { return cur_; }
+    [[nodiscard]] const audio::match::Director* director() const { return director_.get(); }
+    [[nodiscard]] gameplay::MatchResult result() const { return resultOf(world()); }
+    presentation::MatchCamera camera;
+
+private:
+    std::filesystem::path gameDir_;
+    gameplay::MatchSetup setup_;
+    std::vector<sim::HumanBinding> humans_;
+    std::unique_ptr<sim::MatchData> data_;
+    std::unique_ptr<sim::SimRunner> runner_;
+    long ticks_ = 0;
+    std::size_t eventsSeen_ = 0;
+    // presentation
+    std::unique_ptr<presentation::GameData> gameData_;
+    std::unique_ptr<presentation::MatchScene> scene_;
+    ClipMap clips_;
+    presentation::MatchSnapshot base_, prev_, cur_;
+    // audio
+    std::unique_ptr<audio::match::AudioData> audioData_;
+    std::unique_ptr<audio::match::Director> director_;
+    std::unique_ptr<audio::match::Player> audioPlayer_;
+};
+
+// Human bindings for MatchSetup::controllerSides (index i = input device i; -1 home, 0 none, 1 away):
+// assigns the devices' sides in `in` and returns one binding per human (controller c = c-th human,
+// device type 0 as f99_input reports the keyboard layout). `deviceIds[c]` = the device of controller c.
+std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const std::int8_t> sides, std::vector<std::uint32_t>& deviceIds);
+
+struct MatchPlayOptions {
+    presentation::CameraMode camera = presentation::CameraMode::Tele;
+    bool enhanced = false;
+    bool audio = true;
+    long maxTicks = 0; // > 0: stop after this many ticks (window smoke runs; returns the result so far)
+};
+
+// Windowed match from kick-off to full time (ESC: pause menu PMPAUSG, Resume / Quit Match). Returns
+// nullopt when the user quits (or closes the window) before full time.
+std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Window& window, input::Input& in,
+                                               const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup,
+                                               const MatchPlayOptions& opt);
+
+// Offscreen run: `maxTicks` ticks (0 = to full time) with scripted pad words, PNG screenshots at the
+// listed ticks (`<shotStem>_t<tick>.png`) and optionally the audio timeline mixed to a WAV file.
+struct MatchOffscreen {
+    std::filesystem::path gameDir;
+    long maxTicks = 0;
+    std::vector<long> shotTicks;
+    std::string shotStem;            // e.g. /tmp/match -> /tmp/match_t000300.png
+    std::uint32_t width = 1280, height = 960;
+    std::string inputScript;         // lines "<tick> <controller> <pad bits hex>" (held until changed)
+    std::string audioWav;            // non-empty: offline mixdown of the audio timeline
+    presentation::CameraMode camera = presentation::CameraMode::Tele;
+    bool enhanced = false;
+};
+// Returns the result (also when stopped at maxTicks before full time).
+gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setup, const MatchOffscreen& o);
+
+// `fifa99 --scene match`: a friendly between FCDB teams `home`/`away` set up through the gameplay layer
+// (options.sav or defaults, keyboard on the home side), windowed or offscreen.
+struct MatchSceneRun {
+    std::filesystem::path gameDir;
+    int home = 110, away = 69;
+    std::uint32_t seed = 0;      // 0 = from the clock
+    int halfIndex = -1;          // options +0x23 half length index 0..6 (-1 = options value)
+    presentation::CameraMode camera = presentation::CameraMode::Tele;
+    bool windowed = true, fullscreen = false, audio = true;
+    MatchOffscreen offscreen;
+};
+int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config);
+
+} // namespace f99::app

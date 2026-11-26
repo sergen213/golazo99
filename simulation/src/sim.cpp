@@ -251,10 +251,13 @@ void Sim_advance(World& w, Fixed simDt, Fixed clockDt) {
     Sim_dispatchTimeSlice(w, simDt, clockDt, kSliceCap);
 }
 
-SimRunner::SimRunner(const MatchData& data, const Options& opt, std::uint32_t seed) {
+SimRunner::SimRunner(const MatchData& data, const Options& opt, std::uint32_t seed,
+                     std::span<const HumanBinding> humans) {
     w_.data = &data;
     w_.opt = opt;
     Match_init(w_, seed);
+    if (w_.opt.gameMode != 2) // 0x40A6D3
+        for (const HumanBinding& h : humans) Input_assignController(w_, h.controller, h.team, h.devType);
     Match_startPeriod(w_);
     period_ = 1;
 }

@@ -394,8 +394,8 @@ void PlayerAI_reset_4BEC34(World& w) {
         goalCell(w, a, b, 3, 5, r + 0x29, r + 0x2a);
         goalCell(w, a, b, 3, 3, r + 0x2b, r + 0x2c);
         std::int8_t x1, y1, z1, x2, y2, z2;
-        untraced_Anim_poseExtent(w, a, 1, &x1, &y1, &z1);
-        untraced_Anim_poseExtent(w, b, 1, &x2, &y2, &z2);
+        Anim_poseExtent(w, a, 1, &x1, &y1, &z1);
+        Anim_poseExtent(w, b, 1, &x2, &y2, &z2);
         // 0x4BEE26: Anim_clipFrames(a) when byte +0x28 is 0 or 2; the result is discarded.
         w32(r + 4, a);
         w32(r + 8, b);
@@ -417,7 +417,7 @@ void PlayerAI_reset_4BEC34(World& w) {
         const std::int32_t l10 = contact(w, a, &l4, &l8);
         const std::int32_t lc = Anim_boneHeightAt(w, a, -0x62);
         std::int8_t x, y, z;
-        untraced_Anim_poseExtent(w, a, 1, &x, &y, &z); // written straight into +0x14/+0x15/+0x16
+        Anim_poseExtent(w, a, 1, &x, &y, &z); // written straight into +0x14/+0x15/+0x16
         w8(r + 0x14, x);
         w8(r + 0x15, y);
         w8(r + 0x16, z);
@@ -435,7 +435,7 @@ void PlayerAI_reset_4BEC34(World& w) {
         const std::int32_t l0 = contact(w, a, &l8, &lc);
         const std::int32_t l10 = Anim_boneHeightAt(w, a, -0x62);
         std::int8_t x, y, z;
-        untraced_Anim_poseExtent(w, a, 1, &x, &y, &z);
+        Anim_poseExtent(w, a, 1, &x, &y, &z);
         w8(r + 0x10, x);
         w8(r + 0x11, y);
         w8(r + 0x12, z);

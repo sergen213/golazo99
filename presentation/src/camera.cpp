@@ -192,6 +192,12 @@ void MatchCamera::setMode(CameraMode m) {
 void MatchCamera::tick(const MatchSnapshot& s, int frames) {
     constexpr float kTick = 1.0f / 30.0f;
     if (!started_) setMode(mode_), started_ = true;
+    frame_ += frames; // stands in for the frame counter DAT_0065F1D4
+    // Kick-off: on director event 0x14 with restart type 0 (0x467268 -> 0x4672C4) the exe queues camera
+    // mode 19, whose init 0x48C334 arms the lead gate (0x48C37D). Phase 0 exists only while a kick-off
+    // waits (Match_resetPhase 0x454CFC), so entering it stands in for that event.
+    if (s.phase == 0 && lastPhase_ != 0) leadGate_ = frame_ + 60;
+    lastPhase_ = s.phase;
     // FOV smoothstep glide over 1.5 s (Hermite with zero tangents, Cam_fovGlideStep 0x4E9E8C).
     if (fovGlide_ < 1.5f) {
         fovGlide_ = std::min(1.5f, fovGlide_ + kTick * float(frames) / 2.0f);
@@ -272,7 +278,8 @@ void MatchCamera::tick(const MatchSnapshot& s, int frames) {
 
     // --- look-at (FollowCam_computeLookat 0x4C30D8): ball, led ahead of the ball holder ---
     glm::ivec3 look = ball;
-    if (holder) {
+    if (leadGate_ && s.phase != 0 && leadGate_ <= frame_) leadGate_ = 0; // 0x4C3293..0x4C32B1
+    if (holder && !leadGate_) {
         int i = zoneOf(look.z, m.leadKeys);
         std::span<const int> leads = holderDir >= 0 ? m.lead1 : m.lead0;
         int lead = leads[std::size_t(std::min<int>(i, int(leads.size()) - 1))];

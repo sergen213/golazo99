@@ -90,6 +90,9 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
 #include "f99/file.hpp"
 #include "f99/formats/png.hpp"
 #include "f99/platform/window.hpp"
+#include "f99/config/settings.hpp"
+#include "f99/input/input.hpp"
+#include "match_play.hpp"
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_timer.h>
@@ -130,7 +133,22 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             log::info("wrote {} (screen {})", path, scene.fe().currentName());
         };
         runFrontEndScript(scene, run.script, shoot);
-        if (auto m = scene.fe().takeMatchRequest()) logMatch(*m, scene.game());
+        if (auto m = scene.fe().takeMatchRequest()) {
+            logMatch(*m, scene.game());
+            if (run.matchTicks >= 0) { // play the requested match offscreen, then back to the front end
+                MatchOffscreen o;
+                o.gameDir = run.gameDir;
+                o.maxTicks = run.matchTicks;
+                o.width = run.width, o.height = run.height;
+                const std::string stem = run.screenshot.ends_with(".png") ? run.screenshot.substr(0, run.screenshot.size() - 4) : run.screenshot;
+                o.shotStem = stem + "_match";
+                o.shotTicks = {run.matchTicks > 0 ? run.matchTicks : 1L << 30};
+                const gameplay::MatchResult r = runMatchOffscreen(*renderer, *m, o);
+                gameplay::ingestResult(scene.game(), *m, r);
+                scene.fe().matchFinished(true);
+                scene.fe().tick(20);
+            }
+        }
         shoot(run.screenshot);
         renderer.reset();
         return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
@@ -145,6 +163,8 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
     cfg.drawableSize = [&] { return window.pixelSize(); };
     auto renderer = render::createVulkanRenderer(cfg, settings);
     runFrontEndScript(scene, run.script, [](const std::string&) {});
+    const auto config = config::load(config::defaultPath()).settings;
+    input::Input input(config); // keyboard + gamepads (hot-plug events arrive in this loop too)
     std::uint64_t last = SDL_GetTicks();
     while (!scene.fe().quitRequested()) {
         SDL_Event e;
@@ -152,6 +172,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         auto [w, h] = window.pixelSize();
         float scale = SDL_GetWindowPixelDensity(window.sdl());
         while (SDL_PollEvent(&e)) {
+            input.handle(e);
             auto virt = [&](float x, float y) { return toVirtual(int(x * scale), int(y * scale), w, h); };
             switch (e.type) {
             case SDL_EVENT_QUIT: quit = true; break;
@@ -169,7 +190,14 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         std::uint64_t now = SDL_GetTicks();
         scene.fe().tick(std::uint32_t(now - last));
         last = now;
-        if (auto m = scene.fe().takeMatchRequest()) logMatch(*m, scene.game()); // match scene hand-off: see docs/FRONTEND.md
+        if (auto m = scene.fe().takeMatchRequest()) { // kick-off: play the match, then back to the front end
+            logMatch(*m, scene.game());
+            if (!m->seed) m->seed = std::uint32_t(SDL_GetTicksNS());
+            const auto r = playMatch(*renderer, window, input, run.gameDir, *m, {});
+            if (r) gameplay::ingestResult(scene.game(), *m, *r);
+            scene.fe().matchFinished(r.has_value());
+            last = SDL_GetTicks();
+        }
         if (window.minimized() || !renderer->present(scene.frame(*renderer))) SDL_Delay(16);
     }
     renderer.reset();

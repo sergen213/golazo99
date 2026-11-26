@@ -68,7 +68,8 @@ bool cylinderSolve(Fixed o1, Fixed o2, Fixed d1, Fixed d2, std::int32_t r2, Fixe
     return true;
 }
 
-bool better(bool ok, Fixed t, Fixed* best) {
+// `t` by reference: it is read after the solver call in the same argument list has written it.
+bool better(bool ok, const Fixed& t, Fixed* best) {
     if (!ok || t < 0 || t >= *best) return false;
     *best = t;
     return true;

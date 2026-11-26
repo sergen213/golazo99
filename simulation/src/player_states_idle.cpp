@@ -538,7 +538,7 @@ void pokeTarget_535384(World& w, int pid, const Vec3& src, Vec3& out) {
     };
     if (Tackle_flag_4D22E4(w, p.stateSub, 2)) {
         std::int8_t ex = 0, ey = 0, ez = 0;
-        untraced_Anim_poseExtent(w, Player_animId(w, pid), 0, &ex, &ey, &ez);
+        Anim_poseExtent(w, Player_animId(w, pid), 0, &ex, &ey, &ez);
         a = p.anim.angle() + atan2i(ex, ez);
         d = spread() + 0x70;
     } else {

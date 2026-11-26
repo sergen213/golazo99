@@ -140,9 +140,6 @@ void Math_normalize3(const Vec3& in, Vec3& out); // 0x4BB820 owner: Simulation.S
 // distance >> 16 <= radius >> 16 (ret 0x10).
 int Math_closestApproach(const Vec3& p0, const Vec3& d0, const Vec3& p1, const Vec3& d1, Fixed radius, Fixed* t0,
                          Fixed* t1, Vec3* normal);
-// 0x460ACC owner: Simulation.SimPlayers.SpAnim (pending) — EAX = anim instance (player+0x74), EDX = out 16 bone
-// records of 0x30 bytes, EBX = player+0x78: world-space skeleton; only record +0x24 (Vec3 16.16) is read.
-void Anim_evalSkeleton(const World& w, int pid, Vec3 bones[16]);
 
 // 0x4D1708 owner: Simulation.SimPlayers.SpKick (pending) — EAX player+0x190: if !(flags & 4): u16 +0x40 = anim,
 // u16 +0x4E = frames (EBX), +0x44 = dist (ECX), u16 +0x4C = angle (stack); returns 1, else 0 (ret 4).

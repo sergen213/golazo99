@@ -51,6 +51,9 @@ struct FrontEndRun {
     std::string start = "LEGALSCR";
     std::uint32_t width = 1280, height = 960;
     bool fullscreen = false;
+    // Offscreen: a kick-off requested by the script is played for this many ticks (0 = to full time;
+    // -1 = not played, the request is only logged); screenshot <stem>_match.png at the end.
+    long matchTicks = -1;
 };
 // `fifa99 --scene frontend`: windowed interactive front end, or scripted offscreen screenshots.
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings);

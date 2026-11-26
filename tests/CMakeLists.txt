@@ -1,11 +1,18 @@
 # Assert-based test executables, registered with CTest. Tests needing original game
 # files read F99_GAME_DIR from the environment and return 77 (skip) when it is unset.
+if(NOT F99_GAME_DIR AND DEFINED ENV{F99_GAME_DIR})
+  set(F99_GAME_DIR "$ENV{F99_GAME_DIR}")
+endif()
 function(f99_test name)
   add_executable(${name} ${ARGN})
   target_link_libraries(${name} PRIVATE f99_formats f99_core)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
   add_test(NAME ${name} COMMAND ${name})
-  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "F99_GAME_DIR=${F99_GAME_DIR}")
+  set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
+  # An empty cache value must not mask F99_GAME_DIR exported in the ctest environment.
+  if(F99_GAME_DIR)
+    set_tests_properties(${name} PROPERTIES ENVIRONMENT "F99_GAME_DIR=${F99_GAME_DIR}")
+  endif()
 endfunction()
 f99_test(test_core test_core.cpp)
 f99_test(test_big_refpack test_big_refpack.cpp)

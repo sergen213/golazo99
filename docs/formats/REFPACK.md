@@ -30,4 +30,7 @@ Matches may overlap their output (byte-wise copy). The decoder throws `FormatErr
 input, a distance beyond the output, output beyond the declared size, or a final size mismatch.
 Trailing bytes after the stop code are ignored (FSH records are padded).
 
-The game's own compressor is `FUN_004a83b0` (`cmn\ref.c`) in `FIFA99.EXE` (per ExeRE).
+The game's own compressor is `FUN_004a83b0` (`cmn\ref.c`) in `FIFA99.EXE` (per ExeRE); its decoder used by the
+save loader is 0x479360. The port's `refpack::compress` (10 FB, greedy hash-chain LZ77 over the four opcode
+forms, 128 KiB window, matches up to 1028) is not byte-identical to 0x4A83B0; it is checked by round trip and by
+the exe's decoder in `reverse/gameplay/oracle/osave.py` (SAVEGAME.md).

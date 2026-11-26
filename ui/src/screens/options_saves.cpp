@@ -187,8 +187,97 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
+// ---- LOADGAME 0x4FC964 / SAVEGAME 0x4FD0A4: 100 slots in list TEAM ("w230 al {%s} w241 ar {%s}") -----------
+// Slots are native saves (gameplay/save.hpp); row = save name | "Empty" (FCLG 0x321). The right column (exe:
+// "%s %s %s" = next fixture "home v away" from the save header) is left blank: native saves keep no header.
+std::string g_saveReturn;
+void paintSlots(FrontEnd& fe) {
+    auto& l = fe.screen().list("TEAM");
+    int keep = l.selected;
+    l.reset();
+    std::vector<std::string> names(gameplay::kSaveSlots, fe.game().data.string(0x321));
+    for (const auto& s : gameplay::listSaves()) names[std::size_t(s.slot)] = s.name;
+    for (auto& n : names) l.add({n, std::string()});
+    l.selected = std::max(keep, 0);
+}
+int slot(FrontEnd& fe) { return fe.screen().list("TEAM").selected; }
+
+// 0x4FCDF4: after a successful load, the table screen of the saved mode.
+void enterLoaded(FrontEnd& fe) {
+    auto& c = fe.game().competition;
+    int kind = c.structureKind();
+    switch (int(fe.game().mode)) {
+    case 3: fe.gotoScreen(kind == 1 ? "ESTDPLAY" : "ESTAND"); break;
+    case 8: fe.gotoScreen(kind == 1 ? "SCPKNOC" : "SCUPSTND"); break;
+    case 10: fe.gotoScreen(kind == 1 || kind == 2 ? "SCPKNOC" : "SCUPSTND"); break;
+    default: fe.gotoScreen("SLEASTND"); // modes 9 and 11
+    }
+}
+
+bool loadGame(FrontEnd& fe, const ScreenMsg& m) {
+    switch (m.id) {
+    case SM_INIT: paintSlots(fe); return false;
+    case SM_PROCESS_SELECTION: case SM_GOTO_SCREEN:
+        if (m.from("IC06")) { // load the selected slot; failure -> FCLG 0x32E
+            try {
+                gameplay::readSave(gameplay::slotPath(slot(fe)), fe.game());
+                if (!fe.game().competition.active()) throw std::runtime_error("no competition");
+                enterLoaded(fe);
+            } catch (const std::exception&) {
+                g_dialog = 0, fe.messageBox(fe.game().data.string(0x32E), 1);
+            }
+        } else if (m.from("IC03")) fe.gotoScreen("MATCHSEL");
+        return true;
+    case SM_BACKWARD: fe.gotoScreen("MATCHSEL"); return true;
+    case SM_DIALOG_RETURN: g_dialog = 0; return true;
+    default: return false;
+    }
+}
+
+bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
+    auto write = [&] { // 0x4FD428: write, then "Game Saved" (0x414) or "Error - Game cannot be saved" (0x32F)
+        try {
+            std::filesystem::create_directories(gameplay::savesDir());
+            gameplay::writeSave(gameplay::slotPath(slot(fe)), fe.game(), gameplay::competitionTitle(fe.game()));
+            paintSlots(fe);
+            g_dialog = 0, fe.messageBox(fe.game().data.string(0x414), 1);
+        } catch (const std::exception&) {
+            g_dialog = 0, fe.messageBox(fe.game().data.string(0x32F), 1);
+        }
+    };
+    switch (m.id) {
+    case SM_INIT:
+        if (fe.previousName() != "SAVEGAME" && fe.previousName() != "MESSAGE") g_saveReturn = fe.previousName();
+        paintSlots(fe);
+        return false;
+    case SM_PROCESS_SELECTION: case SM_GOTO_SCREEN:
+        if (m.from("IC05")) { // occupied slot -> "OK to overwrite data?" (0x66F)
+            if (std::filesystem::exists(gameplay::slotPath(slot(fe)))) g_dialog = 4, fe.messageBox(fe.game().data.string(0x66F), 2);
+            else write();
+        } else if (m.from("IC03")) fe.gotoScreen(g_saveReturn);
+        return true;
+    case SM_BACKWARD: fe.gotoScreen(g_saveReturn); return true;
+    case SM_DIALOG_RETURN:
+        if (g_dialog == 4 && m.param1 == 0) { g_dialog = 0; write(); return true; }
+        g_dialog = 0;
+        return true;
+    default: return false;
+    }
+}
+
+// ---- LOADHIGH 0x4FE2D4: saved highlights list (HIGH). Replay saving is not implemented, so the list is empty.
+bool loadHigh(FrontEnd& fe, const ScreenMsg& m) {
+    if (m.id == SM_BACKWARD || ((m.id == SM_GOTO_SCREEN || m.id == SM_PROCESS_SELECTION) && m.from("IC03"))) { fe.gotoScreen("MATCHSEL"); return true; }
+    return false;
+}
+
 } // namespace
 
-void registerOptionsSaveScreens(Registry& r) { add(r, "FOPTION", 0x491F28, options); }
+void registerOptionsSaveScreens(Registry& r) {
+    add(r, "FOPTION", 0x491F28, options);
+    add(r, "LOADGAME", 0x4FC964, loadGame);
+    add(r, "SAVEGAME", 0x4FD0A4, saveGame);
+    add(r, "LOADHIGH", 0x4FE2D4, loadHigh);
+}
 
 } // namespace f99::ui
