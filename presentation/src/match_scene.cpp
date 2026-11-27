@@ -646,6 +646,7 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
         own = toExePose(clipPose(basePoseScratch, c, t, p.mirror, std::int32_t(std::lround(p.facing)), p.bodyScale));
     }
     auto pal = exePalette(*pose);
+    if (p.role == Role::Referee) scaleRefereeBody(pal); // 0x41287F -> 0x410040, table 0x57BA70
     pal[4] = pal[4] * glm::scale(glm::mat4(1.0f), glm::vec3(1.03f)); // Player_setHeadScale 0x416CA8
     const auto jointBase = std::uint32_t(joints.size());
     joints.insert(joints.end(), pal.begin(), pal.end());

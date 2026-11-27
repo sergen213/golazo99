@@ -83,6 +83,14 @@ first light, colour rparms +0x40.
   its top rows, so `buildSkinnedParts` samples 1−v. Unflipped, every face sat on the back of the head and the collar
   at the waist (the user-reported "reversed heads"; shirt numbers were also upside down). The original kick-off
   capture (`cam_1_tele`: partner's face and dark collar visible) now matches.
+* Referee proportions: the player draw loop (0x411F64) runs 0x410040 at 0x41287F only for its third group
+  (objects 0x5B2E04..0x5B2E10 = 22, the referee) while his LOD word +0x2C is >= 0. It multiplies row i of every
+  node's composed world matrix (0x417FF8 output, row-vector convention: the node's local axis i) by component i
+  of table 0x57BA70 indexed by node number — a per-node scale children do not inherit, so no joint moves. Table
+  (PCMD node order): LowerTorso (1, 1.24, 1.15), UpperTorso z 0.95, Neck z 1.1, Head (0.97, 1, 1.02), lower arms
+  (1, 0.9, 1.1), thighs z 1.1, lower legs (1.1, 1, 1.05), feet (1.05, 1, 1.1), the rest 1. `scaleRefereeBody`;
+  team players are never scaled. The 1.03 head scale (0x416CA8 -> 0x40FAF0) scales the head's vertex data and
+  commutes with it.
 * Linesmen: the exe draws none. The draw list 0x468370 holds the two team lists (counts 0x2EA), the referee
   (+0x2D8) and the ball; 0x468220 accepts objects 0..0x16 (0x16 = referee).
 

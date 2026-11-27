@@ -39,6 +39,10 @@ std::vector<ModelPart> buildSkinnedParts(const formats::PcmdModel& m, const form
 // drive nothing; LowerTorso keeps its identity PCMD transform), composed like 0x5032AC. Returns the
 // world-from-joint matrices of the 15 rig joints (player model space, before the 0.25 scale).
 [[nodiscard]] std::array<glm::mat4, formats::PlayerRig::kJoints> exePalette(const ExePose& pose);
+// 0x41287F: the player draw loop's third group (objects 0x5B2E04..0x5B2E10 = 22, the referee) runs
+// 0x410040 with table 0x57BA70 on the node world matrices after 0x417FF8 (only while the object's LOD
+// word +0x2C is >= 0, i.e. it is drawn). Teams' players are never scaled.
+void scaleRefereeBody(std::array<glm::mat4, formats::PlayerRig::kJoints>& palette);
 // The 0x6757FC scratch as 0x45F960 leaves it: clip AAAAAA key 0 (slots no MOAI clip writes keep it).
 [[nodiscard]] sim::AnimPose basePose(const sim::AnimData& anim);
 // One clip at `time` (8.8 frames) like 0x500710 / 0x460854 (fresh key cache, 16-step key fraction),
