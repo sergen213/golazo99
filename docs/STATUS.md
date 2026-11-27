@@ -28,7 +28,8 @@ skips). Details per area live in the linked docs.
 ## Partial / open
 - Front end: PLYREDIT/TEAMEDIT editor screens, knockout bracket drawing, trophy cut-scene, network start
   from MLTIPLYR, several screens documented as not yet exact (see `docs/FRONTEND.md`).
-- Substitution queue (and its cut-scenes) not ported in the sim; only 4 human controller slots (exe 20).
-- Render poses use one clip per player (no crossfade); bent heads in some scripted scenes; linesmen.
-- Visual: grass tint, name-band blend (`docs/VISUAL_REGRESSION.md`).
+- Only 4 human controller slots (exe 20).
+- Substitution presentation: walking players are drawn (team lists); the camera director's automatic
+  presentation modes 12–24 for triggers 0xC..0xF are not ported.
+- Visual: grass tint; name band residual is quantisation/dither (`docs/VISUAL_REGRESSION.md`).
 - Chants not implemented; full-match/network/replay performance not profiled.

@@ -1,5 +1,8 @@
 #include "f99/presentation/replay.hpp"
 
+#include "f99/presentation/model.hpp"
+#include "f99/sim/skeleton.hpp"
+
 #include <algorithm>
 #include <cstdlib>
 
@@ -71,18 +74,70 @@ RecordAnim decodeRecordAnim(const ReplayRecord& r, std::size_t off) {
     return d;
 }
 
+// --------------------------------------------------------------------------------- record -> pose
+
+namespace {
+std::int32_t s14(std::uint32_t v) { return std::int32_t(v << 18) >> 18; } // `shl 0x12; sar 0x12`
+
+// 0x500710 (weight null: store) / 0x500794 (blend): clip word (bit 0 mirror, bits 8..19 clip name
+// record, bits 20..31 time >> 6) and angle word (low 14 bits) sampled at a fresh key cache.
+void sampleWord(sim::AnimPose& p, const sim::AnimData& A, std::uint32_t word, std::uint32_t angleWord, const sim::Fixed* w) {
+    const std::int32_t clip = std::int32_t(word << 12) >> 20;
+    if (clip < 0 || std::size_t(clip) >= A.clips.size()) return;
+    const sim::AnimClip& c = A.clips[std::size_t(clip)];
+    const std::int32_t time = (std::int32_t(word) >> 20) << 6;
+    const std::int32_t kp = (time >> ((c.flags & 1) + 1)) << 8;
+    sim::Pose_sample(p, c, kp >> 16, (kp >> 16) + 1, kp & 0xffff, (word & 1) != 0, s14(angleWord), w);
+}
+
+// The anim part of 0x504A18 (alpha null) / the second record of 0x504BBC (blended by *alpha): kind
+// (+4 bits 14..15) 0 = words +0xC/+0x10 alone, 1 = words +0/+4, else +0/+4 then +0xC/+0x10 at the
+// 7-bit weight (+0 bits 1..7 << 11, times alpha), normalised (0x5019F4).
+void blockPose(sim::AnimPose& p, const sim::AnimData& A, const ReplayRecord& r, std::size_t off, const sim::Fixed* alpha) {
+    const std::uint32_t w0 = r.u32(off), w1 = r.u32(off + 4), w3 = r.u32(off + 0xC), w4 = r.u32(off + 0x10);
+    const std::int32_t kind = std::int32_t(w1 << 16) >> 30;
+    if (kind == 0) return sampleWord(p, A, w3, w4, alpha);
+    sampleWord(p, A, w0, w1, alpha);
+    if (kind == 1) return;
+    const sim::Fixed weight = (std::int32_t(w0 << 24) >> 25) << 11;
+    const sim::Fixed w = alpha ? sim::fx(*alpha, weight) : weight;
+    sampleWord(p, A, w3, w4, &w);
+    sim::Pose_normalize(p);
+}
+} // namespace
+
+sim::AnimPose recordPose(const sim::AnimPose& base, const sim::AnimData& anim, const ReplayRecord& a, const ReplayRecord& b,
+                         std::size_t off, bool interp, int alpha16, sim::Fixed bodyScale) {
+    sim::AnimPose p = base;
+    blockPose(p, anim, a, off, nullptr);
+    std::int32_t yaw = s14(a.u32(off + 8)), pitch = s14(a.u32(off + 0x14));
+    if (interp) {
+        const sim::Fixed al = alpha16;
+        blockPose(p, anim, b, off, &al);
+        yaw += sim::fx(al, s14(b.u32(off + 8)) - yaw);
+        pitch += sim::fx(al, s14(b.u32(off + 0x14)) - pitch);
+    }
+    if (yaw) sim::Pose_headYaw(p, yaw);
+    if (pitch) sim::Pose_headPitch(p, pitch);
+    sim::Pose_bodyScale(p, base, bodyScale); // 0x468220 -> 0x503220
+    return p;
+}
+
 // -------------------------------------------------------------------------------- record -> view
 
 MatchSnapshot snapshotOfRecord(const ReplayRecord& a, const ReplayRecord& b, int alpha16, bool interp, const RecordIdentity& id,
-                               std::span<const std::uint16_t> clips, const MatchSnapshot& base) {
+                               std::span<const std::uint16_t> clips, const MatchSnapshot& base, const sim::AnimData* animData) {
     MatchSnapshot s = base;
     interp = interp && a.frame() >= 0 && b.frame() >= 0 && alpha16 != 0;
+    const sim::AnimPose scratch = animData ? basePose(*animData) : sim::AnimPose{};
     const auto lerp = [&](std::size_t o) {
         const int v = a.s16(o);
         return interp ? v + (((b.s16(o) - v) * alpha16) >> 16) : v;
     };
     const auto pos = [&](std::size_t o) { return glm::vec3(float(lerp(o)), float(lerp(o + 2)), float(lerp(o + 4))); };
     const auto anim = [&](std::size_t o, PlayerView& v) {
+        v.hasPose = animData != nullptr;
+        if (animData) v.pose[0] = v.pose[1] = toExePose(recordPose(scratch, *animData, a, b, o, interp, alpha16, v.bodyScale));
         const RecordAnim d = decodeRecordAnim(a, o);
         v.clip = 0, v.clipTime = 0, v.mirror = false;
         if (d.kind == 0) return;
@@ -106,6 +161,7 @@ MatchSnapshot snapshotOfRecord(const ReplayRecord& a, const ReplayRecord& b, int
     PlayerView& ref = s.officials[0];
     ref.visible = true;
     ref.role = Role::Referee;
+    ref.bodyScale = 0x10000; // 0x468220: EAX 0x16
     ref.pos = pos(rec::kPosRef);
     anim(rec::kAnimRef, ref);
     s.officialCount = 1;
@@ -381,12 +437,7 @@ std::optional<File> decode(std::span<const std::uint8_t> f) { // 0x436788
 void ReplayDirector::onTrigger(int id, std::int32_t frame, bool autoReplayOption, int gameMode, int restartType) {
     // Recorder handlers registered by 0x468154 (0x474B04 immediate / 0x474C20 ticked).
     switch (id) {
-    case 0: case 0x19: case 0x1D: // 0x4680EC
-        buffer.setPaused(false);
-        // The exe's seq 4 waits on busy(0x14) for 20 frames before anyone can kick; the port's seq 4 does
-        // not wait, so a pending 0x14 pause must not land after the restart was taken.
-        std::erase_if(ticked_, [](const Ticked& t) { return t.id == 0x14; });
-        break;
+    case 0: case 0x19: case 0x1D: buffer.setPaused(false); break; // 0x4680EC (ticked slots untouched)
     case 1: case 4: case 9: case 0x1E: case 0x2F: buffer.setPaused(true); break; // 0x4680E0
     case 7: case 0xF: buffer.reset(); break; // 0x46814C
     case 2: case 0x14: // ticked 0x4680F4 / 0x46810C: armed until the trigger is fired again

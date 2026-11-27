@@ -9,6 +9,7 @@
 //    playback position/speed (0x4365F8 / 0x436578 / 0x436698) and the tick-mode switch of
 //    MatchLoop_selectMode 0x41BA40 (mode 0 play, 2 auto replay).
 #include "f99/presentation/snapshot.hpp"
+#include "f99/sim/anim.hpp"
 
 #include <array>
 #include <cstdint>
@@ -80,10 +81,18 @@ struct RecordIdentity {
 // Record(s) -> snapshot, FUN_00468370: positions of `a` interpolated toward `b` by alpha16 when
 // `interpolate` (replay playing, both frames >= 0, alpha != 0); anim words and the ball's roll/heading
 // from `a`. `clips` maps record clip indices (AISEQS name table) to MOAI.VIV entries (0xFFFF = none).
+// With `anim` (the AISEQS clips, decoded) every view also gets the exe's replay pose recordPose().
 // Static fields (time of day, pitch, HUD, camera) come from `base`; possessor is -1 in a replay
 // (Cam_getPossessor 0x4C2E50 returns 0 while 0x57F5D4 is set).
 [[nodiscard]] MatchSnapshot snapshotOfRecord(const ReplayRecord& a, const ReplayRecord& b, int alpha16, bool interpolate,
-                                             const RecordIdentity& id, std::span<const std::uint16_t> clips, const MatchSnapshot& base);
+                                             const RecordIdentity& id, std::span<const std::uint16_t> clips, const MatchSnapshot& base,
+                                             const sim::AnimData* anim = nullptr);
+// The replay branch of 0x468220 for the anim block at `off`: 0x504A18 (record `a`) or, when
+// `interpolate`, 0x504BBC (`a` blended toward `b` by alpha16, head yaw / pitch lerped), on the
+// AAAAAA scratch `base`, then 0x503220 with `bodyScale`.
+[[nodiscard]] sim::AnimPose recordPose(const sim::AnimPose& base, const sim::AnimData& anim, const ReplayRecord& a,
+                                       const ReplayRecord& b, std::size_t off, bool interpolate, int alpha16,
+                                       sim::Fixed bodyScale);
 
 // Delta codec 0x44DFDC / 0x44E0A0: entry = u16 BE length, 0x5E flag bytes (2 bits per short:
 // 00 same, 01 i8, 10 BE i16; first short in the top bits), then the deltas `cur - prev`.

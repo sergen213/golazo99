@@ -612,7 +612,7 @@ void State20C(World& w, int pid) {
                 Ball_takePossession(w, pid, 0);
                 const auto clamp = [](std::int32_t v) { return v > 0x4000 ? 0x4000 : v < -0x4000 ? -0x4000 : v; };
                 const Vec3 v{clamp(-w.ball.vel.x), 0, clamp(-w.ball.vel.z)};
-                Ball_kickWithVelocity(w, pid, v, 0, 0, 0);
+                Ball_kickWithVelocity(w, -1, v, 0, 0, 1); // 0x53AF19: EAX = null kicker, ECX = 1
                 w.emit(EventType::Save, p.team, pid);
                 if (pid == w.ball.possessor) w.ball.dribbler = w.ball.possessor;
             }

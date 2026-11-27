@@ -107,22 +107,33 @@ Kit kitFromTeam(const formats::FcdbTeam& t, bool away) {
 }
 
 std::array<Kit, 2> selectMatchKits(const formats::FcdbTeam& t0, const formats::FcdbTeam& t1) {
-    // Kit_selectHomeAway 0x4744B8 with flag 0: try (home, home), then team 1 in its away kit, which
-    // is accepted unconditionally when it clashes too. Special pairs by team id (+0x32) first.
+    // Kit_selectHomeAway 0x4744B8, called by Kit_selectAll 0x410D08 with EAX = [0x57BA68] = 1 (DGROUP
+    // initialiser; its only reference is that read at 0x410D2E, so the flag-0 two-try path never runs):
+    // try (home, home), (home, away), (away, home), (away, away) (team 0 kit = try / 2, team 1 = try % 2)
+    // and keep the first pair that does not clash; when all four clash, the last pair stays with team 1's
+    // colours +0xC/+0x18 replaced from table 0x5814E8 by team 0's (0x4745C2). Special pairs by team id
+    // (+0x32) override afterwards. The front end's kit choice is not an input (no other reader).
     auto ids = [&](int a, int b) { return (t0.id == a && t1.id == b); };
     if (ids(98, 176)) return {kitFromTeam(t0, false), kitFromTeam(t1, true)};
     if (ids(944, 10)) return {kitFromTeam(t0, true), kitFromTeam(t1, false)};
-    if (ids(518, 998) || ids(998, 518)) {
-        Kit k0 = kitFromTeam(t0, false), k1 = kitFromTeam(t1, true);
+    auto alt = [](const Kit& k0, Kit& k1) {
         k1.col[2] = exe::kKitAltColour[std::min(k0.col[2], 22)];
         k1.col[5] = exe::kKitAltColour[std::min(k0.col[5], 22)];
+    };
+    if (ids(518, 998) || ids(998, 518)) {
+        Kit k0 = kitFromTeam(t0, false), k1 = kitFromTeam(t1, true);
+        alt(k0, k1);
         return {k0, k1};
     }
-    Kit k0 = kitFromTeam(t0, false), k1 = kitFromTeam(t1, false);
     auto cls = [](const Kit& k) { return exe::kKitTemplateClass[std::min(k.file, 49)]; };
-    bool clash = coloursClash(k0.col[2], k1.col[2]) || (cls(k0) == 2 && coloursClash(k0.col[3], k1.col[2])) ||
-                 (cls(k1) == 2 && coloursClash(k0.col[2], k1.col[3])) || (cls(k0) == 2 && cls(k1) == 2 && coloursClash(k0.col[3], k1.col[3]));
-    if (clash) k1 = kitFromTeam(t1, true);
+    Kit k0, k1;
+    for (int i = 0; i < 4; ++i) {
+        k0 = kitFromTeam(t0, i / 2 != 0), k1 = kitFromTeam(t1, i % 2 != 0);
+        const bool clash = coloursClash(k0.col[2], k1.col[2]) || (cls(k0) == 2 && coloursClash(k0.col[3], k1.col[2])) ||
+                           (cls(k1) == 2 && coloursClash(k0.col[2], k1.col[3])) || (cls(k0) == 2 && cls(k1) == 2 && coloursClash(k0.col[3], k1.col[3]));
+        if (!clash) return {k0, k1};
+    }
+    alt(k0, k1);
     return {k0, k1};
 }
 

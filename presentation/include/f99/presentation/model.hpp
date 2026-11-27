@@ -2,7 +2,9 @@
 // PCMD models -> renderer meshes (one mesh per material) and player skeleton palettes.
 #include "f99/formats/anim.hpp"
 #include "f99/formats/pcmd.hpp"
+#include "f99/presentation/snapshot.hpp"
 #include "f99/renderer/renderer.hpp"
+#include "f99/sim/anim.hpp"
 
 #include <array>
 #include <functional>
@@ -26,27 +28,22 @@ using CornerLights = std::span<const std::array<std::uint32_t, 4>>; // packed RG
 std::vector<ModelPart> buildStaticParts(const formats::PcmdModel& m, const NodeFilter& filter = {}, CornerColors colors = {});
 
 // Skinned player model: every corner gets a render::SkinVertex whose joint indices are rig joint
-// indices (0..14), i.e. palette slots of jointPalette().
+// indices (0..14), i.e. palette slots of exePalette().
 std::vector<ModelPart> buildSkinnedParts(const formats::PcmdModel& m, const formats::PlayerRig& rig, const NodeFilter& filter = {},
                                          CornerColors colors = {}, CornerLights lights = {});
 
-using LocalPose = std::array<formats::JointPose, formats::PlayerRig::kJoints>;
-
-struct PoseOptions {
-    bool mirror = false;     // AISEQS flag 0x8000: left/right swapped (Anim_poseFromKeys 0x501B58 mirror branch)
-    bool quantize = false;   // original look: key fraction cut to 16 steps (frac >> 12 in 0x501B58)
-    bool rootTravel = false; // keep the clip's ground travel (ch3/ch5) in the root; off when the
-                             // simulation already moved the player (Anim_updateRoot 0x45FD24)
-};
-// Pose at a fractional key index: translations lerped, quaternions lerped component-wise and
-// normalised (the exe lerps without normalising), clamped to the last key.
-LocalPose samplePose(const formats::PlayerRig& rig, const formats::AnimClip& clip, float key, const PoseOptions& o = {});
-// Key position for a playback time in 60 Hz frames: MOAI clips (header flags bit 0) advance one key per
-// 4 frames, ANIM.BIG clips per 2 (Anim_selectKeys 0x45FC30). `loop` wraps over the clip length.
-float clipKey(const formats::AnimClip& clip, float frames, bool loop);
-// World-from-joint matrices (model space of the player) for the 15 rig joints.
-std::array<glm::mat4, formats::PlayerRig::kJoints> jointPalette(const LocalPose& local);
-
-glm::mat4 toMat4(const formats::JointPose& p);
+// Render poses come from the exe skeleton code (f99::sim, skeleton.hpp): the 16-slot pose 0x6757FC.
+[[nodiscard]] ExePose toExePose(const sim::AnimPose& p);
+// 0x416F38 + the model hierarchy: slot s quaternion and position (16.16 -> * 4 / 65536 model units,
+// constants 0x56C9C8 / 0x56C9D0) copied to the node of table 0x57C1C0 (flags 0x57C240: slots 6 and 9
+// drive nothing; LowerTorso keeps its identity PCMD transform), composed like 0x5032AC. Returns the
+// world-from-joint matrices of the 15 rig joints (player model space, before the 0.25 scale).
+[[nodiscard]] std::array<glm::mat4, formats::PlayerRig::kJoints> exePalette(const ExePose& pose);
+// The 0x6757FC scratch as 0x45F960 leaves it: clip AAAAAA key 0 (slots no MOAI clip writes keep it).
+[[nodiscard]] sim::AnimPose basePose(const sim::AnimData& anim);
+// One clip at `time` (8.8 frames) like 0x500710 / 0x460854 (fresh key cache, 16-step key fraction),
+// placement yaw `angle`, then 0x503220 with `scale`.
+[[nodiscard]] sim::AnimPose clipPose(const sim::AnimPose& base, const sim::AnimClip& c, std::int32_t time, bool mirror,
+                                     std::int32_t angle, sim::Fixed scale);
 
 } // namespace f99::presentation

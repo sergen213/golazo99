@@ -41,14 +41,34 @@ int symbol(std::string_view name, int fallback = -1) {
     return fallback;
 }
 
-// keyMask field (0x488A68): optional '-' prefix, FEMSG symbol or integer. 0 matches any input.
+// keyMask field (0x488A68 parses an optional '-' prefix, a FEMSG symbol or an integer). The dispatcher 0x488B34
+// compares it with the input word for equality (`cmp ebp,[msg+0xC]`); mask 0 matches the input 0 only, which is
+// what the OM_HILITE / OM_SWITCHMODE / SM_* triggers carry. No retail layout uses the '-' prefix.
 bool keyMatches(std::string_view mask, std::uint32_t key) {
-    bool negate = !mask.empty() && mask.front() == '-' && mask.size() > 1 && !std::isdigit(static_cast<unsigned char>(mask[1]));
-    if (negate) mask.remove_prefix(1);
     std::uint32_t m = mask.starts_with("FEJ_") ? fejBit(mask) : std::uint32_t(toInt(mask));
-    if (m == 0) return !negate;
-    bool hit = (m & key) != 0;
-    return negate ? !hit : hit;
+    return m == key;
+}
+
+// Edit box (objecttype 14, class 0x50F674) key 0x50FE54: 8 deletes the character before the cursor, a printable
+// character (0x20..0xFF) overwrites at the cursor and advances it while the cursor is below TEXTLENGTH; anything
+// else (key words such as 0x0D / 0x4D00, FEJ bits) is left to the layout messages. The cursor lives in the
+// object's value slot (edit +0x11E).
+void editKey(Screen& s, int object, std::uint32_t key) {
+    const auto& o = s.layout().objects[std::size_t(object)];
+    std::string t = s.text(o.name);
+    int cur = std::clamp(s.value(o.name), 0, int(t.size()));
+    if (key == 8) {
+        if (cur == 0) return;
+        t.erase(std::size_t(cur - 1), 1), --cur;
+    } else {
+        unsigned ch = key & 0xFF;
+        if (ch < 0x20 || key > 0xFF || cur >= o.intProp("TEXTLENGTH", 0)) return;
+        if (cur < int(t.size())) t[std::size_t(cur)] = char(ch);
+        else t.push_back(char(ch));
+        ++cur;
+    }
+    s.setText(o.name, std::move(t));
+    s.setValue(o.name, cur);
 }
 
 // flag field: 1 -> 1, 0 -> 0, anything else -> 0xFF (any input mode); see LAYOUT.md "Messages".

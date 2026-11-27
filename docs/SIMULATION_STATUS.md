@@ -79,7 +79,10 @@ Restart sequences (queue 0x6675BC, handler table 0x581008):
 - Sequences 13/14 wait for the camera to settle (`[0x6676A0] <= 0x20`); without a modelled camera this counts as settled.
 
 Untraced:
-- `untraced_Subs_pending_66E586` / `untraced_Subs_next_49F630`: the substitution queue, filled by the IGM/AI substitution system, which is not ported. It is always empty.
+- (The substitution queue is ported: squad.cpp, sheet +0x22/+0x24/+0x26. It is filled by the AI 0x453E58, by injuries
+  (State085) and by the in-game menu through Squad_substitute_49F03C + Squad_applyLineup_49F140. It is drained
+  at restarts by seq 4's 0x471FD4, which fires trigger 0xC once per run of substitutions (0x581050), and
+  carried out by states 0x186/0x187 with triggers 0xD/0xE/0xF.)
 - (`CutScene_pickEndScript` 0x46549C is ported in aiscript.cpp.)
 - `untraced_Competition_fullTime_46CDE0`.
 - The training module 0x46D420..0x46DC00 and the set-piece aim helpers 0x44C3E0/0x44C560/0x44C5B4.
@@ -233,8 +236,9 @@ generates the field map (tools/sim-oracle/layout.inc) from the `// 0xADDR` comme
 (PlayerState/TeamState/AnimCtl/KickRequest/KickVec at their static_asserted exe offsets). Pointer fields are
 normalised to ids. Run with:
 `python reverse/simulation/oracle/simoracle.py --port <build>/tools/sim-oracle/f99-sim-port [--only match]`
-(venv with unicorn + pefile). Env `F99_ORACLE_TICKS/SEED/HOME/AWAY/HALF` select the match and
-`F99_ORACLE_SHOW` the number of rows printed. ctest `test_sim_oracle` uses cache `F99_ORACLE_PYTHON` and exits
+(venv with unicorn + pefile). Env `F99_ORACLE_TICKS/SEED/HOME/AWAY/HALF/TIEBREAK` select the match (the run stops
+at full time). Between periods both sides run Match_startPeriod (exe 0x454B14 with EAX = DAT_005AAB98, as
+Match_run 0x40A874 does). `F99_ORACLE_SHOW` sets the number of rows printed. ctest `test_sim_oracle` uses cache `F99_ORACLE_PYTHON` and exits
 77 (skip) without the exe, unicorn or pefile.
 
 Verified identical:
@@ -294,6 +298,18 @@ Bugs found by the oracle and fixed, with the exe evidence:
     Player_resetShotSetup 0x4BBB3C, used by both callers.
 25. Trigger table: registration 0x474C20 sets each handler's active flag. The port started at 0, so the first
     busy query was never busy (seq 4 step 3 at tick 3). Fixed by AIScript in SeqTriggerState.
+26. Match_updateRules tail 0x46F92D/0x46FA60: a scripted referee holding the ball (anim+0x37 bit 0x10) queries
+    its ball bone (cache bit 2) and calls Ball_setDribblePosition 0x4753DC. This was missing, which showed
+    in a booking scene.
+27. State20C keeper block (codes 5/6): the rebound kick is Ball_kickWithVelocity with a null kicker and
+    ECX = 1 (0x53AF0A..0x53AF19). The port credited the keeper (lastToucher/kickerByTeam).
+28. Team_convertTacticsIds: the squad count is capped at 22 (0x65F044; 22 attribute records). A 25-man FE
+    roster otherwise bound squad index 23 to a player with zero attributes (runMax 0 -> SIGFPE in
+    runFrames_545F54). The FE must still send at most 22 players, with all tactics ids among them
+    (reported to FrontEnd3).
+29. State186 0x536374 sets byte +0x184 |= 1 through AH (`mov ah,[+0x184]; or ah,1; mov [+0x184],ah`), i.e.
+    moveReq bit 0, not 0x100. The walk-off of a substituted player didn't move on the first frame.
+30. seq 4 substitution 0x471FD4 fires trigger 0xC once per run of substitutions (0x581050); this was missing.
 Earlier, from the leaf and short-match runs: State300 esi loop reset, fixed.hpp iabs/octLength wrap, the
 ball hitPost/hitBar `better()` argument order, and CutScene_play scriptState=4 (0x4644E5).
 

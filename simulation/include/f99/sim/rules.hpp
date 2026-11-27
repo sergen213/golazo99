@@ -66,6 +66,7 @@ struct MatchState {
     std::int32_t ownGoalPlayer = -1; // DAT_0065F284 defender credited with an own goal
     std::int32_t scorer = -1;     // DAT_0065F288 goal scorer (or own-goal player)
     std::int32_t subPlayer = -1;  // DAT_0065F290 player leaving for a substitute (0x471FD4)
+    std::int32_t subFadeArmed = 1; // DAT_00581050 (static 1): trigger 0xC fires once per run of substitutions (0x471FD4)
     std::int32_t f294 = -1;       // DAT_0065F294 player shown by the foul / offside sequences
     std::int32_t igtRequester = -1; // DAT_0065F298
     std::int32_t offBallControl = -1; // DAT_0065F29C player id (IGT off-ball runner), cleared each frame

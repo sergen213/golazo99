@@ -114,6 +114,18 @@ int main() {
     CHECK(m->teams[0] == game.selection.sides[0].team && m->teams[1] == game.selection.sides[1].team);
     CHECK(m->stadium == stadium);
     CHECK(m->sheets[0].team.id == d[1] && m->sheets[0].squad.size() >= 11);
+    // 0x52D530 copies only 0x524454 players: at most the 22 match records, holding every formation-slot id.
+    for (const auto& sh : m->sheets) {
+        CHECK(sh.squad.size() <= 22 && sh.tactics.has_value());
+        for (int s = 0; s < 17; ++s) {
+            const auto* sl = sh.tactics->data() + 0xA + 8 + s * 6;
+            if (!sl[0]) continue;
+            auto id = std::uint16_t(sl[4] | sl[5] << 8);
+            bool found = false;
+            for (const auto& p : sh.squad) found = found || p.id == id;
+            CHECK(found);
+        }
+    }
     CHECK(m->controllerSides.size() == 1 && m->controllerSides[0] == -1);
     CHECK(m->options.halfLengthMinutes == 4); // default options: half length index 0 (0x44E294)
     fe.tick(20);

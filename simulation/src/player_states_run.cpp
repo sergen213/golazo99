@@ -956,7 +956,7 @@ void State183(World& w, int pid) {
 void State186(World& w, int pid) {
     PlayerState& p = P(w, pid);
     TeamState& t = T(w, p);
-    reqBits(p, 0x100);
+    reqBits(p, 1); // 0x536374: byte +0x184 |= 1 (via AH)
     const Vec3 entry{w.pitch.entryPos[t.side][0], w.pitch.entryPos[t.side][1], w.pitch.entryPos[t.side][2]};
     switch (p.stateSub2) { // jump table 0x536358
     case 0: SeqTrigger_fire(w, 0xd); nextSub(p); [[fallthrough]]; // 0x5363AD

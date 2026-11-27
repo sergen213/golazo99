@@ -61,11 +61,26 @@ first light, colour rparms +0x40.
   heading (`SkinVertex::light` × `DrawItem::lightBlend`), × texture.
 * Textures: per player palette rows 0..14 from `paljer.fsh` 16xx ramps (face skin, hair, jersey ×3, shorts ×2,
   socks ×2, body skin, crest, number contrast); shorts/socks/cleat aliases; face composite fa+hr+fh(+hr);
-  jersey back + shirt number (mirrored for h/m). Home/away by the clash table, GK kits GK01/GK02 with team
-  shorts/socks, referee RK01/02 with black shorts/socks.
-* Animation: MOAI clips, 1 key per 4 sim frames (ANIM.BIG 2), 16-step key interpolation in original mode, nlerp;
-  mirrored clips per 0x501B58. The renderer places the clip's root at the snapshot position (root travel is the
-  simulation's job). `facing` is the clip's base yaw (Anim ctrl +0x50).
+  jersey back + shirt number (mirrored for h/m). Home/away by Kit_selectHomeAway 0x4744B8 with the flag
+  [0x57BA68] = 1 (its only reference is the read at 0x410D2E): the first non-clashing pair of (home, home),
+  (home, away), (away, home), (away, away), else the last pair with team 1's colours from table 0x5814E8;
+  special team-id pairs override. The front end's kit choice is not an input to it. GK kits GK01/GK02 with
+  team shorts/socks, referee RK01/02 with black shorts/socks.
+* Animation: poses are the exe's own. `PlayerView::pose` carries the 16-slot pose buffer 0x6757FC as 0x468220
+  leaves it: live play fills it from `sim::Anim_renderPose` (0x4609B4: newest clip, every older cross-fading
+  instance at 1 − weight, normalise 0x5019F4, head yaw 0x502EDC / pitch 0x503084; or 0x460854, newest clip only,
+  for LOD 0 per 0x416FBC), replays from the record by 0x504A18 / 0x504BBC (`recordPose`), then the body scale
+  0x503220 (spine and lower legs × player +0xB0 when +0xB4 is set, root height × (0.6 + 0.4·scale); referee 1.0).
+  Slots no MOAI clip writes (triplet mask 0x2491) keep clip AAAAAA key 0 (0x45F960), e.g. the neck 58.75 and head
+  28.0 lengths. `exePalette` is 0x416F38 + the node hierarchy: slot quaternion and position (×4/65536) to the node
+  named in table 0x57C1C0 (slot 10 LThigh, 13 RThigh; slots 6 and 9 unused, LowerTorso identity), composed like
+  0x5032AC (matrix build 0x40AD24). The placement yaw is in the pose (slot 0), so the model matrix is translation
+  and the 0.25 scale only. Snapshots without a pose (match-demo) evaluate their clip like 0x460854.
+  `test_matchrender_pose` checks palette = exe FK, render pose = `Anim_evalSkeleton`, and replay pose = live pose.
+  The strongly bent heads/necks in celebrations (HXAAAA1/5, BXCCCA3) are the clips' own neck/head keys: head yaw and
+  pitch are 0 for scripted players (ctl flags lack 8, `Motion_updateHeadAim`).
+* Linesmen: the exe draws none. The draw list 0x468370 holds the two team lists (counts 0x2EA), the referee
+  (+0x2D8) and the ball; 0x468220 accepts objects 0..0x16 (0x16 = referee).
 
 ## Cameras (C)
 F1..F8 = Tele, Sideline, Action, Goal(End), Stadium, Shoulder, Ball, Tower; mode 8 replay orbit. Modes 0–5/7:

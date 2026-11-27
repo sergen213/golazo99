@@ -10,6 +10,8 @@
 #include "f99/presentation/data.hpp"
 #include "f99/presentation/model.hpp"
 
+#include <glm/gtc/quaternion.hpp>
+
 #include <cmath>
 #include <map>
 #include <cstdio>
@@ -27,6 +29,12 @@ glm::vec3 skinCpu(const SkinVertex& s, std::span<const glm::mat4> pal) {
     return p;
 }
 
+glm::mat4 toMat4(const JointPose& p) {
+    glm::mat4 m = glm::mat4_cast(glm::quat(p.rotation[3], p.rotation[0], p.rotation[1], p.rotation[2])) * p.scale;
+    m[3] = glm::vec4(p.translation[0], p.translation[1], p.translation[2], 1.0f);
+    return m;
+}
+
 } // namespace
 
 int main() {
@@ -42,15 +50,16 @@ int main() {
         const BigEntry* e = dir.find(name);
         CHECK(e);
         AnimClip clip = AnimClip::parse(BigArchive::payload(viv, *e));
-        float key = float(clip.keyCount) * 0.37f; // between two keys
-        LocalPose local = samplePose(rig, clip, key);
-        auto palette = jointPalette(local);
+        // Any rig pose works here (this checks the SkinVertex layout, not the pose): formats' key pose.
+        auto local = rig.localPose(clip, std::size_t(float(clip.keyCount) * 0.37f));
+        std::array<glm::mat4, PlayerRig::kJoints> palette;
 
         // Reference: node world poses -> skinMesh per mesh node.
         std::vector<JointPose> world(model.nodes.size());
         for (std::size_t j = 0; j < PlayerRig::kJoints; ++j) {
             int p = PlayerRig::kParent[j];
             world[rig.node[j]] = p < 0 ? local[j] : compose(world[rig.node[std::size_t(p)]], local[j]);
+            palette[j] = toMat4(world[rig.node[j]]);
         }
         auto parts = buildSkinnedParts(model, rig);
         double maxErr = 0;
@@ -76,7 +85,7 @@ int main() {
                 }
             }
         }
-        std::fprintf(stderr, "%s key %.2f: %zu corners, max |shader formula - skinMesh| = %g units\n", name, key, corner, maxErr);
+        std::fprintf(stderr, "%s: %zu corners, max |shader formula - skinMesh| = %g units\n", name, corner, maxErr);
         CHECK(maxErr < 1e-3);
 
         // GPU vs CPU image: every part flat-coloured by part index.

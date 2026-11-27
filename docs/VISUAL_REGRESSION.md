@@ -127,9 +127,14 @@ fit now reports 1.000 / +0 / +0 for every camera (ncc 0.46–0.71, before 0.17�
    quad, calls 0x42FA54 with EAX = 0 (0x421826) → `THRASH_settexture(0)` (import 0x6300A8) — untextured — and
    brackets the draw with `THRASH_setstate(0xCE, 1/0)` (0x6300DC), which D3DA's `_THRASH_setstate`
    (0x60002C48: 0x6A < 0xCE < 0x190 → 0x60002C7B) ignores and returns 0. The band is therefore drawn with the
-   blend state left by earlier draws (assumed src·a + dst·(1−a), a = 0x80, as native; the D3DA blend-factor
-   setup itself was not traced). Measured band/grass directly below (rows 14–21 vs 26–31): original
-   0.51–0.57, native 0.44–0.48 (≈ 2 RGB565 steps in G); not changed.
+   blend state left by earlier draws. D3DA enables blending once (0x60004358: ALPHABLENDENABLE 0x1B = 1,
+   SRCBLEND 0x13 = 5 SRCALPHA, DESTBLEND 0x14 = 6 INVSRCALPHA) and its blend-mode setter (0x600033F0..0x60003470
+   through SetRenderState wrapper 0x60005970) only switches between (SRCALPHA, INVSRCALPHA), (SRCALPHA, ONE),
+   (ONE, INVSRCALPHA) and (DESTCOLOR, ZERO). For a black quad with a = 0x80 the first and third both give
+   dst·(1 − 0x80/255) — native's src·a + dst·(1−a) is exact; ONE or ZERO destinations would leave the grass
+   untouched or black, which the capture rules out. Measured band/grass directly below (rows 14–21 vs 26–31):
+   original 0.51–0.57, native 0.44–0.48 (≈ 2 RGB565 steps in G): the residual is the 565 quantisation and the
+   native dither applied before blending (shortcut in textured.frag) vs wine's undithered, bit-replicated capture.
 4. **Colour.** Original mode now renders into an **RGB565** scene target (32/64/32 levels, like the THRASH D3D
    surface) with a 4x4 ordered dither: D3DA sets `D3DRENDERSTATE_DITHERENABLE` (26) = TRUE at 0x60004358. The
    dither is applied in the fragment shader before blending (D3D dithers the blended value; exact for opaque

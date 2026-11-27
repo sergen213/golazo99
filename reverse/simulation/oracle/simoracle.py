@@ -547,6 +547,7 @@ def match_setup(o, home, away, seed):
     nsq = [int(x) for x in p.cmd('load_data %s %d %d' % (o.game, home, away)).split()]
     p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
     p.load('opt.halfLengthMinutes', struct.pack('<i', int(os.environ.get('F99_ORACLE_HALF', '4'))))
+    p.load('opt.tieBreak', struct.pack('<i', int(os.environ.get('F99_ORACLE_TIEBREAK', '0'))))  # 1: extra time + shoot-out
     o.to_exe([n for n in p.rows if n.startswith('opt.')])
     for t in (0, 1):
         b = 0x65EF58 + t * 0x134
@@ -596,11 +597,21 @@ def t_match(o, rnd):
     match_setup(o, home, away, seed)
     if not o.diff(SIM_PREFIXES, 'after Match_init + Match_startPeriod (teams %d/%d, seed %d)' % (home, away, seed)):
         return False
+    period = 1  # Match_run 0x40A874: Match_startPeriod(EAX = DAT_005AAB98++) after each period result 1
     for f in range(env('F99_ORACLE_TICKS', '600')):
         o.exe.call(0x454ED8, eax=0x20000, edx=0x20000, ebx=60)  # Sim_advance (MatchLoop_stepTick 0x41B8AC)
-        o.port.call('sim_advance', 0x20000, 0x20000)
-        if not o.diff(SIM_PREFIXES, 'Sim_advance tick %d' % (f + 1)):
+        res = o.port.call('sim_advance', 0x20000, 0x20000)[0]
+        if not o.diff(SIM_PREFIXES, 'Sim_advance tick %d (period %d)' % (f + 1, period)):
             return False
+        if res == 1:
+            o.exe.call(0x454B14, eax=period)
+            o.port.call('start_period')
+            period += 1
+            if not o.diff(SIM_PREFIXES, 'Match_startPeriod %d (tick %d)' % (period, f + 1)):
+                return False
+        elif res == 2:
+            print('    full time at tick %d after %d periods' % (f + 1, period))
+            break
     return True
 
 

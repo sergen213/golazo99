@@ -12,6 +12,13 @@ PlayerView lerp(const PlayerView& a, const PlayerView& b, float t) {
     r.pos = glm::mix(a.pos, b.pos, t);
     r.facing = lerpAngle(a.facing, b.facing, t);
     if (a.clip == b.clip && a.mirror == b.mirror && b.clipTime >= a.clipTime) r.clipTime = a.clipTime + (b.clipTime - a.clipTime) * t;
+    if (a.hasPose && b.hasPose) // exact at t = 0 / 1; quaternions taken in b's hemisphere
+        for (std::size_t k = 0; k < r.pose.size(); ++k)
+            for (std::size_t s = 0; s < 16; ++s) {
+                const glm::vec4 qa = glm::dot(a.pose[k].rot[s], b.pose[k].rot[s]) < 0 ? -a.pose[k].rot[s] : a.pose[k].rot[s];
+                r.pose[k].pos[s] = glm::mix(a.pose[k].pos[s], b.pose[k].pos[s], t);
+                r.pose[k].rot[s] = glm::mix(qa, b.pose[k].rot[s], t);
+            }
     return r;
 }
 } // namespace

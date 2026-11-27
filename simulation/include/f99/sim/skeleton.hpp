@@ -1,6 +1,7 @@
 #pragma once
 // Skeleton pose evaluation and forward kinematics of FIFA99.EXE v1.1 (skeleton.cpp), used by the
-// instance-level glue in anim.cpp (0x460ACC, 0x4609B4, 0x4CDD54). Private to simulation/src.
+// instance-level glue in anim.cpp (0x460ACC, 0x4609B4, 0x4CDD54) and by the match renderer
+// (presentation evaluates render poses through the same code, 0x468220).
 #include <cstdint>
 #include <span>
 
@@ -28,6 +29,9 @@ void Pose_sample(AnimPose& pose, const AnimClip& c, std::int32_t keyA, std::int3
 void Pose_normalize(AnimPose& pose);                     // 0x5019F4
 void Pose_headYaw(AnimPose& pose, std::int32_t yaw);     // 0x502EDC (slots 1 and 3)
 void Pose_headPitch(AnimPose& pose, std::int32_t pitch); // 0x503084 (slots 1 and 3)
+// 0x503220 (EAX pose, EDX scale, ref = 0x580A18+0x3C, the AAAAAA key 0 copy of 0x45F960): spine
+// (slot 1) and both lower legs (slots 11, 14) x = ref x * scale, root y = y * 0.6 + y * 0.4 * scale.
+void Pose_bodyScale(AnimPose& pose, const AnimPose& ref, Fixed scale);
 // 0x503430: bone records from the pose, parents 0x58E518, slot -1 parent = identity at root.
 void Skel_forward(SkelBone out[16], const AnimPose& pose, const Vec3& root);
 

@@ -162,7 +162,7 @@ void Team_buildTacticsBlock(World& w, int team) {
 void Team_convertTacticsIds(World& w, int team) {
     TeamState& t = w.teams[team];
     const auto& squad = w.data->sheets[team].squad;
-    const std::uint32_t n = static_cast<std::uint32_t>(squad.size()); // 0x65F044
+    const std::uint32_t n = static_cast<std::uint32_t>(std::min<std::size_t>(squad.size(), kSquadMax)); // 0x65F044 (<= 22 records)
     if (t.blk[2] != 0 || n == 0) return;
     auto find = [&](std::uint8_t* p) -> std::int32_t {
         std::uint16_t id;

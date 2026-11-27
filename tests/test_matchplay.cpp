@@ -165,6 +165,39 @@ void determinism(const std::filesystem::path& root) {
     for (auto h : hashes) CHECK(h == hashes[0]);
 }
 
+// A real 4-minute-half match with a bound human runs to full time; its result (score, FCDB scorer
+// ids) is folded into a competition fixture by gameplay::ingestResult.
+void fullMatch(const std::filesystem::path& root) {
+    gameplay::Game g = gameplay::Game::load(root);
+    std::uint16_t human[1] = {79};
+    g.competition.create(g, gameplay::CompetitionSetup::make(19, human, {1, 2, 3, 4, 5, 6}));
+    g.competition.advance(g);
+    const gameplay::CompetitionMatch* cm = g.competition.currentMatch();
+    CHECK(cm && cm->user);
+    const auto idx = cm->index;
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = std::int32_t(g.data.teamIndex(cm->home));
+    g.selection.sides[1].team = std::int32_t(g.data.teamIndex(cm->away));
+    g.selection.controllerSides = {-1};
+    g.seed = 0x1234;
+    auto setup = gameplay::makeMatchSetup(g);
+    setup.competitionFixture = idx;
+    MatchPlay m(root, setup, {{0, 0, 0}});
+    while (!m.finished() && m.ticks() < 60 * 30 * 60) {
+        m.setPad(0, (m.ticks() / 90) % 2 ? 1 | 4 : 2 | 8);
+        m.tick();
+    }
+    CHECK(m.finished());
+    const auto r = m.result();
+    std::printf("full match: %ld ticks, %d-%d, %zu scorers\n", m.ticks(), r.goals[0], r.goals[1], r.scorers.size());
+    CHECK(int(r.scorers.size()) == r.goals[0] + r.goals[1]);
+    for (const auto& e : r.scorers) CHECK(e.playerId > 0 && g.data.playerIndex(std::uint16_t(e.playerId)) != std::size_t(-1));
+    g.competition.beforeUserMatch(g);
+    gameplay::ingestResult(g, setup, r);
+    const auto cmatch = g.competition.match(idx);
+    CHECK(cmatch.played && cmatch.homeGoals == r.goals[0] && cmatch.awayGoals == r.goals[1]);
+}
+
 } // namespace
 
 int main() {
@@ -172,5 +205,6 @@ int main() {
     const auto root = gameDirOrSkip();
     ingestion(root);
     determinism(root);
+    fullMatch(root);
     return 0;
 }

@@ -2,7 +2,7 @@
 // original database teams and writes the event log, the final score and optionally a state hash
 // per tick.
 //   f99-simrun [--game DIR] [--home N] [--away N] [--seed N] [--half-minutes M] [--speed N]
-//              [--pitch N] [--mode N] [--json out.json] [--hashes out.txt] [--input script.txt]
+//              [--pitch N] [--mode N] [--tie-break N] [--json out.json] [--hashes out.txt] [--input script.txt]
 //              [--max-ticks N] [--quiet] [--trace N]
 // DIR defaults to $F99_GAME_DIR. Teams are FCDB team indices (see f99-dbexplorer --teams).
 // --half-minutes must be one of the front-end choices 4 6 8 10 20 45 120 (0x44E330).
@@ -106,6 +106,7 @@ int main(int argc, char** argv) {
             else if (a == "--speed") opt.gameSpeed = std::stoi(next());
             else if (a == "--pitch") opt.pitchSize = std::stoi(next());
             else if (a == "--mode") opt.gameMode = std::stoi(next());
+            else if (a == "--tie-break") opt.tieBreak = std::stoi(next()); // 0x65EEEC: != 0 extra time + shoot-out
             else if (a == "--json") jsonOut = next();
             else if (a == "--hashes") hashOut = next();
             else if (a == "--input") scriptPath = next();

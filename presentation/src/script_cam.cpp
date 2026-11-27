@@ -2,8 +2,11 @@
 // update ScriptCam_update 0x4E821C with its starters 0x4E7EAC / 0x4E8018 / 0x4E80A4 / 0x4E812C /
 // 0x4E818C / 0x4E81DC, angle average 0x4E7D60 and Cam_anglesTo 0x4C2F04. Block offsets are the exe
 // addresses (0x6632EC + n); tracked-object pointers keep the exe encoding of aiscript.hpp.
-// shortcut: the exe hands the result (cam+0xF4) to the shared camera smoother 0x4E9954 with factor 0;
-// here it is used directly as the render view.
+// The exe hands the result (cam+0xF4) to the camera smoother 0x4E9954 (call 0x4E8483, ECX = 0): its parts
+// 0x4E98CC / 0x4E98F4 / 0x4E991C copy eye, yaw/pitch and FOV into the smoother's from/to slots (cam+0xCC/0xE4,
+// +0xC4/0xDC, +0xD8/0xF0) and 0x4E9820 / 0x4E985C / 0x4E9898 copy them on into the current view (cam+0x9C,
+// +0x94, +0xA8) and mark the glide finished (+0x190 = +0x184), so the per-frame step (0x4E9DDF: timer >=
+// duration -> 0x4E9820 again, never the spline 0x4E9A08) keeps the result unsmoothed — used directly here.
 #include "f99/presentation/script_cam.hpp"
 
 #include "f99/presentation/camera.hpp"

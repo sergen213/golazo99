@@ -50,9 +50,9 @@ for the players controlled by the first two humans (controller +0x19C). Attack d
 defends `goalLineZ[0]` = -halfLength. Shirt number and skin tone come from the sheet's squad entry of
 each player (`dbPlayer`), so line-up changes keep the right faces' numbers.
 
-Not reproduced (presentation limits, documented): the record's cross-fade partner (+0x0C..+0x14,
-blend weight) — only the newest clip is posed; the time is not quantised to the record's 1/4-frame
-12-bit field; linesmen are not part of the record and are not drawn.
+Poses: each view carries the exe pose (`sim::Anim_renderPose`, 0x468220: cross-fades, head look, body scale;
+replays: `recordPose` 0x504A18 / 0x504BBC from the record, including its partner and 1/4-frame time); see
+docs/MATCH_RENDERING.md. Linesmen are not part of the record and the exe draws none.
 
 ## Setup mapping
 
@@ -93,7 +93,7 @@ play at restarts, goals, bookings, half-time and full-time (docs/REPLAY_CUTSCENE
 ## Multiplayer
 
 Local: every input device with a side (Controller Select: `MatchSetup::controllerSides`) becomes a
-human controller, any number per side up to the sim's 4 slots; controller c is the c-th such device
+human controller, any number per side up to the sim's 20 slots (0x664C5C); controller c is the c-th such device
 (0x466600 order, docs/reverse/NETWORK.md §7). Network: `--net-host` / `--net-join` run the same match
 in lockstep over UDP (`MatchPlayOptions::net`, `netAdvance`); see docs/NETWORK_PROTOCOL.md.
 `test_net_match` / `net_two_process` (tests/net.cmake) cover 2v0 and 1v1 with virtual SDL gamepads,
@@ -114,10 +114,12 @@ controlled-player marker; a goal scored with scripted human input updates the sc
 from the centre), FE controller screen -> match -> back to MATCHSEL, window smoke under
 `SDL_VIDEO_DRIVER=offscreen` (validation clean), render-rate independence, result ingestion.
 
-Not yet reachable: full time. The simulation currently stalls in the first half (loose ball nobody
-chases, period never ends; owned by the sim harness work), so `--match-ticks 0` runs never finish
-and no full match has ended in the app yet. The glue's end-of-match path (`finished()` -> `resultOf`
--> `ingestResult` -> `matchFinished`) is exercised only with synthetic results.
+Full time: `fifa99 --scene match --seed 0x1234 --match-ticks 0 --match-input pads.txt` (110 v 69,
+4-minute halves, keyboard human scripted) plays both halves to full time (tick 18366, 0-5, 551 sim
+events) and mixes the commentary/crowd to WAV; `test_matchplay` plays a full fixture match with a bound
+human and ingests its result into the competition. Open: the FE-launched friendly Man Utd v Aston Villa
+(seed 0) hits a divide-by-zero in the sim's pass evaluation (team_ai_ball.cpp runFrames_545F54),
+reported to the sim owners.
 
 ## Tests
 

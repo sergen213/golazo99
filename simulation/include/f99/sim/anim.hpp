@@ -179,5 +179,11 @@ void Anim_poseExtent(World& w, int animId, int dir, std::int8_t* outX, std::int8
 // 0x460ACC (EAX player+0x74 instance, EDX out, EBX player+0x78 = the 0x6757FC scratch): world bone
 // positions (record +0x24) of the player's blended pose: 0x4609B4 then FK 0x503430 at root (x, 0, z).
 void Anim_evalSkeleton(World& w, int pid, Vec3 bones[16]);
+// 0x468220 live branch (the renderer's pose, World untouched): the 0x6757FC scratch, then 0x460854
+// (newestOnly: LOD 0 / >= 4, 0x416FBC) or 0x4609B4 (blend + head yaw / pitch) on copies of the
+// player's instances, then 0x503220 body scale (ctl +0x4C when ctl +0x50, referee 1.0). In the exe
+// 0x503220 also leaves its slot 1/11/14 writes in the shared scratch; that renderer-only side effect
+// is not modelled (the oracle runs without the renderer).
+void Anim_renderPose(const World& w, int pid, bool newestOnly, AnimPose& out);
 
 } // namespace f99::sim

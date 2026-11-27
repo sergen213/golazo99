@@ -59,8 +59,7 @@ std::optional<formats::FcdbPlayer> playerRecord(const Game& g, std::uint16_t id)
     put(w[4], 20, 8, get(c[7], 24, 8)); // +0x3A
     put(w[4], 15, 5, get(c[0], 23, 5)); // +0x11 club position
     put(w[4], 10, 5, get(c[3], 8, 5));  // +0x12 national position
-    // shortcut: FCDB keeps 6 shirt bits, the custom record 7 (packer clamps to 99); shirts 64..99 wrap.
-    put(w[4], 4, 6, get(c[0], 16, 7));  // +0x26 shirt
+    put(w[4], 4, 6, get(c[0], 16, 7));  // +0x26 shirt (raw FCDB slot keeps 6 bits; shirtNumber below the full 7)
     put(w[1], 16, 2, get(c[2], 28, 2)); // +0x0B
     put(w[1], 18, 2, get(c[0], 14, 2)); // +0x0C
     put(w[1], 27, 4, get(c[0], 28, 4)); // +0x0F
@@ -71,7 +70,7 @@ std::optional<formats::FcdbPlayer> playerRecord(const Game& g, std::uint16_t id)
         {2, 28, 2, 4},  {3, 0, 2, 20},  {3, 4, 2, 16},  {3, 12, 1, 28}, {3, 20, 1, 16}, {3, 24, 1, 20},
         {3, 28, 1, 8},  {4, 0, 2, 8},   {2, 4, 3, 0}};
     for (int i = 0; i < 15; ++i) put(w[map[i][0]], map[i][1], 4, get(c[map[i][2]], map[i][3], 4));
-    p.position = std::uint8_t(get(w[4], 15, 5)), p.position2 = std::uint8_t(get(w[4], 10, 5)), p.shirtNumber = std::uint8_t(get(w[4], 4, 6));
+    p.position = std::uint8_t(get(w[4], 15, 5)), p.position2 = std::uint8_t(get(w[4], 10, 5)), p.shirtNumber = std::uint8_t(get(c[0], 16, 7));
     static constexpr std::uint8_t src[17][2] = {{2, 0}, {2, 8}, {2, 12}, {2, 16}, {2, 20}, {2, 24}, {2, 28}, {3, 0}, {3, 4},
                                                 {3, 12}, {3, 20}, {3, 24}, {3, 28}, {4, 0}, {2, 4}, {3, 8}, {3, 16}}; // fcdb.cpp order
     for (std::size_t i = 0; i < 17; ++i) p.attributes[i] = std::uint8_t(get(w[src[i][0]], src[i][1], 4));
@@ -250,6 +249,19 @@ void syncRosters(Game& g) {
             auto& n = g.data.teamNames.teams[t];
             n.fullName = name.substr(0, 31), n.abbreviation = name.substr(0, 5), n.shortName = name.substr(0, 10);
         }
+    }
+    // 0x5202B0 custom branch: the cusplyr.db name (+0x10, 15 bytes) becomes the player's name (struct +0x28).
+    g.data.playerNames.players = g.original.playerNames.players;
+    for (const auto& c : g.teamManagement.customPlayers) {
+        auto pi = g.data.playerIndex(std::uint16_t(c[0] & 0x3FFF));
+        if (pi >= g.data.playerNames.players.size()) continue;
+        std::string name;
+        for (int i = 0x10; i < 0x1F; ++i) {
+            char ch = char(c[std::size_t(i / 4)] >> (i % 4 * 8));
+            if (!ch) break;
+            name += ch;
+        }
+        g.data.playerNames.players[pi] = name;
     }
 }
 

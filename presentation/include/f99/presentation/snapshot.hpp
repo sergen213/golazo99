@@ -24,6 +24,13 @@ enum class TimeOfDay : std::uint8_t { Day, Night };
 // Pitch condition letter of the PITCH_<c><t>.FSH / TURFS__<c>.FSH files (docs/formats/STADIUM.md).
 enum class Pitch : std::uint8_t { C, H, R, S, W };
 
+// The exe's 16-slot skeleton pose (buffer 0x6757FC as 0x468220 leaves it): per slot the position
+// and the quaternion (x, y, z, w) exactly as stored, 16.16 (positions are clip channels << 12).
+struct ExePose {
+    std::array<glm::vec3, 16> pos{};
+    std::array<glm::vec4, 16> rot{};
+};
+
 struct PlayerView {
     glm::vec3 pos{};          // feet on the ground: y = 0 when standing
     float facing = 0;         // game angle units
@@ -35,6 +42,13 @@ struct PlayerView {
     std::uint16_t clip = 0;   // MOAI.VIV entry index
     float clipTime = 0;       // 60 Hz frames since the clip started (wraps over the clip length)
     bool mirror = false;      // play the clip mirrored left/right
+    // Pose evaluated from the engine state (live play: sim::Anim_renderPose; replays: 0x504A18 /
+    // 0x504BBC), facing baked in: [0] for LODs 1..3 (0x4609B4, cross-fades + head look), [1] for LOD 0
+    // (0x460854, newest clip only), as 0x416FBC chooses. Without it the scene evaluates
+    // clip/clipTime/mirror/facing like 0x460854 with `bodyScale` (0x503220).
+    bool hasPose = false;
+    std::array<ExePose, 2> pose{};
+    std::int32_t bodyScale = 0x10000; // 16.16: player +0xB0 when +0xB4 is set, else 1.0 (0x468220)
     bool visible = true;
 };
 

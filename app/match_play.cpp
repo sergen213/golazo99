@@ -12,6 +12,7 @@
 #include "f99/perf/perf.hpp"
 #include "f99/platform/window.hpp"
 #include "f99/presentation/kits.hpp"
+#include "f99/presentation/model.hpp"
 #include "f99/ui/frontend.hpp"
 #include "f99/ui/ui.hpp"
 
@@ -82,9 +83,17 @@ glm::vec3 recordPos(const sim::Vec3& p) {
 }
 
 // FUN_00504730: the newest engine instance of the controller (head of ctl+0x10) gives the clip
-// (name record +0x0A), mirror (+0x20 bit 0), time (+0x28) and base yaw (+0x50). A cross-fade partner
-// (+0x04) is recorded with its weight; presentation draws one clip, so only the newest is shown.
-void animOf(const sim::World& w, const sim::AnimCtl& ctl, const ClipMap& clips, pr::PlayerView& v) {
+// (name record +0x0A), mirror (+0x20 bit 0), time (+0x28) and base yaw (+0x50). The drawn pose is the
+// exe's own (0x468220 -> sim::Anim_renderPose: cross-fades, head look, body scale).
+void animOf(const sim::World& w, int pid, const ClipMap& clips, pr::PlayerView& v) {
+    const sim::AnimCtl& ctl = w.players[std::size_t(pid)].anim;
+    v.bodyScale = pid == sim::kReferee || !ctl.f50 ? 0x10000 : ctl.rateScale;
+    sim::AnimPose pose;
+    for (int k = 0; k < 2; ++k) {
+        sim::Anim_renderPose(w, pid, k == 1, pose);
+        v.pose[std::size_t(k)] = pr::toExePose(pose);
+    }
+    v.hasPose = true;
     v.clip = 0, v.clipTime = 0, v.mirror = false; // no instance: the record is the zero block 0x58E960
     if (ctl.inst <= 0 || ctl.inst > sim::kAnimInstances) return;
     const sim::AnimInstance& a = w.anim.inst[std::size_t(ctl.inst - 1)];
@@ -112,7 +121,7 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
             v.pos = recordPos(P.pos);
             v.team = std::uint8_t(t);
             v.role = P.slot == 0 ? pr::Role::Goalkeeper : pr::Role::Outfield;
-            animOf(w, P.anim, clips, v);
+            animOf(w, pid, clips, v);
             if (w.data && P.dbPlayer >= 0 && std::size_t(P.dbPlayer) < w.data->sheets[t].squad.size()) {
                 const pr::Look look = pr::lookOf(w.data->sheets[t].squad[std::size_t(P.dbPlayer)]);
                 v.shirtNumber = std::uint8_t(look.number);
@@ -127,7 +136,7 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
     ref.visible = true;
     ref.role = pr::Role::Referee;
     ref.pos = recordPos(R.pos);
-    animOf(w, R.anim, clips, ref);
+    animOf(w, sim::kReferee, clips, ref);
     s.officialCount = 1;
     // Ball: posI 0x669148, roll phase 0x6691DC, heading 0x6691E0 (record +0x2E0..+0x2E8).
     s.ball.pos = {float(w.ball.posI.x), float(w.ball.posI.y), float(w.ball.posI.z)};
@@ -267,6 +276,11 @@ void MatchPlay::attachAudio(audio::Mixer* mixer) {
 
 bool MatchPlay::tick() {
     if (runner_->finished()) return false;
+    if (wipe_ > 0) { // 0x4051B4 blocks the loop for its 13 presents: no sim or replay tick runs meanwhile
+        --wipe_;
+        ++ticks_;
+        return true;
+    }
     if (replayEnabled_) {
         // MatchLoop_selectMode 0x41BA40: an auto replay request switches to tick mode 2; the clip's end or
         // the pause event (0x460E44(0xD) == 1, 0x41BB49) returns to play.
@@ -456,7 +470,7 @@ void MatchPlay::replayTick() {
     const pr::ReplayBuffer& b = replay_.buffer;
     prev_ = cur_;
     base_.camera.mode = camera.mode();
-    cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_);
+    cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_, &data_->anim);
     cur_.hud = liveHud_;
     cur_.hud.controlled = {-1, -1};
     cur_.possessor = -1;  // Cam_getPossessor 0x4C2E50: 0 while replaying
@@ -469,14 +483,14 @@ void MatchPlay::replayTick() {
 // Transition 0x40422C -> 0x404588 -> 0x4051B4 (type 0, fade out): the last frame is captured (0x404C00,
 // 128-pixel tiles) and drawn modulated by grey b = 0xFF - (k * 0xFF / 9) for k = 0..9, then three black
 // presents (0x40530E), before the callback (0x41B9CC / 0x41BA00) switches. Drawn here as a black overlay
-// of alpha 0xFF - b over the frozen frame. shortcut: the exe blocks its loop during the 13 presents; the
-// port keeps ticking underneath (the switch itself already holds two ticks).
+// of alpha 0xFF - b over the frozen frame. The exe blocks its loop during the 13 presents: tick() counts
+// them down (one present per 60 Hz tick) without stepping the sim or the replay, headless runs too.
 void MatchPlay::startWipe() {
+    wipe_ = 13;
     if (!scene_) return;
     wipeSnap_ = cur_;
     wipeCam_ = viewCamera();
     wipeYaw_ = scriptCam_.active() ? scriptCam_.yaw() : camera.yaw();
-    wipe_ = 13;
 }
 
 const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
@@ -484,7 +498,7 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     const double t0 = perf ? perf::nowMs() : 0;
     perf::AllocScope a(perf, perf::M::SceneAllocs);
     if (wipe_ > 0) {
-        const int k = 13 - wipe_--;
+        const int k = 13 - wipe_; // present k of 0..12 (tick() advances it)
         const int b = k < 10 ? 0xFF - ((k * 0xFF / 9) & 0xFF) : 0;
         wipeFrame_ = scene_->build(wipeSnap_, wipeCam_, enhanced, wipeYaw_);
         wipeUi_ = wipeFrame_.ui ? *wipeFrame_.ui : render::SpriteBatch{};
@@ -558,7 +572,7 @@ gameplay::MatchSetup recipeSetup(const std::filesystem::path& gameDir, const Net
 std::vector<sim::HumanBinding> netBindings(const std::vector<net::RosterEntry>& roster) {
     std::vector<sim::HumanBinding> out;
     for (const net::PadRef& p : net::controllerMap(roster)) {
-        if (int(out.size()) >= sim::kMaxControllers) break; // shortcut: the sim has 4 controller slots (exe: 20 at 0x664C5C)
+        if (int(out.size()) >= sim::kMaxControllers) break; // 20 controller slots, as the exe's 0x664C5C
         out.push_back({int(out.size()), p.side, 0});
     }
     return out;
@@ -1084,6 +1098,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
         if (pf) pf->end(r);
         while (nextShot < shots.size() && shots[nextShot] <= match.ticks()) shoot(match.ticks()), ++nextShot;
     }
+    if (match.finished() && nextShot < shots.size()) shoot(match.ticks()); // shots past full time: one final frame
     const auto res = match.result();
     log::info("match: stopped at tick {} ({}), score {}-{}, {} sim events, {} audio cues, state hash {:016x}", match.ticks(),
               match.finished() ? "full time" : "tick limit", res.goals[0], res.goals[1], match.world().events.size(),

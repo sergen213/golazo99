@@ -1,8 +1,9 @@
 #include "f99/presentation/model.hpp"
 
-#include <algorithm>
+#include "f99/sim/skeleton.hpp"
 
-#include <glm/gtc/quaternion.hpp>
+#include <algorithm>
+#include <cctype>
 
 #include <cmath>
 #include <map>
@@ -56,12 +57,6 @@ glm::vec3 v3(const Vec3& v) { return {v[0], v[1], v[2]}; }
 
 } // namespace
 
-glm::mat4 toMat4(const JointPose& p) {
-    glm::quat q(p.rotation[3], p.rotation[0], p.rotation[1], p.rotation[2]);
-    glm::mat4 m = glm::mat4_cast(q) * p.scale;
-    m[3] = glm::vec4(v3(p.translation), 1.0f);
-    return m;
-}
 
 std::vector<ModelPart> buildStaticParts(const PcmdModel& m, const NodeFilter& filter, CornerColors colors) {
     std::vector<JointPose> world = pcmdNodeWorld(m);
@@ -106,58 +101,57 @@ std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& ri
     });
 }
 
-LocalPose samplePose(const PlayerRig& rig, const AnimClip& clip, float key, const PoseOptions& o) {
-    if (clip.keyCount == 0) throw std::invalid_argument("samplePose: empty clip");
-    key = std::clamp(key, 0.0f, float(clip.keyCount - 1));
-    auto k0 = std::size_t(key);
-    std::size_t k1 = std::min<std::size_t>(k0 + 1, clip.keyCount - 1);
-    float t = key - float(k0);
-    if (o.quantize) t = std::floor(t * 16.0f) / 16.0f;
-    LocalPose a = rig.localPose(clip, k0);
-    if (t > 0 && k1 != k0) {
-        LocalPose b = rig.localPose(clip, k1);
-        for (std::size_t j = 0; j < a.size(); ++j) {
-            Quat& q = a[j].rotation;
-            float len = 0;
-            for (int i = 0; i < 3; ++i) a[j].translation[i] += (b[j].translation[i] - a[j].translation[i]) * t;
-            for (int i = 0; i < 4; ++i) q[i] += (b[j].rotation[i] - q[i]) * t, len += q[i] * q[i];
-            len = std::sqrt(len);
-            for (int i = 0; i < 4; ++i) q[i] /= len;
-        }
+ExePose toExePose(const sim::AnimPose& p) {
+    ExePose e;
+    for (std::size_t s = 0; s < 16; ++s) {
+        e.pos[s] = {float(p[s].pos.x), float(p[s].pos.y), float(p[s].pos.z)};
+        e.rot[s] = {float(p[s].q[0]), float(p[s].q[1]), float(p[s].q[2]), float(p[s].q[3])};
     }
-    if (!o.rootTravel) { // localPose() adds the ground travel channels 3/5 to the root
-        auto travel = [&](std::size_t k, int c) { return float(clip.keys.at(k)[std::size_t(c)]) / 4.0f; };
-        a[0].translation[0] -= travel(k0, 3) + (travel(k1, 3) - travel(k0, 3)) * t;
-        a[0].translation[2] -= travel(k0, 5) + (travel(k1, 5) - travel(k0, 5)) * t;
-    }
-    if (o.mirror) {
-        // 0x501B58 mirror branch on the stored values: root x and the other triplets' z negated,
-        // quaternions (x,y,z,w) -> (-x,-y,z,w), left/right limb slots swapped (table 0x58E4D8).
-        // Our rotations are the conjugates of the stored ones, which maps to the same sign pattern.
-        for (auto& p : a) p.rotation = {-p.rotation[0], -p.rotation[1], p.rotation[2], p.rotation[3]};
-        a[0].translation[0] = -a[0].translation[0];
-        for (std::size_t j : {5u, 7u, 9u, 12u}) a[j].translation[2] = -a[j].translation[2];
-        for (auto [l, r] : {std::pair{5, 7}, {6, 8}, {12, 9}, {13, 10}, {14, 11}}) std::swap(a[std::size_t(l)], a[std::size_t(r)]);
-    }
-    return a;
+    return e;
 }
 
-float clipKey(const AnimClip& clip, float frames, bool loop) {
-    float key = frames / ((clip.flags & 1) ? 4.0f : 2.0f);
-    float keys = float(clip.keyCount);
-    if (loop && keys > 0) key = std::fmod(std::fmod(key, keys) + keys, keys);
-    return key;
-}
-
-std::array<glm::mat4, PlayerRig::kJoints> jointPalette(const LocalPose& local) {
-    std::array<JointPose, PlayerRig::kJoints> world;
+std::array<glm::mat4, PlayerRig::kJoints> exePalette(const ExePose& pose) {
+    // Rig joint -> pose slot (0x57C1C0 names: TorsoChn_2 0, UpperTorso 1, Neck 2, Head 3, LUpperArm 4,
+    // LLowArm 5, RUpperArm 7, RLowArm 8, LThigh_1 10, LLowLeg 11, LFoot 12, RThigh_1 13, RLowLeg 14,
+    // RFoot 15). Joint 1 (LowerTorso) has no slot: identity under TorsoChn.
+    static constexpr std::array<int, PlayerRig::kJoints> kSlot = {0, -1, 1, 2, 3, 4, 5, 7, 8, 13, 14, 15, 10, 11, 12};
+    constexpr float kPos = 4.0f / 65536.0f, kQ = 1.0f / 65536.0f;
     std::array<glm::mat4, PlayerRig::kJoints> out;
     for (std::size_t j = 0; j < PlayerRig::kJoints; ++j) {
-        int p = PlayerRig::kParent[j];
-        world[j] = p < 0 ? local[j] : compose(world[std::size_t(p)], local[j]);
-        out[j] = toMat4(world[j]);
+        const glm::mat4 parent = PlayerRig::kParent[j] < 0 ? glm::mat4(1.0f) : out[std::size_t(PlayerRig::kParent[j])];
+        if (kSlot[j] < 0) {
+            out[j] = parent;
+            continue;
+        }
+        const glm::vec4 q = pose.rot[std::size_t(kSlot[j])] * kQ;
+        const float x = q.x, y = q.y, z = q.z, w = q.w;
+        // 0x5032AC rows (row-vector convention: v' = v * M); glm's column j = row j of M.
+        glm::mat4 local(1.0f);
+        local[0] = {1 - 2 * (y * y + z * z), 2 * (x * y - w * z), 2 * (x * z + w * y), 0};
+        local[1] = {2 * (x * y + w * z), 1 - 2 * (x * x + z * z), 2 * (y * z - w * x), 0};
+        local[2] = {2 * (x * z - w * y), 2 * (y * z + w * x), 1 - 2 * (x * x + y * y), 0};
+        local[3] = glm::vec4(pose.pos[std::size_t(kSlot[j])] * kPos, 1.0f);
+        out[j] = parent * local;
     }
     return out;
+}
+
+sim::AnimPose basePose(const sim::AnimData& anim) {
+    sim::AnimPose p{};
+    for (const sim::AnimClip& c : anim.clips)
+        if (c.name.size() == 6 && std::equal(c.name.begin(), c.name.end(), "AAAAAA", [](char a, char b) { return std::toupper(static_cast<unsigned char>(a)) == b; })) {
+            sim::Pose_sample(p, c, 0, 0, 0, false, 0, nullptr);
+            break;
+        }
+    return p;
+}
+
+sim::AnimPose clipPose(const sim::AnimPose& base, const sim::AnimClip& c, std::int32_t time, bool mirror, std::int32_t angle, sim::Fixed scale) {
+    sim::AnimPose p = base;
+    const std::int32_t kp = (time >> ((c.flags & 1) + 1)) << 8; // 0x45FC30
+    sim::Pose_sample(p, c, kp >> 16, (kp >> 16) + 1, kp & 0xffff, mirror, angle, nullptr);
+    sim::Pose_bodyScale(p, base, scale);
+    return p;
 }
 
 } // namespace f99::presentation

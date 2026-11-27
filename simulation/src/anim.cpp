@@ -14,7 +14,7 @@
 #include "f99/sim/ball.hpp"
 #include "f99/sim/data.hpp"
 #include "f99/sim/world.hpp"
-#include "skeleton.hpp"
+#include "f99/sim/skeleton.hpp"
 
 namespace f99::sim {
 
@@ -142,7 +142,7 @@ void setAngle(World& w, int ref, std::int32_t angle) { // 0x45FB68
     a.cosA = sc.c; // [+0x54] = second output (cos)
 }
 
-void keys(World& w, AnimInstance& a) { // 0x45FC30
+void keys(const World& w, AnimInstance& a) { // 0x45FC30
     const AnimClip& c = *clipOf(w, a.clip);
     const std::int32_t t = (a.time >> (keyShift(c) + 1)) << 8;
     a.frac = t & 0xffff;
@@ -154,7 +154,7 @@ void keys(World& w, AnimInstance& a) { // 0x45FC30
     a.cache = 8;
 }
 
-void yaw(World& w, AnimInstance& a) { // 0x45FC9C
+void yaw(const World& w, AnimInstance& a) { // 0x45FC9C
     if (!(a.cache & 8)) keys(w, a);
     const AnimClip& c = *clipOf(w, a.clip);
     const std::int32_t ya = keyCh(c, a.keyA, 1), yb = keyCh(c, a.keyB, 1);
@@ -1166,7 +1166,7 @@ int Anim_playScripted(World& w, int pid, int animId, std::int32_t startFrame, st
 namespace {
 
 // 0x460854 (EAX instance, EDX pose): the newest instance stored into the pose (mirror, yaw base).
-void poseStore(World& w, AnimInstance& a, AnimPose& pose) {
+void poseStore(const World& w, AnimInstance& a, AnimPose& pose) {
     if (a.clip < 0) return;
     std::int32_t ang = a.angle;
     if (a.flags & 0x1000) {
@@ -1179,7 +1179,7 @@ void poseStore(World& w, AnimInstance& a, AnimPose& pose) {
 
 // 0x4608F0 (EAX instance, EDX pose, EBX head yaw/pitch, ECX weight): an older instance blended in.
 // The fixed-yaw base uses +0x60 as cached (no 0x45FC9C here).
-void poseBlend(World& w, AnimInstance& a, AnimPose& pose, std::int32_t head[2], Fixed weight) {
+void poseBlend(const World& w, AnimInstance& a, AnimPose& pose, std::int32_t head[2], Fixed weight) {
     if (a.clip < 0) return;
     const std::int32_t ang = (a.flags & 0x1000) ? a.angle - a.yaw : a.angle;
     if (!(a.cache & 8)) keys(w, a);
@@ -1190,14 +1190,20 @@ void poseBlend(World& w, AnimInstance& a, AnimPose& pose, std::int32_t head[2], 
 
 // 0x4609B4 (EAX instance, EDX pose): newest instance, then every older one at 1 - newest weight
 // ([0x580A18]+0x28 is set to 1 by 0x45F648 and its setter 0x45F704 has no caller), normalise,
-// blended head yaw / pitch.
-void poseEval(World& w, AnimInstance& a, AnimPose& pose) {
+// blended head yaw / pitch. `inst(ref)` returns the instance to evaluate (the live one for the
+// simulation, a copy for the renderer so its key / yaw cache writes stay out of World).
+template <class Inst>
+void poseEval(const World& w, AnimInstance& a, AnimPose& pose, Inst&& inst) {
     if (a.clip < 0) return;
     std::int32_t head[2] = {a.headYaw, a.headPitch};
     poseStore(w, a, pose);
     const Fixed old = 0x10000 - a.weight;
     if (a.prev) {
-        for (int p = a.prev; p; p = I(w, p).prev) poseBlend(w, I(w, p), pose, head, old);
+        for (int p = a.prev; p;) {
+            AnimInstance& o = inst(p);
+            poseBlend(w, o, pose, head, old);
+            p = o.prev;
+        }
         Pose_normalize(pose);
     }
     if (head[0]) Pose_headYaw(pose, head[0]);
@@ -1232,10 +1238,25 @@ void Anim_evalSkeleton(World& w, int pid, Vec3 bones[16]) { // 0x460ACC
     AnimInstance& a = I(w, ref);
     if (!(a.cache & 1)) root(w, a, false);
     const Vec3 at{a.root.x, 0, a.root.z};
-    poseEval(w, a, w.anim.pose);
+    poseEval(w, a, w.anim.pose, [&](int p) -> AnimInstance& { return I(w, p); });
     SkelBone b[16];
     Skel_forward(b, w.anim.pose, at);
     for (int i = 0; i < 16; ++i) bones[i] = b[i].pos;
+}
+
+void Anim_renderPose(const World& w, int pid, bool newestOnly, AnimPose& out) { // 0x468220 live branch
+    out = w.anim.pose; // the shared scratch 0x6757FC (slots no MOAI clip writes keep AAAAAA key 0)
+    const AnimCtl& ctl = w.players[static_cast<std::size_t>(pid)].anim;
+    if (ctl.inst > 0 && ctl.inst <= kAnimInstances) {
+        AnimInstance a = I(w, ctl.inst), o{};
+        if (newestOnly) poseStore(w, a, out); // 0x460854
+        else poseEval(w, a, out, [&](int p) -> AnimInstance& { return o = I(w, p); });
+    }
+    // EAX 0x16 (referee): 0x10000; players: +0xB0 (ctl +0x4C) when +0xB4 (ctl +0x50) is set.
+    const Fixed scale = pid == kReferee || !ctl.f50 ? 0x10000 : ctl.rateScale;
+    // Reference 0x580A18+0x3C = AAAAAA key 0 (0x45F960). Slots 1/11/14 positions are in no MOAI
+    // triplet mask (always 0x2491), so the sim scratch still holds AAAAAA's values there.
+    Pose_bodyScale(out, w.anim.pose, scale);
 }
 
 void Anim_poseExtent(World& w, int animId, int dir, std::int8_t* outX, std::int8_t* outY, std::int8_t* outZ) { // 0x4CDD54

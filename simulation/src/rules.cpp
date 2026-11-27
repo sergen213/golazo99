@@ -621,7 +621,13 @@ void Match_updateRules(World& w) {
         m.seqFrames += w.time.simFrames;
         MatchSeq_run(w, m.seqId);
     }
-    // 0x46F92D: script-attached ball (DAT_0066762F & 0x10) is a cut-scene effect, not modelled.
+    // 0x46F92D/0x46FA60: a scripted referee holding the ball (anim+0x37 bit 0x10, 0x66762F) carries it at
+    // its ball bone: Ball_setDribblePosition({x, max(y - 8, 0), z} >> 16).
+    if (w.players[kReferee].anim.flags() & 0x10) {
+        const Vec3 b = Anim_ballBonePos(w, kReferee);
+        const std::int32_t y = (b.y >> 16) - 8;
+        Ball_setDribblePosition(w, Vec3{b.x >> 16, y < 0 ? 0 : y, b.z >> 16});
+    }
 }
 
 void MatchClock_update(World& w) {
@@ -1637,12 +1643,20 @@ void untraced_Competition_fullTime_46CDE0(World&) {}
 
 // 0x471FD4: substitution between restarts; 1 = a substitution is being made. The leaving player
 // walks off in state 0x186, which carries the substitution out (Team_removeInjured_49F684) and clears
-// flag 4. (0x581050 / SeqTrigger 0xC and the commentary counter 0x480570 are presentation.)
+// flag 4. Trigger 0xC fires at the first substitution of a run (0x581050); its immediate handler 0x41BC50
+// (presentation flag 0x57C64C, shared with triggers 0x21/0x24/0x30) is not sim. Commentary 0x480570 is presentation.
 int seqSubstitution(World& w) {
     MatchState& m = w.match;
     if (m.flags278 & 4) return 1;
     int t = 0, idx = 0;
-    if (!Squad_nextSub_49F630(w, &t, &idx)) return 0;
+    if (!Squad_nextSub_49F630(w, &t, &idx)) {
+        m.subFadeArmed = 1; // 0x47207B
+        return 0;
+    }
+    if (m.subFadeArmed) {
+        m.subFadeArmed = 0;
+        SeqTrigger_fire(w, 0xc); // 0x472017
+    }
     m.flags278 |= 4;
     const int p = w.teams[t].players[idx];
     m.subPlayer = p;

@@ -51,8 +51,9 @@ Immediate handler table 0x66805C (0x474B04); ticked table 0x667730 (0x474C20) ru
 | 7, 0xF | reset 0x44D610 |
 
 Port: the busy polls are evaluated at the end of the tick from the running sequence (seq 7 step ≥ 1 → 2,
-seq 4 step ≥ 3 → 0x14, `pollingTrigger`). The port's seq 4 does not wait on `SeqTrigger_busy` (it returns 0),
-so a resume trigger cancels a pending 0x14 poll.
+seq 4 step ≥ 3 → 0x14, `pollingTrigger`). Seq 4 now waits on the exact `SeqTrigger_busy` like the exe, so the
+resume handler 0x4680EC only unpauses (it no longer cancels a pending 0x14 poll, a workaround from when the
+busy query returned 0).
 
 ## Auto replay (0x436490, registered by 0x436710 for ids 1, 2, 9, 0x2A)
 
@@ -75,7 +76,8 @@ MatchLoop_selectMode 0x41BA40 / MatchLoop_stepTick:
 Transition 0x40422C (callback 0x41B9CC / 0x41BA00, type 0) → 0x404588 → 0x4051B4: the last frame is captured
 in 128-pixel tiles (0x404C00) and redrawn (0x404F70) modulated by grey 0xFF − (k·0xFF/9) for k = 0..9, then three
 black presents, then the callback runs (13 presents). `MatchPlay::startWipe` draws it as a black overlay over
-the frozen frame for 13 rendered frames; unlike the exe, the loop keeps ticking underneath. Not reproduced: the
+the frozen frame; like the exe, which blocks its loop for the 13 presents, `MatchPlay::tick` runs no sim or replay
+tick while the fade counts down (one present per 60 Hz tick, headless runs too). Not reproduced: the
 replay-only HUD changes. Network play disables replay (`setReplayEnabled`), because lockstep needs every tick to
 advance the sim.
 

@@ -11,6 +11,23 @@
 
 namespace f99::gameplay {
 
+namespace {
+// 0x524454(id, tactics block): a player goes into the match squad when he holds a used slot of formation
+// record 0; otherwise not when listed in the 9 words at +0x166, nor when 0x4A7B10 reports him suspended (+0xA,
+// the +9 flag is suspended == 7) or injured (+0xB); everyone else does.
+bool inMatchSquad(const Game& g, const TacticsBlock& b, std::uint16_t id) {
+    auto w = [&](std::size_t o) { return std::uint16_t(b[o] | b[o + 1] << 8); };
+    for (std::size_t s = 0; s < kSlotCount; ++s) {
+        std::size_t sl = kFormationRecord + kSlotsOffset + s * 6;
+        if (b[sl] && w(sl + 4) == id) return true;
+    }
+    for (std::size_t i = 0; i < 9; ++i)
+        if (w(kSubsOffset + 2 * i) == id) return false;
+    auto st = g.competition.playerStats(id);
+    return st.suspended == 0 && st.injuryGames == 0;
+}
+} // namespace
+
 MatchSetup makeMatchSetup(Game& g) {
     MatchSetup s;
     s.mode = std::uint8_t(g.mode);
@@ -19,13 +36,16 @@ MatchSetup makeMatchSetup(Game& g) {
         if (sel.team < 0 || std::size_t(sel.team) >= g.data.db.teams.size()) throw std::invalid_argument("match setup: side without a team");
         s.teams[std::size_t(side)] = sel.team;
         s.kits[std::size_t(side)] = sel.kit;
-        // 0x52D530: FE team buffer (0x4ABD90 squad, transfers applied) + tactics block (0x52168C).
+        // 0x52D530: FE team buffer (0x4ABD90 squad, transfers applied) + tactics block (0x52168C). Only squad
+        // players passing 0x524454 are copied (0x52DC60 loop, FE squad order) into the match records.
         auto& sh = s.sheets[std::size_t(side)] = sim::makeTeamSheet(g.data.db, std::size_t(sel.team));
+        // 0x52D530 copies the FE block to team+0x0C: DB player ids, +2 = 0 (the match converts them, 0x49E970).
+        const TacticsBlock block = buildTacticsBlock(g, std::size_t(sel.team));
+        sh.tactics = block;
         sh.squad.clear();
         for (auto id : squad(g, std::size_t(sel.team)))
-            if (auto p = playerRecord(g, id)) sh.squad.push_back(*p); // 0x5202B0: cusplyr.db overrides
-        // 0x52D530 copies the FE block to team+0x0C: DB player ids, +2 = 0 (the match converts them, 0x49E970).
-        sh.tactics = buildTacticsBlock(g, std::size_t(sel.team));
+            if (inMatchSquad(g, block, id))
+                if (auto p = playerRecord(g, id)) sh.squad.push_back(*p); // 0x5202B0: cusplyr.db overrides
     }
     s.stadium = g.selection.stadium;
     s.timeOfDay = g.selection.timeOfDay;

@@ -8,6 +8,7 @@
 #include "f99/log.hpp"
 #include "f99/presentation/kits.hpp"
 #include "f99/presentation/model.hpp"
+#include "f99/sim/skeleton.hpp"
 
 #include "exe_tables.inc"
 
@@ -216,6 +217,8 @@ struct MatchScene::Impl {
     // animation
     std::vector<AnimClip> clips;
     std::vector<std::string> clipNames;
+    std::vector<sim::AnimClip> simClips; // the same entries decoded by the exe code (0x5034F0), for poses
+    sim::AnimPose basePoseScratch{};     // 0x6757FC after 0x45F960: AAAAAA key 0
 
     // HUD
     FfnFont font;
@@ -260,7 +263,7 @@ struct MatchScene::Impl {
     Dress dressOf(const PlayerView& p, int slot) const;
     const std::vector<std::size_t>& partsFor(int lod, int hairGroupIndex, bool gk);
     float lodMetric(const PlayerView& p, const render::Camera& cam, float focal) const;
-    void drawPlayer(const PlayerView& p, int slot, int lod, float metric, bool enhanced);
+    void drawPlayer(const PlayerView& p, int slot, int lod, float metric);
     void drawBall(const BallView& b, const render::Camera& cam, int camYaw16);
     void drawLines(const render::Camera& cam, float focal);
     void drawHud(const MatchSnapshot& s, const render::Camera& cam);
@@ -560,7 +563,15 @@ void MatchScene::Impl::loadPlayers() {
     auto dir = BigArchive::parse(viv);
     for (const auto& e : dir.entries) {
         clipNames.push_back(e.name);
-        clips.push_back(AnimClip::parse(BigArchive::payload(viv, e)));
+        auto bytes = BigArchive::payload(viv, e);
+        clips.push_back(AnimClip::parse(bytes));
+        sim::AnimClip& sc = simClips.emplace_back();
+        sc.name = e.name;
+        sc.keyCount = clips.back().keyCount; // clip +6
+        sc.flags = clips.back().flags;       // clip +0xE
+        sc.loaded = sim::Skel_decodeClip(sc, bytes);
+        if (sc.name.size() == 6 && std::ranges::all_of(sc.name, [](char ch) { return ch == 'A' || ch == 'a'; }))
+            sim::Pose_sample(basePoseScratch, sc, 0, 0, 0, false, 0, nullptr);
     }
 }
 
@@ -669,18 +680,25 @@ float MatchScene::Impl::lodMetric(const PlayerView& p, const render::Camera& cam
     return v.z > 1 ? 112.0f * focal / v.z : 0;
 }
 
-void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float metric, bool enhanced) {
-    if (!p.visible || p.clip >= clips.size()) return;
-    const AnimClip& clip = clips[p.clip];
-    LocalPose pose = samplePose(lods[0].rig, clip, clipKey(clip, p.clipTime, true), {p.mirror, !enhanced, false});
-    auto pal = jointPalette(pose);
+void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float metric) {
+    if (!p.visible || (!p.hasPose && p.clip >= simClips.size())) return;
+    ExePose own;
+    const ExePose* pose = &own;
+    if (p.hasPose) pose = &p.pose[lod == 0 ? 1 : 0]; // 0x416FBC: LOD 0 draws the newest clip only
+    else {
+        const sim::AnimClip& c = simClips[p.clip];
+        const std::int32_t dur = (std::int32_t(c.keyCount) - 1) << (9 + (c.flags & 1));
+        std::int32_t t = std::int32_t(std::lround(p.clipTime * 256.0f));
+        if (dur > 0) t = (t % dur + dur) % dur; // looped playback
+        own = toExePose(clipPose(basePoseScratch, c, t, p.mirror, std::int32_t(std::lround(p.facing)), p.bodyScale));
+    }
+    auto pal = exePalette(*pose);
     pal[4] = pal[4] * glm::scale(glm::mat4(1.0f), glm::vec3(1.03f)); // Player_setHeadScale 0x416CA8
     const auto jointBase = std::uint32_t(joints.size());
     joints.insert(joints.end(), pal.begin(), pal.end());
 
-    const float yaw = p.facing * 2.0f * std::numbers::pi_v<float> / 1024.0f;
-    glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(p.pos.x, 0, p.pos.z)) * glm::rotate(glm::mat4(1.0f), yaw, glm::vec3(0, 1, 0)) *
-                      glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale));
+    // The pose carries the placement yaw (Pose_sample turns slot 0 by the instance angle).
+    glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(p.pos.x, 0, p.pos.z)) * glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale));
 
     // Textures.
     const Dress dress = dressOf(p, slot);
@@ -962,7 +980,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         ++used[L];
         int lod = L;
         if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
-        m.drawPlayer(*it.p, it.slot, lod, it.metric, enhanced);
+        m.drawPlayer(*it.p, it.slot, lod, it.metric);
     }
     m.drawBall(s.ball, cam, camYaw16);
     m.drawHud(s, cam);

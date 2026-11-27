@@ -3,7 +3,7 @@
 // 0x502338 (+ quaternion hemisphere 0x5010C4), normalise 0x5019F4, head yaw 0x502EDC, head pitch
 // 0x503084 and FK 0x503430 / 0x5032AC / 0x46DF80 / 0x54CBC4. All arithmetic is the exe's 32-bit
 // integer math (wrapping imul, `sar`, rounding fx).
-#include "skeleton.hpp"
+#include "f99/sim/skeleton.hpp"
 
 #include "f99/sim/ball.hpp" // Math_isqrt 0x485800
 
@@ -231,6 +231,14 @@ void Pose_headPitch(AnimPose& pose, std::int32_t pitch) {
         q[1] = fx(sc.c, y) + fx(sc.s, x);
         q[2] = fx(sc.c, z) + fx(sc.s, w);
     }
+}
+
+void Pose_bodyScale(AnimPose& pose, const AnimPose& ref, Fixed scale) {
+    pose[1].pos.x = fx(ref[1].pos.x, scale);
+    pose[11].pos.x = fx(ref[11].pos.x, scale);
+    pose[14].pos.x = fx(ref[14].pos.x, scale);
+    const std::int32_t y = pose[0].pos.y;
+    pose[0].pos.y = fx(y, 0x999a) + fx(y, fx(scale, 0x6666));
 }
 
 void Skel_forward(SkelBone out[16], const AnimPose& pose, const Vec3& root) {

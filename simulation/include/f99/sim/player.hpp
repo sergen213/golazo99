@@ -10,7 +10,7 @@ namespace f99::sim {
 
 struct World;
 
-inline constexpr int kMaxControllers = 4; // exe has 20 slots (0x664C5C); a match uses <= 4 humans
+inline constexpr int kMaxControllers = 20; // 0x664C5C: 20 slots of 0x1A4 (loops to 0x20D0 in 0x466D40 / 0x466E34)
 inline constexpr int kSquadMax = 22;      // attribute records per team (0x60C block, 0x44 each)
 
 // Match attribute record, 0x65E230 + t*0x60C + i*0x44 (Team_buildMatchPlayerAttrs 0x478B08).
