@@ -16,6 +16,7 @@ jobs:
       image: archlinux:latest
       options: --privileged # FUSE is unavailable in containers; AppImages run with APPIMAGE_EXTRACT_AND_RUN
     steps:
+      - run: pacman -Syu --noconfirm --needed nodejs git # act_runner does not inject Node into containers
       - uses: actions/checkout@v4
       - run: .github/scripts/deps.sh package
       - name: Validate, build, test, package, smoke

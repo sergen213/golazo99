@@ -15,6 +15,8 @@ jobs:
       matrix:
         compiler: [gcc, clang]
     steps:
+      # The Gitea runner (act_runner) does not inject Node into job containers; JS actions need it.
+      - run: pacman -Syu --noconfirm --needed nodejs git
       - uses: actions/checkout@v4
       - name: Install dependencies
         run: .github/scripts/deps.sh build
@@ -27,6 +29,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
+      - run: pacman -Syu --noconfirm --needed nodejs git
       - uses: actions/checkout@v4
       - run: .github/scripts/deps.sh lint
       - name: clang-format check
@@ -46,6 +49,7 @@ jobs:
       image: archlinux:latest
       options: --privileged
     steps:
+      - run: pacman -Syu --noconfirm --needed nodejs git
       - uses: actions/checkout@v4
       - run: .github/scripts/deps.sh package
       - name: Validate desktop/metainfo/PKGBUILD, build AppImage + tar.gz + SHA256SUMS, smoke them
