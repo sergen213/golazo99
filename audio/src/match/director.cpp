@@ -48,7 +48,7 @@ const char* cueName(Cue c) {
 
 // ---- data ---------------------------------------------------------------------------------------
 
-AudioData AudioData::load(const std::filesystem::path& gameDir, int sfxSet) {
+AudioData AudioData::load(const std::filesystem::path& gameDir, int gameSet, int plrsSet) {
     AudioData d;
     auto a = gameDir / "DATA" / "AUDIO";
     auto inf = readFile(a / "SPEECH" / "SPEECH.INF");
@@ -61,9 +61,8 @@ AudioData AudioData::load(const std::filesystem::path& gameDir, int sfxSet) {
     d.teamsOff = formats::SpeechOffIndex::parse(*readFile(a / "SPEECH" / "TEAMS.OFF"));
     d.stitchedOff = formats::SpeechOffIndex::parse(*readFile(a / "SPEECH" / "STITCHED.OFF"));
     d.audsfx = *readFile(gameDir / "DATA" / "CMN" / "AIAUD" / "AUDSFX.W");
-    char set = sfxSet ? '1' : '0';
-    d.game = readFile(a / "SFXS" / (std::string("GAME0") + set + ".BNK"));
-    d.plrs = readFile(a / "SFXS" / (std::string("PLRS0") + set + ".BNK"));
+    d.game = readFile(a / "SFXS" / (std::string("GAME0") + (gameSet ? '1' : '0') + ".BNK"));
+    d.plrs = readFile(a / "SFXS" / (std::string("PLRS0") + (plrsSet ? '1' : '0') + ".BNK"));
     d.crowdBnk = readFile(a / "CRWD" / "CROWD.BNK");
     d.gameBnk = formats::Bnk::parse(*d.game);
     d.plrsBnk = formats::Bnk::parse(*d.plrs);
@@ -112,16 +111,20 @@ std::span<const int> requestedGroups() {
 }
 
 Director::Director(const AudioData& data, Teams teams, Options opt)
-    : data_(data), teams_(teams), opt_(opt), rng_(opt.seed ? opt.seed : 1) {
-    // 0x4A10EC: largest variant count over the groups; 0x4A115C: shuffled permutation of it;
-    // 0x4A1114: every group's cursor starts at a random position.
+    : data_(data), teams_(teams), opt_(opt), rng_(opt.rand ? Rand49715c(*opt.rand) : Rand49715c(opt.seed << 25)) {
+    // Match load 0x40A5D4 order of rand draws (after 0x433D0C's PLRS draw, done by the caller): chants
+    // 0x431E68 (patterns 0x431F78, bank sort 0x4320B8; skipped in training), then 0x46A4F4: 0x46A534 draws the
+    // commentary timers 0x66733C = 0xF0 + rand % 0x169 and 0x667340 = 0xB4 + rand % 0xB5 (their users are not
+    // ported), 0x4A115C shuffles the variant permutation (largest variant count, 0x4A10EC), 0x4A111C puts every
+    // group's cursor at a random position.
+    if (opt_.chants) initChants();
+    rnd(0x169), rnd(0xB5);
     std::uint8_t maxV = 0;
     for (int g = 0; g < kGroups; ++g) maxV = std::max<std::uint8_t>(maxV, std::uint8_t(data_.variants(g)));
     perm_.resize(maxV);
     for (std::uint8_t i = 0; i < maxV; ++i) perm_[i] = i;
     for (std::size_t i = 0; i < perm_.size(); ++i) std::swap(perm_[i], perm_[rnd(maxV)]);
     for (auto& g : groups_) g.cursor = maxV ? std::uint8_t(rnd(maxV)) : 0;
-    initChants();
     setCrowdMode(0); // 0x4A1498 at the period-0 start (0x454CC2): mode table 0x4A12D0[0x65F224 = 0] = 0
 }
 
@@ -473,13 +476,13 @@ void Director::initChants() {
     if (teams_.league[0] != teams_.league[1]) {
         pat[1] = fmt("cl%04.4u", teams_.league[0]), pat[2] = fmt("cl%04.4u", teams_.league[1]);
     } else {
-        auto r = rng_() & 1;
+        auto r = rng_.next() & 1;
         pat[1 + r] = fmt("cl%04.4u", teams_.league[0]), pat[2 - r] = "cl000000";
     }
     if (teams_.team[0] != teams_.team[1]) {
         pat[3] = fmt("c0%4.4u", teams_.team[0]), pat[4] = fmt("c0%4.4u", teams_.team[1]);
     } else {
-        auto r = rng_() & 1;
+        auto r = rng_.next() & 1;
         pat[3 + r] = fmt("c0%4.4u", teams_.team[0]), pat[4 - r] = "c0000000";
     }
     // 0x4320B8: first pattern contained in the name (strstr 0x497567) types the bank; then 0x4321E5 empties the
@@ -819,7 +822,7 @@ void Director::kick(const MatchEvent& e) {
         kind = kBallKinds[25 + level(e.kickPower, 3)];
     } else {
         kind = kBallKinds[20 + level(e.kickPower, 0)];
-        if (kind == 0x13 && (rng_() & 1)) kind = 0x2C;
+        if (kind == 0x13 && (rng_.next() & 1)) kind = 0x2C;
     }
     ballSound(kind, e);
 }

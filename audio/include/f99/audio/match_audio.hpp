@@ -4,6 +4,7 @@
 // excitement (0x4A1AF8) and crowd events, ball/whistle sounds. Input is the simulation's event
 // stream (f99/sim/events.hpp) plus a small state snapshot; output is a timeline of audio cues in
 // sim frames (60 Hz, DAT_0065F1D4) that a Player turns into f99_audio voices, live or offline.
+#include "f99/audio/rand.hpp"
 #include "f99/formats/bnk.hpp"
 #include "f99/formats/crd.hpp"
 #include "f99/formats/schl.hpp"
@@ -15,7 +16,6 @@
 #include <filesystem>
 #include <memory>
 #include <optional>
-#include <random>
 #include <span>
 #include <string>
 #include <vector>
@@ -48,8 +48,9 @@ struct AudioData {
     // Duration of untimed fragments (synthetic data without .STR files).
     std::uint32_t fallbackFrames = 60;
 
-    // `gameDir` contains DATA/. `sfxSet` picks GAME0x/PLRS0x (the exe draws it at random, 0x433D0C).
-    static AudioData load(const std::filesystem::path& gameDir, int sfxSet = 0);
+    // `gameDir` contains DATA/. 0x433D0C: GAME00 for pitch surface 0x65EED4 0/1 else GAME01 (`gameSet`);
+    // PLRS01 when a rand 0x49715C draw is even, else PLRS00 (`plrsSet`).
+    static AudioData load(const std::filesystem::path& gameDir, int gameSet = 0, int plrsSet = 0);
     [[nodiscard]] std::uint32_t variants(int group) const; // Speech callback 0x434F18
     [[nodiscard]] std::uint8_t streamFlags(int group, int variant) const;
 };
@@ -132,7 +133,10 @@ std::uint32_t cooldownFrames(int cls); // 0x503EF0
 std::span<const int> requestedGroups();
 
 struct Options {
-    std::uint32_t seed = 1;
+    std::uint32_t seed = 1;         // without `rand`: the stream is seeded 0x4971C2(seed << 25) [no front-end history]
+    // State of the exe's rand 0x49715C when the match audio starts loading (after 0x433D0C's draw).
+    std::optional<Rand49715c::State> rand;
+    bool chants = true;             // 0x40A600: no chant init in training (game mode 0x65EEC8 == 1)
     std::int32_t halfWidth = 1800, halfLength = 2760; // 0x65F368 / 0x65F36C (75 x 115 yd)
     bool cupFinalAltClips = false;  // DAT_0065EF40 (0x52D530): TEAMS.OFF clips 2/3 and group remap
     bool cupFinalAltGroups = false; // DAT_0065EF44 (0x52D530): alternate group set (0x504648)
@@ -157,6 +161,8 @@ public:
     [[nodiscard]] const std::vector<Entry>& timeline() const { return timeline_; }
     [[nodiscard]] std::uint32_t speechBusyUntil() const { return speechEnd_; }
     [[nodiscard]] int crowdLevel() const { return level_ >> 16; }
+    // The rand 0x49715C stream after the match audio (the front end continues from it).
+    [[nodiscard]] const Rand49715c::State& randState() const { return rng_.state(); }
 
     // ---- AIAUD primitives (public for rule tests) ----
     enum class Check : std::uint8_t { Ok = 0, NoVariants = 1, Refused = 3 };
@@ -176,7 +182,7 @@ private:
     struct GroupState { std::uint32_t last = 0; std::uint16_t count = 0; std::uint8_t cursor = 0; };
     struct Cand { std::uint16_t group, follow; int pid; };
 
-    std::uint32_t rnd(std::uint32_t n) { return n ? std::uint32_t(rng_() % n) : 0; } // rand 0x49715C
+    std::uint32_t rnd(std::uint32_t n) { return n ? rng_.next() % n : 0; } // rand 0x49715C (unsigned div)
     int variant(int group);                             // 0x4A11C0 permutation walk
     bool playGroup(int group, int variant, int pid, std::uint8_t mode); // Speech_playGroup 0x434980
     bool enqueue(const std::vector<Fragment>& frags, std::uint8_t mode, const char* why);
@@ -213,7 +219,7 @@ private:
     const AudioData& data_;
     Teams teams_;
     Options opt_;
-    std::minstd_rand rng_;
+    Rand49715c rng_;
     std::uint32_t frame_ = 0;
     std::vector<Entry> timeline_;
 

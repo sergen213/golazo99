@@ -1,5 +1,6 @@
 // Team select, stadium, controller select, loading and multiplayer screens (docs/FRONTEND.md).
 #include "f99/gameplay/save.hpp"
+#include "f99/gameplay/tactics.hpp"
 #include "f99/gameplay/team_management.hpp"
 #include "f99/gameplay/team_select.hpp"
 #include "f99/ui/frontend.hpp"
@@ -377,10 +378,56 @@ bool control(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
+// 0x4ED560: the loading screen's teams — reel (0x679920) or demo: 0x48D69C, friendly / golden goal: the team widgets
+// 0x48D604, training: home only, trophy (0x66F916 == 2, which this sets to 3 via 0x4AF7AC): the trophy team only
+// (0x4AF7B4), else the current fixture (0x4AAD78). Per side: T<n>TX = team name (0x4ABD90 +0), and for the 17 slots
+// of formation record 0 in order 0x58E128 {0,1,6,5,4,3,2,11,10,9,8,7,16,15,14,13,12} that are used (+0x12) with a
+// player record (0x5202B0): TMT<n> += name (+0x28), P<n>TX += FCLG 0x58E0E4[slot]. FLG1/FLG2 by 0x48DA50; in a
+// trophy match FLG2 is hidden (0x48DB83) and FLG1 shows the trophy team.
+void paintLoad(FrontEnd& fe) {
+    auto& g = fe.game();
+    Screen& s = fe.screen();
+    std::array<int, 2> teams = {g.selection.sides[0].team, g.selection.sides[1].team};
+    const bool trophy = g.trophyState == 2 && g.highlightSlot < 0 && g.mode != GameMode::Friendly && g.mode != GameMode::GoldenGoal &&
+                        g.mode != GameMode::Demo && g.mode != GameMode::Training;
+    if (g.highlightSlot >= 0 || g.mode == GameMode::Friendly || g.mode == GameMode::GoldenGoal || g.mode == GameMode::Demo) {
+    } else if (g.mode == GameMode::Training) teams[1] = -1;
+    else if (trophy) teams = {int(g.data.teamIndex(g.trophyTeam)), -1}, g.trophyState = 3;
+    else if (const auto* cm = g.competition.currentMatch()) teams = {int(g.data.teamIndex(cm->home)), int(g.data.teamIndex(cm->away))};
+    for (int side = 0; side < 2; ++side) {
+        const char* flg = side == 0 ? "FLG1" : "FLG2";
+        if (s.find(flg) < 0) continue;
+        if (side == 1 && trophy) s.show(flg, false);
+        else paintTeamFlag(s, g, flg, teams[std::size_t(side)]);
+    }
+    static constexpr int kSlotOrder[17] = {0, 1, 6, 5, 4, 3, 2, 11, 10, 9, 8, 7, 16, 15, 14, 13, 12}; // 0x58E128
+    static constexpr std::uint16_t kSlotLabel[17] = {0x3EF, 0x81A, 0x760, 0x761, 0x1B1, 0x501, 0x500, 0x772, 0x763,
+                                                     0x1BE, 0x503, 0x50C, 0x771, 0x762, 0x1B2, 0x502, 0x509}; // 0x58E0E4
+    for (int side = 0; side < 2; ++side) {
+        const int t = teams[std::size_t(side)];
+        if (t < 0 || std::size_t(t) >= g.data.db.teams.size()) continue;
+        const std::string n = std::to_string(side + 1);
+        if (s.find("T" + n + "TX") < 0 || s.find("P" + n + "TX") < 0 || s.find("TMT" + n) < 0) continue;
+        const auto block = gameplay::buildTacticsBlock(g, std::size_t(t));
+        s.setText("T" + n + "TX", g.data.teamName(std::size_t(t)));
+        auto& names = s.list("TMT" + n);
+        auto& pos = s.list("P" + n + "TX");
+        names.reset(), pos.reset();
+        for (int slot : kSlotOrder) {
+            const std::size_t o = gameplay::kFormationRecord + gameplay::kSlotsOffset + std::size_t(slot) * 6;
+            if (!block[o]) continue;
+            const auto id = std::uint16_t(block[o + 4] | block[o + 5] << 8);
+            if (!gameplay::playerRecord(g, id)) continue;
+            names.add({g.data.playerName(g.data.playerIndex(id))});
+            pos.add({g.data.string(kSlotLabel[slot])});
+        }
+    }
+}
+
 // ---- x LOAD 0x4ED4BC: loading screen; SM_TICK hands over to the match (0x45C1C0 sets the run flag) ----
 bool load(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
-    case SM_INIT: fe.music(""); return false; // 0x4ED4CD: music hook 2 (fade out)
+    case SM_INIT: fe.music(""), paintLoad(fe); return false; // 0x4ED4CD: music hook 2 (fade out), painter 0x4ED560
     case SM_HOTKEY: return false;             // 0x4ED51B -> default 0x486370
     case SM_TICK: {
         auto& g = fe.game();

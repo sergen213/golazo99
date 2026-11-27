@@ -198,6 +198,36 @@ void fullMatch(const std::filesystem::path& root) {
     CHECK(cmatch.played && cmatch.homeGoals == r.goals[0] && cmatch.awayGoals == r.goals[1]);
 }
 
+// Trophy presentation end to end: a finished league with a human champion -> 0x4AF7C0 / 0x4AAAA8 (type 0x17) ->
+// the load screen's setup (trophy team on both sides, presentation 1 / result 2, no fixture) runs in MatchPlay.
+void trophyMatch(const std::filesystem::path& root) {
+    for (std::uint32_t seed = 1; seed <= 40; ++seed) {
+        gameplay::Game g = gameplay::Game::load(root);
+        std::uint16_t human[3] = {79, 100, 148};
+        g.competition.create(g, gameplay::CompetitionSetup::make(19, human, {seed, 2, 3, 4, 5, 6}));
+        g.competition.advance(g);
+        for (int i = 0; i < 5000 && !g.competition.finished(); ++i) {
+            if (g.competition.waitingForTable()) g.competition.continueAfterTable(g);
+            else g.competition.simulateUserMatch(g), g.competition.advance(g);
+        }
+        g.mode = gameplay::GameMode(11), g.trophyState = 1;
+        if (!g.competition.trophyCheck(g)) continue;
+        CHECK(g.competition.type() == 0x17 && g.trophyState == 2);
+        const auto t = std::int32_t(g.data.teamIndex(g.trophyTeam));
+        g.selection.sides[0].team = g.selection.sides[1].team = t; // SFLOAD 0x52DC2F
+        g.selection.controllerSides = {-1};
+        g.seed = 0x1234;
+        const auto setup = gameplay::makeMatchSetup(g);
+        CHECK(setup.options.presentationMode == 1 && setup.options.presentationResult == 2 && setup.competitionFixture < 0);
+        MatchPlay m(root, setup, {{0, 0, 0}});
+        while (!m.finished() && m.ticks() < 60 * 30 * 20) m.tick();
+        std::printf("trophy match (seed %u, team %u): %ld ticks, finished %d\n", seed, g.trophyTeam, m.ticks(), int(m.finished()));
+        CHECK(m.ticks() > 0);
+        return;
+    }
+    std::printf("trophy match: no human champion in 40 seeds\n");
+}
+
 } // namespace
 
 int main() {
@@ -206,5 +236,6 @@ int main() {
     ingestion(root);
     determinism(root);
     fullMatch(root);
+    trophyMatch(root);
     return 0;
 }

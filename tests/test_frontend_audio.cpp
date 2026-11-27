@@ -12,7 +12,7 @@
 using namespace f99;
 
 int main() {
-    app::Rand49715c r(12345u << 25);
+    audio::Rand49715c r(12345u << 25);
     const std::uint32_t want[] = {0x019A51ED, 0x814EA7F6, 0xD827F7E3, 0x92B65639, 0xB71B3FFB};
     for (auto w : want) CHECK(r.next() == w);
 

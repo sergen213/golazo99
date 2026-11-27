@@ -98,10 +98,12 @@ struct Player::Impl {
         s.ended = true;
     }
     float voiceGain(const Seq& s, const Seq::Voice& v) const {
-        // note volume = channel volume * seq volume / 127 (0x49BC33); velocity and the SND voice curve
-        // (0x529A0C, not traced) taken as linear [inferred].
+        // vol = channel volume * seq volume / 127 (0x49BC33); level = vol * (patch volume tag 0x0E = 127 * velocity
+        // / 127) * envelope (default table 0x593500: 127) * master 0x681AE5 (127) / 127^3 (0x54FFD0); the software
+        // mixer scales samples linearly by the panned level / 127 (0x55C170 balance, 0x552DDE: level * 1/127).
         int vol = s.chanVol[std::size_t(v.ch)] * std::max(0, s.vol.level()) / 127;
-        return float(vol) / 127.0f * float(v.vel) / 127.0f;
+        int level = vol * (127 * v.vel / 127) * 127 * 127 / 0x1F417F;
+        return float(level) / 127.0f;
     }
     void seqTick(Seq& s) {
         // 0x49BCF8: volume step first (stops the sequence below 0), then every event due this tick.

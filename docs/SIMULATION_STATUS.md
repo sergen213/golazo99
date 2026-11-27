@@ -272,8 +272,11 @@ Verified identical:
   - teams 5/7, seed 3, 6-minute halves: 22001 ticks.
   These cover kick-offs, throw-ins, corners, goal kicks, fouls, free kicks, offsides, cards, substitutions,
   booking/goal cut-scene script runs, keeper play and shoot-outs.
-  Teams 0/1, seed 9, 45-minute halves: the old tick-84107 divergence was Team_lineUp's shared position slot
-  (fixed item 42); see the measured run below.
+  - teams 0/1, seed 9, 45-minute halves: 162906 ticks (the old tick-84107 divergence was fix 42);
+  - sweep (4-, 6- and 8-minute halves, tieBreak 0/1, AI and random human pads with 1..4 controllers and
+    device types 0..4): teams 2/9, 40/41, 110/69, 12/77, 60/61, 100/101, 3/4, 88/90, 200/250, 150/151, 7/8,
+    275/280, 9/10, 20/21, 22/23, 24/25, 26/27, 28/29, 30/31, 11/12, 13/14, 15/16, 17/18, 19/50, 51/52,
+    53/54, 70/71, 120/121, 130/140, 160/170, 180/190, 33/34, 35/36, 37/38, 39/42, 43/44, 45/46, 47/48.
   Training (`F99_ORACLE_DRILL=T,N0,N1,K0,K1`): Match_run's 0x46D420(0, 10, 10, 1, 1), then the drill's
   0x46D420 + 0x46D570, then Sim_advance. Drills 0,4,4,0,1 / 1,4,4,0,1 / 2,5,5,1,1 / 3,0,0,1,1 are identical for
   8000 ticks each, through several drill-end / next-drill cycles. ctest runs 3000 ticks of each

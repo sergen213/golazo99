@@ -48,6 +48,9 @@ static std::vector<Entry> speech(const Director& d) {
 }
 
 int main() {
+    // rand 0x49715C after 0x4971C2(12345 << 25): the unicorn oracle's values (as in test_frontend_audio).
+    f99::audio::Rand49715c r(12345u << 25);
+    for (std::uint32_t w : {0x019A51EDu, 0x814EA7F6u, 0xD827F7E3u, 0x92B65639u, 0xB71B3FFBu}) CHECK(r.next() == w);
     auto data = synthetic();
     // Known rows of the exe table (0x58E984).
     CHECK(rule(0).percent == 100 && rule(1).cooldownClass == 0xE && rule(1).mode == 1);

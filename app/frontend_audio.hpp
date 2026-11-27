@@ -7,6 +7,7 @@
 //  Sounds 0x4AE0A8/0x433B90: FESFX n plays GAME00.BNK patch 80 + n (table 0x587938) at the menu SFX volume; the
 //  same patch again within 20 timer ticks (200 ms) is dropped (0x433BA8). The per-frame queue 0x4AE054 is ui::FrontEnd's.
 #include "f99/audio/mixer.hpp"
+#include "f99/audio/rand.hpp"
 #include "f99/formats/bnk.hpp"
 #include "f99/gameplay/game.hpp"
 #include "f99/ui/frontend.hpp"
@@ -15,16 +16,6 @@
 #include <map>
 
 namespace f99::app {
-
-// 0x49715C "rand": six-word add-with-carry generator, seeded by 0x4971C2 (from 0x466FA0 with seed << 25).
-class Rand49715c {
-public:
-    explicit Rand49715c(std::uint32_t seed);
-    std::uint32_t next();
-
-private:
-    std::uint32_t s_[6]; // 0x586860 .. 0x586874
-};
 
 class FrontEndAudio : public ui::AudioSink {
 public:
@@ -40,12 +31,16 @@ public:
 
     [[nodiscard]] const std::vector<std::filesystem::path>& tracks() const { return tracks_; }
     int nextTrack(); // 0x433794 + 0x4336EC bookkeeping: index into tracks()
+    // The one 0x49715C stream (0x586860..0x586874) shared with the match audio: handed to the match at kick-off and
+    // taken back after it.
+    [[nodiscard]] const audio::Rand49715c::State& randState() const { return rand_.state(); }
+    void setRandState(const audio::Rand49715c::State& s) { rand_ = audio::Rand49715c(s); }
 
 private:
     void start(int fadeMs);
     audio::Mixer* mixer_;
     gameplay::Game& game_;
-    Rand49715c rand_;
+    audio::Rand49715c rand_;
     std::vector<std::filesystem::path> tracks_;
     std::vector<int> order_;          // 0x62C02C
     int left_ = 0, last_ = 0;         // 0x62C028, 0x62C024

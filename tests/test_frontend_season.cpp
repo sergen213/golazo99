@@ -110,16 +110,31 @@ int main() {
     fe.tick(20);
     fe.send({.id = ui::SM_FORWARD}); // finished -> 0x4AF920: trophy match (sfload) for a human champion, else matchsel
     fe.tick(20);
-    const bool trophy = game.trophyState == 2; // the trophy decision itself: test_frontend_gameplay
-    CHECK(fe.currentName() == (trophy ? "SFLOAD" : "MATCHSEL"));
+    // the trophy decision itself: test_frontend_gameplay. SFLOAD's first SM_TICK requests the match and resumes on
+    // MATCHSEL at once (matchFinished(false)), so the loading screen is gone after the ticks; its painter moved 2 -> 3.
+    const bool trophy = game.trophyState >= 2;
+    CHECK(fe.currentName() == "MATCHSEL");
     if (trophy) { // 0x4AAAA8: type 0x17; SFLOAD's match: the trophy team on both sides, presentation 1
-        CHECK(game.competition.type() == 0x17 && game.trophyTeam == game.competition.humanTeams()[0]);
+        CHECK(game.trophyState == 3 && game.competition.type() == 0x17 && game.trophyTeam == game.competition.humanTeams()[0]);
         auto t = fe.takeMatchRequest();
         CHECK(t && t->competitionFixture < 0 && t->teams[0] == t->teams[1]);
         CHECK(t->options.presentationMode == 1 && t->options.presentationResult == (game.trophySide == 0 ? 2 : 0));
         fe.matchFinished(true);
         fe.tick(20);
         CHECK(fe.currentName() == "MATCHSEL");
+    }
+    { // loading painter 0x4ED560 (SM_INIT only): trophy team, state 2 -> 3 (0x4AF7AC), 11 starters + position labels
+        game.trophyState = 2, game.trophyTeam = game.competition.humanTeams()[0];
+        fe.pushPopup("SFLOAD");
+        auto& s = fe.screen();
+        const auto ti = game.data.teamIndex(game.trophyTeam);
+        std::printf("trophy load: %s, %d names, first '%s' / '%s'\n", s.text("T1TX").c_str(), s.list("TMT1").size(),
+                    s.list("TMT1").size() ? s.list("TMT1").items[0][0].c_str() : "", s.list("P1TX").size() ? s.list("P1TX").items[0][0].c_str() : "");
+        CHECK(game.trophyState == 3 && s.text("T1TX") == game.data.teamName(ti));
+        CHECK(s.list("TMT1").size() == 11 && s.list("P1TX").size() == 11 && s.find("FLG2") < 0); // SFLOAD: one side only
+        game.trophyState = 0;
+        fe.gotoScreen("MATCHSEL");
+        fe.tick(20);
     }
 
     // ---- custom league: SLECREAT (8 teams) -> STEAM, CPU select fills, -> SLEASTND; play path ------------

@@ -311,8 +311,12 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     scene_->prewarm(cur_); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
 }
 
-void MatchPlay::attachAudio(audio::Mixer* mixer) {
-    audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_));
+void MatchPlay::attachAudio(audio::Mixer* mixer, std::optional<audio::Rand49715c::State> rand) {
+    // rand 0x49715C: the front end's stream when given, else seeded like 0x466FA0 (seed << 25) without history.
+    audio::Rand49715c rng = rand ? audio::Rand49715c(*rand) : audio::Rand49715c(setup_.seed << 25);
+    // 0x433D0C: GAME00 for pitch surface 0x65EED4 0/1 (else GAME01), then one draw: even -> PLRS01.
+    const int gameSet = world().opt.surfaceColumn > 1 ? 1 : 0, plrsSet = (rng.next() & 1) ? 0 : 1;
+    audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_, gameSet, plrsSet));
     audio::match::Teams teams;
     for (int t = 0; t < 2; ++t) teams.team[std::size_t(t)] = data_->sheets[t].team.id;
     // Chant league patterns (0x431F78): the league each team was picked from (0x48D610, team select 0x4AE2E4).
@@ -327,6 +331,8 @@ void MatchPlay::attachAudio(audio::Mixer* mixer) {
     for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
     audio::match::Options o;
     o.seed = setup_.seed;
+    o.rand = rng.state();
+    o.chants = world().opt.gameMode != 1; // 0x40A600: training skips the speech and chant init
     o.halfWidth = world().pitch.halfWidth, o.halfLength = world().pitch.halfLength;
     director_ = std::make_unique<audio::match::Director>(*audioData_, teams, o);
     if (mixer) audioPlayer_ = std::make_unique<audio::match::Player>(*mixer, *audioData_);
@@ -993,7 +999,11 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
     std::unique_ptr<MatchPlay> match;
     PauseHost pause(gameDir, *game, setup, opt.net);
+    auto keepRand = [&] { // the match's 0x49715C state back into the front end's stream
+        if (opt.audioRand && match && match->director()) *opt.audioRand = match->director()->randState();
+    };
     auto start = [&] { // kick-off; again on Restart (0x57C604 = 7, MatchLoop re-entered)
+        keepRand();
         match.reset();
         match = std::make_unique<MatchPlay>(gameDir, setup, humans);
         match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
@@ -1001,7 +1011,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         if (opt.audio) {
             try {
                 if (!mixer) mixer = std::make_unique<audio::Mixer>();
-                match->attachAudio(mixer.get());
+                match->attachAudio(mixer.get(), opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
             } catch (const std::exception& e) {
                 log::warn("match audio disabled: {}", e.what());
             }
@@ -1035,6 +1045,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         return toVirtual(int(x * scale), int(y * scale), w, h);
     };
     auto leave = [&](std::optional<gameplay::MatchResult> res) {
+        keepRand();
         if (pauseTex) r.destroyTexture(pauseTex);
         return res;
     };
@@ -1300,7 +1311,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
         for (const auto& e : match.director()->timeline())
             if (e.cue == audio::match::Cue::ChantStart) log::info("audio: chant {} at frame {}", e.name, e.frame);
     if (!o.audioWav.empty() && match.director()) {
-        const auto pcm = audio::match::renderOffline(audio::match::AudioData::load(o.gameDir), match.director()->timeline(),
+        const auto pcm = audio::match::renderOffline(*match.audioData(), match.director()->timeline(),
                                                      std::uint32_t(match.world().time.totalFrames));
         writeFile(o.audioWav, formats::toWav(pcm));
         log::info("wrote {} ({} s of match audio)", o.audioWav, pcm.frames() / std::max(1u, pcm.sampleRate));

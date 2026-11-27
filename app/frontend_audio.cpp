@@ -19,21 +19,6 @@ constexpr int kFadeOutMs = 500; // 0x43B004: 0x4338F8(500)
 constexpr int kStopMs = 1000;   // 0x4338F8: stop at rate*ms/1000 + rate/2 ticks, i.e. 500 ms + 0.5 s
 } // namespace
 
-Rand49715c::Rand49715c(std::uint32_t seed) { // 0x4971C2
-    const std::uint32_t k[6] = {0xF22D0E56, 0x96041893, 0x3DF3B646, 0x40DDE76D, 0x97327AE1, 0xD1A9FBE7};
-    std::uint32_t a = seed;
-    for (int i = 0; i < 6; ++i) s_[i] = a += k[i];
-}
-
-std::uint32_t Rand49715c::next() { // 0x49715C
-    std::uint64_t t = std::uint64_t(s_[5]) + s_[4];
-    std::uint32_t a = s_[4] = std::uint32_t(t);
-    for (int i = 3; i >= 1; --i) t = std::uint64_t(a) + s_[i] + (t >> 32), a = s_[i] = std::uint32_t(t);
-    t = std::uint64_t(a) + s_[0] + (t >> 32), a = std::uint32_t(t);
-    if (++s_[5] == 0 && ++s_[4] == 0 && ++s_[3] == 0 && ++s_[2] == 0 && ++s_[1] == 0) ++a;
-    return s_[0] = a;
-}
-
 FrontEndAudio::FrontEndAudio(audio::Mixer& mixer, const std::filesystem::path& gameDir, gameplay::Game& game)
     : mixer_(&mixer), game_(game), rand_(game.seed << 25) {
     std::error_code ec;

@@ -88,8 +88,9 @@ public:
     // Rendering: loads the stadium/players/HUD art. Without it tick() only simulates. `radar` / `numbers`:
     // options block +0x2A Radar / +0x2B PlayerNumbers (HUD radar, shirt number above the ball holder).
     void attachRenderer(render::Renderer& r, presentation::CameraMode mode, bool radar = false, bool numbers = false);
-    // Audio: loads DATA/AUDIO and starts the director; `mixer` null keeps the cue timeline only.
-    void attachAudio(audio::Mixer* mixer);
+    // Audio: loads DATA/AUDIO and starts the director; `mixer` null keeps the cue timeline only. `rand`: the
+    // front end's rand 0x49715C state (one stream in the exe); the match's final state is director()->randState().
+    void attachAudio(audio::Mixer* mixer, std::optional<audio::Rand49715c::State> rand = std::nullopt);
 
     void setPad(int controller, std::uint32_t bits) { runner_->setPadBits(controller, bits); }
     // Instant replay (docs/REPLAY_CUTSCENES.md): recording + auto replay after goals (options +0x25).
@@ -131,6 +132,7 @@ public:
     [[nodiscard]] std::span<const sim::HumanBinding> humans() const { return humans_; }
     [[nodiscard]] const presentation::MatchSnapshot& snapshot() const { return cur_; }
     [[nodiscard]] const audio::match::Director* director() const { return director_.get(); }
+    [[nodiscard]] const audio::match::AudioData* audioData() const { return audioData_.get(); }
     [[nodiscard]] gameplay::MatchResult result() const { return resultOf(world()); }
     presentation::MatchCamera camera;
     // Cut-scene camera (mode 25) while a script plays: triggers 0x2D / 0x2E (director 0x467268).
@@ -214,6 +216,8 @@ struct MatchPlayOptions {
     // Pause screens (FCLG strings, names, options, team management): the front end's game; null = Game::load(gameDir).
     gameplay::Game* game = nullptr;
     bool* exitRequested = nullptr; // set when the pause menu's Exit to Windows is confirmed (0x57C604 = 4)
+    // In/out: the front end's 0x49715C state; the match audio continues it and the final state is written back.
+    audio::Rand49715c::State* audioRand = nullptr;
 };
 
 // Windowed match from kick-off to full time (ESC: pause menu PMPAUSG, Resume / Quit Match). Returns
