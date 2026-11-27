@@ -1,0 +1,26 @@
+Golazo99 provenance: AMD FidelityFX SDK v1.1.4 (FSR 3.1.4 upscaler + frame generation subset)
+===========================================================================================
+
+Copied 2026-11-27 unchanged from the IKV project (/mnt/2nd4TB/IKV, last commit touching these files
+38f2396604134536718f12c6a25219e6594446fd): third_party/FidelityFX-SDK (this directory, including
+IKV-PROVENANCE.txt, which documents the upstream tag/commit, per-file upstream sha256 and IKV's six local
+bug-fix patches) and third_party/ikv-ffx-posix/ikv_ffx_posix.h (POSIX stand-ins for the MSVC CRT names,
+force-included into every f99_fsr3 translation unit).
+
+Upstream     https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK tag v1.1.4,
+             commit c6efa6bf7f2027b3ec94f28578bb5965eabb9e55
+License      MIT (LICENSE.txt in this directory; ship it with binary releases)
+
+Golazo99-owned files around it
+  tools/ffx_fsr3_blobs.py        IKV's tools/ffx_fsr3_blobs.py (sha256 eba336d7...1749) with the generated
+                                 namespace renamed ikv::ffx_blobs -> f99::ffx_blobs; output
+                                 build/renderer/vulkan/generated/f99_fsr3_blobs.h
+  renderer/vulkan/fsr/fsr3.hpp   port of IKV include/ikv/fsr_vk.hpp + src/fsr_vk.cpp (sha256 69ba8ad5...f8,
+  renderer/vulkan/fsr/fsr3.cpp   22f3452e...add): same blob accessor, capability clamp, shared resources and
+                                 dispatch parameters; frame generation split into its own class that runs
+                                 ffxFrameInterpolationPrepare (dilated depth/motion of its own) so it also
+                                 works behind TAA / no upscaler.
+  renderer/vulkan/src/vk_upscale.cpp, vk_renderer.cpp present()
+                                 TAA, FSR integration, frame-generation presentation and pacing (pacing
+                                 idea from IKV src/renderer_vk.cpp present_loop: generated frame first, real
+                                 frame half a rendered-frame interval later).

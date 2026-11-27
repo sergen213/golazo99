@@ -1001,6 +1001,7 @@ struct PerfFrame {
         p->set(M::Draws, s.draws), p->set(M::PipelineBinds, s.pipelineBinds), p->set(M::DescriptorBinds, s.descriptorBinds);
         p->set(M::Record, s.recordMs);
         if (s.gpuMs >= 0) p->set(M::Gpu, s.gpuMs);
+        if (s.presented) p->set(M::Presented, s.presented);
         p->set(M::StreamKB, double(s.streamBytes) / 1024.0);
         p->set(M::ImageMB, double(s.imageBytes) / 1048576.0), p->set(M::BufferMB, double(s.bufferBytes) / 1048576.0);
         if (const double l = openAlLatencyMs(); l >= 0) p->set(M::AudioLatency, l);
@@ -1154,6 +1155,21 @@ ReplayAction replayButton(MatchPlay& m, std::string_view n, bool released) { // 
 
 
 } // namespace
+
+render::Image renderStill(render::Renderer& r, const render::Frame& src, std::uint32_t width, std::uint32_t height) {
+    if (!src.lighting.enabled) return r.renderOffscreen(src, width, height);
+    render::Frame f = src;
+    std::vector<render::DrawItem> draws(src.draws.begin(), src.draws.end());
+    for (render::DrawItem& d : draws) d.prevModel = d.model;
+    f.draws = draws;
+    f.prevJoints = {}; // empty = same as joints
+    render::Image img;
+    for (int i = 0; i < 8; ++i) {
+        f.cameraCut = i == 0;
+        img = r.renderOffscreen(f, width, height);
+    }
+    return img;
+}
 
 // Saved highlight reel (LOADHIGH 0x4FE648 -> MatchSetup::highlightSlot): replay type 3 until it ends or
 // ESC; no sim result. Returns false when the reel cannot be loaded or played.
@@ -1520,7 +1536,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
             ++t;
             for (; next < hs.size() && hs[next] <= t; ++next) {
                 const std::string path = std::format("{}_t{:06d}.png", o.shotStem, t);
-                render::Image img = r.renderOffscreen(hm.frame(1.0f, o.enhanced), o.width, o.height);
+                render::Image img = renderStill(r, hm.frame(1.0f, o.enhanced), o.width, o.height);
                 writeFile(path, formats::encodePng(img.width, img.height, img.rgba));
                 log::info("wrote {} (highlight tick {})", path, t);
             }
@@ -1537,7 +1553,9 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     std::sort(shots.begin(), shots.end());
     auto shoot = [&](long t) {
         const std::string path = std::format("{}_t{:06d}.png", o.shotStem, t);
-        render::Image img = r.renderOffscreen(match.frame(1.0f, o.enhanced), o.width, o.height);
+        // In the per-tick perf loop the history is valid (consecutive frames): one render, like the frames around it.
+        const render::Frame& f = match.frame(1.0f, o.enhanced);
+        render::Image img = o.perf ? r.renderOffscreen(f, o.width, o.height) : renderStill(r, f, o.width, o.height);
         writeFile(path, formats::encodePng(img.width, img.height, img.rgba));
         const auto& s = match.snapshot();
         log::info("wrote {} (tick {}, clock {:.0f}s, score {}-{}, ball {:.0f},{:.0f},{:.0f}, possessor {})", path, t, s.hud.clockSeconds, s.hud.score[0],

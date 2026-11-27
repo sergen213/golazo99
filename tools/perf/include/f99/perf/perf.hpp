@@ -56,6 +56,7 @@ enum class M : int {
     NetLatency,    // lockstep: local record submitted -> its merged frame executed, ms (per executed tick, frame max)
     NetQueue,      // lockstep: records submitted but not yet executed (after the frame's ticks)
     NetStall,      // lockstep: ticks the sim is behind the 30 Hz clock after the frame (waiting for the host's frames)
+    Presented,     // swapchain images presented per rendered frame (2 with frame generation)
     Count
 };
 

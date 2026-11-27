@@ -6,7 +6,8 @@
 //   vk_ao.cpp        createAoPass()       after the G-buffer: writes lf.ao
 //   vk_rt.cpp        createRtPass()       after AO: AS build, writes lf.shadowMask / lf.gi (+ shadowMaskLight, giReplacesAmbient)
 //   (core)                                composite + forward-lit transparents into lf.hdr
-//   vk_upscale.cpp   createUpscalePass()  writes lf.hdrDisplay (TAA / FSR / CAS); chooses renderExtent + jitter
+//   vk_upscale.cpp   createUpscalePass()  writes lf.hdrDisplay (TAA / FSR / CAS); chooses renderExtent + jitter;
+//                                         afterPost (after the post pass): frame generation into lf.generated
 //   vk_post.cpp      createPostPass()     lf.hdrDisplay -> lf.output (exposure, bloom, DOF, tonemap, grading, HDR10)
 //   (core)                                UI over lf.output, then the existing output pass (blit / post.frag) + present
 //
@@ -78,6 +79,9 @@ struct LitFrame {
     bool giReplacesAmbient = false;
     Target hdrDisplay; // display extent, set by the upscale pass (= hdr when it does nothing)
     Target output;     // display extent, R8G8B8A8_UNORM display-encoded LDR, written by the post pass
+    // Frame generation (upscale pass, afterPost): display extent, R8G8B8A8_UNORM, the frame presented half an interval
+    // before `output`. The core draws the UI into it like into `output`; image null = no generated frame.
+    Target generated;
 };
 
 class LitPass {
@@ -89,6 +93,10 @@ public:
     // Upscale pass only: G-buffer size for a display size, and whether the projection is jittered this frame.
     virtual VkExtent2D renderExtent(VkExtent2D display, const RenderSettings&) const { return display; }
     virtual bool wantsJitter(const RenderSettings&) const { return false; }
+    // Halton(2,3) phase count of the jitter sequence (the core restarts it whenever history is invalid).
+    virtual std::uint32_t jitterPhases(VkExtent2D /*display*/, const RenderSettings&) const { return 8; }
+    // Upscale pass only: after the post pass, before the UI (lf.output HUD-less): frame generation sets lf.generated.
+    virtual void afterPost(LitFrame&) {}
 
 protected:
     VulkanRenderer& b_;

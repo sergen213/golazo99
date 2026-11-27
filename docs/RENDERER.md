@@ -170,11 +170,34 @@ transparents keep the hemisphere). Shadows trace at full resolution up to 2.6 MP
 day / floodlit night: +0.9 / +1.0 ms at 1080p, +1.8 / +1.9 ms at 4K. `F99_VK_NO_RT=1` hides ray query (fallback
 testing).
 
+#### Upscale pass (`vk_upscale.cpp`)
+- `taa`: native-resolution TAA (`taa.comp`): Halton(2,3) jitter (8 phases, restarted whenever history is
+  invalid), motion of the closest-depth 3×3 neighbour, 5-tap Catmull-Rom history, YCoCg variance clipping
+  (γ 1.25, inside the 3×3 min/max) on `c / (1 + max(c))`-tonemapped colour, per-pixel sample count (1/n blend
+  up to 16), disocclusion when no previous linear depth around the reprojected point is within 5 % of the
+  closest neighbour's (then a 1-2-1 tent of the current frame instead of the aliased sample). Then CAS
+  (`cas.comp`, `sharpness`; 0 = copy).
+- `fsr_*`: AMD FidelityFX FSR 3.1.4 (`renderer/vulkan/fsr`, SDK v1.1.4 in `third_party/FidelityFX-SDK`, SPIR-V
+  blobs built by `tools/ffx_fsr3_blobs.py`; ported from IKV, see `F99-PROVENANCE.txt`). Render size from the
+  quality mode (1×/1.5×/1.7×/2×), FSR's jitter phase count, HDR input, RCAS = `sharpness`, lit texture LOD bias
+  `log2(render/display) − 1`. No reactive mask (transparents rely on FSR's own luma heuristics). Device or
+  context failure falls back to TAA.
+- `frame_generation` (window only): `afterPost` runs FSR 3.1.4 optical flow + frame interpolation (its own
+  `ffxFrameInterpolationPrepare`, so it also works with `taa`/`off`) on the HUD-less LDR output; the UI is drawn
+  into the generated and the real frame. A reset (cut, first frame) shows the real frame twice. `present()` then
+  hands both images to a presenter thread (after IKV's present loop): it waits for the frame's fence, presents the
+  generated image at once and the real one half the measured frame interval (− 0.5 ms) after it. Needs an output
+  layout without the output shader (`render_scale` 1, no FXAA). `--perf-report` shows `presented images / frame`;
+  the log prints the present cadence every 600 presents (fifo + `fps_limit` 30: 60.0 fps; mailbox + 60: 120.0 fps,
+  p1/p99 7.8/9.2 ms).
+- Offscreen stills (`renderStill`, `--screenshot` / `--match-shots`) render a lit frame 8 times at the same
+  snapshot, the first as a camera cut with zero motion, so temporal history resets and converges deterministically.
+
 | settings.ini `[graphics]` | launcher (Match lighting and effects) | values (default) |
 |---|---|---|
 | `upscaler` | Anti-aliasing / upscaling | off, taa, fsr_native, fsr_quality, fsr_balanced, fsr_performance (taa) |
 | `sharpness` | Sharpening | 0–1 (0.3) |
-| `frame_generation` | Frame generation | (off) |
+| `frame_generation` | Frame generation (FSR 3.1.4, window only) | (off) |
 | `ao` | Ambient occlusion | off, ssao, gtao (gtao) |
 | `contact_shadows`, `rt_shadows` | Contact shadows, Ray-traced shadows (needs ray query) | (on, on) |
 | `gi` | Global illumination | off, ambient, raytraced (raytraced) |

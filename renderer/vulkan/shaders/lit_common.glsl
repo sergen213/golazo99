@@ -18,7 +18,7 @@ layout(set = 2, binding = 0) uniform LitUbo {
     vec4 sky;              // rgb = sky colour * ambientIntensity, w = bakedLightMix
     vec4 ground;           // rgb = ground colour * ambientIntensity, w = giIntensity
     vec4 fogColor;         // linear rgb, a = 1: fog on
-    vec4 fogRange;         // x = start, y = end, z = 1: gi replaces the hemisphere ambient
+    vec4 fogRange;         // x = start, y = end, z = 1: gi replaces the hemisphere ambient, w = texture LOD bias (upscaling)
     vec4 renderSize;       // xy = G-buffer size, zw = 1 / size
     Light lights[16];
 } lit;

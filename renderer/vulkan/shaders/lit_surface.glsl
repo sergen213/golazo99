@@ -17,7 +17,7 @@ struct Surface {
 
 Surface surface(DrawInfo d) {
     Surface s;
-    vec4 t = texture(tex, inUv);
+    vec4 t = texture(tex, inUv, lit.fogRange.w);
     s.alpha = t.a * inColor.a;
     if (s.alpha < pc.params.x) discard;
     s.lit = d.material.w > 0.5 && dot(inNormal, inNormal) > 1e-12;

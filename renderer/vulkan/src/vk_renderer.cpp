@@ -12,12 +12,15 @@
 #include "vk_lit.hpp"
 
 #include "f99/log.hpp"
+#include "fsr3.hpp"
 
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <atomic>
 #include <memory>
 #include <bit>
@@ -28,6 +31,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <unordered_map>
 
 namespace f99::render {
@@ -426,6 +430,7 @@ VulkanRenderer::~VulkanRenderer() { destroy(); }
 
 void VulkanRenderer::destroy() {
     if (device_) {
+        stopPresenter();
         vkDeviceWaitIdle(device_);
         lit_.reset();
         for (Texture& t : textures_)
@@ -514,6 +519,7 @@ bool VulkanRenderer::recreateSwapchain() {
     }
 
     VkSwapchainKHR old = swapchain_;
+    stopPresenter(); // it owns the swapchain while generating
     vkDeviceWaitIdle(device_);
     VkSwapchainCreateInfoKHR ci{VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR};
     ci.surface = surface_;
@@ -789,6 +795,7 @@ MeshId VulkanRenderer::createMesh(const MeshData& mesh, std::string_view key) {
 // queue if resources ever get destroyed every frame.
 void VulkanRenderer::destroyTexture(TextureId id) {
     if (id == 0 || id >= textures_.size() || !textures_[id].live) throw std::invalid_argument("destroyTexture: invalid id");
+    drainPresenter();
     vkDeviceWaitIdle(device_);
     Texture& t = textures_[id];
     VK(vkFreeDescriptorSets(device_, descPool_, 2, t.sets.data()));
@@ -799,6 +806,7 @@ void VulkanRenderer::destroyTexture(TextureId id) {
 
 void VulkanRenderer::destroyMesh(MeshId id) {
     if (id == 0 || id >= meshes_.size() || !meshes_[id].live) throw std::invalid_argument("destroyMesh: invalid id");
+    drainPresenter();
     vkDeviceWaitIdle(device_);
     Mesh& m = meshes_[id];
     if (lit_) lit_->meshDestroyed(id);
@@ -1296,9 +1304,10 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
     const VkViewport uvp{float(uiArea.x), float(uiArea.y), float(uiArea.w), float(uiArea.h), 0, 1};
     const VkRect2D usc{{uiArea.x, uiArea.y}, {uiArea.w, uiArea.h}};
 
+    VkImage genImage = VK_NULL_HANDLE; // frame generation: LDR image blitted into genOut_ (the real frame when none)
     if (lit) {
         const LitResult r = recordLit(pf, f, layout, lights, uiVerts.empty() || uiAfterPost ? nullptr : &uiArea, readback != nullptr);
-        sceneImage = r.image, sceneSet = r.outputSet;
+        sceneImage = r.image, sceneSet = r.outputSet, genImage = r.generated;
         // Pass files bind their own layouts; the output pass and its UI need the frame set again.
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 0, 1, &pf.uboSet, 0, nullptr);
     } else {
@@ -1413,17 +1422,21 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
 
     beginLabel(cmd, "output");
     if (!post) {
+        // Real frame into `out`, then (frame generation) the generated frame into genOut_, same letterbox.
+        const std::array<std::pair<VkImage, VkImage>, 2> blits{{{sceneImage, out}, {genImage ? genImage : sceneImage, genOut_}}};
+        for (const auto& [src, dst] : std::span(blits.data(), genOut_ ? 2 : 1)) {
         {
-            std::array bs{imageBarrier(sceneImage, CA, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, COLOR_OUT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, T,
+            const VkImageLayout from = src == sceneImage && dst == genOut_ ? VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL : CA;
+            std::array bs{imageBarrier(src, from, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, COLOR_OUT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT, T,
                                        VK_ACCESS_2_TRANSFER_READ_BIT),
-                          imageBarrier(out, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ALL, 0, T, VK_ACCESS_2_TRANSFER_WRITE_BIT)};
+                          imageBarrier(dst, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, ALL, 0, T, VK_ACCESS_2_TRANSFER_WRITE_BIT)};
             barrier(cmd, bs);
         }
         VkClearColorValue black{{0, 0, 0, 1}};
         VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-        vkCmdClearColorImage(cmd, out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
+        vkCmdClearColorImage(cmd, dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &black, 1, &range);
         {
-            VkImageMemoryBarrier2 b = imageBarrier(out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, T,
+            VkImageMemoryBarrier2 b = imageBarrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, T,
                                                    VK_ACCESS_2_TRANSFER_WRITE_BIT, T, VK_ACCESS_2_TRANSFER_WRITE_BIT);
             barrier(cmd, {&b, 1});
         }
@@ -1433,17 +1446,18 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
         region.dstOffsets[0] = {layout.dest.x, layout.dest.y, 0};
         region.dstOffsets[1] = {layout.dest.x + std::int32_t(layout.dest.w), layout.dest.y + std::int32_t(layout.dest.h), 1};
         VkBlitImageInfo2 blit{VK_STRUCTURE_TYPE_BLIT_IMAGE_INFO_2};
-        blit.srcImage = sceneImage;
+        blit.srcImage = src;
         blit.srcImageLayout = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-        blit.dstImage = out;
+        blit.dstImage = dst;
         blit.dstImageLayout = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
         blit.regionCount = 1;
         blit.pRegions = &region;
         blit.filter = filter ? VK_FILTER_LINEAR : VK_FILTER_NEAREST; // original: chunky 640x480 pixels
         vkCmdBlitImage2(cmd, &blit);
-        VkImageMemoryBarrier2 b = imageBarrier(out, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, finalLayout, T, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+        VkImageMemoryBarrier2 b = imageBarrier(dst, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, finalLayout, T, VK_ACCESS_2_TRANSFER_WRITE_BIT,
                                                readback ? T : VK_PIPELINE_STAGE_2_NONE, readback ? VK_ACCESS_2_TRANSFER_READ_BIT : 0);
         barrier(cmd, {&b, 1});
+        }
     } else {
         constexpr auto FS = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         {
@@ -1527,6 +1541,204 @@ void VulkanRenderer::readTimestamps(PerFrame& pf) {
         stats_.gpuMs = double(t[1] - t[0]) * double(props_.limits.timestampPeriod) / 1e6;
 }
 
+// Frame generation presentation, after IKV's present thread (src/renderer_vk.cpp present_loop): the frame renders its
+// generated and real images into gen[slot] / real[slot] (display size, swapchain format, TRANSFER_SRC_OPTIMAL at the end);
+// this thread waits for the frame's fence, copies + presents gen at once and real half the measured rendered-frame
+// interval later (minus a 2 ms lead so it reaches the compositor before that refresh). FIFO still shows each image for
+// at least one refresh, in order. It owns the swapchain (acquire / present) while it exists; queue access goes through
+// queueMutex_, and everything that may vkDeviceWaitIdle drains it first.
+struct VulkanRenderer::Presenter {
+    using Clock = std::chrono::steady_clock;
+    VulkanRenderer& r;
+    std::array<Img, kFramesInFlight> gen{}, real{};
+    VkCommandPool pool = VK_NULL_HANDLE;
+    std::array<VkCommandBuffer, 2> cmds{}; // [0] generated copy, [1] real copy
+    std::array<VkFence, 2> fences{};
+    std::array<VkSemaphore, 2> acquired{};
+    struct Job {
+        std::uint32_t slot;
+        VkFence frame;
+    };
+    std::mutex m;
+    std::condition_variable cv;
+    std::deque<Job> jobs;
+    bool stop = false;
+    std::exception_ptr error;
+    std::atomic<bool> stale{false}; // out-of-date / suboptimal swapchain seen
+    double intervalMs = 0;
+    Clock::time_point lastReady{}, lastPresent{};
+    std::vector<double> cadence; // present-call intervals, logged every 600 presents (pacing check)
+    void presented() {
+        const auto now = Clock::now();
+        if (lastPresent != Clock::time_point{}) cadence.push_back(std::chrono::duration<double, std::milli>(now - lastPresent).count());
+        lastPresent = now;
+        if (cadence.size() < 600) return;
+        std::ranges::sort(cadence);
+        double mean = 0;
+        for (double v : cadence) mean += v / double(cadence.size());
+        const auto at = [&](double q) { return cadence[std::min(cadence.size() - 1, std::size_t(q * double(cadence.size())))]; };
+        log::info("vulkan: frame generation presents={} intervalMs mean={:.3f} p1={:.3f} p50={:.3f} p99={:.3f} max={:.3f} fps={:.1f} renderedFrameMs={:.3f}",
+                  cadence.size(), mean, at(0.01), at(0.5), at(0.99), cadence.back(), 1000.0 / mean, intervalMs);
+        cadence.clear();
+    }
+    std::thread thread;
+
+    explicit Presenter(VulkanRenderer& rr) : r(rr) {
+        VkDevice dev = r.device_;
+        for (Img* i : {&gen[0], &gen[1], &real[0], &real[1]})
+            *i = r.createImage(r.swapExtent_.width, r.swapExtent_.height, 1, VK_SAMPLE_COUNT_1_BIT, r.swapFormat_,
+                               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT, 0);
+        VkCommandPoolCreateInfo pci{VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO};
+        pci.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        pci.queueFamilyIndex = r.queueFamily_;
+        VK(vkCreateCommandPool(dev, &pci, nullptr, &pool));
+        VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
+        ai.commandPool = pool;
+        ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+        ai.commandBufferCount = 2;
+        VK(vkAllocateCommandBuffers(dev, &ai, cmds.data()));
+        VkFenceCreateInfo fci{VK_STRUCTURE_TYPE_FENCE_CREATE_INFO};
+        fci.flags = VK_FENCE_CREATE_SIGNALED_BIT;
+        VkSemaphoreCreateInfo sci{VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO};
+        for (int i = 0; i < 2; ++i) VK(vkCreateFence(dev, &fci, nullptr, &fences[i])), VK(vkCreateSemaphore(dev, &sci, nullptr, &acquired[i]));
+        thread = std::thread([this] { loop(); });
+        log::info("vulkan: frame generation presenter on ({}x{})", r.swapExtent_.width, r.swapExtent_.height);
+    }
+    ~Presenter() { // the caller drained it and waits for the device afterwards
+        {
+            std::scoped_lock lock(m);
+            stop = true;
+        }
+        cv.notify_all();
+        thread.join();
+        VkDevice dev = r.device_;
+        vkDeviceWaitIdle(dev);
+        for (int i = 0; i < 2; ++i) vkDestroyFence(dev, fences[i], nullptr), vkDestroySemaphore(dev, acquired[i], nullptr);
+        vkDestroyCommandPool(dev, pool, nullptr);
+        for (Img* i : {&gen[0], &gen[1], &real[0], &real[1]}) r.destroyImage(*i);
+    }
+    void push(Job j) {
+        {
+            std::scoped_lock lock(m);
+            jobs.push_back(j);
+        }
+        cv.notify_all();
+    }
+    // Waits until at most `outstanding` jobs remain, then rethrows a presenter failure.
+    void drain(std::size_t outstanding) {
+        std::unique_lock lock(m);
+        cv.wait(lock, [&] { return jobs.size() <= outstanding; });
+        if (error) std::rethrow_exception(std::exchange(error, nullptr));
+    }
+    // Copies `src` into the next swapchain image and presents it.
+    void presentImage(int idx, const Img& src) {
+        VkDevice dev = r.device_;
+        VK(vkWaitForFences(dev, 1, &fences[idx], VK_TRUE, UINT64_MAX));
+        std::uint32_t image = 0;
+        VkResult res;
+        do res = vkAcquireNextImageKHR(dev, r.swapchain_, 50'000'000, acquired[idx], VK_NULL_HANDLE, &image);
+        while (res == VK_TIMEOUT || res == VK_NOT_READY);
+        if (res == VK_ERROR_OUT_OF_DATE_KHR) {
+            stale = true;
+            return;
+        }
+        if (res == VK_SUBOPTIMAL_KHR) stale = true;
+        else check(res, "vkAcquireNextImageKHR");
+        const VkCommandBuffer cmd = cmds[idx];
+        VK(vkResetCommandBuffer(cmd, 0));
+        VkCommandBufferBeginInfo bi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO};
+        bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+        VK(vkBeginCommandBuffer(cmd, &bi));
+        constexpr auto T = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+        VkImageMemoryBarrier2 to = imageBarrier(r.swapImages_[image], VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, T, 0, T,
+                                                VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkMemoryBarrier2 written{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2}; // src was written by the frame submission, earlier on this queue
+        written.srcStageMask = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
+        written.srcAccessMask = VK_ACCESS_2_MEMORY_WRITE_BIT;
+        written.dstStageMask = T;
+        written.dstAccessMask = VK_ACCESS_2_TRANSFER_READ_BIT;
+        barrier(cmd, {&to, 1}, {&written, 1});
+        VkImageCopy copy{};
+        copy.srcSubresource = copy.dstSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
+        copy.extent = {src.extent.width, src.extent.height, 1};
+        vkCmdCopyImage(cmd, src.image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, r.swapImages_[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &copy);
+        to = imageBarrier(r.swapImages_[image], VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR, T, VK_ACCESS_2_TRANSFER_WRITE_BIT,
+                          VK_PIPELINE_STAGE_2_NONE, 0);
+        barrier(cmd, {&to, 1});
+        VK(vkEndCommandBuffer(cmd));
+        VK(vkResetFences(dev, 1, &fences[idx]));
+        VkSemaphoreSubmitInfo wait{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        wait.semaphore = acquired[idx];
+        wait.stageMask = T;
+        VkSemaphoreSubmitInfo signal{VK_STRUCTURE_TYPE_SEMAPHORE_SUBMIT_INFO};
+        signal.semaphore = r.renderDone_[image];
+        signal.stageMask = T;
+        VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        cbi.commandBuffer = cmd;
+        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        si.waitSemaphoreInfoCount = 1;
+        si.pWaitSemaphoreInfos = &wait;
+        si.commandBufferInfoCount = 1;
+        si.pCommandBufferInfos = &cbi;
+        si.signalSemaphoreInfoCount = 1;
+        si.pSignalSemaphoreInfos = &signal;
+        VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
+        pi.waitSemaphoreCount = 1;
+        pi.pWaitSemaphores = &r.renderDone_[image];
+        pi.swapchainCount = 1;
+        pi.pSwapchains = &r.swapchain_;
+        pi.pImageIndices = &image;
+        std::scoped_lock lock(r.queueMutex_);
+        VK(vkQueueSubmit2(r.queue_, 1, &si, fences[idx]));
+        res = vkQueuePresentKHR(r.queue_, &pi);
+        if (res == VK_ERROR_OUT_OF_DATE_KHR || res == VK_SUBOPTIMAL_KHR) stale = true;
+        else check(res, "vkQueuePresentKHR");
+    }
+    void loop() noexcept {
+        for (;;) {
+            Job job{};
+            {
+                std::unique_lock lock(m);
+                cv.wait(lock, [&] { return stop || !jobs.empty(); });
+                if (jobs.empty()) return;
+                job = jobs.front();
+            }
+            try {
+                VK(vkWaitForFences(r.device_, 1, &job.frame, VK_TRUE, UINT64_MAX));
+                const auto ready = Clock::now();
+                const double period = lastReady == Clock::time_point{} ? 0 : std::chrono::duration<double, std::milli>(ready - lastReady).count();
+                lastReady = ready;
+                // One stall must not inflate the interval for the next ~40 frames: samples clamp to 1.5x the running value.
+                if (period > 0 && period < 250) intervalMs = intervalMs > 0 ? intervalMs * 0.9 + std::min(period, intervalMs * 1.5) * 0.1 : period;
+                presentImage(0, gen[job.slot]);
+                presented();
+                // Real frame half a frame after the generated one (the generated present itself lags `ready`).
+                std::this_thread::sleep_until(Clock::now() + std::chrono::duration_cast<Clock::duration>(
+                                                                 std::chrono::duration<double, std::milli>(std::max(intervalMs * 0.5 - 0.5, 0.0))));
+                presentImage(1, real[job.slot]);
+                presented();
+            } catch (...) {
+                std::scoped_lock lock(m);
+                if (!error) error = std::current_exception();
+            }
+            {
+                std::scoped_lock lock(m);
+                jobs.pop_front();
+            }
+            cv.notify_all();
+        }
+    }
+};
+
+void VulkanRenderer::stopPresenter() {
+    if (!presenter_) return;
+    presenter_->drain(0);
+    presenter_.reset();
+}
+void VulkanRenderer::drainPresenter() {
+    if (presenter_) presenter_->drain(0);
+}
+
 bool VulkanRenderer::present(const Frame& f) {
     if (!surface_) throw std::logic_error("present() on a renderer created without a surface");
     if (drawableSize_) {
@@ -1534,11 +1746,49 @@ bool VulkanRenderer::present(const Frame& f) {
         if (w == 0 || h == 0) return false;
         if (w != swapExtent_.width || h != swapExtent_.height) swapDirty_ = true;
     }
+    if (presenter_ && presenter_->stale) swapDirty_ = true;
     if (swapDirty_ && !recreateSwapchain()) return false;
+
+    // Frame generation: lit enhanced frames whose output is a plain blit (no output shader), device support permitting.
+    if (frameGenSupport_ < 0) {
+        const char* why = nullptr;
+        frameGenSupport_ = fsr3::FrameGenerator::supported(phys_, kColorFormat, &why) ? 1 : 0;
+        if (!frameGenSupport_) log::info("vulkan: FSR 3 frame generation unavailable ({})", why);
+    }
+    const bool generate = settings_.frameGeneration && frameGenSupport_ && settings_.mode == PresentMode::Enhanced && f.lighting.enabled &&
+                          !computeLayout(settings_, swapExtent_.width, swapExtent_.height).post;
+    if (!generate) stopPresenter();
+    else if (!presenter_) presenter_ = std::make_unique<Presenter>(*this);
+    if (presenter_) presenter_->drain(1); // gen/real[slot] of two frames ago are copied (and that frame's fence waited)
 
     PerFrame& pf = frames_[frameIndex_];
     VK(vkWaitForFences(device_, 1, &pf.fence, VK_TRUE, UINT64_MAX));
     readTimestamps(pf);
+    if (presenter_) {
+        VK(vkResetFences(device_, 1, &pf.fence));
+        genOut_ = presenter_->gen[frameIndex_].image;
+        try {
+            recordFrame(pf, f, presenter_->real[frameIndex_].image, swapFormat_, swapExtent_, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, nullptr);
+        } catch (...) {
+            genOut_ = VK_NULL_HANDLE;
+            throw;
+        }
+        genOut_ = VK_NULL_HANDLE;
+        VkCommandBufferSubmitInfo cbi{VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO};
+        cbi.commandBuffer = pf.cmd;
+        VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
+        si.commandBufferInfoCount = 1;
+        si.pCommandBufferInfos = &cbi;
+        {
+            std::scoped_lock lock(queueMutex_);
+            VK(vkQueueSubmit2(queue_, 1, &si, pf.fence));
+        }
+        presenter_->push({frameIndex_, pf.fence});
+        stats_.presented = 2;
+        frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
+        pacer_.wait();
+        return true;
+    }
     std::uint32_t image = 0;
     VkResult r = vkAcquireNextImageKHR(device_, swapchain_, UINT64_MAX, pf.acquired, VK_NULL_HANDLE, &image);
     if (r == VK_ERROR_OUT_OF_DATE_KHR) {
@@ -1566,6 +1816,7 @@ bool VulkanRenderer::present(const Frame& f) {
     si.pCommandBufferInfos = &cbi;
     si.signalSemaphoreInfoCount = 1;
     si.pSignalSemaphoreInfos = &signal;
+    std::unique_lock queueLock(queueMutex_);
     VK(vkQueueSubmit2(queue_, 1, &si, pf.fence));
 
     VkPresentInfoKHR pi{VK_STRUCTURE_TYPE_PRESENT_INFO_KHR};
@@ -1575,6 +1826,8 @@ bool VulkanRenderer::present(const Frame& f) {
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &image;
     r = vkQueuePresentKHR(queue_, &pi);
+    queueLock.unlock();
+    stats_.presented = 1;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapDirty_ = true;
     else check(r, "vkQueuePresentKHR");
     frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
@@ -1586,6 +1839,8 @@ bool VulkanRenderer::present(const Frame& f) {
 Image VulkanRenderer::renderOffscreen(const Frame& f, std::uint32_t width, std::uint32_t height) {
     if (width == 0 || height == 0 || width > props_.limits.maxImageDimension2D || height > props_.limits.maxImageDimension2D)
         throw std::invalid_argument("renderOffscreen: bad size");
+    drainPresenter(); // lit targets of another size are rebuilt behind vkDeviceWaitIdle
+    stats_.presented = 0;
     PerFrame& pf = frames_[frameIndex_];
     VK(vkWaitForFences(device_, 1, &pf.fence, VK_TRUE, UINT64_MAX));
     VK(vkResetFences(device_, 1, &pf.fence));
@@ -1607,7 +1862,10 @@ Image VulkanRenderer::renderOffscreen(const Frame& f, std::uint32_t width, std::
         VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         si.commandBufferInfoCount = 1;
         si.pCommandBufferInfos = &cbi;
-        VK(vkQueueSubmit2(queue_, 1, &si, pf.fence));
+        {
+            std::scoped_lock lock(queueMutex_);
+            VK(vkQueueSubmit2(queue_, 1, &si, pf.fence));
+        }
         VK(vkWaitForFences(device_, 1, &pf.fence, VK_TRUE, UINT64_MAX));
         readTimestamps(pf);
         auto* p = static_cast<const std::uint8_t*>(rb.mapped);

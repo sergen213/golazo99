@@ -76,6 +76,7 @@ struct LitPipeline::Impl {
     std::unique_ptr<LitPass> ao, rt, upscale, post;
     std::uint64_t frameNumber = 0;
     glm::mat4 prevViewProj{1};
+    std::uint32_t jitterIndex = 0; // restarts with history: a cut / offscreen settle sequence gets the same samples
     glm::vec2 prevJitter{0};
     Upscaler prevUpscaler = Upscaler::Off;
     std::vector<DrawInfo> infos;
@@ -285,7 +286,8 @@ struct LitPipeline::Impl {
         lf.view = f.camera.view();
         lf.projNoJitter = flipY * f.camera.projection(float(render.width) / float(render.height));
         if (upscale->wantsJitter(st)) {
-            const std::uint32_t i = std::uint32_t(frameNumber % 8) + 1;
+            if (!lf.historyValid) jitterIndex = 0;
+            const std::uint32_t i = jitterIndex++ % std::max(upscale->jitterPhases(display, st), 1u) + 1;
             lf.jitter = {halton(i, 2) - 0.5f, halton(i, 3) - 0.5f};
         }
         lf.proj = glm::translate(glm::mat4(1.0f), glm::vec3(2.0f * lf.jitter.x / float(render.width), 2.0f * lf.jitter.y / float(render.height), 0)) * lf.projNoJitter;
@@ -492,13 +494,16 @@ struct LitPipeline::Impl {
         b.endLabel(cmd);
         b.beginLabel(cmd, "post");
         post->record(lf);
+        upscale->afterPost(lf);
         b.endLabel(cmd);
 
-        // ---- UI into the LDR output (when it is not drawn after the output pass)
-        transition(cmd, lf.output, CA, COLOR_OUT, CW);
-        if (uiArea) {
+        // ---- UI into the LDR output and the generated frame (when it is not drawn after the output pass)
+        for (Target* t : {&lf.output, &lf.generated}) {
+            if (!t->image) continue;
+            transition(cmd, *t, CA, COLOR_OUT, CW);
+            if (!uiArea) continue;
             VkRenderingAttachmentInfo oa{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
-            oa.imageView = lf.output.view;
+            oa.imageView = t->view;
             oa.imageLayout = CA;
             oa.loadOp = VK_ATTACHMENT_LOAD_OP_LOAD;
             oa.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
@@ -528,7 +533,9 @@ struct LitPipeline::Impl {
         u.ground = {L.groundColor * L.ambientIntensity, L.giIntensity};
         const bool fog = f.fog.end > f.fog.start;
         u.fogColor = {srgbToLinear(f.fog.color), fog ? 1.0f : 0.0f};
-        u.fogRange = {f.fog.start, f.fog.end, lf.giReplacesAmbient ? 1.0f : 0.0f, 0};
+        // w: texture LOD bias; upscaled frames sample display-resolution detail (AMD FSR: log2(render / display) - 1).
+        const float mipBias = render.width < display.width ? std::log2(float(render.width) / float(display.width)) - 1.0f : 0.0f;
+        u.fogRange = {f.fog.start, f.fog.end, lf.giReplacesAmbient ? 1.0f : 0.0f, mipBias};
         u.renderSize = {float(render.width), float(render.height), 1.0f / float(render.width), 1.0f / float(render.height)};
         for (std::size_t i = 0; i < n; ++i) {
             const LocalLight& l = L.lights[i];
@@ -544,7 +551,7 @@ struct LitPipeline::Impl {
 
         prevViewProj = lf.viewProjNoJitter, prevJitter = lf.jitter, prevUpscaler = st.upscaler;
         ++frameNumber;
-        return {output.image, s.outputSet};
+        return {output.image, s.outputSet, lf.generated.image};
     }
 };
 

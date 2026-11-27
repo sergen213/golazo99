@@ -18,6 +18,10 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   shadows from the sun or up to four floodlights, sized by each light's radius, and one-bounce diffuse light
   with sky occlusion and colour bleeding from the pitch, temporally and spatially denoised (`rt_shadows`,
   `gi = raytraced`). About 2 ms at 4K on an RX 7900 XTX.
+- **Temporal anti-aliasing, AMD FSR 3.1.4 upscaling and frame generation** in the enhanced lit pipeline:
+  native TAA with CAS sharpening, FSR quality modes (native AA / quality / balanced / performance) with RCAS,
+  and FSR 3.1.4 frame interpolation in windowed play (the UI is drawn on both frames; a presenter thread
+  paces the generated and real frames). `--perf-report` lists presented images per frame.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer

@@ -283,7 +283,7 @@ int run(int argc, char** argv) {
     if (!screenshot.empty()) {
         auto renderer = render::createVulkanRenderer(cfg, settings);
         auto src = makeSource(*renderer);
-        render::Image img = renderer->renderOffscreen(src.demo ? src.demo->frame(enhanced) : src.still->frame(), width, height);
+        render::Image img = app::renderStill(*renderer, src.demo ? src.demo->frame(enhanced) : src.still->frame(), width, height);
         writeFile(screenshot, formats::encodePng(img.width, img.height, img.rgba));
         log::info("wrote {} ({}x{}, {})", screenshot, width, height, renderer->deviceName());
         renderer.reset(); // shutdown messages count too

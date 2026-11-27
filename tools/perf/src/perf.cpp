@@ -139,7 +139,7 @@ constexpr const char* kNames[] = {"frame interval (ms)", "frame CPU (ms)",     "
                                   "  allocs in scene build", "  allocs in present",
                                   "streamed KB / frame", "image memory (MB)",  "buffer memory (MB)", "audio latency (ms)",
                                   "  commentary in sim tick (ms)", "  audio player (ms)", "replay record (ms)", "replay step (ms)", "resident memory (MB)",
-                                  "net latency submit->exec (ms)", "net queued records", "net stalled ticks"};
+                                  "net latency submit->exec (ms)", "net queued records", "net stalled ticks", "presented images / frame"};
 static_assert(std::size(kNames) == std::size_t(M::Count));
 
 double pct(const std::vector<double>& sorted, double p) {

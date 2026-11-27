@@ -46,6 +46,10 @@ namespace f99::app {
 // Presentation setup of a front-end match: stadium, time of day (loader "ddnn"[0x65EF10]), pitch
 // surface letter (0x65EED4 -> "chrsw"), pitch size and the FCDB teams.
 [[nodiscard]] presentation::MatchSetup presentationSetup(const gameplay::MatchSetup& s);
+// Offscreen still of `f`. Lit frames are rendered 8 times at the same snapshot, the first as a camera cut and with
+// motion zeroed, so temporal passes (TAA / FSR, AO / GI accumulation) reset instead of ghosting from an earlier, far
+// away frame and converge on this one (the jitter sequence restarts at the cut: deterministic).
+render::Image renderStill(render::Renderer& r, const render::Frame& f, std::uint32_t width, std::uint32_t height);
 
 // sim clip index (AnimData::clips, AISEQS name table) -> MOAI.VIV entry index (the record's u16 name
 // record +0x0A index, FUN_00504730); kNoClip when MOAI.VIV has no such member.
