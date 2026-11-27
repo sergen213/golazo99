@@ -11,6 +11,9 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   docs/LIGHTING.md. Every match mesh gets smooth normals (players per joint, so they follow the animation).
 - **3D ball** in enhanced matches: a lit truncated-icosahedron ball in the original B08_90 navy/white colours
   that rolls with its travel and casts real shadows, replacing the 1998 billboard sprite (Original mode keeps it).
+- **Ambient occlusion and contact shadows** in the enhanced lit pipeline: GTAO (default) or SSAO from the
+  G-buffer (half resolution above 1440 rows), bilateral-filtered and accumulated over frames, darkening only
+  ambient light; short screen-space rays towards the sun (or strongest floodlight) ground players' boots.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer

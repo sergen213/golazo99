@@ -1,0 +1,87 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Ambient occlusion trace at the AO size (full or half G-buffer resolution), for the G-buffer pixel texel * scale:
+// r = visibility, g = view depth (0: nothing to occlude), ba = octahedral view normal (ao_resolve's filter weights). GTAO (Jimenez et al. 2016, horizon search with cosine-weighted slice integration, as XeGTAO) or
+// SSAO (normal-oriented disc, the Alchemy estimator of ChickenRun's post_ao.frag). The 4x4 rotation pattern repeats
+// so ao_resolve's 4x4 bilateral filter sees every direction; the per-frame offset feeds the temporal accumulation.
+#include "ao_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+
+const int SLICES = 2, STEPS = 6, SSAO_TAPS = 12;
+const float MAX_RADIUS_PX = 256.0; // full-resolution pixels: close-ups trade range for sampling density
+
+void main() {
+    ivec2 ap = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(ap, ivec2(u.aoSize.xy)))) return;
+    int scale = int(u.aoSize.z);
+    ivec2 px = ap * scale;
+    vec2 uv = (vec2(px) + 0.5) * u.size.zw;
+    float d = depthAt(px);
+    vec3 N = viewNormal(px);
+    if (d >= 1.0 || N == vec3(0.0)) {
+        imageStore(outImg, ap, vec4(1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    vec3 P = viewPosAt(uv, d);
+    vec4 stored = vec4(1.0, -P.z, octEncode(N));
+    N = geometricNormal(px, P, N);
+    vec3 V = normalize(-P);
+    float R = u.params.x;
+    float rPx = min(R * abs(u.proj[1][1]) * 0.5 * u.size.y / -P.z, MAX_RADIUS_PX);
+    if (rPx < 2.0) { // the radius covers less than a pixel: nothing to resolve
+        imageStore(outImg, ap, stored);
+        return;
+    }
+    const float bayer[16] = float[](0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5);
+    float frame = u.aoSize.w;
+    float rot = fract(bayer[(ap.y & 3) * 4 + (ap.x & 3)] / 16.0 + frame * 0.618034);
+    float jit = fract(ign(vec2(ap) + 5.588238 * frame));
+    vec2 pc = vec2(px) + 0.5;
+    float vis = 0.0;
+
+    if (u.params.y > 1.5) {
+        float falloffRange = 0.615 * R, falloffMul = -1.0 / falloffRange, falloffAdd = (R - falloffRange) / falloffRange + 1.0;
+        for (int s = 0; s < SLICES; ++s) {
+            float phi = (float(s) + rot) * PI / float(SLICES);
+            vec2 omega = vec2(cos(phi), sin(phi));          // screen step (pixels, y down)
+            vec3 dirV = vec3(omega.x, -omega.y, 0.0);       // the same direction in view space (y up)
+            vec3 orthoDir = dirV - dot(dirV, V) * V;
+            vec3 axis = normalize(cross(orthoDir, V));
+            vec3 projN = N - axis * dot(N, axis);
+            float projNLen = length(projN);
+            float cosN = clamp(dot(projN, V) / max(projNLen, 1e-4), -1.0, 1.0);
+            float n = sign(dot(orthoDir, projN)) * acos(cosN);
+            float hc0 = cos(n + PI * 0.5), hc1 = cos(n - PI * 0.5); // low horizons: the tangent plane
+            float low0 = hc0, low1 = hc1;
+            for (int j = 0; j < STEPS; ++j) {
+                float t = (float(j) + jit) / float(STEPS);
+                vec2 off = omega * max(t * t * rPx, 1.0 + float(j));
+                vec3 S0 = viewPos(ivec2(floor(pc + off))) - P, S1 = viewPos(ivec2(floor(pc - off))) - P;
+                float l0 = length(S0), l1 = length(S1);
+                // distance falloff: samples far in front (a player over the stands) or behind do not occlude
+                float w0 = clamp(l0 * falloffMul + falloffAdd, 0.0, 1.0), w1 = clamp(l1 * falloffMul + falloffAdd, 0.0, 1.0);
+                hc0 = max(hc0, mix(low0, dot(S0, V) / max(l0, 1e-4), w0));
+                hc1 = max(hc1, mix(low1, dot(S1, V) / max(l1, 1e-4), w1));
+            }
+            float h0 = -acos(clamp(hc1, -1.0, 1.0)), h1 = acos(clamp(hc0, -1.0, 1.0));
+            h0 = n + clamp(h0 - n, -PI * 0.5, PI * 0.5);
+            h1 = n + clamp(h1 - n, -PI * 0.5, PI * 0.5);
+            float a0 = (cosN + 2.0 * h0 * sin(n) - cos(2.0 * h0 - n)) * 0.25;
+            float a1 = (cosN + 2.0 * h1 * sin(n) - cos(2.0 * h1 - n)) * 0.25;
+            vis += projNLen * (a0 + a1);
+        }
+        vis = clamp(vis / float(SLICES), 0.0, 1.0);
+    } else {
+        float occ = 0.0;
+        for (int i = 0; i < SSAO_TAPS; ++i) {
+            float a = (float(i) + rot) * 2.39996323 + rot * 6.2831853;
+            vec2 off = vec2(cos(a), sin(a)) * sqrt((float(i) + jit) / float(SSAO_TAPS)) * rPx;
+            vec3 v = viewPos(ivec2(floor(pc + off))) - P;
+            float vv = dot(v, v);
+            occ += max(0.0, dot(v, N) * inversesqrt(vv + 1e-3) - 0.15) * max(0.0, 1.0 - vv / (R * R));
+        }
+        vis = clamp(1.0 - 2.0 * occ / float(SSAO_TAPS), 0.0, 1.0);
+    }
+    stored.r = vis;
+    imageStore(outImg, ap, stored);
+}
