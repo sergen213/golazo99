@@ -116,7 +116,9 @@ VulkanInfo queryVulkan() {
         vkEnumerateDeviceExtensionProperties(d, nullptr, &ne, nullptr);
         std::vector<VkExtensionProperties> exts(ne);
         vkEnumerateDeviceExtensionProperties(d, nullptr, &ne, exts.data());
-        auto has = [&](std::string_view e) { return std::ranges::any_of(exts, [&](const VkExtensionProperties& x) { return e == x.extensionName; }); };
+        auto has = [&](std::string_view e) {
+            return std::ranges::any_of(exts, [&](const VkExtensionProperties& x) { return e == x.extensionName; });
+        };
         g.rayQuery = has(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && has(VK_KHR_RAY_QUERY_EXTENSION_NAME);
         r.gpus.push_back(std::move(g));
     }

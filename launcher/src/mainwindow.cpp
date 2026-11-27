@@ -66,10 +66,14 @@ MainWindow::MainWindow() {
         QWidget* (*make)(Context&);
     };
     const P pages[] = {
-        {"Game files", "folder-open", makeGameFilesPage}, {"Graphics", "video-display", makeGraphicsPage},
-        {"Audio", "audio-volume-high", makeAudioPage},    {"Controls", "input-gaming", makeControlsPage},
-        {"Network", "network-wired", makeNetworkPage},    {"Saves", "document-save", makeSavesPage},
-        {"Logs", "text-x-generic", makeLogsPage},         {"Troubleshooting", "help-about", makeTroubleshootingPage},
+        {"Game files", "folder-open", makeGameFilesPage},
+        {"Graphics", "video-display", makeGraphicsPage},
+        {"Audio", "audio-volume-high", makeAudioPage},
+        {"Controls", "input-gaming", makeControlsPage},
+        {"Network", "network-wired", makeNetworkPage},
+        {"Saves", "document-save", makeSavesPage},
+        {"Logs", "text-x-generic", makeLogsPage},
+        {"Troubleshooting", "help-about", makeTroubleshootingPage},
         {"Updates", "system-software-update", makeUpdatesPage},
     };
     for (auto& p : pages) {

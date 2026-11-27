@@ -8,6 +8,8 @@
     <name>FIFA 99 Native contributors</name>
   </developer>
   <summary>Native Linux engine and launcher for your own copy of FIFA 99</summary>
+  <url type="homepage">https://github.com/sergen213/golazo99</url>
+  <url type="bugtracker">https://github.com/sergen213/golazo99/issues</url>
   <description>
     <p>
       A preservation project that runs EA Sports' FIFA 99 (1998) natively on Linux with SDL3 and Vulkan.

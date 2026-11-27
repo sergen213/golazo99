@@ -502,35 +502,43 @@ QWidget* makeGraphicsPage(Context& c) {
     auto* lf = new QFormLayout(litBox);
     v->addWidget(litBox);
     using config::Upscaler, config::AmbientOcclusion, config::GlobalIllumination, config::Tonemapper;
-    const bool rtAvailable = std::ranges::any_of(vk.gpus, [&](const GpuInfo& gpu) { return gpu.rayQuery && (g.device.empty() || gpu.name == g.device); });
-    lf->addRow("Anti-aliasing / upscaling:", enumCombo(g.upscaler, {{"Off", int(Upscaler::Off)},
-                                                                   {"TAA (native resolution)", int(Upscaler::Taa)},
-                                                                   {"FSR 3 Native AA", int(Upscaler::FsrNative)},
-                                                                   {"FSR 3 Quality (1.5×)", int(Upscaler::FsrQuality)},
-                                                                   {"FSR 3 Balanced (1.7×)", int(Upscaler::FsrBalanced)},
-                                                                   {"FSR 3 Performance (2×)", int(Upscaler::FsrPerformance)}}));
+    const bool rtAvailable = std::ranges::any_of(
+        vk.gpus, [&](const GpuInfo& gpu) { return gpu.rayQuery && (g.device.empty() || gpu.name == g.device); });
+    lf->addRow("Anti-aliasing / upscaling:",
+               enumCombo(g.upscaler, {{"Off", int(Upscaler::Off)},
+                                      {"TAA (native resolution)", int(Upscaler::Taa)},
+                                      {"FSR 3 Native AA", int(Upscaler::FsrNative)},
+                                      {"FSR 3 Quality (1.5×)", int(Upscaler::FsrQuality)},
+                                      {"FSR 3 Balanced (1.7×)", int(Upscaler::FsrBalanced)},
+                                      {"FSR 3 Performance (2×)", int(Upscaler::FsrPerformance)}}));
     auto* sharp = new QSlider(Qt::Horizontal);
     sharp->setRange(0, 100);
     sharp->setValue(int(std::lround(g.sharpness * 100)));
-    QObject::connect(sharp, &QSlider::valueChanged, sharp, [&c, &g](int val) { g.sharpness = float(val) / 100.0f, c.changed(); });
+    QObject::connect(sharp, &QSlider::valueChanged, sharp,
+                     [&c, &g](int val) { g.sharpness = float(val) / 100.0f, c.changed(); });
     lf->addRow("Sharpening:", sharp);
     lf->addRow("", check("Frame generation (FSR 3, window only)", g.frameGeneration));
-    lf->addRow("Ambient occlusion:", enumCombo(g.ao, {{"Off", int(AmbientOcclusion::Off)}, {"SSAO", int(AmbientOcclusion::Ssao)}, {"GTAO", int(AmbientOcclusion::Gtao)}}));
-    auto* gi = enumCombo(g.gi, {{"Off", int(GlobalIllumination::Off)}, {"Sky ambient", int(GlobalIllumination::Ambient)}, {"Ray traced", int(GlobalIllumination::RayTraced)}});
+    lf->addRow("Ambient occlusion:", enumCombo(g.ao, {{"Off", int(AmbientOcclusion::Off)},
+                                                      {"SSAO", int(AmbientOcclusion::Ssao)},
+                                                      {"GTAO", int(AmbientOcclusion::Gtao)}}));
+    auto* gi = enumCombo(g.gi, {{"Off", int(GlobalIllumination::Off)},
+                                {"Sky ambient", int(GlobalIllumination::Ambient)},
+                                {"Ray traced", int(GlobalIllumination::RayTraced)}});
     lf->addRow("Global illumination:", gi);
     auto* rtShadows = check("Ray-traced shadows", g.rtShadows);
     lf->addRow("", rtShadows);
     if (!rtAvailable) { // the game falls back by itself; grey the options out so the choice is honest
-        if (auto* model = qobject_cast<QStandardItemModel*>(gi->model())) model->item(gi->findData(int(GlobalIllumination::RayTraced)))->setEnabled(false);
+        if (auto* model = qobject_cast<QStandardItemModel*>(gi->model()))
+            model->item(gi->findData(int(GlobalIllumination::RayTraced)))->setEnabled(false);
         rtShadows->setEnabled(false);
         rtShadows->setToolTip("This GPU/driver has no Vulkan ray query support.");
         gi->setToolTip("Ray-traced GI needs Vulkan ray query support.");
     }
     lf->addRow("", check("Contact shadows", g.contactShadows));
     lf->addRow("Tone mapping:", enumCombo(g.tonemapper, {{"AgX", int(Tonemapper::Agx)},
-                                                          {"ACES", int(Tonemapper::Aces)},
-                                                          {"Reinhard", int(Tonemapper::Reinhard)},
-                                                          {"Off (clip at white)", int(Tonemapper::Off)}}));
+                                                         {"ACES", int(Tonemapper::Aces)},
+                                                         {"Reinhard", int(Tonemapper::Reinhard)},
+                                                         {"Off (clip at white)", int(Tonemapper::Off)}}));
     lf->addRow("", check("Automatic exposure", g.autoExposure));
     lf->addRow("", check("Bloom", g.bloom));
     lf->addRow("", check("Depth of field (replays and cut-scenes)", g.depthOfField));
@@ -539,8 +547,18 @@ QWidget* makeGraphicsPage(Context& c) {
     lf->addRow("", check("Film grain", g.filmGrain));
     lf->addRow("", check("Chromatic aberration", g.chromaticAberration));
     lf->addRow("", check("HDR output (HDR10 displays)", g.hdrOutput));
-    lf->addRow("HDR peak brightness:", uintCombo(g.hdrPeakNits, {{"400 nits", 400}, {"600 nits", 600}, {"1000 nits", 1000}, {"1500 nits", 1500}, {"2000 nits", 2000}, {"4000 nits", 4000}}));
-    lf->addRow("HDR paper white:", uintCombo(g.hdrPaperWhiteNits, {{"80 nits", 80}, {"100 nits", 100}, {"150 nits", 150}, {"200 nits", 200}, {"250 nits", 250}, {"300 nits", 300}}));
+    lf->addRow("HDR peak brightness:", uintCombo(g.hdrPeakNits, {{"400 nits", 400},
+                                                                 {"600 nits", 600},
+                                                                 {"1000 nits", 1000},
+                                                                 {"1500 nits", 1500},
+                                                                 {"2000 nits", 2000},
+                                                                 {"4000 nits", 4000}}));
+    lf->addRow("HDR paper white:", uintCombo(g.hdrPaperWhiteNits, {{"80 nits", 80},
+                                                                   {"100 nits", 100},
+                                                                   {"150 nits", 150},
+                                                                   {"200 nits", 200},
+                                                                   {"250 nits", 250},
+                                                                   {"300 nits", 300}}));
     if (!vk.loader) {
         auto* warn =
             new QLabel("<span style='color:#c02020'>Vulkan is unavailable: " + q(vk.error).toHtmlEscaped() + "</span>");

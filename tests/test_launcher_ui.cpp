@@ -192,10 +192,10 @@ int main(int argc, char** argv) {
     {
         QCryptographicHash h(QCryptographicHash::Sha256);
         h.addData(QByteArray::fromStdString(newApp));
-        std::ofstream(tmp / "rel/SHA256SUMS") << "0000000000000000000000000000000000000000000000000000000000000000  "
-                                                 "golazo99-99.0.0-x86_64.tar.gz\n"
-                                              << h.result().toHex().toStdString()
-                                              << "  golazo99-99.0.0-x86_64.AppImage\n";
+        std::ofstream(tmp / "rel/SHA256SUMS")
+            << "0000000000000000000000000000000000000000000000000000000000000000  "
+               "golazo99-99.0.0-x86_64.tar.gz\n"
+            << h.result().toHex().toStdString() << "  golazo99-99.0.0-x86_64.AppImage\n";
         std::ofstream(tmp / "rel/release.json")
             << R"({"tag_name":"v99.0.0","html_url":"file:///notes","assets":[)"
             << R"({"name":"golazo99-99.0.0-x86_64.AppImage","browser_download_url":"file://)"
@@ -417,7 +417,8 @@ int main(int argc, char** argv) {
     auto* update = button(page(8), "&Update and restart");
     CHECK(waitFor([&] { return update->isEnabled(); }, 10000));
     bool announced = false;
-    for (auto* l : page(8)->findChildren<QLabel*>()) announced = announced || l->text().contains("v99.0.0 is available");
+    for (auto* l : page(8)->findChildren<QLabel*>())
+        announced = announced || l->text().contains("v99.0.0 is available");
     CHECK(announced);
     shot("updates");
     update->click();
@@ -429,7 +430,7 @@ int main(int argc, char** argv) {
     auto inst = tmp / "inst", menu = tmp / "data/applications/golazo99.desktop";
     fs::create_directories(tmp / "payload/usr/bin");
     std::ofstream(tmp / "payload/usr/bin/fifa99-launcher") << "#!/bin/sh\n";
-    CHECK(!launcher::install::checkDestination(tmp / "tree").empty()); // not empty and not ours
+    CHECK(!launcher::install::checkDestination(tmp / "tree").empty());                  // not empty and not ours
     CHECK_THROWS(launcher::install::run({tmp / "orig", inst, tmp / "payload", false})); // not game data
     auto data = launcher::install::run({iso, inst, tmp / "payload", false});
     CHECK(data == inst / "game" && slurp(inst / "game/DATA/BE/TEST.BIN") == "match data");
