@@ -513,10 +513,7 @@ TacticsBlock buildTacticsBlock(const Game& g, std::size_t teamIndex, bool five) 
     return b;
 }
 
-bool saveTactics(Game& g, std::size_t teamIndex, TacticsBlock& b) {
-    const u16 teamId = g.data.db.teams.at(teamIndex).id;
-    if (!findTmmng(g, teamId) && g.teamManagement.tmmng.size() >= kTmmngCapacity) return false; // 0x4A8950 full
-    // 0x5230D0 validator
+void validateTactics(const Game& g, std::size_t teamIndex, TacticsBlock& b) {
     u8* R = rec(b, b[4]);
     b[5] = std::min<u8>(b[5], 1);
     R[0] = std::min<u8>(R[0], 4);
@@ -544,6 +541,12 @@ bool saveTactics(Game& g, std::size_t teamIndex, TacticsBlock& b) {
         fillSlots(b[4] != 0 ? 1 : 0, n, recs, slots);
     }
     takers(b, false, recs, n);
+}
+
+bool saveTactics(Game& g, std::size_t teamIndex, TacticsBlock& b) {
+    const u16 teamId = g.data.db.teams.at(teamIndex).id;
+    if (!findTmmng(g, teamId) && g.teamManagement.tmmng.size() >= kTmmngCapacity) return false; // 0x4A8950 full
+    validateTactics(g, teamIndex, b);
     // 0x523460 packer
     TmmngRecord r{};
     if (const TmmngRecord* old = findTmmng(g, teamId)) r = *old;

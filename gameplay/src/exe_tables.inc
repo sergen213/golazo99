@@ -13,6 +13,12 @@ constexpr std::uint8_t kTeamSelectLeagueOrder[8][14] = {
     {4, 0, 1, 11, 8, 9, 3, 6, 2, 5, 7, 10, 12, 13},
     {0, 1, 2, 3, 6, 5, 7, 8, 9, 10, 4, 11, 12, 13},
 };
+// VA 0x586504: big flag shape number per kTeamSelectLeagues index (0x48DD34 -> LEG1/LEG2).
+constexpr std::uint8_t kTeamSelectLeagueFlags[14] = {0, 1, 2, 3, 4, 5, 6, 7, 9, 8, 10, 11, 13, 12};
+// VA 0x5863bc: kit swatch palette (ARGB) for team kit colour codes 0..23 (0x51F8B5 -> OMPICT palette).
+constexpr std::uint32_t kKitColours[24] = {0xffe65986, 0xffb8212e, 0xff83062e, 0xffe4b059, 0xffe66728, 0xffd95e05, 0xffecec40, 0xffedd425, 0xffdf9f0c, 0xff6cc473, 0xff2fa418, 0xff156f31, 0xff79aed5, 0xff3d71c2, 0xff293c9a, 0xff25246e, 0xff9a49c6, 0xff7d248a, 0xff4f1d7b, 0xffffffff, 0xffc6c6c6, 0xff3f5050, 0xff000000, 0xffc2c3b3};
+// VA 0x5876a4: first-letter fold used by the name sort 0x4A9588 (upper case, accents dropped).
+constexpr std::uint8_t kSortFold[256] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 41, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 52, 53, 54, 55, 56, 57, 58, 59, 60, 61, 62, 63, 64, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 91, 92, 93, 94, 95, 96, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81, 82, 83, 84, 85, 86, 87, 88, 89, 90, 123, 124, 125, 126, 127, 128, 129, 130, 131, 132, 133, 134, 135, 136, 137, 83, 139, 79, 141, 142, 89, 144, 145, 146, 147, 79, 149, 150, 151, 83, 79, 154, 155, 79, 157, 158, 89, 160, 161, 162, 163, 164, 165, 166, 167, 168, 169, 170, 171, 172, 173, 174, 175, 176, 177, 178, 179, 180, 181, 182, 183, 184, 185, 186, 187, 188, 189, 190, 191, 65, 65, 65, 65, 65, 65, 65, 67, 69, 69, 69, 69, 73, 73, 73, 73, 79, 78, 79, 79, 79, 79, 79, 215, 216, 85, 85, 85, 85, 89, 222, 83, 65, 65, 65, 65, 65, 65, 65, 67, 69, 69, 69, 69, 73, 73, 73, 73, 79, 78, 79, 79, 79, 79, 79, 247, 248, 85, 85, 85, 85, 89, 254, 255};
 // 0x4AE39C: per registry language {league id, home team id, away team id} when no team is chosen yet.
 constexpr std::uint16_t kDefaultFriendlyTeams[8][3] = {{37, 215, 203}, {37, 215, 203}, {40, 176, 173}, {48, 571, 181}, {38, 140, 143}, {39, 10, 6}, {41, 74, 98}, {37, 215, 203}};
 // VA 0x58e04c: stadium select rows {FCLG string index, byte +4, stadium code (options +0x21)}.

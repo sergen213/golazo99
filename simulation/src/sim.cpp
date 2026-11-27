@@ -42,7 +42,7 @@ void territory(World& w) {
     else if (z < -w.pitch.thirdLineZ[1]) i = 2;
     w.territory.frames[i] += w.time.simFrames;
     std::uint32_t pct = static_cast<std::uint32_t>((w.territory.frames[i] / 60) * scale) / denom;
-    w.territory.percent[i] = static_cast<std::int32_t>(pct > 100 ? 100 : (pct & 0xffff));
+    w.territory.percent[i] = static_cast<std::uint16_t>(pct > 100 ? 100 : pct);
 }
 
 } // namespace
@@ -110,10 +110,11 @@ void Sim_frame(World& w, Fixed simDt, Fixed clockDt) {
     }
     if (w.opt.gameMode != 1 && w.opt.gameMode != 3) Team_aiSubstitutions_453E58(w); // 0x455283
     Match_frameFlags(w);
-    if (owner >= 0) t.possessingTeam = owner / kPlayersPerTeam;
-    // EDX = owner team, else team of player DAT_0065f2a0, else 2 (0x4553BE).
+    const std::int32_t holder = w.ball.possessor; // re-read after the team updates (0x4552B2)
+    if (holder >= 0) t.possessingTeam = holder / kPlayersPerTeam;
+    // EDX = holder team, else team of player DAT_0065f2a0, else 2 (0x4553BE).
     int possTeam = 2;
-    if (owner >= 0) possTeam = owner / kPlayersPerTeam;
+    if (holder >= 0) possTeam = holder / kPlayersPerTeam;
     else if (w.match.player2a0 >= 0) possTeam = w.match.player2a0 / kPlayersPerTeam;
     possessionByThird(w, possTeam, w.ball.posI.z);
     territory(w);

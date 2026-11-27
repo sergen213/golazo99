@@ -28,6 +28,8 @@ Full suite: `ctest --test-dir build` → 36/36 pass with `F99_GAME_DIR` set (CD 
   `MatchSetup` to a match.
 - Front-end controllers missing: season/creators/fixtures/standings/Dream League/team management/
   player & team edit/load-save/highlights/credits; FE video + menu music.
-- Original `game%04d.sav` import wrapper; replays/highlights; cut-scenes; network (IPX) play
+- Original `game%04d.sav` import wrapper; user replay screen / highlight save (auto replay after goals works,
+  `docs/REPLAY_CUTSCENES.md`); cut-scenes (RE only); network (IPX) play
   (documented only); chants; visual discrepancies listed in `docs/VISUAL_REGRESSION.md`.
-- Performance profiling not done (sim not running yet).
+- Performance: profiled on the match scene (`--perf-report`, `docs/PERFORMANCE.md`); full matches
+  (half time, extra time, shoot-outs) not profiled yet because the sim does not reach them.

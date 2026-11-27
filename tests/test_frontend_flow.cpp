@@ -71,10 +71,12 @@ int main() {
     CHECK(fe.currentName() == "FSTADIUM");
     click(fe, "STA1");
     int stadium = game.selection.stadium;
-    // 0x4EC580 init selects the row whose code equals options +0x21 (default 0 -> row 8); a click = next row.
+    // 0x4EC637: init selects the row whose code is the home team's stadium (team +0x71); a click = next row.
     auto rows = gameplay::stadiumRows();
+    int home = gameplay::homeStadiumCode(game.data, std::size_t(game.selection.sides[0].team));
     std::size_t start = 0;
-    while (rows[start].code != 0) ++start;
+    while (start < rows.size() && rows[start].code != home) ++start;
+    CHECK(start < rows.size());
     CHECK(stadium == rows[(start + 1) % rows.size()].code);
     click(fe, "IC03");
     CHECK(fe.currentName() == "FCONTROL");
@@ -99,6 +101,19 @@ int main() {
     fe.send({.id = ui::SM_FORWARD});
     fe.tick(20);
     CHECK(game.options[gameplay::opt::Offside] == (before ? 0 : 1));
+    CHECK(fe.currentName() == "MATCHSEL");
+
+    // CREDITS (0x4FE7D8): first page after 12 ticks (0x4FEABC), title 4767 on FAD1, fading in over FADESPEED frames;
+    // after 38 more ticks the page fades out and the next block (4705, one name) comes in.
+    click(fe, "IC07");
+    CHECK(fe.currentName() == "CREDITS");
+    for (int i = 0; i < 12; ++i) fe.tick(20);
+    auto& fad1 = fe.screen().fade("FAD1");
+    CHECK(fad1.lines.size() == 1 && fad1.lines[0] == *res.text(4767) && fad1.state == 1);
+    for (int i = 0; i < 38 + 12; ++i) fe.tick(20);
+    CHECK(fad1.lines[0] == *res.text(4705) && fe.screen().fade("FAD2").lines == std::vector<std::string>{"Bruce McMILLAN"});
+    fe.pointerDown(100, 100), fe.pointerUp(100, 100);
+    fe.tick(20);
     CHECK(fe.currentName() == "MATCHSEL");
     std::printf("friendly %s v %s at stadium %d: ok\n", homeName.c_str(), game.data.teamName(std::size_t(m->teams[1])).c_str(), stadium);
     return 0;

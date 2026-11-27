@@ -541,6 +541,9 @@ def match_setup(o, home, away, seed):
     e.stubs[0x456830] = lambda e: e.halloc(bytes(e.u.reg_read(UC_X86_REG_EDX)))  # reservememadr
     e.stubs[0x456AB0] = lambda e: 0  # purgememadr
     e.stubs[0x43E8BE] = exe_sprintf   # Str_sprintf (the Watcom CRT formatter uses segment registers)
+    # Uninitialised stack reads: the port pins them (untraced_staleTarget_541468 = {0,0,0}); the exe gets the
+    # same value so later frames stay comparable. State309 0x541468 target local [esp+0x1C] (entry esp - 0x44).
+    e.watch[0x541468] = lambda e: e.u.mem_write(e.u.reg_read(UC_X86_REG_ESP) - 0x44, bytes(12))
     nsq = [int(x) for x in p.cmd('load_data %s %d %d' % (o.game, home, away)).split()]
     p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
     o.to_exe([n for n in p.rows if n.startswith('opt.')])
@@ -573,10 +576,12 @@ SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt
 
 
 def t_match(o, rnd):
-    match_setup(o, 0, 1, 1)
-    if not o.diff(SIM_PREFIXES, 'after Match_init + Match_startPeriod (teams 0/1, seed 1)'):
+    env = lambda k, d: int(os.environ.get(k, d), 0)
+    home, away, seed = env('F99_ORACLE_HOME', '0'), env('F99_ORACLE_AWAY', '1'), env('F99_ORACLE_SEED', '1')
+    match_setup(o, home, away, seed)
+    if not o.diff(SIM_PREFIXES, 'after Match_init + Match_startPeriod (teams %d/%d, seed %d)' % (home, away, seed)):
         return False
-    for f in range(600):
+    for f in range(env('F99_ORACLE_TICKS', '600')):
         o.exe.call(0x454ED8, eax=0x20000, edx=0x20000, ebx=60)  # Sim_advance (MatchLoop_stepTick 0x41B8AC)
         o.port.call('sim_advance', 0x20000, 0x20000)
         if not o.diff(SIM_PREFIXES, 'Sim_advance tick %d' % (f + 1)):

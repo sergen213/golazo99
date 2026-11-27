@@ -242,7 +242,7 @@ struct Picker {
     static constexpr int kRows = 9; // 0x6806D0
 
     // 0x5269E4: team ids of one picker league. 0xD5 / 0xE6 are unions of the leagues at 0x593244 (17) / 0x593288 (2);
-    // others are the league's DB list sorted by 0x4A9588 (table key = team id).
+    // others are the league's DB list sorted by 0x4A9588 (full team name, first letter folded).
     static std::vector<u16> leagueList(const Game& g, u16 id) {
         std::vector<u16> v;
         auto add = [&](u16 l) {
@@ -252,7 +252,7 @@ struct Picker {
         };
         if (id == 0xD5) for (u16 l = 0xD5; l <= 0xE5; ++l) add(l);
         else if (id == 0xE6) add(0xE6), add(0xE7);
-        else add(id), std::ranges::sort(v);
+        else add(id), gameplay::sortTeamIdsByName(g.data, v);
         if (v.size() > 64) v.resize(64);
         return v;
     }

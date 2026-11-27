@@ -3,6 +3,7 @@
 #include "f99/ui/frontend.hpp"
 
 #include <format>
+#include <fstream>
 #include <span>
 #include <vector>
 
@@ -84,9 +85,11 @@ void paint(Screen& s, int tab, int r) {
     }
 }
 
-// 0x4925F8: show the selected tab's rows, labels and arrows.
+// 0x4925F8: show the selected tab's rows, labels and arrows. 0x49285C then sends msg 0x62 (set shape set) to
+// MACH/GAME/ADVD (table 0x5866DC): set 0 (front, e.g. Matchfr.fsh) for the selected tab, set 1 (back) otherwise.
 void showTab(Screen& s, int tab) {
     g_tab = tab;
+    for (int t = 0; t < 3; ++t) s.setShapeSet(kTabs[t], t == tab ? 0 : 1);
     for (int t = 0; t < 3; ++t)
         for (int r = 0; r < 12; ++r) s.show(objName(kPrefix[t], r), t == tab && r < int(kRows[t].size()));
     s.show("SLI1", tab == 2);
@@ -265,15 +268,111 @@ bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
-// ---- LOADHIGH 0x4FE2D4: saved highlights list (HIGH). Replay saving is not implemented, so the list is empty.
+// ---- LOADHIGH 0x4FE2D4: saved replay highlights. 0x4FE574 fills HIGH with OMLIST_GETMAXITEMS rows (list default
+// NUMITEMSH*NUMITEMSV = 1*128, 0x511924/0x51192D/0x511FF0): a row is the highlight name when 0x43B9B8 finds a saved
+// highlight, else "Empty" (FCLG 0x321) with item status 4. Highlights are written only by the in-match replay saver
+// (0x4292DB/0x4294E6), which the native match does not have, so every row is "Empty"; IC06 then reports
+// FCLG 0x33C (0x4FE648 -> 0x487710).
 bool loadHigh(FrontEnd& fe, const ScreenMsg& m) {
+    if (m.id == SM_INIT) {
+        auto& l = fe.screen().list("HIGH");
+        l.reset();
+        for (int i = 0; i < 128; ++i) l.add({fe.game().data.string(0x321)}), l.status.back() = 4;
+        return false;
+    }
+    if (m.id == SM_GOTO_SCREEN && m.from("IC06")) { fe.messageBox(fe.game().data.string(0x33C), 1); return true; }
     if (m.id == SM_BACKWARD || ((m.id == SM_GOTO_SCREEN || m.id == SM_PROCESS_SELECTION) && m.from("IC03"))) { fe.gotoScreen("MATCHSEL"); return true; }
     return false;
+}
+
+// ---- CREDITS 0x4FE7D8: credits.txt (0x4FEDF8) shown one block at a time on the fade texts FAD1 (block title)
+// and FAD2 (up to 10 names), paced by 0x4FEABC; VIDE plays video 23 behind it (0xCF/0xD1/0xD0).
+struct CreditBlock {
+    int id = 0;                     // layout textID of the title (0x48D4C0 -> FCLG)
+    std::vector<std::string> lines; // +4.. ([+0x194] = count)
+};
+std::vector<CreditBlock> g_credits;
+int g_crBlock = -1, g_crLeft = 0, g_crCounter = 0, g_crState = 2; // 0x679B5C, 0x679B40, 0x679928, 0x679B65
+bool g_crEnded = false, g_crNewBlock = false;                     // 0x679B44, 0x679B64
+std::uint32_t g_crEnd = 0;                                         // 0x679B3C
+
+// 0x4FEDF8: fields split on '\t' / '\n' (0x4FF048, separators 0x575A94); per line field 0 = title id (non-zero
+// starts a block), field 1 = English title (unused), field 2 = one name of the current block.
+void loadCredits(FrontEnd& fe) {
+    g_credits.clear();
+    std::ifstream in(fe.resources().gameRoot() / "DATA/FEART/CREDITS.TXT", std::ios::binary);
+    std::string all((std::istreambuf_iterator<char>(in)), {}), tok;
+    int field = 0;
+    auto flush = [&] {
+        if (field == 0 && std::atoi(tok.c_str()) != 0) g_credits.push_back({std::atoi(tok.c_str()), {}});
+        if (field == 2 && !g_credits.empty()) {
+            if (!tok.empty() && tok.back() == '\r') tok.pop_back(); // CR is not a separator; the line ends at '\n'
+            g_credits.back().lines.push_back(tok.substr(0, 0xB4));
+        }
+        tok.clear(), field = (field + 1) % 3;
+    };
+    for (char c : all) {
+        if (c == '\t' || c == '\n') flush();
+        else tok += c;
+    }
+    if (!tok.empty()) flush();
+}
+
+void creditsPage(FrontEnd& fe) { // 0x4FEBF0
+    auto& title = fe.screen().fade("FAD1");
+    auto& names = fe.screen().fade("FAD2");
+    g_crNewBlock = false;
+    if (g_crLeft < 1) {
+        if (++g_crBlock >= int(g_credits.size())) { g_crEnded = true, g_crEnd = fe.clock() + 100; return; }
+        g_crLeft = int(g_credits[std::size_t(g_crBlock)].lines.size());
+        title.clear();
+        const std::string* t = fe.resources().text(g_credits[std::size_t(g_crBlock)].id);
+        title.add(t ? *t : std::string());
+        g_crNewBlock = true;
+    }
+    const auto& lines = g_credits[std::size_t(g_crBlock)].lines;
+    int first = int(lines.size()) - g_crLeft;
+    names.clear();
+    names.font = g_crBlock >= 0x43 && g_crBlock <= 0x46 ? 8 : 5;
+    int last = std::min(first + 10, int(lines.size()));
+    for (int i = first; i < last; ++i) names.add(lines[std::size_t(i)]);
+    g_crLeft -= last - first;
+}
+
+bool credits(FrontEnd& fe, const ScreenMsg& m) {
+    auto leave = [&] { fe.gotoScreen("MATCHSEL"); return true; }; // 0x575A84 (after VIDE 0xD0 stops the video)
+    switch (m.id) {
+    case SM_INIT:
+        g_crEnded = false, g_crEnd = 0, g_crLeft = 0;
+        loadCredits(fe);
+        g_crCounter = 0, g_crState = 2, g_crBlock = -1;
+        return false;
+    case SM_TICK:
+        if (g_crEnded) return fe.clock() > g_crEnd ? leave() : true;
+        if (++g_crCounter, g_crState == 1 && g_crCounter > 0x25) { // 0x4FEABC
+            fe.screen().fade("FAD2").fadeOut(fe.screen().fadeFrames("FAD2"));
+            g_crCounter = 0, g_crState = 2;
+            if (g_crLeft < 1) fe.screen().fade("FAD1").fadeOut(fe.screen().fadeFrames("FAD1"));
+        } else if (g_crState == 2 && g_crCounter > 0xB) {
+            creditsPage(fe);
+            if (!g_crEnded) {
+                fe.screen().fade("FAD2").fadeIn();
+                g_crCounter = 0, g_crState = 1;
+                if (g_crNewBlock) fe.screen().fade("FAD1").fadeIn();
+            }
+        }
+        return true;
+    case SM_BUTTON_UP: return m.key == 0x1B || m.key == FEJ_MOUSEL ? leave() : true; // FEJ_ESC / mouse
+    case SM_GOTO_SCREEN: return m.from("IC02") ? leave() : true;
+    case SM_HOTKEY: case SM_HOTKEY_DOWN: case SM_HOTKEY_UP: return true;
+    default: return false;
+    }
 }
 
 } // namespace
 
 void registerOptionsSaveScreens(Registry& r) {
+    add(r, "CREDITS", 0x4FE7D8, credits);
     add(r, "FOPTION", 0x491F28, options);
     add(r, "LOADGAME", 0x4FC964, loadGame);
     add(r, "SAVEGAME", 0x4FD0A4, saveGame);

@@ -310,7 +310,7 @@ void FrontEnd::pointerDown(int x, int y) {
         deliver(pressed_, "OM_BUTTON_DOWN", FEJ_MOUSEL);
     }
     // Every input also reaches the screen handler as SM_BUTTON_DOWN/UP (title / legal / video use it).
-    if (!stack_.empty() && &screen() == origin) send(ScreenMsg{.id = SM_BUTTON_DOWN, .sender = pressed_, .key = FEJ_MOUSEL});
+    if (!stack_.empty() && &screen() == origin) send(ScreenMsg{.id = SM_BUTTON_DOWN, .sender = pressed_, .key = FEJ_MOUSEL, .param1 = x, .param2 = y});
 }
 
 void FrontEnd::pointerUp(int x, int y) {
@@ -320,7 +320,7 @@ void FrontEnd::pointerUp(int x, int y) {
     int p = std::exchange(pressed_, -1);
     Screen* origin = &screen();
     if (t >= 0 && t == p) deliver(t, "OM_BUTTON_UP", FEJ_MOUSEL);
-    if (!stack_.empty() && &screen() == origin && !pending_) send(ScreenMsg{.id = SM_BUTTON_UP, .sender = t, .key = FEJ_MOUSEL});
+    if (!stack_.empty() && &screen() == origin && !pending_) send(ScreenMsg{.id = SM_BUTTON_UP, .sender = t, .key = FEJ_MOUSEL, .param1 = x, .param2 = y});
 }
 
 void FrontEnd::key(std::uint32_t fej) {
@@ -342,7 +342,7 @@ void FrontEnd::tick(std::uint32_t ms) {
         std::string n = *std::exchange(pending_, std::nullopt);
         switchNow(n, false);
     }
-    if (!stack_.empty()) send(ScreenMsg{.id = SM_TICK});
+    if (!stack_.empty()) screen().tickObjects(), send(ScreenMsg{.id = SM_TICK});
     if (pending_) {
         std::string n = *std::exchange(pending_, std::nullopt);
         switchNow(n, false);

@@ -7,14 +7,14 @@ add_executable(fifa99 main.cpp)
 target_link_libraries(fifa99 PRIVATE f99_scenes f99_renderer_vk f99_config f99_platform f99_formats f99_core)
 
 # Interactive front end (FrontEndModes): f99_ui screens + gameplay, `fifa99 --scene frontend`.
-add_library(f99_frontend_app STATIC frontend.cpp)
+add_library(f99_frontend_app STATIC frontend.cpp frontend_audio.cpp)
 target_include_directories(f99_frontend_app PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(f99_frontend_app PUBLIC f99_ui f99_gameplay f99_renderer_vk f99_platform f99_formats f99_core)
 target_link_libraries(fifa99 PRIVATE f99_frontend_app)
 
 # Playable match (docs/MATCH_PLAY.md): sim + presentation + input + match audio + pause screen.
-add_library(f99_match_play STATIC match_play.cpp)
+add_library(f99_match_play STATIC match_play.cpp replay_record.cpp)
 target_include_directories(f99_match_play PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(f99_match_play PUBLIC f99_presentation f99_gameplay f99_sim f99_input f99_match_audio f99_ui f99_renderer_vk f99_config f99_platform f99_formats f99_core f99_net)
+target_link_libraries(f99_match_play PUBLIC f99_presentation f99_gameplay f99_sim f99_input f99_match_audio f99_ui f99_renderer_vk f99_config f99_platform f99_formats f99_core f99_net f99_perf)
 target_link_libraries(f99_frontend_app PUBLIC f99_match_play f99_input f99_config)
 target_link_libraries(fifa99 PRIVATE f99_match_play)

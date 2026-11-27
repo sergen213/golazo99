@@ -185,6 +185,17 @@ struct Frame {
     const WorldBatch* background = nullptr;
 };
 
+// Counters of the most recent frame (present / renderOffscreen) and current device memory, for
+// profiling (`fifa99 --perf-report`, docs/PERFORMANCE.md). Backends without support return zeros.
+struct RenderStats {
+    std::uint32_t draws = 0, pipelineBinds = 0, descriptorBinds = 0;
+    double recordMs = 0;            // CPU time spent recording the last frame's command buffer
+    double gpuMs = -1;              // GPU time of the latest completed frame (timestamp queries); < 0 unknown
+    std::uint64_t streamBytes = 0;  // host -> device bytes streamed for the last frame (vertices, joints, UBO)
+    std::uint64_t imageBytes = 0, bufferBytes = 0; // live device memory of images (textures + targets) / buffers
+    std::uint32_t textures = 0, meshes = 0;
+};
+
 class Renderer {
 public:
     virtual ~Renderer() = default;
@@ -203,6 +214,7 @@ public:
     // Validation-layer warnings + errors reported so far (0 when validation is disabled).
     [[nodiscard]] virtual std::uint32_t validationMessageCount() const = 0;
     [[nodiscard]] virtual std::string deviceName() const = 0;
+    [[nodiscard]] virtual RenderStats stats() const { return {}; }
 };
 
 } // namespace f99::render

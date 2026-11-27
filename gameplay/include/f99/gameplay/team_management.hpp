@@ -34,6 +34,10 @@ struct TeamManagementState {
 std::vector<std::uint16_t> squad(const Game& g, std::size_t teamIndex);
 // 0x4ABD90 bankroll: base (FCDB budget) + value(original roster) - value(current squad). Player value = FCDB w1 0..15.
 std::int64_t bankroll(const Game& g, std::size_t teamIndex);
+// Team select rating bars 0x48D6B4 from the 0x4ABD90 team ratings +0x4A..+0x4E (squad attribute averages):
+// {overall, defence, shooting, passing, speed}, each clamp(max(r - 27, 1) / 2 * 10, 10, 99). FCDB attributes
+// only (cusplyr.db overrides of 0x5202B0 not applied).
+std::array<int, 5> teamRatingBars(const Game& g, std::size_t teamIndex);
 
 enum class TransferResult { Ok = 0, Refused = 1, SellerTooFew = 2, BuyerFull = 3, NoMoney = 4 };
 // 0x52D084 checks for a club-to-club transfer of `player` (TMTRANFR only allows clubs, 0x4EEB00).
@@ -44,6 +48,16 @@ TransferResult transferPlayer(Game& g, std::uint16_t player, std::size_t fromTea
 
 // Match line-up order (first 11 start): the current squad order.
 std::vector<std::uint16_t> lineup(const Game& g, std::size_t teamIndex);
+
+// 0x439B88 container (user\*.db files and the save database blob): {"FCDB", 0x10000, total, 0x20, u32 size per
+// mask 1/2/4/8 (0 = absent)} + sections in mask order (u32 count | table << 24, raw records): mask 1 xfer (table 5),
+// 2 tmmng (6), 4 custom (3), 8 cusplyr (4).
+inline constexpr unsigned kUserXfer = 1, kUserTmmng = 2, kUserCustom = 4, kUserCusplyr = 8, kUserAll = 0xF;
+std::vector<std::uint8_t> userDbBlob(const TeamManagementState& s, unsigned mask = kUserAll);
+// 0x439D18 / 0x4A6C1C: replaces the tables present in `blob` (throws std::runtime_error on a malformed blob).
+void applyUserDbBlob(std::span<const std::uint8_t> blob, TeamManagementState& s);
+// Game::data rosters follow the 0x4ABD90 squads (call after the transfer table changes).
+void syncRosters(Game& g);
 
 std::vector<std::uint8_t> serialize(const TeamManagementState& s);
 TeamManagementState deserializeTeamManagement(std::span<const std::uint8_t> data); // throws std::runtime_error

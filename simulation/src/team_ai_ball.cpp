@@ -128,7 +128,7 @@ std::int32_t openLofted_545FBC(std::int32_t tm, std::int32_t to, std::int32_t tb
     e = d;
     if (tb >= to) {
         if (tb >= tm) return aiD32(0x59fc94);
-        e = tb - to;
+        e = tb - tm; // 0x54600E
     }
     const std::int32_t c = aiD32(0x59fcf4);
     if (e < c) return 0;
@@ -1005,8 +1005,10 @@ void TeamAI_planAirKick_4DCAC8(World& w, int pid) {
             std::int32_t dd = 0;
             const int n = Team_nearestPlayer_4523E4(w, S, p.team, p.curSlot, &dd);
             if (n != -1) {
+                // 0x4DCD5E writes the descent-point -> mate distance over rel itself
                 const OctDist d = octDistance(w.ball.cross142Pos, P(w, n).posI);
-                rel[2] += d.dist >> 4;
+                rel[1] = d.dx;
+                rel[2] = d.dz + (d.dist >> 4);
                 rel[0] = octLength(rel[1], rel[2]);
             } else {
                 const OctDist d = octDistance(w.ball.cross142Pos, S);

@@ -192,7 +192,8 @@ ScreenLayout ScreenLayout::build(std::string_view name, const LayoutDocument& la
                                  const LayoutDocument* vis, std::string_view platform) {
     ScreenLayout s;
     s.name = std::string(name);
-    auto apply = [&](const LayoutSection& sec, std::map<std::string, std::string>& props, std::vector<LayoutMessage>& msgs) {
+    auto apply = [&](const LayoutSection& sec, std::map<std::string, std::string>& props, std::vector<LayoutMessage>& msgs,
+                     std::vector<std::string>* fnames = nullptr) {
         for (const auto& p : sec.props) {
             if (!applies(p, platform)) continue;
             if (iequals(p.key, "Message")) {
@@ -204,6 +205,7 @@ ScreenLayout ScreenLayout::build(std::string_view name, const LayoutDocument& la
                 }
             } else {
                 props[upper(p.key)] = p.value;
+                if (fnames && iequals(p.key, "fname")) fnames->push_back(p.value);
             }
         }
     };
@@ -229,7 +231,7 @@ ScreenLayout ScreenLayout::build(std::string_view name, const LayoutDocument& la
         LayoutObject o;
         std::string_view num = trim(n.substr(7));
         std::from_chars(num.data(), num.data() + num.size(), o.index);
-        apply(sec, o.props, o.messages);
+        apply(sec, o.props, o.messages, &o.fnames);
         if (const std::string* on = o.prop("OBJECTNAME")) o.name = *on;
         // EXE 0x4eacd8 returns the first section whose name matches the object id, so a repeated
         // section (MATCHSEL.INC [TRBN], MATCHSEL.VIS [MTTL]) contributes only its first occurrence.
@@ -238,7 +240,7 @@ ScreenLayout ScreenLayout::build(std::string_view name, const LayoutDocument& la
                 if (d)
                     for (const auto& es : d->sections)
                         if (iequals(es.name, o.name) && sectionApplies(es)) {
-                            apply(es, o.props, o.messages);
+                            apply(es, o.props, o.messages, &o.fnames);
                             break;
                         }
         // EXE 0x4ea8c8..0x4ea8fa: the class id is the integer value of the section's first key,

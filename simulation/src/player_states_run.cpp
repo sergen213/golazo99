@@ -502,6 +502,7 @@ void State185(World& w, int pid) {
         const OctDist d = octDistance(v, w.ball.restartPos);
         Motion_faceVector(w, pid, d.dx, d.dz);
         Player_moveToward_4BE804(w, pid, v);
+        SeqTrigger_fire(w, 0x1d); // 0x536AE5
         nextSub(p);
         [[fallthrough]];
     }
@@ -698,6 +699,7 @@ void State182(World& w, int pid) {
         }
         // 0x5371BA
         SetPiece_reset(w);
+        SeqTrigger_fire(w, 0x19); // 0x5371D3
         m.f258 = 2;
         w.time.timer65f1f8 = 0x12c;
         w.ball.lastKicker = w.ball.possessor;
@@ -932,6 +934,7 @@ void State183(World& w, int pid) {
             }
         }
         SetPiece_reset(w); // 0x537A0B
+        SeqTrigger_fire(w, 0x19); // 0x537A15
         w.ball.lastKicker = w.ball.possessor;
         nextSub(p);
         [[fallthrough]];
@@ -956,7 +959,7 @@ void State186(World& w, int pid) {
     reqBits(p, 0x100);
     const Vec3 entry{w.pitch.entryPos[t.side][0], w.pitch.entryPos[t.side][1], w.pitch.entryPos[t.side][2]};
     switch (p.stateSub2) { // jump table 0x536358
-    case 0: nextSub(p); [[fallthrough]];
+    case 0: SeqTrigger_fire(w, 0xd); nextSub(p); [[fallthrough]]; // 0x5363AD
     case 1: // 0x5363C1
         if (SeqTrigger_busy(w, 0xd)) return;
         p.flags22c |= 0x100;
@@ -971,6 +974,7 @@ void State186(World& w, int pid) {
         if (p.targetDist > 0x10 && SeqTrigger_busy(w, 0xc)) return;
         Motion_warpTo(w, pid, &entry, nullptr);
         Team_removeInjured_49F684(w, t.index);
+        SeqTrigger_fire(w, 0xe); // 0x5364A0
         Player_clearArrivalCb(w, pid);
         Anim_start(w, pid, 0xeb, 0, p.facingDesired);
         p.flags22c &= ~0x41u;
@@ -980,6 +984,7 @@ void State186(World& w, int pid) {
         [[fallthrough]];
     case 3: // 0x5364F7
         if (SeqTrigger_busy(w, 0xe)) return;
+        SeqTrigger_fire(w, 0xf); // 0x53650B
         nextSub(p);
         [[fallthrough]];
     case 4: // 0x53651F
@@ -996,7 +1001,7 @@ void State186(World& w, int pid) {
 void State187(World& w, int pid) {
     PlayerState& p = P(w, pid);
     switch (p.stateSub2) { // jump table 0x5365BC
-    case 0: nextSub(p); [[fallthrough]];
+    case 0: SeqTrigger_fire(w, 0xd); nextSub(p); [[fallthrough]]; // 0x5365EA
     case 1: // 0x5365FE
         if (SeqTrigger_busy(w, 0xd)) return;
         p.stateTimer = 0;
@@ -1006,6 +1011,7 @@ void State187(World& w, int pid) {
     case 2: // 0x53662A
         if (SeqTrigger_busy(w, 0xc)) return;
         Team_removeInjured_49F684(w, T(w, p).index);
+        SeqTrigger_fire(w, 0xe); // 0x536652
         Player_clearArrivalCb(w, pid);
         p.stateTimer = 0;
         p.flags22c &= ~0x41u;
@@ -1013,6 +1019,7 @@ void State187(World& w, int pid) {
         [[fallthrough]];
     case 3: // 0x53667C
         if (SeqTrigger_busy(w, 0xe)) return;
+        SeqTrigger_fire(w, 0xf); // 0x536691
         nextSub(p);
         [[fallthrough]];
     case 4: // 0x5366A6
@@ -1176,6 +1183,7 @@ void State188(World& w, int pid) {
         }
         // 0x538687 (0x505084: audio)
         SetPiece_reset(w);
+        SeqTrigger_fire(w, 0x19); // 0x5386A0
         const int poss = w.ball.possessor;
         Keeper_release_4BF29C(w, poss);
         Player_setState(w, poss, 0x300, 0, 0, false, true);

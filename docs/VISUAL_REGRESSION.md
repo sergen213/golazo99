@@ -69,27 +69,23 @@ ctest --test-dir build-visual -R visual_golden
 | scene | PSNR dB | SSIM | notes |
 |---|---|---|---|
 | ui_legal / ui_title / ui_match_select | 30.8 / 32.2 / 35.6 | 0.988 / 0.993 / 0.992 | layout pixel-exact (framing fit 1.000, +0/+0); remaining error = animated logo / PRESS blink |
-| ui_options | 21.9 | 0.910 | layout exact; value fields drawn darker/gradient (rows region 18.4 dB); native shows help text "MATCH OPTIONS" because its pointer stays on the tab |
-| ui_friendly_team_select | 16.5 | 0.859 | see FE bugs |
-| ui_stadium_select | 18.3 | 0.843 | see FE bugs |
-| ui_controller_select | 18.2 | 0.828 | see FE bugs |
+| ui_options | 21.9 | 0.912 | layout exact; tabs 25.1 dB / 0.98; value fields drawn darker (rows 18.5 dB), see below; native shows help text "MATCH OPTIONS" because its pointer stays on the tab |
+| ui_friendly_team_select | 23.7 (before 16.5) | 0.957 (0.859) | flags 19.6 dB / 0.93; stat bars 25.0 dB / 0.96 |
+| ui_stadium_select | 22.1 (before 18.3) | 0.952 (0.843) | picture 48.6 dB / 1.000; value icons 24.5 dB / 0.98 |
+| ui_controller_select | 28.7 (before 18.2) | 0.979 (0.828) | device rows 31.4 dB / 0.99 |
 | match_* (8 cameras) | 18.2–25.2 (before: 17.4–21.9) | 0.67–0.78 (before: 0.58–0.65) | see below |
 
-### Front end (owner: frontend area)
-- **FTEAM:**
-  - Country flags are wrong: Belgium is drawn for both England and Italy.
-  - The kit swatch next to the team name is wrong: Man Utd gets a blue-white-red swatch instead of
-    black-white-red.
-  - The skill bars are nearly empty: stat_bars region SSIM 0.56.
-  - Changing country to Italy selects **Piacenza**. The original selects the first team, **AC Milan**.
-- **FSTADIUM:**
-  - Title reads "Next Match:" instead of "Manchester Utd v AC Milan".
-  - The default stadium is Liverpool instead of the home ground, Manchester (picture region SSIM 0.30).
-  - The value icons differ: half length, weather and lights. The original shows 4 min (from Options), sun, day.
-- **FCONTROL:**
-  - Native draws gamepad icons in all four rows on both sides, plus "Team Mates" labels. The original
-    shows only the keyboard icon, in row 1.
-  - In the original the icon is not drawn while the keyboard sits in the centre, unassigned (`controller_select_empty`).
+### Front end (owner: FrontEnd3, ui/)
+Fixed 2026-11-26 (see the ui/ and gameplay/ sources for addresses): FTEAM league flags, club kit swatch, rating
+bars (values, and step shapes anchored by DIRECTION, jump table 0x50D458), team list order (Italy now defaults
+to AC Milan, checked by FrontEnd3 with `--fe-script 'click:FRBN;click:BTR1;click:BTR1;click:BTR1;shot:x.png'`);
+FSTADIUM "home v away" title, home-ground default stadium and picture; FCONTROL icons only for assigned slots,
+Team Mates labels hidden; buttons keep every `fname` shape set (0x50D930) and FSTADIUM value buttons start on
+the set of their option value (0x4ECF58), so the icons read 4 min / sun / day; Options tabs get front/back sets by
+msg 0x62 on page change (0x49285C, table 0x5866DC). Open:
+- **Options:** `Ehilite.fsh` BTNN is 8-bit with a palette whose RGB equals alpha. The original pixels fit
+  white × alpha over the background, but native draws plain alpha, which comes out darker. The exe path was not
+  traced (candidates: palette helpers 0x449E14/0x449F0C).
 - **Pause menu / Camera Select:** no native counterpart yet (pause screens are excluded from the native FE).
 
 ### Match presentation (owner: presentation/renderer)
@@ -127,9 +123,13 @@ fit now reports 1.000 / +0 / +0 for every camera (ncc 0.46–0.71, before 0.17�
    0x633014/0x633015), both 0 in the defaults 0x44E294; `HudView::radar/numbers` now default off. Scoreboard
    texts: the popup loader 0x42DF60 stores xposition/yposition at obj+0x2C/+0x30 and only zeroes obj+0x24 for the
    VIS `align` key, and `Popup_draw` prints at obj+0x2C/+0x30 (0x42D3A5) — every text is left-aligned at its
-   layout x. Native digits now sit on the original's pixels. Open: the 50 % name band (DARK 0x80000000) is
-   darker in native (band/grass G ≈ 0.72) than in the capture (≈ 0.80); the D3D blend state of the untextured
-   popup quad (0x421790 → 0x42FA54) was not traced.
+   layout x. Native digits now sit on the original's pixels. Name band (DARK 0x80000000): 0x421790 fills the
+   quad, calls 0x42FA54 with EAX = 0 (0x421826) → `THRASH_settexture(0)` (import 0x6300A8) — untextured — and
+   brackets the draw with `THRASH_setstate(0xCE, 1/0)` (0x6300DC), which D3DA's `_THRASH_setstate`
+   (0x60002C48: 0x6A < 0xCE < 0x190 → 0x60002C7B) ignores and returns 0. The band is therefore drawn with the
+   blend state left by earlier draws (assumed src·a + dst·(1−a), a = 0x80, as native; the D3DA blend-factor
+   setup itself was not traced). Measured band/grass directly below (rows 14–21 vs 26–31): original
+   0.51–0.57, native 0.44–0.48 (≈ 2 RGB565 steps in G); not changed.
 4. **Colour.** Original mode now renders into an **RGB565** scene target (32/64/32 levels, like the THRASH D3D
    surface) with a 4x4 ordered dither: D3DA sets `D3DRENDERSTATE_DITHERENABLE` (26) = TRUE at 0x60004358. The
    dither is applied in the fragment shader before blending (D3D dithers the blended value; exact for opaque
@@ -144,10 +144,14 @@ fit now reports 1.000 / +0 / +0 for every camera (ncc 0.46–0.71, before 0.17�
    the skin lavender, and kept the skin-hue window of the SKIN.SHD curves from matching. Swapped at load: arms,
    legs and faces are tan. The "0.78 shoulders" compared the original's kicker seen from behind with the
    native kicker in profile; players in the same orientation have the same width and height (0.98).
-   Remaining: the original's kicker faces the attack direction (back to the ball cam) while the exe-derived
-   walk-in facing (798) shows him in profile — his facing after State180's approach was not traced.
+   Kicker facing: the real-sim kick-off (`--scene match`, tick 99) shows the taker with his back to the tele
+   camera like the original capture; only the static match-demo pose (facing 798) shows him in profile.
 6. **Line-up:** taker, partner and referee now match (item 1). The defending side's forwards and both keepers
    still differ slightly from the real-sim kick-off (e.g. keeper z 2186 in the sim vs 2300/2361 from G99KO).
+7. **Replay / cut-scenes:** no original capture exists. Native auto replay screenshots (replay from tick 8691
+   with the current sim, back to the kick-off by 8920; command in docs/REPLAY_CUTSCENES.md) were checked by eye:
+   replay frames show the recorded players/ball in Tele with the frozen clock, ending on the goal again.
+   The visual golden (match-demo) is unaffected.
 
 ## Files
 `tools/visual-regress/{visual_regress.py,manifest.json,golden.json}`, `tools/visual-regress/oracle/*.sh`,

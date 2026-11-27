@@ -1,4 +1,5 @@
 #include "frontend.hpp"
+#include "frontend_audio.hpp"
 
 #include "f99/gameplay/save.hpp"
 #include "f99/log.hpp"
@@ -11,6 +12,7 @@ namespace f99::app {
 FrontEndScene::FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen)
     : game_(gameplay::Game::load(gameDir)), res_(std::make_unique<ui::Resources>(gameDir, ui::Language::English)) {
     if (auto o = gameplay::loadOptions()) game_.options = *o;
+    gameplay::loadUserTables(game_);
     game_.selection.controllerSides = {0}; // keyboard/mouse; gamepads are appended by the windowed app
     fe_ = std::make_unique<ui::FrontEnd>(*res_, game_);
     fe_->gotoScreen(startScreen);
@@ -165,6 +167,16 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
     cfg.drawableSize = [&] { return window.pixelSize(); };
     auto renderer = render::createVulkanRenderer(cfg, settings);
     scene.game().seed = std::uint32_t(SDL_GetTicksNS()); // 0x43AA06: the exe seeds the input RNG from rdtsc
+    std::unique_ptr<audio::Mixer> mixer;
+    std::unique_ptr<FrontEndAudio> feAudio;
+    try {
+        mixer = std::make_unique<audio::Mixer>();
+        feAudio = std::make_unique<FrontEndAudio>(*mixer, run.gameDir, scene.game());
+        scene.fe().setAudio(feAudio.get());
+        feAudio->music("loop"); // 0x43ACF8 -> 0x43AD46: FE loop entry starts the jukebox
+    } catch (const std::exception& e) {
+        log::warn("front-end audio disabled: {}", e.what());
+    }
     runFrontEndScript(scene, run.script, [](const std::string&) {});
     const auto config = config::load(config::defaultPath()).settings;
     input::Input input(config); // keyboard + gamepads (hot-plug events arrive in this loop too)
@@ -192,13 +204,24 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         if (quit) break;
         std::uint64_t now = SDL_GetTicks();
         scene.fe().tick(std::uint32_t(now - last));
+        if (feAudio) feAudio->update(std::uint32_t(now - last));
         last = now;
         if (auto m = scene.fe().takeMatchRequest()) { // kick-off: play the match, then back to the front end
             logMatch(*m, scene.game());
             MatchPlayOptions mo;
             const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
             mo.radar = ob[gameplay::opt::Radar] != 0, mo.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
+            if (feAudio) feAudio->attach(nullptr), mixer.reset(); // the match opens its own Mixer
             const auto r = playMatch(*renderer, window, input, run.gameDir, *m, mo);
+            if (feAudio) {
+                try {
+                    mixer = std::make_unique<audio::Mixer>();
+                    feAudio->attach(mixer.get());
+                    feAudio->music("loop"); // back in the FE loop: 0x43AD37 -> 0x43AD46
+                } catch (const std::exception& e) {
+                    log::warn("front-end audio disabled: {}", e.what());
+                }
+            }
             if (r) gameplay::ingestResult(scene.game(), *m, *r);
             scene.fe().matchFinished(r.has_value());
             last = SDL_GetTicks();

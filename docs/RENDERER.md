@@ -43,6 +43,12 @@
   (`#embed` was not used: GCC 16 accepts it cleanly but Clang 23 warns "#embed is a Clang
   extension" in C++ mode, and it yields bytes where Vulkan wants aligned 32-bit words.)
 * Shutdown: `vkDeviceWaitIdle`, then every object is destroyed; tests require zero messages.
+* Profiling (`Renderer::stats()`, docs/PERFORMANCE.md): draws, pipeline/descriptor binds, command
+  recording time, GPU frame time from two timestamp queries per frame in flight (read after the
+  fence wait the next use of the slot does anyway), streamed bytes, live image/buffer memory.
+  `VulkanConfig::presentMode` (FIFO default/fallback; `fifa99 --present mailbox|immediate`).
+  `renderOffscreen` keeps its output image and readback buffer between calls of one size; the
+  buffer is HOST_CACHED (CPU reads of write-combined memory cost ~45 ms per 2560x1440 frame).
 
 ## Presentation modes
 | | original | enhanced, `--aspect 4:3` | enhanced, `--aspect wide` |

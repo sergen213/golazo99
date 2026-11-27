@@ -7,6 +7,9 @@ Numbers only:
   team-select league ids             VA 0x586424, 14 x u16 (0x48DC58; options +0x24 language 1 = this order)
   team-select league order per lang  VA 0x586440/0x58645c/0x586478/0x586494/0x5864e8/0x5864b0/0x5864cc,
                                      14 x u16 indices into the ids, for languages 0,2,3,4,5,6,7 (0x48DC58 jump table)
+  team-select league flag shapes     VA 0x586504, 14 x u32 OMPICT shape numbers per league id index (0x48DD34)
+  kit swatch colours                 VA 0x5863bc, 24 x u32 ARGB, indexed by team kit colour codes (0x51F8B5)
+  sort first-letter fold             VA 0x5876a4, 256 x u8 (0x4A9588 maps the first name byte before strcmp)
   stadium select table              VA 0x58e04c, 19 x {u32 FCLG string index, u8 +4, u8 stadium code +5, u16 pad}
                                      (0x4EC580 STA1 row: options +0x21 = code)
   default friendly teams per lang    0x4AE39C: {league id, home team id, away team id} (mov edx immediates)
@@ -39,6 +42,14 @@ def main():
         assert sorted(o) == list(range(14)), "unexpected EXE build"
         out.append("    {" + ", ".join(map(str, o)) + "},")
     out.append("};")
+    u32 = lambda va, n: struct.unpack_from(f"<{n}I", data, va - IMAGE_DELTA)
+    out.append("// VA 0x586504: big flag shape number per kTeamSelectLeagues index (0x48DD34 -> LEG1/LEG2).")
+    out.append("constexpr std::uint8_t kTeamSelectLeagueFlags[14] = {" + ", ".join(map(str, u32(0x586504, 14))) + "};")
+    out.append("// VA 0x5863bc: kit swatch palette (ARGB) for team kit colour codes 0..23 (0x51F8B5 -> OMPICT palette).")
+    out.append("constexpr std::uint32_t kKitColours[24] = {" + ", ".join(f"{v:#010x}" for v in u32(0x5863BC, 24)) + "};")
+    fold = data[0x5876A4 - IMAGE_DELTA:0x5876A4 - IMAGE_DELTA + 256]
+    out.append("// VA 0x5876a4: first-letter fold used by the name sort 0x4A9588 (upper case, accents dropped).")
+    out.append("constexpr std::uint8_t kSortFold[256] = {" + ", ".join(map(str, fold)) + "};")
     # 0x4AE39C default teams: parse the eight jump-table cases' immediates.
     table = struct.unpack_from("<8I", data, 0x4AE37C - IMAGE_DELTA_CODE)
     rows = []

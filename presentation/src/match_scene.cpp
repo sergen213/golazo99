@@ -20,6 +20,7 @@
 #include <format>
 #include <numbers>
 #include <stdexcept>
+#include <unordered_map>
 
 namespace f99::presentation {
 
@@ -116,6 +117,7 @@ struct PlayerLod {
     std::vector<std::array<std::uint8_t, 4>> lm; // corner-major, 4 light directions per corner
     std::map<int, std::map<std::size_t, std::vector<std::pair<std::uint32_t, MeshId>>>> meshes; // skin -> node -> parts
     std::map<std::string, std::size_t> nodes; // normalized name -> node index (first)
+    std::map<int, std::vector<std::array<std::uint32_t, 4>>> light; // skin -> lodNode() corner colours (shared by all nodes)
 };
 
 // SKIN.SHD curves (identical to exe table 0x57C150): {hueShift, vGamma, vLo, vHi, sGamma, sLo, sHi} per tone.
@@ -197,6 +199,15 @@ struct MatchScene::Impl {
     std::array<Kit, 2> gkKits{};
     Kit refKit;
     std::map<std::string, std::map<std::string, TextureId>> playerTex; // key -> tag -> texture
+    // texturesFor() result per draw slot with the key inputs it was looked up with (no per-frame key string).
+    std::array<std::pair<std::array<int, 10>, const std::map<std::string, TextureId>*>, 26> slotTex{};
+    std::map<int, std::vector<std::size_t>> partNodes; // partsFor() cache: (lod, hair group, gk) -> node indices
+    struct Item {
+        const PlayerView* p;
+        int slot;
+        float metric;
+    };
+    std::vector<Item> items; // build(): players ordered by LOD metric (reused between frames)
     std::array<std::array<Look, 11>, 2> looks{};
     Look refLook;
     std::array<int, 26> lodState{};
@@ -240,6 +251,14 @@ struct MatchScene::Impl {
     int brightness(glm::vec2 xz) const;
     const std::map<std::string, TextureId>& texturesFor(KitKind kind, int team, const Kit& kit, const Look& look);
     const std::vector<std::pair<std::uint32_t, MeshId>>& lodNode(int lod, int skin, std::size_t node);
+    struct Dress {
+        KitKind kind;
+        int team;
+        const Kit* kit;
+        Look look;
+    };
+    Dress dressOf(const PlayerView& p, int slot) const;
+    const std::vector<std::size_t>& partsFor(int lod, int hairGroupIndex, bool gk);
     float lodMetric(const PlayerView& p, const render::Camera& cam, float focal) const;
     void drawPlayer(const PlayerView& p, int slot, int lod, float metric, bool enhanced);
     void drawBall(const BallView& b, const render::Camera& cam, int camYaw16);
@@ -582,18 +601,64 @@ const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::lodNode(i
     auto& perSkin = lod.meshes[skin];
     auto it = perSkin.find(node);
     if (it != perSkin.end()) return it->second;
-    // Skin-tone variant of the .lm colours (Lm_convertColours 0x40DF3C), 4 directions per corner.
-    std::vector<std::array<std::uint32_t, 4>> light(lod.model.cornerCount());
-    const int gamma = night ? 205 : 235;
-    for (std::size_t c = 0; c < light.size(); ++c)
-        for (std::size_t s = 0; s < 4; ++s) {
-            auto v = adjustLm(lod.lm[c * 4 + s], skinCurves[std::size_t(skin)], gamma);
-            light[c][s] = render::packRgba(v[0], v[1], v[2]);
-        }
+    // Skin-tone variant of the .lm colours (Lm_convertColours 0x40DF3C), 4 directions per corner; the same for
+    // every node of this LOD and skin, so computed once.
+    auto [lit, fresh] = lod.light.try_emplace(skin);
+    std::vector<std::array<std::uint32_t, 4>>& light = lit->second;
+    if (fresh) {
+        light.resize(lod.model.cornerCount());
+        const int gamma = night ? 205 : 235;
+        std::unordered_map<std::uint32_t, std::uint32_t> memo; // adjustLm rebuilds its curve tables per call; colours repeat
+        for (std::size_t c = 0; c < light.size(); ++c)
+            for (std::size_t s = 0; s < 4; ++s) {
+                const auto& in = lod.lm[c * 4 + s];
+                const std::uint32_t key = render::packRgba(in[0], in[1], in[2], in[3]);
+                auto [m, add] = memo.try_emplace(key);
+                if (add) {
+                    auto v = adjustLm(in, skinCurves[std::size_t(skin)], gamma);
+                    m->second = render::packRgba(v[0], v[1], v[2]);
+                }
+                light[c][s] = m->second;
+            }
+    }
     std::vector<std::pair<std::uint32_t, MeshId>> out;
     for (auto& p : buildSkinnedParts(lod.model, lod.rig, [&](std::size_t n) { return n == node; }, {}, light))
         out.emplace_back(p.material, r.createMesh(p.mesh, std::format("player:{}:{}:{}:{}", l, skin, node, p.material)));
     return perSkin.emplace(node, std::move(out)).first->second;
+}
+
+MatchScene::Impl::Dress MatchScene::Impl::dressOf(const PlayerView& p, int slot) const {
+    const bool gk = p.role == Role::Goalkeeper, refe = p.role == Role::Referee || p.role == Role::Linesman;
+    const int team = p.team & 1;
+    Dress d{refe ? KitKind::Referee : gk ? KitKind::Goalkeeper : KitKind::Outfield, team,
+            refe ? &refKit : gk ? &gkKits[std::size_t(team)] : &teamKits[std::size_t(team)],
+            refe ? refLook : looks[std::size_t(team)][std::size_t(std::clamp(slot % 11, 0, 10))]};
+    if (!refe && p.shirtNumber) d.look.number = p.shirtNumber;
+    if (p.skinTone >= 0) d.look.skin = p.skinTone & 3;
+    return d;
+}
+
+// Parts (Player_selectParts 0x416D54): torso, hair group variant, hands.
+const std::vector<std::size_t>& MatchScene::Impl::partsFor(int lod, int group, bool gk) {
+    auto [it, fresh] = partNodes.try_emplace(lod * 8 + group * 2 + int(gk));
+    std::vector<std::size_t>& nodes = it->second;
+    if (!fresh) return nodes;
+    const PlayerLod& L = lods[std::size_t(lod)];
+    auto want = [&](std::string_view name) {
+        auto f = L.nodes.find(std::string(name.substr(0, 19))); // PCMD names are cut at 19 characters
+        if (f != L.nodes.end()) nodes.push_back(f->second);
+    };
+    if (lod == 0) want("obj");
+    else {
+        want("torso");
+        static constexpr std::array<std::array<const char*, 3>, 4> kHair = {
+            {{"shaved", "hair", "hair"}, {"long", "long", "hair"}, {"hair", "hair", "hair"}, {"dread", "dread", "hair"}}}; // 0x4158B8
+        int col = lod == 3 ? 0 : lod == 2 ? 1 : 2;
+        want(kHair[std::size_t(group)][std::size_t(col)]);
+        if (gk) want(lod == 1 ? "gk_closed_right_hand" : "gk_open_right_hand"), want(lod == 1 ? "gk_closed_left_hand" : "gk_open_left_hand");
+        else want("closed_right_hand"), want("closed_left_hand");
+    }
+    return nodes;
 }
 
 // ------------------------------------------------------------------------------------------- frame
@@ -618,31 +683,17 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
                       glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale));
 
     // Textures.
-    const bool gk = p.role == Role::Goalkeeper, refe = p.role == Role::Referee || p.role == Role::Linesman;
-    const int team = p.team & 1;
-    const Kit& kit = refe ? refKit : gk ? gkKits[std::size_t(team)] : teamKits[std::size_t(team)];
-    Look look = refe ? refLook : looks[std::size_t(team)][std::size_t(std::clamp(slot % 11, 0, 10))];
-    if (!refe && p.shirtNumber) look.number = p.shirtNumber;
-    if (p.skinTone >= 0) look.skin = p.skinTone & 3;
-    const auto& tex = texturesFor(refe ? KitKind::Referee : gk ? KitKind::Goalkeeper : KitKind::Outfield, team, kit, look);
+    const Dress dress = dressOf(p, slot);
+    const bool gk = dress.kind == KitKind::Goalkeeper;
+    const Look& look = dress.look;
+    const std::array<int, 10> texKey{int(dress.kind), dress.team,     dress.kit->file, dress.kit->col[2],  dress.kit->col[5],
+                                     look.skin,       look.hairColour, look.hairStyle,  look.facialHair * 16 + look.face, look.number};
+    auto& cached = slotTex[std::size_t(slot)];
+    if (!cached.second || cached.first != texKey) cached = {texKey, &texturesFor(dress.kind, dress.team, *dress.kit, look)};
+    const auto& tex = *cached.second;
 
-    // Parts (Player_selectParts 0x416D54): torso, hair group variant, hands.
     PlayerLod& L3 = lods[std::size_t(lod)];
-    std::vector<std::size_t> nodes;
-    auto want = [&](const std::string& name) {
-        auto it = L3.nodes.find(name.substr(0, 19)); // PCMD names are cut at 19 characters
-        if (it != L3.nodes.end()) nodes.push_back(it->second);
-    };
-    if (lod == 0) want("obj");
-    else {
-        want("torso");
-        static constexpr std::array<std::array<const char*, 3>, 4> kHair = {
-            {{"shaved", "hair", "hair"}, {"long", "long", "hair"}, {"hair", "hair", "hair"}, {"dread", "dread", "hair"}}}; // 0x4158B8
-        int col = lod == 3 ? 0 : lod == 2 ? 1 : 2;
-        want(kHair[std::size_t(hairGroup(look.hairStyle))][std::size_t(col)]);
-        if (gk) want(lod == 1 ? "gk_closed_right_hand" : "gk_open_right_hand"), want(lod == 1 ? "gk_closed_left_hand" : "gk_open_left_hand");
-        else want("closed_right_hand"), want("closed_left_hand");
-    }
+    const std::vector<std::size_t>& nodes = partsFor(lod, hairGroup(look.hairStyle), gk);
     // .lm blend by heading (0x411918): two of the four light directions weighted by sin/cos.
     float h = std::fmod(p.facing / 1024.0f + 1.0f, 1.0f);
     int a16 = int(std::lround((h - 0.25f) * 65536.0f + 0.5f));
@@ -851,6 +902,19 @@ const AnimClip& MatchScene::clip(std::uint16_t i) const { return impl_->clips.at
 std::size_t MatchScene::clipCount() const { return impl_->clips.size(); }
 const std::array<std::string, 2>& MatchScene::teamNames() const { return impl_->names; }
 
+void MatchScene::prewarm(const MatchSnapshot& s) {
+    Impl& m = *impl_;
+    auto warm = [&](const PlayerView& p, int slot) {
+        if (!p.visible) return;
+        const Impl::Dress d = m.dressOf(p, slot);
+        (void)m.texturesFor(d.kind, d.team, *d.kit, d.look);
+        for (int lod = 0; lod < 4; ++lod)
+            for (std::size_t n : m.partsFor(lod, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper)) (void)m.lodNode(lod, d.look.skin, n);
+    };
+    for (std::size_t i = 0; i < s.players.size(); ++i) warm(s.players[i], int(i));
+    for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i) warm(s.officials[i], int(22 + i));
+}
+
 const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16) {
     Impl& m = *impl_;
     m.draws = m.statics;
@@ -880,20 +944,17 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     m.drawLines(cam, focal);
 
     // Players: 22 + officials, LOD levels with the detail-3 budgets (<= 4 shi, <= 8 med; Lod_init 0x4256D0).
-    struct Item {
-        const PlayerView* p;
-        int slot;
-        float metric;
-    };
-    std::vector<Item> items;
+    std::vector<Impl::Item>& items = m.items;
+    items.clear();
     for (std::size_t i = 0; i < s.players.size(); ++i) items.push_back({&s.players[i], int(i), m.lodMetric(s.players[i], cam, focal)});
     for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i)
         items.push_back({&s.officials[i], int(22 + i), m.lodMetric(s.officials[i], cam, focal)});
-    std::ranges::stable_sort(items, [](const Item& a, const Item& b) { return a.metric > b.metric; });
+    // Slots are pushed in ascending order, so the slot tie-break equals a stable sort (without its temporary buffer).
+    std::ranges::sort(items, [](const Impl::Item& a, const Impl::Item& b) { return a.metric != b.metric ? a.metric > b.metric : a.slot < b.slot; });
     static constexpr float kLo[4] = {0, 40, 70, 140}, kHi[4] = {50, 80, 150, 1000};
     static constexpr int kBudget[4] = {23, 23, 8, 4};
     int used[4] = {};
-    for (const Item& it : items) {
+    for (const Impl::Item& it : items) {
         int& L = m.lodState[std::size_t(it.slot)];
         while (L > 0 && it.metric < kLo[L]) --L;
         while (L < 3 && it.metric > kHi[L]) ++L;

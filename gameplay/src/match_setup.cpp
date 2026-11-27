@@ -1,6 +1,7 @@
 #include "f99/gameplay/match_setup.hpp"
 
 #include "f99/gameplay/game.hpp"
+#include "f99/gameplay/tactics.hpp"
 #include "f99/gameplay/team_select.hpp"
 
 #include <algorithm>
@@ -17,8 +18,11 @@ MatchSetup makeMatchSetup(Game& g) {
         if (sel.team < 0 || std::size_t(sel.team) >= g.data.db.teams.size()) throw std::invalid_argument("match setup: side without a team");
         s.teams[std::size_t(side)] = sel.team;
         s.kits[std::size_t(side)] = sel.kit;
-        // Team_buildMatchPlayerAttrs 0x478B08 reads the squad in roster order (first 11 start).
-        s.sheets[std::size_t(side)] = sim::makeTeamSheet(g.data.db, std::size_t(sel.team));
+        // 0x52D530: FE team buffer (0x4ABD90 squad, transfers applied) + tactics block (0x52168C).
+        auto& sh = s.sheets[std::size_t(side)] = sim::makeTeamSheet(g.data.db, std::size_t(sel.team));
+        sh.squad.clear();
+        for (auto id : squad(g, std::size_t(sel.team)))
+            if (auto pi = g.data.playerIndex(id); pi != std::size_t(-1)) sh.squad.push_back(g.data.db.players[pi]);
     }
     s.stadium = g.selection.stadium;
     s.timeOfDay = g.selection.timeOfDay;

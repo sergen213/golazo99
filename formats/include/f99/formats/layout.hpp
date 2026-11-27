@@ -88,6 +88,9 @@ struct LayoutObject {
     std::string name;
     int x = 0, y = 0, z = 0, width = 0, height = 0;
     std::string fname, sname;
+    // Every FNAME line in LAY, INC, VIS order. Buttons (0x50D930) keep each as one shape set (OMBUT_NEXTSET);
+    // the other classes copy each over the last, which is `fname`.
+    std::vector<std::string> fnames;
     std::map<std::string, std::string> props; // all applicable scalar keys, UPPER-CASE, later files override
     std::vector<LayoutMessage> messages;      // accumulated in LAY, INC, VIS order
 

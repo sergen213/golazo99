@@ -42,6 +42,9 @@ TacticsBlock buildTacticsBlock(const Game& g, std::size_t teamIndex, bool fiveAS
 // 0x523460: validates the block in place (0x5230D0: clamps, re-derives the slots of the current formation +4,
 // re-picks the takers) and packs it into the team's tmmng record (inserted when missing). New records start
 // zeroed (the exe inserts an uninitialised stack template; bits the packer does not write are never read).
+// 0x5230D0: clamps the block, re-derives the slots of the current formation +4 when its descriptor changed and
+// re-picks the takers.
+void validateTactics(const Game& g, std::size_t teamIndex, TacticsBlock& b);
 // Returns false (nothing stored, block untouched) when the table is full.
 bool saveTactics(Game& g, std::size_t teamIndex, TacticsBlock& b);
 inline constexpr std::size_t kTmmngCapacity = 200; // table 6 descriptor +0xC

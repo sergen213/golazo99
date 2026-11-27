@@ -29,6 +29,8 @@ struct VulkanConfig {
     std::vector<const char*> instanceExtensions;
     std::function<VkSurfaceKHR(VkInstance)> createSurface;
     std::function<std::pair<std::uint32_t, std::uint32_t>()> drawableSize;
+    // Swapchain present mode; FIFO (vsync) is the default and the fallback when the surface lacks it.
+    VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
 };
 
 [[nodiscard]] bool validationRequestedByEnv();

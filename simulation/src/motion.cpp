@@ -272,7 +272,7 @@ void Motion_update(World& w, int pid, Fixed dt) {
     auto sgn = [](std::int32_t v) { return v > 0 ? 1 : (v < 0 ? -1 : 0); };
     if (!(animFlags & 8)) {
         Anim_moveStep(w, pid);                         // 0x4CCD80
-        Motion_applyTurnAndRootPos(w, pid, dt, (animFlags >> 3) & 1);
+        Motion_applyTurnAndRootPos(w, pid, dt, (p.anim.flags() >> 3) & 1); // flags re-read after the step (0x4CB70C)
         const OctDist t = octDistance(p.posI, targetVec(p));
         p.targetDist = t.dist;
         p.targetDx = t.dx;

@@ -24,27 +24,37 @@ consume exactly the 0x25EE0-byte state blob.
 
 Import/export: `gameplay::exportOriginalSave` / `importOriginalSave` (gameplay/src/save.cpp) write / read the
 whole file as above with `formats::refpack::compress` (greedy hash-chain LZ77 emitting the four RefPack
-opcodes; not byte-identical to the exe's compressor 0x4A83B0, whose match search is untraced). Only xfer.db is
-carried in the database blob; tmmng/custom/cusplyr sections are written with count 0 and ignored on import
-(those tables are untraced in the port). Import maps the type to the FE mode (16 → 3, 0x14 → 8, 0x15 → 9,
+opcodes; not byte-identical to the exe's compressor 0x4A83B0, whose match search is untraced). All four user
+tables are carried (`gameplay::userDbBlob` / `applyUserDbBlob`; loader check 0x439D4E: magic and +4 = 0x10000;
+the bit-transposed section variant, bit 30, is never written and is rejected). Record layouts: xfer u32
+(player 0..13, original team 14..22, current team 23..31); tmmng 28 dwords (gameplay/tactics.hpp, packer
+0x523460, unpack 0x52168C); custom 11 and cusplyr 8 dwords stored raw. Import maps the type to the FE mode (16 → 3, 0x14 → 8, 0x15 → 9,
 0x11..0x13 → 10, else 11). Verification: `tests/test_frontend_teamsave.cpp` (round trip, checksum rejection)
 and `reverse/gameplay/oracle/osave.py` (runs the exe's CRC 0x4994D0 and RefPack decoder 0x479360 under
 unicorn on the exported file: both checksums match, the decoded state equals the native block). The full loader
 0x43A744 (file I/O, 0x439D18 table merge) is not emulated; no original season saves exist to test against.
+
+## User tables `user\*.db`
+
+`gameplay::saveUserTables(game, mask)` / `loadUserTables(game)` (0x439DEC / 0x439EA4): one file per table in
+`<dataDir>/user/` — xfer.db (mask 1), tmmng.db (2), custom.db (4), cusplyr.db (8) — each RefPack of the same FCDB
+container holding that one table. A missing or malformed file leaves the table empty (0x4A6868). The front end
+loads them at start-up; TMMENU IC05 writes mask 3 (0x43B578). Loading re-derives the per-save rosters from the
+0x4ABD90 squad rule (FCDB roster minus transferred-out, plus transferred-in, capped at 25).
 
 ## Native (`gameplay/src/save.cpp`)
 
 `$XDG_DATA_HOME/fifa99-native/saves/game%04d.f99s` (fallback `~/.local/share/fifa99-native`), slots 0..99.
 
 ```
-"F99NSAVE" u32 version (1)
+"F99NSAVE" u32 version (2; version 1 files are refused)
 chunks: char tag[4], u32 size, bytes
   NAME  slot name (UTF-8)
   OPTS  57-byte options block
   MODE  game mode byte
   SELC  per side {league, team, kit} i32, stadium, time of day, weather, golden-goal target, training drill
   COMP  the exe's 0x25EE0-byte persistent block (Competition::save; empty when no competition); loading replays it
-  TMGT  transfer records (u32 xfer.db packing)
+  TMGT  the four user tables as one 0x439B88 FCDB container (mask 0xF)
   TEAM  teams differing from the original database {index, budget, roster}
   PLYR  players differing from the original database {index, full record}
 ```

@@ -227,7 +227,8 @@ int Player_avoidPlayer(World& w, int pid, int other, const Vec3& target, Vec3& o
     Player_adjustRunTarget(w, pid, out, out); // 0x532A9B
     Pitch_clampToField(w, out);
     if (o.speed > 0x4ccc && absDiff(ang - o.facingDesired) < 0x72) return 1;
-    return octLength(tgt.x - p.posI.x, tgt.z - p.posI.z) > 0x80 ? 1 : 0;
+    // 0x532AE3 re-reads *EBX: callers passing the same vector for EBX and ECX see the steered point
+    return octLength(target.x - p.posI.x, target.z - p.posI.z) > 0x80 ? 1 : 0;
 }
 
 // 0x000 0x532C34: stand in position. Human: pad move. AI (countdown expired): walk to the

@@ -90,7 +90,8 @@ std::int32_t Mark_engageScore(World& w, int pid, const Vec3& pt, int idx) {
     return s + ((t.mentality - 2) << 4);
 }
 
-// 0x53C990 (EDX idx): zone value by where the player stands (tables 0x59F548..0x59F5A8).
+// 0x53C990 (EAX player, EDX idx): zone value by where that player stands, seen from his own side
+// (tables 0x59F548..0x59F5A8).
 std::int32_t Mark_zoneValue(World& w, int pid, int idx) {
     const PlayerState& p = P(w, pid);
     const int side = T(w, p).side;
@@ -385,7 +386,7 @@ void State281(World& w, int pid) {
     const int m = p.markTarget - 1;
     const PlayerState& mp = P(w, m);
     const std::int32_t gl = w.pitch.goalLineZ[t.side];
-    const std::int32_t zv = Mark_zoneValue(w, pid, t.mentality);
+    const std::int32_t zv = Mark_zoneValue(w, m, t.mentality); // EAX = marked player (0x53D9A7)
     std::int32_t gap;
     if (zv == 0) {
         const std::int32_t d = octLength(-p.posI.x, gl - p.posI.z);

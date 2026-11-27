@@ -1,4 +1,5 @@
 #include "match_play.hpp"
+#include "replay_record.hpp"
 
 #include "f99/audio/mixer.hpp"
 #include "f99/file.hpp"
@@ -8,11 +9,14 @@
 #include "f99/gameplay/save.hpp"
 #include "f99/input/input.hpp"
 #include "f99/log.hpp"
+#include "f99/perf/perf.hpp"
 #include "f99/platform/window.hpp"
 #include "f99/presentation/kits.hpp"
 #include "f99/ui/frontend.hpp"
 #include "f99/ui/ui.hpp"
 
+#include <AL/alc.h>
+#include <AL/alext.h>
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_timer.h>
 #include <SDL3/SDL_vulkan.h>
@@ -246,6 +250,7 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     camera.setMode(mode);
     cur_ = prev_ = snapshotOf(world(), clips_, base_, humans_);
     camera.tick(cur_, 0); // kick-off snap before the first tick (reset flags of Cam_applyPendingMode 0x45A578)
+    scene_->prewarm(cur_); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
 }
 
 void MatchPlay::attachAudio(audio::Mixer* mixer) {
@@ -262,27 +267,115 @@ void MatchPlay::attachAudio(audio::Mixer* mixer) {
 
 bool MatchPlay::tick() {
     if (runner_->finished()) return false;
-    const bool more = runner_->tick();
+    if (replayEnabled_) {
+        // MatchLoop_selectMode 0x41BA40: an auto replay request switches to tick mode 2; the clip's end or
+        // the pause event (0x460E44(0xD) == 1, 0x41BB49) returns to play.
+        const bool skip = std::exchange(skipRequest_, false);
+        const auto mode = replay_.selectMode(skip);
+        if (replay_.startedAuto) enterReplay();
+        if (replay_.stoppedAuto) leaveReplay();
+        if (mode != pr::ReplayDirector::Mode::Play) {
+            replayTick();
+            ++ticks_;
+            return true;
+        }
+        if (replay_.holding()) { // the tick-mode switch back to play runs nothing (0x41B95D, mode 3)
+            ++ticks_;
+            return true;
+        }
+    }
+    bool more;
+    {
+        perf::Scope t(perf, perf::M::Sim);
+        more = runner_->tick();
+    }
+    if (perf) perf->add(perf::M::Ticks, 1);
     ++ticks_;
     const sim::World& w = world();
     if (director_) {
+        perf::Scope t(perf, perf::M::Audio);
         for (; eventsSeen_ < w.events.size(); ++eventsSeen_) director_->onEvent(audioEvent(w, w.events[eventsSeen_]));
         director_->update(std::uint32_t(w.time.totalFrames));
         if (audioPlayer_) audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
     } else eventsSeen_ = w.events.size();
+    if (replayEnabled_) {
+        // Presentation triggers fired in this tick (PTR 0x581BB0) -> recorder / auto replay, the ticked
+        // handlers' busy polls, then the tick's record (MatchLoop_stepTick 0x41B904 -> 0x44DD44).
+        for (; triggersSeen_ < w.events.size(); ++triggersSeen_) {
+            const sim::SimEvent& e = w.events[triggersSeen_];
+            if (e.type == sim::EventType::Trigger)
+                replay_.onTrigger(e.a, std::int32_t(e.frame), (w.opt.rules & 0x20) != 0, w.opt.gameMode, w.match.restartType);
+        }
+        replay_.pollTicked(pollingTrigger(w), w.time.totalFrames, w.match.restartType, w.opt.gameMode);
+        recordOf(w, replay_.buffer.beginRecord());
+        replay_.buffer.commitRecord();
+    } else triggersSeen_ = w.events.size();
     if (scene_) {
+        perf::Scope t(perf, perf::M::Snapshot);
         prev_ = cur_;
         base_.camera.mode = camera.mode();
         cur_ = snapshotOf(w, clips_, base_, humans_);
+        liveHud_ = cur_.hud;
+        if (replayEnabled_) identity_ = recordIdentity(w, cur_);
         camera.tick(cur_, std::max(0, w.time.simFrames)); // 60 Hz frames of this tick (DAT_0065F1E0)
     }
     return more;
 }
 
+// 0x41B9CC: save the gameplay camera and restore the replay camera (0x436D00), camera mode 0
+// (0x436B38(0) -> Cam_queueMode; a mode change snaps).
+void MatchPlay::enterReplay() {
+    gameCamera_ = camera;
+    if (replayCameraSaved_) camera = replayCamera_;
+    replayCameraSaved_ = true;
+    camera.setMode(pr::CameraMode::Tele);
+    camera.reset(); // 0x44DAB0: 0x589C50 |= 0x400040
+    prev_ = cur_;
+    log::info("replay: auto replay of {} records at tick {}", replay_.buffer.frames(), ticks_);
+}
+
+// 0x41BA00 / 0x436698: replay camera kept for the next replay, gameplay camera back with a snap
+// (0x44DBC8: 0x589C50 |= 0x400002).
+void MatchPlay::leaveReplay() {
+    replayCamera_ = camera;
+    camera = gameCamera_;
+    camera.reset();
+    if (scene_) {
+        cur_ = snapshotOf(world(), clips_, base_, humans_);
+        camera.tick(cur_, 0);
+    }
+    prev_ = cur_;
+}
+
+// MatchLoop_stepTick modes 1/2: 0x436578(step), then the camera with the replay frame delta.
+void MatchPlay::replayTick() {
+    replay_.stepReplay();
+    if (!scene_) return;
+    const pr::ReplayBuffer& b = replay_.buffer;
+    prev_ = cur_;
+    base_.camera.mode = camera.mode();
+    cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_);
+    cur_.hud = liveHud_;
+    cur_.hud.controlled = {-1, -1};
+    cur_.possessor = -1;  // Cam_getPossessor 0x4C2E50: 0 while replaying
+    cur_.phase = 9;
+    if (replay_.holding()) return; // switch ticks: no camera update (0x41B943 with ECX = 0)
+    if (b.jumped()) camera.reset(); // FollowCam_update 0x4C37B2: 0x57F5E8 & 2 -> 0x400040
+    camera.tick(cur_, replay_.cameraFrames() >> 16);
+}
+
 const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     if (!scene_) throw std::logic_error("MatchPlay::frame without attachRenderer");
+    const double t0 = perf ? perf::nowMs() : 0;
+    perf::AllocScope a(perf, perf::M::SceneAllocs);
     const pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
-    return scene_->build(s, camera.camera(), enhanced, camera.yaw());
+    const render::Frame& f = scene_->build(s, camera.camera(), enhanced, camera.yaw());
+    if (perf) {
+        const double ms = perf::nowMs() - t0;
+        perf->add(perf::M::Scene, ms);
+        if (ms > 20) log::warn("perf: scene build hitch {:.1f} ms at frame {} (tick {})", ms, perf->frames(), ticks_);
+    }
+    return f;
 }
 
 // ------------------------------------------------------------------------------------- bindings
@@ -424,6 +517,38 @@ std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const std::fil
 
 namespace {
 
+// OpenAL output latency of the current context's device (ALC_SOFT_device_clock), -1 when unknown.
+double openAlLatencyMs() {
+    ALCcontext* ctx = alcGetCurrentContext();
+    ALCdevice* dev = ctx ? alcGetContextsDevice(ctx) : nullptr;
+    if (!dev || !alcIsExtensionPresent(dev, "ALC_SOFT_device_clock")) return -1;
+    auto get = reinterpret_cast<LPALCGETINTEGER64VSOFT>(alcGetProcAddress(dev, "alcGetInteger64vSOFT"));
+    ALCint64SOFT ns = -1;
+    if (get) get(dev, ALC_DEVICE_LATENCY_SOFT, 1, &ns);
+    return ns < 0 ? -1 : double(ns) / 1e6;
+}
+
+// Frame-level profile values shared by the windowed and offscreen loops.
+struct PerfFrame {
+    perf::Report* p;
+    double cpu0 = perf::threadCpuMs();
+    std::uint64_t allocs0 = perf::threadAllocations(), bytes0 = perf::threadAllocatedBytes();
+    void end(const render::Renderer& r) {
+        using perf::M;
+        const render::RenderStats s = r.stats();
+        p->set(M::FrameCpu, perf::threadCpuMs() - cpu0);
+        p->set(M::Allocs, double(perf::threadAllocations() - allocs0));
+        p->set(M::AllocKB, double(perf::threadAllocatedBytes() - bytes0) / 1024.0);
+        p->set(M::Draws, s.draws), p->set(M::PipelineBinds, s.pipelineBinds), p->set(M::DescriptorBinds, s.descriptorBinds);
+        p->set(M::Record, s.recordMs);
+        if (s.gpuMs >= 0) p->set(M::Gpu, s.gpuMs);
+        p->set(M::StreamKB, double(s.streamBytes) / 1024.0);
+        p->set(M::ImageMB, double(s.imageBytes) / 1048576.0), p->set(M::BufferMB, double(s.bufferBytes) / 1048576.0);
+        if (const double l = openAlLatencyMs(); l >= 0) p->set(M::AudioLatency, l);
+        p->endFrame();
+    }
+};
+
 // The original in-match pause menu (DATA/BEART/PMPAUSG): Resume Match (RESM), Quit Match (QUIT),
 // Exit to Windows (EXIT). The other entries (replay, camera/controller select, team management,
 // options, statistics, restart) are not wired.
@@ -479,6 +604,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     } else humans = bindHumans(in, setup.controllerSides, devices);
     std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
     MatchPlay match(gameDir, setup, humans);
+    match.setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
     match.attachRenderer(r, opt.camera, opt.radar, opt.numbers);
     if (opt.audio) {
         try {
@@ -493,10 +619,19 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     render::TextureId pauseTex = 0;
     render::SpriteBatch overlay;
     TickClock clock;
+    match.perf = opt.perf;
     std::uint64_t last = SDL_GetTicks();
     std::uint32_t prevPad = 0;
     log::info("match: kick-off, {} human controller(s)", humans.size());
+    double prevFrameStart = 0;
     while (!match.finished() && (opt.maxTicks <= 0 || match.ticks() < opt.maxTicks)) {
+        std::optional<PerfFrame> pf;
+        if (opt.perf) {
+            const double t0 = perf::nowMs();
+            if (prevFrameStart > 0) opt.perf->set(perf::M::FrameInterval, t0 - prevFrameStart);
+            prevFrameStart = t0;
+            pf.emplace(PerfFrame{opt.perf});
+        }
         SDL_Event e;
         auto [w, h] = window.pixelSize();
         const float scale = SDL_GetWindowPixelDensity(window.sdl());
@@ -509,12 +644,17 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                     window.toggleFullscreen();
                     continue;
                 }
+                if (k == SDLK_ESCAPE && match.replaying()) { // auto replay: the pause event skips (0x41BB49)
+                    match.skipReplay();
+                    continue;
+                }
                 if (k == SDLK_ESCAPE) { // Match_handleKeys 0x41AF54: pause
                     paused = !paused;
                     pause.reset();
                     continue;
                 }
-                if (!paused && k >= SDLK_F1 && k <= SDLK_F8) match.camera.setMode(pr::CameraMode(k - SDLK_F1)); // camera ids 0..7
+                // 0x41AF54 (camera keys) is not called while an auto replay is requested (0x41BA6C)
+                if (!paused && !match.replaying() && k >= SDLK_F1 && k <= SDLK_F8) match.camera.setMode(pr::CameraMode(k - SDLK_F1)); // camera ids 0..7
                 if (paused) {
                     const char* fej = k == SDLK_UP ? "FEJ_UP" : k == SDLK_DOWN ? "FEJ_DOWN" : (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) ? "FEJ_BUTC" : nullptr;
                     if (fej) {
@@ -577,7 +717,10 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
                     if (c == 0) {
-                        if ((bits & 0x2000) && !(prevPad & 0x2000)) paused = true; // pad pause bit
+                        if ((bits & 0x2000) && !(prevPad & 0x2000)) { // pad pause bit (auto replay: skip, 0x41BB49)
+                            if (match.replaying()) match.skipReplay();
+                            else paused = true;
+                        }
                         prevPad = bits;
                     }
                     match.setPad(int(c), bits);
@@ -594,12 +737,17 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
             f.ui = &overlay;
         }
-        if (window.minimized() || !r.present(f)) SDL_Delay(16);
+        {
+            perf::Scope t(opt.perf, perf::M::Present);
+            perf::AllocScope a(opt.perf, perf::M::PresentAllocs);
+            if (window.minimized() || !r.present(f)) SDL_Delay(16);
+        }
+        if (pf) pf->end(r);
     }
     if (pauseTex) r.destroyTexture(pauseTex);
     const auto res = match.result();
-    log::info("match: {} {}-{} after {} ticks, {} sim events", match.finished() ? "full time" : "stopped (tick limit)", res.goals[0], res.goals[1],
-              match.ticks(), match.world().events.size());
+    log::info("match: {} {}-{} after {} ticks, {} sim events, state hash {:016x}", match.finished() ? "full time" : "stopped (tick limit)", res.goals[0],
+              res.goals[1], match.ticks(), match.world().events.size(), sim::stateHash(match.world()));
     return res;
 }
 
@@ -626,8 +774,10 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     for (std::size_t i = 0; i < setup.controllerSides.size() && humans.size() < std::size_t(sim::kMaxControllers); ++i)
         if (setup.controllerSides[i]) humans.push_back({int(humans.size()), setup.controllerSides[i] < 0 ? 0 : 1, 0});
     MatchPlay match(o.gameDir, setup, humans);
+    match.setReplayEnabled(true);
     match.attachRenderer(r, o.camera, o.radar, o.numbers);
     match.attachAudio(nullptr);
+    match.perf = o.perf;
     std::vector<long> shots = o.shotTicks;
     std::sort(shots.begin(), shots.end());
     auto shoot = [&](long t) {
@@ -640,9 +790,24 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     };
     std::size_t nextShot = 0;
     while (nextShot < shots.size() && shots[nextShot] <= 0) shoot(0), ++nextShot;
+    double prevFrameStart = 0;
     while (!match.finished() && (o.maxTicks <= 0 || match.ticks() < o.maxTicks)) {
+        std::optional<PerfFrame> pf;
+        if (o.perf) {
+            const double t0 = perf::nowMs();
+            if (prevFrameStart > 0) o.perf->set(perf::M::FrameInterval, t0 - prevFrameStart);
+            prevFrameStart = t0;
+            pf.emplace(PerfFrame{o.perf});
+        }
         for (auto [it, end] = script.equal_range(match.ticks()); it != end; ++it) match.setPad(it->second.first, it->second.second);
         match.tick();
+        if (pf) { // one rendered frame per tick, read back like a screenshot
+            const render::Frame& f = match.frame(1.0f, o.enhanced);
+            perf::Scope t(o.perf, perf::M::Present);
+            perf::AllocScope a(o.perf, perf::M::PresentAllocs);
+            (void)r.renderOffscreen(f, o.width, o.height);
+        }
+        if (pf) pf->end(r);
         while (nextShot < shots.size() && shots[nextShot] <= match.ticks()) shoot(match.ticks()), ++nextShot;
     }
     const auto res = match.result();
@@ -784,6 +949,21 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     const gameplay::MatchSetup setup = gameplay::makeMatchSetup(g);
     log::info("match: {} v {}, seed {:#x}, {} min halves", g.data.teamName(std::size_t(run.home)), g.data.teamName(std::size_t(run.away)), setup.seed,
               setup.options.halfLengthMinutes);
+    std::optional<perf::Report> report;
+    if (!run.perfReport.empty()) {
+        static constexpr const char* kModes[] = {"immediate", "mailbox", "fifo", "fifo-relaxed"};
+        report.emplace(std::format("{} {}x{} {}{}", run.windowed ? "windowed" : "offscreen", run.offscreen.width, run.offscreen.height,
+                                   settings.mode == render::PresentMode::Enhanced ? "enhanced" : "original",
+                                   run.windowed ? std::format(" present={}", unsigned(cfg.presentMode) < 4 ? kModes[cfg.presentMode] : "?") : ""));
+    }
+    auto writeReport = [&](const render::Renderer& r) {
+        if (!report) return;
+        report->notes = std::format("device {}, seed {:#x}, {} ticks, SDL video driver {}", r.deviceName(), setup.seed, run.offscreen.maxTicks,
+                                    run.windowed ? (SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?") : "none (offscreen)");
+        const std::string md = report->markdown();
+        writeFile(run.perfReport, std::vector<std::uint8_t>(md.begin(), md.end()));
+        log::info("perf report written to {}:\n{}", run.perfReport, md);
+    };
     if (!run.windowed) {
         auto renderer = render::createVulkanRenderer(cfg, settings);
         MatchOffscreen o = run.offscreen;
@@ -791,9 +971,11 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
         o.camera = run.camera;
         o.enhanced = settings.mode == render::PresentMode::Enhanced;
         o.radar = g.options[gameplay::opt::Radar] != 0, o.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
+        o.perf = report ? &*report : nullptr;
         if (o.shotStem.empty()) o.shotStem = "match";
         if (o.shotTicks.empty()) o.shotTicks.push_back(o.maxTicks > 0 ? o.maxTicks : 1L << 30);
         runMatchOffscreen(*renderer, setup, o);
+        writeReport(*renderer);
         renderer.reset();
         return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
     }
@@ -813,7 +995,9 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     mo.radar = g.options[gameplay::opt::Radar] != 0, mo.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
     mo.audio = run.audio;
     if (run.windowed) mo.maxTicks = run.offscreen.maxTicks;
+    mo.perf = report ? &*report : nullptr;
     auto res = playMatch(*renderer, window, in, run.gameDir, setup, mo);
+    writeReport(*renderer);
     if (res) gameplay::ingestResult(g, setup, *res);
     renderer.reset();
     return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;

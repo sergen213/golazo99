@@ -1,8 +1,10 @@
 // Team select, stadium, controller select, loading and multiplayer screens (docs/FRONTEND.md).
+#include "f99/gameplay/team_management.hpp"
 #include "f99/gameplay/team_select.hpp"
 #include "f99/ui/frontend.hpp"
 
 #include <algorithm>
+#include <format>
 #include <charconv>
 
 namespace f99::ui {
@@ -45,7 +47,7 @@ void fillTeams(FrontEnd& fe, int side) {
     if (lo < 0) return;
     auto leagues = gameplay::teamSelectLeagues(fe.game().options[gameplay::opt::Language]);
     auto& ll = s.list(kSides[side].league);
-    auto teams = gameplay::leagueTeams(fe.game().data, leagues[std::size_t(std::clamp(ll.selected, 0, int(leagues.size()) - 1))]);
+    auto teams = gameplay::teamSelectTeams(fe.game().data, leagues[std::size_t(std::clamp(ll.selected, 0, int(leagues.size()) - 1))]);
     auto& tl = s.list(kSides[side].team);
     tl.reset();
     for (auto t : teams) tl.add({fitTeamName(fe, s.layout().objects[std::size_t(lo)], t)});
@@ -61,11 +63,25 @@ void readSide(FrontEnd& fe, int side) {
     auto& sel = fe.game().selection.sides[std::size_t(side)];
     std::uint16_t id = leagues[std::size_t(std::clamp(s.list(kSides[side].league).selected, 0, int(leagues.size()) - 1))];
     sel.league = int(gameplay::leagueIndex(fe.game().data, id));
-    auto teams = gameplay::leagueTeams(fe.game().data, id);
+    auto teams = gameplay::teamSelectTeams(fe.game().data, id);
     int t = s.list(kSides[side].team).selected;
     if (t >= 0 && t < int(teams.size())) sel.team = int(teams[std::size_t(t)]);
     // team name labels TM01 / TM02 (0x4AE660)
     s.setText(side == 0 ? "TM01" : "TM02", sel.team >= 0 ? fe.game().data.teamName(std::size_t(sel.team)) : std::string());
+    // 0x4AE660: big league flag LEG1 (left list LI02) / LEG2 (right list LI00) via 0x48DD34.
+    s.setShapeNo(side == 0 ? "LEG1" : "LEG2", gameplay::teamSelectLeagueFlag(fe.game().options[gameplay::opt::Language], s.list(kSides[side].league).selected));
+    if (sel.team < 0) return;
+    // 0x51F8B5: team swatch FLG1 / FLG2.
+    const char* flg = side == 0 ? "FLG1" : "FLG2";
+    auto sw = gameplay::teamSwatch(fe.game().data, std::size_t(sel.team));
+    if (sw.club) {
+        s.setShapeName(flg, "0000");
+        for (int e = 0; e < 3; ++e) s.setPaletteEntry(flg, e, sw.palette[std::size_t(e)]);
+    } else s.setShapeName(flg, std::format("{:04d}", sw.teamId));
+    // 0x4AE240: rating bars (object table 0x587948: ALL, DEF, SHT, PAS, SPD; side 1 = *2), OMBAR_SETVALUE 0x9A.
+    static constexpr const char* kBars[2][5] = {{"ALL1", "DEF1", "SHT1", "PAS1", "SPD1"}, {"ALL2", "DEF2", "SHT2", "PAS2", "SPD2"}};
+    auto bars = gameplay::teamRatingBars(fe.game(), std::size_t(sel.team));
+    for (int i = 0; i < 5; ++i) s.setValue(kBars[side][i], bars[std::size_t(i)]);
 }
 
 void initSide(FrontEnd& fe, int side) {
@@ -139,18 +155,40 @@ bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
 // ---- x STADIUM 0x4EC580: per-match options in the block 0x632FB1 (Game::matchOptions) ------------
 // Rows (sender, ECX 0 = next / 1 = previous): HF04 half length +0x23 (0..5, golden goal fixed 6), HOT1 weather
 // +0x2D (0..5), SPD1 game speed +0x12 (0..3), STA1 stadium (19 rows, +0x21 = code), DIF1 difficulty +0x0A
-// (0..2), DAY1 day/night +0x22 (1/2). Values are drawn by cycling the buttons' shape sets (OMBUT_NEXTSET,
-// 0x4ECF58), which this renderer does not model; the stadium name is set as text.
+// (0..2), DAY1 day/night +0x22 (1/2). Values are drawn by the buttons' shape sets (OMBUT_NEXTSET, 0x4ECF58,
+// see stadiumSets); the stadium name is set as text.
 int g_stadiumRow = 0;
 
+// 0x4ECFA0: PICT shape P001 stepped row times (0x59); 0x4ED010: STAD name, NEXT "<home> v <away>" (FCLG 0xA3F).
 void stadiumLabels(FrontEnd& fe) {
     auto rows = gameplay::stadiumRows();
     fe.screen().setTextId("STAD", rows[std::size_t(g_stadiumRow)].stringIndex);
+    fe.screen().setShapeName("PICT", std::format("P{:03d}", g_stadiumRow + 1));
+}
+// The match's sides as 0x48D630 stored them: the competition fixture in Dream League / seasons, else the picks.
+std::array<int, 2> stadiumTeams(const gameplay::Game& g) {
+    std::array<int, 2> t = {g.selection.sides[0].team, g.selection.sides[1].team};
+    if (g.mode == GameMode::DreamLeague || std::uint8_t(g.mode) >= 8)
+        if (const auto* m = g.competition.currentMatch()) t = {int(g.data.teamIndex(m->home)), int(g.data.teamIndex(m->away))};
+    return t;
 }
 
 bool cycle(std::uint8_t& v, int n, int dir) {
     v = std::uint8_t(dir == 0 ? (v + 1) % n : (v == 0 ? n - 1 : v - 1));
     return true;
+}
+
+// 0x4EC723..0x4EC77E / 0x4EC967: 0x4ECF58 steps each value button's shape set (OMBUT_NEXTSET) value times from
+// set 0; the buttons' own Message lines step it again on every click, so the set always tracks the value.
+void stadiumSets(FrontEnd& fe) {
+    const auto& b = fe.game().matchOptions;
+    namespace o = gameplay::opt;
+    Screen& s = fe.screen();
+    s.setShapeSet("HF04", b[o::HalfLength]);
+    s.setShapeSet("HOT1", b[o::Weather]);
+    s.setShapeSet("SPD1", b[o::GameSpeed]);
+    s.setShapeSet("DIF1", b[o::Difficulty]);
+    s.setShapeSet("DAY1", b[o::TimeOfDay] - 1); // 1 day (Day.fsh, set 0), 2 night (nite.fsh, set 1)
 }
 
 bool stadium(FrontEnd& fe, const ScreenMsg& m) {
@@ -162,10 +200,18 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
         b = g.options; // 0x44E654 / 0x44E61C
         g.useMatchOptions = true;
         auto rows = gameplay::stadiumRows();
+        auto teams = stadiumTeams(g);
+        auto valid = [&](int t) { return t >= 0 && std::size_t(t) < g.data.db.teams.size(); };
+        // 0x4EC637: the row whose code is the home team's stadium (0x48D628 = team +0x71); none -> keep options.
+        int want = valid(teams[0]) ? gameplay::homeStadiumCode(g.data, std::size_t(teams[0])) : b[o::Stadium];
         g_stadiumRow = 0;
         for (std::size_t i = 0; i < rows.size(); ++i)
             if (rows[i].code == b[o::Stadium]) g_stadiumRow = int(i);
+        for (std::size_t i = 0; i < rows.size(); ++i)
+            if (rows[i].code == want) g_stadiumRow = int(i);
         b[o::Stadium] = std::uint8_t(rows[std::size_t(g_stadiumRow)].code);
+        if (valid(teams[0]) && valid(teams[1]))
+            fe.screen().setText("NEXT", g.data.teamName(std::size_t(teams[0])) + " " + g.data.string(0xA3F) + " " + g.data.teamName(std::size_t(teams[1])));
         if (g.mode == GameMode::GoldenGoal) b[o::HalfLength] = 6;
         else b[o::HalfLength] %= 6;
         b[o::Weather] %= 6;
@@ -173,6 +219,7 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
         b[o::Difficulty] %= 3;
         b[o::GameSpeed] %= 4;
         stadiumLabels(fe);
+        stadiumSets(fe);
         return false;
     }
     case SM_PROCESS_SELECTION: {
@@ -188,6 +235,7 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
             b[o::Stadium] = std::uint8_t(gameplay::stadiumRows()[std::size_t(g_stadiumRow)].code);
             stadiumLabels(fe);
         }
+        stadiumSets(fe);
         g.selection.stadium = b[o::Stadium];
         g.selection.timeOfDay = b[o::TimeOfDay];
         g.selection.weather = b[o::Weather];
@@ -223,6 +271,38 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
 // ---- x CONTROL 0x465E48: which side each input device controls ---------------------------------
 // The exe tracks up to 8 machines x 4 pads (network aware, SM_CONTROLLER_SELECT); locally: device i moves
 // between home (-1), none (0) and away (+1) with its arrow buttons. IC03 (0x465C08) starts the match load.
+// 0x465D7C: per side column c (0 home, 1 away) and slot row r: the device assigned there shows CN<c><r> with the
+// device's shape (0x4659BC: 1 KEYB, 6 GPAD, else GRAV) and its highlight HL (table 0x580D40: HL00..03 / HL05..08);
+// unassigned slots hide both. 0x465C94 shows TMM1..4 ("Team Mates" counts) only when 0x459B84(0xC) (network) is set.
+// Locally device i occupies row i; device 0 is the keyboard, the others pads.
+void paintControllers(FrontEnd& fe) {
+    Screen& s = fe.screen();
+    const auto& sides = fe.game().selection.controllerSides;
+    static constexpr const char* kHl[2][4] = {{"HL00", "HL01", "HL02", "HL03"}, {"HL05", "HL06", "HL07", "HL08"}};
+    for (int c = 0; c < 2; ++c)
+        for (int r = 0; r < 4; ++r) {
+            bool on = r < int(sides.size()) && sides[std::size_t(r)] == (c == 0 ? -1 : 1);
+            std::string cn = std::format("CN{}{}", c, r);
+            if (on) s.setShapeName(cn, r == 0 ? "KEYB" : "GPAD");
+            s.show(cn, on);
+            s.show(kHl[c][r], on);
+        }
+    for (const char* t : {"TMM1", "TMM2", "TMM3", "TMM4"}) s.show(t, false);
+    // FLG1/FLG2 team swatches: the original captures show the 0x51F8B5 swatch here too; the FCONTROL code that
+    // sets it was not located (0x465AE8 only sets TM01/TM02), so this reuses gameplay::teamSwatch.
+    const auto& g = fe.game();
+    for (int side = 0; side < 2; ++side) {
+        int t = g.selection.sides[std::size_t(side)].team;
+        if (t < 0 || std::size_t(t) >= g.data.db.teams.size()) continue;
+        const char* flg = side == 0 ? "FLG1" : "FLG2";
+        auto sw = gameplay::teamSwatch(g.data, std::size_t(t));
+        if (sw.club) {
+            s.setShapeName(flg, "0000");
+            for (int e = 0; e < 3; ++e) s.setPaletteEntry(flg, e, sw.palette[std::size_t(e)]);
+        } else s.setShapeName(flg, std::format("{:04d}", sw.teamId));
+    }
+}
+
 bool control(FrontEnd& fe, const ScreenMsg& m) {
     auto& g = fe.game();
     auto& sides = g.selection.controllerSides;
@@ -237,6 +317,7 @@ bool control(FrontEnd& fe, const ScreenMsg& m) {
         if (sides.empty()) sides = {0};
         if (std::ranges::all_of(sides, [](auto v) { return v == 0; })) sides[0] = -1; // first device plays the home side
         names();
+        paintControllers(fe);
         return false;
     case SM_PROCESS_SELECTION:
         // ARR0/ARR1: device 0 left/right; ARR2/ARR3: device 1 (when present)
@@ -244,6 +325,7 @@ bool control(FrontEnd& fe, const ScreenMsg& m) {
             if (m.from("ARR" + std::to_string(d * 2))) sides[std::size_t(d)] = std::int8_t(std::max(-1, sides[std::size_t(d)] - 1));
             if (m.from("ARR" + std::to_string(d * 2 + 1))) sides[std::size_t(d)] = std::int8_t(std::min(1, sides[std::size_t(d)] + 1));
         }
+        paintControllers(fe);
         return true;
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) {
@@ -268,7 +350,7 @@ bool control(FrontEnd& fe, const ScreenMsg& m) {
 // ---- x LOAD 0x4ED4BC: loading screen; SM_TICK hands over to the match (0x45C1C0 sets the run flag) ----
 bool load(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
-    case SM_INIT: return false;
+    case SM_INIT: fe.music(""); return false; // 0x4ED4CD: music hook 2 (fade out)
     case SM_TICK: {
         auto& g = fe.game();
         if (g.selection.sides[0].team < 0 || g.selection.sides[1].team < 0) { // demo (title timeout) without teams

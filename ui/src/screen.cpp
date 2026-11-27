@@ -161,6 +161,7 @@ std::vector<ListColumn> parseListFormat(std::string_view f) {
 }
 
 std::string fillTemplate(const std::string& tmpl, const std::string& value) {
+    if (tmpl.find("%o") != std::string::npos) return {}; // object column: a shape placed by screen code, no text
     std::string out = tmpl;
     if (auto p = out.find("%s"); p != std::string::npos) out.replace(p, 2, value);
     return out;
@@ -194,7 +195,19 @@ std::vector<DrawCommand> Screen::draw() {
             const formats::FshBitmap* b = shape(*f, tag, index);
             if (!b) return miss("image", std::format("{}:{}", fname, index >= 0 ? std::to_string(index) : tag));
             ++resolved_;
-            out.push_back({o.z, int(i), DrawImage{f, b, {0, 0, b->width, b->height}, {x, y, b->width, b->height}, blend}});
+            DrawImage d{f, b, {0, 0, b->width, b->height}, {x, y, b->width, b->height}, blend};
+            if (!s.palette.empty() && !b->indices.empty()) { // 0x517868: RGB of the replaced palette entries
+                auto pal = b->palette;
+                for (auto [e, argb] : s.palette)
+                    if (e >= 0 && std::size_t(e) < pal.size())
+                        pal[std::size_t(e)] = {std::uint8_t(argb >> 16), std::uint8_t(argb >> 8), std::uint8_t(argb), pal[std::size_t(e)][3]};
+                auto copy = std::make_shared<formats::FshBitmap>(*b);
+                for (std::size_t p = 0; p < copy->indices.size() && p * 4 + 3 < copy->rgba.size(); ++p)
+                    if (copy->indices[p] < pal.size())
+                        for (int c = 0; c < 3; ++c) copy->rgba[p * 4 + std::size_t(c)] = pal[copy->indices[p]][std::size_t(c)];
+                d.bitmap = copy.get(), d.owned = std::move(copy);
+            }
+            out.push_back({o.z, int(i), std::move(d)});
         };
         auto drawString = [&](const std::string& in, int fontId, int colourId, TextAlign align, Rect box) {
             // The exe's text printer takes inline "{c<n>}" colour codes (e.g. fixture rows 0x573624, standings
@@ -231,8 +244,9 @@ std::vector<DrawCommand> Screen::draw() {
         ButtonState state = s.disabled ? ButtonState::Disabled : int(i) == pressed_ ? ButtonState::Pressed : int(i) == focus_ ? ButtonState::Hilited : ButtonState::Normal;
         switch (LayoutObjectType(o.type)) {
         case LayoutObjectType::Image: {
-            std::string tag = o.intProp("TITLE", 0) ? languageShapeTag(res_->language()) : o.sname;
-            image(o.fname, tag, s.shapeNo >= 0 ? s.shapeNo : o.intProp("DEFAULTSHAPENO", o.intProp("SHAPEINDEX", -1)), o.x, o.y, blend);
+            std::string tag = o.intProp("TITLE", 0) ? languageShapeTag(res_->language()) : s.shapeTag.value_or(o.sname);
+            int idx = s.shapeTag ? -1 : s.shapeNo >= 0 ? s.shapeNo : o.intProp("DEFAULTSHAPENO", o.intProp("SHAPEINDEX", -1));
+            image(o.fname, tag, idx, o.x, o.y, blend);
             break;
         }
         case LayoutObjectType::Text:
@@ -250,7 +264,10 @@ std::vector<DrawCommand> Screen::draw() {
             const auto& k = keys[std::size_t(state)];
             const std::string* tag = firstProp(o, {k[0], k[1]});
             if (!tag) tag = firstProp(o, {"NORMALSHAPEID", "NSHAPEID"});
-            image(o.fname, tag ? *tag : o.sname, -1, o.x, o.y, blend);
+            // 0x50D930: each FNAME line is one shape set; the current set (+0xAD) picks the file. The NEXTSET
+            // handler 0x50E1D1 wraps to set 0 at the count (+0xAC), so a value n shows set n % count.
+            const std::string& file = o.fnames.size() > 1 ? o.fnames[std::size_t(s.shapeSet) % o.fnames.size()] : o.fname;
+            image(file, tag ? *tag : o.sname, -1, o.x, o.y, blend);
             auto [dx, dy] = pairProp(o, "TEXTOFFSET");
             const std::string* c = firstProp(o, {k[2], k[3]});
             if (!c) c = firstProp(o, {"NORMALTEXTCOLOURID", "NTEXTCOLOURID"});
@@ -300,6 +317,26 @@ std::vector<DrawCommand> Screen::draw() {
             break;
         }
         case LayoutObjectType::Bar:
+            // 0x50D088/0x50D200/0x50D468: without SCALABLE=1 every FSH entry is one bar step; value v of
+            // MAXVALUE (default 100, 0x50CFEC) shows entry v*count/max - 1 (entry 0 at v = 0). OMBAR_SETSHAPENO
+            // overrides. SCALABLE bars (one shape clipped by v/max along DIRECTION) draw the whole shape.
+            // DIRECTION (jump table 0x50D458) anchors the step shape: 1 at the right edge (x + width - shape
+            // width, 0x50D600), 2 at the bottom (y + height - shape height, 0x50D650), 0/3 at x,y.
+            if (s.shapeNo < 0 && o.intProp("SCALABLE", 0) != 1 && !isNullFsh(o.fname)) {
+                if (auto f = resolveFsh(o.fname); f && !f->entries.empty()) {
+                    int n = int(f->entries.size()), mx = std::max(1, o.intProp("MAXVALUE", 100));
+                    int v = std::clamp(s.value, 0, mx);
+                    int e = std::clamp(v ? v * n / mx - 1 : 0, 0, n - 1);
+                    int x = o.x, y = o.y;
+                    if (const auto& bm = f->entries[std::size_t(e)].bitmap) {
+                        int dir = o.intProp("DIRECTION", 0);
+                        if (dir == 1) x += o.width - bm->width;
+                        else if (dir == 2) y += o.height - bm->height;
+                    }
+                    image(o.fname, o.sname, e, x, y, blend);
+                    break;
+                }
+            }
             image(o.fname, o.sname, s.shapeNo >= 0 ? s.shapeNo : o.intProp("SHAPEINDEX", -1), o.x, o.y, blend);
             break;
         case LayoutObjectType::List: {
@@ -331,7 +368,44 @@ std::vector<DrawCommand> Screen::draw() {
             }
             break;
         }
-        default: // formation pitch, bracket, video, chat, fade text: contents come from screen code
+        case LayoutObjectType::Formation: {
+            const FieldModel& fm = s.field;
+            auto tag = [&](const char* k, const char* fb) { const std::string* t = o.prop(k); return t ? *t : std::string(fb); };
+            image(o.fname, tag("FID", o.sname.c_str()), -1, o.x, o.y, blend);
+            if (fm.arrow >= 0) {
+                auto [ax, ay] = pairProp(o, std::format("AXY{}", fm.arrow));
+                image(o.fname, tag(std::format("AID{}", fm.arrow).c_str(), ""), -1, o.x + ax, o.y + ay, blend);
+            }
+            auto f = resolveFsh(o.fname);
+            auto [fx, fy] = pairProp(o, "FONTXY");
+            for (std::size_t p = 0; p < fm.players.size(); ++p) {
+                const auto& pl = fm.players[p];
+                bool hl = int(p) == fm.hilite;
+                std::string t = pl.keeper ? tag(hl ? "GHLID" : "GID", "") : tag(hl ? "PHLID" : "PID", "");
+                const formats::FshBitmap* b = f ? shape(*f, t, -1) : nullptr;
+                int w = b ? b->width : 0, h = b ? b->height : 0;
+                image(o.fname, t, -1, pl.x - w / 2, pl.y - h / 2, blend);
+                if (o.intProp("NUMBERS", 0) && !pl.number.empty())
+                    drawString(pl.number, o.intProp("FONTID", 0), o.intProp(hl ? "COLORHL" : "COLOR", 0), TextAlign::Center,
+                               {pl.x + fx - w / 2, pl.y + fy - h / 2, w, h});
+            }
+            break;
+        }
+        case LayoutObjectType::FadeText: {
+            const FadeModel& fm = s.fade;
+            int frames = std::max(1, o.intProp("FADESPEED", 1)), lh = o.intProp("LINEHEIGHT", 0);
+            auto alpha = [a = std::uint32_t((fm.step + 1) * 255 / frames)](std::uint32_t c) { return (c & 0xFFFFFF) | ((c >> 24) * a / 255) << 24; };
+            int font = fm.font >= 0 ? fm.font : o.intProp("FONTID", 0);
+            for (std::size_t l = 0; l < fm.lines.size(); ++l) {
+                std::size_t before = out.size();
+                drawString(fm.lines[l], font, o.intProp("TEXTCOLOURID", 0), TextAlign(std::clamp(o.intProp("ALIGN", 1), 0, 2)),
+                           {o.x, o.y + lh * int(l), o.width, lh});
+                for (std::size_t k = before; k < out.size(); ++k)
+                    if (auto* t = std::get_if<DrawText>(&out[k].cmd)) t->argb = alpha(t->argb), t->shadowArgb = alpha(t->shadowArgb);
+            }
+            break;
+        }
+        default: // bracket, video, chat: contents come from screen code
             if (!isNullFsh(o.fname) && !o.sname.empty()) image(o.fname, o.sname, -1, o.x, o.y, blend);
             break;
         }
@@ -359,7 +433,17 @@ void Screen::setText(std::string_view name, std::string text) { if (auto* s = st
 void Screen::setTextId(std::string_view name, int textId) {
     if (auto* s = st(name)) s->text.reset(), s->textId = textId;
 }
-void Screen::setShapeNo(std::string_view name, int index) { if (auto* s = st(name)) s->shapeNo = index; }
+void Screen::setShapeNo(std::string_view name, int index) { if (auto* s = st(name)) s->shapeNo = index, s->shapeTag.reset(); }
+void Screen::setShapeName(std::string_view name, std::string tag) { if (auto* s = st(name)) s->shapeTag = std::move(tag); }
+void Screen::setPaletteEntry(std::string_view name, int entry, std::uint32_t argb) {
+    if (auto* s = st(name)) {
+        std::erase_if(s->palette, [&](const auto& e) { return e.first == entry; });
+        s->palette.emplace_back(entry, argb);
+    }
+}
+void Screen::setShapeSet(std::string_view name, int set) {
+    if (auto* s = st(name)) s->shapeSet = std::max(0, set);
+}
 void Screen::setCheck(std::string_view name, bool on) { if (auto* s = st(name)) s->checked = on; }
 bool Screen::check(std::string_view name) const {
     int i = find(name);
@@ -371,6 +455,37 @@ void Screen::setValue(std::string_view name, int v) { if (auto* s = st(name)) s-
 int Screen::value(std::string_view name) const {
     int i = find(name);
     return i >= 0 && std::size_t(i) < state_.size() ? state_[std::size_t(i)].value : 0;
+}
+std::pair<int, int> Screen::shapeSize(std::string_view object, const std::string& tag) {
+    int i = find(object);
+    if (i < 0) return {0, 0};
+    auto f = resolveFsh(layout_.objects[std::size_t(i)].fname);
+    const formats::FshBitmap* b = f ? shape(*f, tag, -1) : nullptr;
+    return b ? std::pair<int, int>{b->width, b->height} : std::pair<int, int>{0, 0};
+}
+Screen::FieldModel& Screen::field(std::string_view name) {
+    auto* s = st(name);
+    if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
+    return s->field;
+}
+Screen::FadeModel& Screen::fade(std::string_view name) {
+    auto* s = st(name);
+    if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
+    return s->fade;
+}
+int Screen::fadeFrames(std::string_view name) const {
+    int i = find(name);
+    return i < 0 ? 1 : layout_.objects[std::size_t(i)].intProp("FADESPEED", 1);
+}
+void Screen::tickObjects() {
+    state_.resize(layout_.objects.size());
+    for (std::size_t i = 0; i < state_.size(); ++i) {
+        if (layout_.objects[i].type != int(LayoutObjectType::FadeText)) continue;
+        auto& f = state_[i].fade;
+        int frames = layout_.objects[i].intProp("FADESPEED", 1);
+        if (f.state == 1 && ++f.step >= frames) f.state = 4, f.step = frames - 1;
+        else if (f.state == 2 && --f.step == 0) f.state = 4;
+    }
 }
 Screen::ListModel& Screen::list(std::string_view name) {
     auto* s = st(name);

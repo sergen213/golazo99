@@ -42,6 +42,7 @@ EXCLUDE = {
     'match.dispatcher',      # exe: function pointer; port: index
     'match.setPieceAimCtrl', # exe: controller pointer
     'match.nextPeriod',      # DAT_005AAB98 belongs to Match_run, not the sim globals block
+    'match.skillPlayer',     # cleared by the possession-stats tracker 0x46A9C4 (presentation, not ported); no sim reader
     'opt.winTarget', 'opt.firstLegGoals', 'opt.teamPlayers',  # strided per-team blocks (+t*0x134)
     'match.stats', 'match.so', 'match.kickOrder',  # nested structs mapped separately when needed
     'ball.net',              # four separate globals DAT_0066BA2C..38 (contiguous: kept below explicitly)
@@ -151,8 +152,13 @@ REC_KINDS = {
     'f1c8': 1, 'f1cc': 1, 'f1d0': 1, 'oneTouch': 1, 'f1d4': 1, 'f1d8': 1, 'f1dc': 1, 'f1e0': 1, 'f1e4': 1,
     'f1e8': 1, 'f1ec': 1, 'f1f0': 1,
 }
-NESTED = {'AnimCtl': 'anim', 'KickRequest': 'kick'}
-REC_EXCLUDE = {'arrivalCb'}  # exe: callback pointer, port: id (mapping not traced)
+NESTED = {'AnimCtl': 'anim', 'KickRequest': 'kick', 'KickVec': 'vec'}
+REC_EXCLUDE = {
+    'arrivalCb',       # exe: callback pointer, port: id (mapping not traced)
+    # Kick_planToPoint 0x4D0BF0 passes the caller's EDX record straight to Kick_plan, which copies 4 dwords
+    # (0x4D0DC0); the 4th is whatever follows each caller's 3-dword record. Write-only: never read.
+    'kick.vec.angle',
+}
 
 
 def record_fields(hdr, struct, stop=None):

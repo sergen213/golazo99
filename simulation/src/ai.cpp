@@ -563,12 +563,12 @@ void Team_attackAi_4D2F24(World& w, int team) {
             const int pid = T.players[i];
             PlayerState& p = w.players[pid];
             if (p.role == 4) continue;
-            if (p.ctrl == 0) {
-                if (pid == T.possWinner || pid == T.f1e8 || (p.flags22c & 1) || injured(w, pid) ||
-                    p.state == 0x309 || p.state == 0x280 || Player_isState100Kind1(w, pid) ||
-                    Player_isState100Kind0(w, pid) || p.state == 0x81 || p.markTarget ||
-                    !(p.flags22c & 0x2000) || p.f014 < 4)
-                    continue;
+            if (p.ctrl == 0) { // 0x4D3486: any of these jumps to the evaluation 0x4D340D
+                const bool eval = pid == T.possWinner || pid == T.f1e8 || (p.flags22c & 1) || injured(w, pid) ||
+                                  p.state == 0x309 || p.state == 0x280 || Player_isState100Kind1(w, pid) ||
+                                  Player_isState100Kind0(w, pid) || p.state == 0x81 || p.markTarget ||
+                                  ((p.flags22c & 0x2000) && static_cast<std::uint32_t>(p.f014) >= 4);
+                if (!eval) continue;
             }
             Formation_attackParticipation(w, p.posCb, pid, o, -1, 1);
             const std::uint32_t dist =

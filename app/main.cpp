@@ -43,7 +43,9 @@ constexpr const char* kUsage =
     "  --screenshot or --match-ticks it runs offscreen: N ticks (0 = full time), PNGs <stem>_t<tick>.png.\n"
     "  network (docs/NETWORK_PROTOCOL.md): --scene match --net-host | --net-join ADDR[:PORT]|lan\n"
     "              [--net-port 1106] [--net-machines 2..8] [--net-sides h,a] [--net-name NAME];\n"
-    "  with --match-ticks N the lockstep match runs headless and logs the final state hash.\n";
+    "  with --match-ticks N the lockstep match runs headless and logs the final state hash.\n"
+    "  profiling (docs/PERFORMANCE.md): --scene match --perf-report out.md [--present fifo|mailbox|immediate]\n"
+    "  (windowed with --smoke --match-ticks N; offscreen renders + reads back every tick).\n";
 
 std::uint32_t parseUint(std::string_view s) {
     std::uint32_t v = 0;
@@ -120,6 +122,14 @@ int run(int argc, char** argv) {
         else if (a == "--net-machines") matchRun.netMachines = int(parseUint(next()));
         else if (a == "--net-sides") matchRun.netSides = next();
         else if (a == "--net-name") matchRun.machineName = next();
+        else if (a == "--perf-report") matchRun.perfReport = next();
+        else if (a == "--present") {
+            auto m = next();
+            if (m == "fifo") cfg.presentMode = VK_PRESENT_MODE_FIFO_KHR;
+            else if (m == "mailbox") cfg.presentMode = VK_PRESENT_MODE_MAILBOX_KHR;
+            else if (m == "immediate") cfg.presentMode = VK_PRESENT_MODE_IMMEDIATE_KHR;
+            else throw std::invalid_argument("--present fifo|mailbox|immediate");
+        }
         else if (a == "--match-shots") {
             std::string v(next());
             for (std::size_t p = 0; p < v.size();) {

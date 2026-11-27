@@ -10,6 +10,7 @@
 #include "f99/net/session.hpp"
 #include "f99/presentation/camera.hpp"
 #include "f99/presentation/match_scene.hpp"
+#include "f99/presentation/replay.hpp"
 #include "f99/renderer/vulkan.hpp"
 #include "f99/sim/sim.hpp"
 
@@ -23,6 +24,9 @@
 
 namespace f99::audio {
 class Mixer;
+}
+namespace f99::perf {
+class Report;
 }
 namespace f99::input {
 class Input;
@@ -87,7 +91,16 @@ public:
     void attachAudio(audio::Mixer* mixer);
 
     void setPad(int controller, std::uint32_t bits) { runner_->setPadBits(controller, bits); }
-    // One 30 Hz game tick: sim step, snapshot, camera, audio. False once the match is over.
+    // Instant replay (docs/REPLAY_CUTSCENES.md): recording + auto replay after goals (options +0x25).
+    // Off by default; a replay tick does not step the sim, so lockstep network matches keep it off.
+    void setReplayEnabled(bool on) { replayEnabled_ = on; }
+    // The pause event (menu event 1, Esc / Start) during an auto replay skips it instead of pausing:
+    // MatchLoop_selectMode 0x41BB49 tests 0x460E44(0xD) == 1 and does not run the pause keys 0x41AF54.
+    void skipReplay() { skipRequest_ = true; }
+    [[nodiscard]] bool replaying() const { return replay_.mode() != presentation::ReplayDirector::Mode::Play; }
+    [[nodiscard]] const presentation::ReplayDirector& replay() const { return replay_; }
+    // One 30 Hz game tick: sim step, record, snapshot, camera, audio — or, while a replay plays, one
+    // replay step (MatchLoop_stepTick modes 1/2). False once the match is over.
     bool tick();
     // Frame interpolated `alpha` (0..1) from the previous to the current tick (attachRenderer first).
     const render::Frame& frame(float alpha, bool enhanced);
@@ -100,6 +113,7 @@ public:
     [[nodiscard]] const audio::match::Director* director() const { return director_.get(); }
     [[nodiscard]] gameplay::MatchResult result() const { return resultOf(world()); }
     presentation::MatchCamera camera;
+    perf::Report* perf = nullptr; // per-frame profiling (--perf-report): sim / audio / snapshot / scene times
 
 private:
     std::filesystem::path gameDir_;
@@ -114,6 +128,18 @@ private:
     std::unique_ptr<presentation::MatchScene> scene_;
     ClipMap clips_;
     presentation::MatchSnapshot base_, prev_, cur_;
+    // replay
+    bool replayEnabled_ = false;
+    presentation::ReplayDirector replay_;
+    presentation::RecordIdentity identity_;
+    presentation::HudView liveHud_;
+    presentation::MatchCamera gameCamera_, replayCamera_; // 0x62C784 / 0x62C788 camera copies (0x436D00)
+    bool replayCameraSaved_ = false;                     // 0x62C78C
+    std::size_t triggersSeen_ = 0;
+    bool skipRequest_ = false;
+    void replayTick();
+    void enterReplay();
+    void leaveReplay();
     // audio
     std::unique_ptr<audio::match::AudioData> audioData_;
     std::unique_ptr<audio::match::Director> director_;
@@ -134,6 +160,7 @@ struct MatchPlayOptions {
     // Network game (docs/NETWORK_PROTOCOL.md): pad words go through the lockstep session; `in`'s devices
     // with a side are this machine's devices in roster order. The session must be Running.
     net::Session* net = nullptr;
+    perf::Report* perf = nullptr; // --perf-report: per-frame timings, renderer counters, pacing
 };
 
 // Windowed match from kick-off to full time (ESC: pause menu PMPAUSG, Resume / Quit Match). Returns
@@ -155,6 +182,7 @@ struct MatchOffscreen {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
     bool radar = false, numbers = false; // options +0x2A / +0x2B
+    perf::Report* perf = nullptr; // --perf-report: render every tick (renderOffscreen) and profile it
 };
 // Returns the result (also when stopped at maxTicks before full time).
 gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setup, const MatchOffscreen& o);
@@ -176,6 +204,7 @@ struct MatchSceneRun {
     int netMachines = 2;
     std::string netSides;        // local devices' sides in device order, e.g. "h" or "a,h" (default host h, client a)
     std::string machineName = "Machine Name";
+    std::string perfReport;      // non-empty: write the profile (Markdown, docs/PERFORMANCE.md) to this file
 };
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config);
 

@@ -4,6 +4,7 @@
 #include "check.hpp"
 #include "f99/gameplay/game.hpp"
 #include "f99/gameplay/tactics.hpp"
+#include "f99/gameplay/tm_editor.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -88,6 +89,39 @@ std::uint64_t packRoundTrip(const char* oracle) {
     return h;
 }
 
+// TM module: load (0x52507C) + line edit (0x525A80 -> 0x5255EC -> 0x5230D0); mirrors otm.edit.
+std::uint64_t lineEdit(const char* oracle) {
+    std::vector<std::uint8_t> ref;
+    if (oracle) {
+        std::ifstream f(oracle, std::ios::binary);
+        ref.assign(std::istreambuf_iterator<char>(f), {});
+    }
+    auto g = gameplay::Game::load(gameDirOrSkip());
+    std::uint64_t h = 0xCBF29CE484222325ull;
+    int bad = 0;
+    constexpr std::size_t kEntry = 6 + 0x60 + 0x178;
+    for (std::size_t t = 0; t < g.data.db.teams.size(); ++t) {
+        gameplay::TmEditor e;
+        e.load(g, t, int(t % 3));
+        auto lines = e.lines();
+        static constexpr int kD[4] = {1, -1, 2, -2};
+        lines[t % 3][1 + t % 3] += kD[t % 4];
+        std::uint32_t r = e.setLines(g, lines);
+        std::uint8_t got[0x60 + 0x178];
+        for (std::size_t i = 0; i < 24; ++i)
+            for (int k = 0; k < 4; ++k) got[i * 4 + std::size_t(k)] = std::uint8_t(std::uint32_t(lines[i / 8][i % 8]) >> (8 * k));
+        std::copy(e.block().begin(), e.block().end(), got + 0x60);
+        h = fnv(h, {reinterpret_cast<const std::uint8_t*>(&r), 4}), h = fnv(h, got);
+        if (ref.empty()) continue;
+        const std::uint8_t* x = ref.data() + t * kEntry;
+        if (std::uint32_t(x[2] | x[3] << 8 | x[4] << 16 | x[5] << 24) != r && bad++ < 60) std::printf("team %zu ret native %u\n", t, r);
+        for (std::size_t i = 0; i < sizeof got; ++i)
+            if (x[6 + i] != got[i] && bad++ < 60) std::printf("team %zu +%#zx: native %02x exe %02x\n", t, i, got[i], x[6 + i]);
+    }
+    if (!ref.empty()) std::printf("lines: %d differing\n", bad);
+    return h;
+}
+
 } // namespace
 
 int main() {
@@ -97,8 +131,11 @@ int main() {
     std::printf("default blocks fnv %016llx\n", static_cast<unsigned long long>(h));
     std::uint64_t hp = packRoundTrip(std::getenv("F99_TACTICS_PACK_ORACLE"));
     std::printf("pack round trip fnv %016llx\n", static_cast<unsigned long long>(hp));
+    std::uint64_t hl = lineEdit(std::getenv("F99_TM_LINES_ORACLE"));
+    std::printf("line edit fnv %016llx\n", static_cast<unsigned long long>(hl));
     // Exe outputs (otactics.py dump_all / dump_pack, FIFA 99 v1.1 English FCDB).
     CHECK(h == 0x1a606fd44dbafad1ull);
     CHECK(hp == 0x23f188151db66276ull);
+    CHECK(hl == 0xa5ae43cb29c55e83ull); // otm.py dump_lines
     return 0;
 }

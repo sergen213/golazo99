@@ -102,7 +102,14 @@ Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips), `test_matchrender
 helpers, camera conventions/state machine), `test_matchrender_demo` (all cameras, original + wide, zero
 validation messages, scoreboard pixel).
 
+## Replay
+Auto replays render from the exe's per-tick record (`snapshotOfRecord` = FUN_00468370, positions interpolated
+between records by the playback fraction) with camera mode 0 and the replay frame delta as camera time; see
+docs/REPLAY_CUTSCENES.md.
+
 ## Not done / open
-Weather particles (`FUN_004221A4`), animated crowd textures (`FUN_0041E954`), player tint from the brightness
-grid, shadow levels 0/1 (quad/feet) drawn with `shmed`, cut-scene camera scripts, set-piece aiming arrow,
-off-screen indicator arrows, linesmen, automatic presentation cameras 12–24.
+Weather particles (`FUN_004221A4`), player tint from the brightness grid, shadow levels 0/1 (quad/feet) drawn
+with `shmed`, cut-scene camera scripts (mode 25, docs/REPLAY_CUTSCENES.md), replay transition wipe 0x4051B4,
+set-piece aiming arrow, off-screen indicator arrows, linesmen, automatic presentation cameras 12–24.
+Animated crowd textures (`FUN_0041E954`, set up by 0x41E4EC from FSH shape comments `TANIM`, 0x56CC38): none of
+the 416 shipped FSH files carries a `TANIM` comment, so nothing animates with the original data either.

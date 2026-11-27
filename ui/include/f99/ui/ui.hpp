@@ -87,6 +87,7 @@ struct DrawImage {
     // enables SRCALPHA/INVSRCALPHA blending and an alpha>0 test once and never toggles them, so every
     // textured draw is alpha-blended; composite() does the same.
     bool alphaBlend = true;
+    std::shared_ptr<const formats::FshBitmap> owned; // recoloured copy (OMPICT palette entries); `bitmap` points here
 };
 struct DrawRect {
     Rect rect;
@@ -165,6 +166,35 @@ public:
         void add(std::vector<std::string> cols) { items.push_back(std::move(cols)), status.push_back(0); } // OMLIST_ADDITEM
         [[nodiscard]] int size() const { return int(items.size()); }
     };
+    // Formation pitch (objecttype 15, class 0x5103AC..0x511F20): players at screen positions computed by screen code
+    // (team management 0x525918/0x525804), drawn by 0x511240 with the GID/GHLID (keeper) or PID/PHLID shapes
+    // centred on the position, the shirt number (NUMBERS=1) at FONTXY, and arrow AID<n> at AXY<n> (n = arrow).
+    struct FieldModel {
+        struct Player {
+            int x = 0, y = 0;
+            bool keeper = false;
+            std::string number;
+        };
+        std::vector<Player> players;
+        int hilite = -1, arrow = -1;
+    };
+    FieldModel& field(std::string_view name); // throws std::out_of_range when absent
+    // Fade text (objecttype 22, class 0x51D004): lines drawn LINEHEIGHT apart with FONTID / ALIGN / TEXTCOLOURID,
+    // alpha (step+1)*255/FADESPEED (0x51D140); the step moves one per frame (0x51D220).
+    struct FadeModel {
+        std::vector<std::string> lines;
+        int font = -1;            // +0x110 set by screen code (-1 = layout FONTID)
+        int state = 4, step = 0;  // +0x13A (1 fading in, 2 fading out, 4 idle), +0x138
+        void clear() { lines.clear(); }                                            // 0xD9 (0x51D3F8)
+        void add(std::string t) { if (lines.size() < 0x20) lines.push_back(std::move(t)); } // 0xDA (0x51D28C)
+        void fadeIn() { state = 1, step = 0; }                                     // 0xD7
+        void fadeOut(int frames) { state = 2, step = frames; }                     // 0xD8 (0x51D46C)
+    };
+    FadeModel& fade(std::string_view name); // throws std::out_of_range when absent
+    [[nodiscard]] int fadeFrames(std::string_view name) const; // FADESPEED (default 1, ctor 0x51CD64)
+    void tickObjects(); // per-frame object update (fade text 0x51D220)
+    // Size of shape `tag` of an object's FSH ({0, 0} when it does not resolve).
+    [[nodiscard]] std::pair<int, int> shapeSize(std::string_view object, const std::string& tag);
     [[nodiscard]] int find(std::string_view name) const;   // 0x488D60 (object by OBJECTNAME), -1 when absent
     [[nodiscard]] const std::string& name(int object) const { return layout_.objects.at(std::size_t(object)).name; }
     void show(std::string_view name, bool on = true);      // OM_SHOW / OM_HIDE (no-op for unknown names)
@@ -172,6 +202,9 @@ public:
     void setText(std::string_view name, std::string text); // OMTEXT_SETTEXT / OMBUT_SETTEXT (cp1252)
     void setTextId(std::string_view name, int stringIndex); // OMTEXT_SETTEXTID / OMBUT_SETTEXTID (FCLG string index)
     void setShapeNo(std::string_view name, int index);     // OMPICT_SETSHAPENO / OMBAR_SETSHAPENO (FSH entry index)
+    void setShapeName(std::string_view name, std::string tag); // image msg 0x57 (0x51753C): entry by 4-char tag
+    void setPaletteEntry(std::string_view name, int entry, std::uint32_t argb); // image msg 0x4F (0x517868)
+    void setShapeSet(std::string_view name, int set); // button shape set (OMBUT_NEXTSET 0x50E1D1 steps, wraps at count)
     void setCheck(std::string_view name, bool on);         // OMCHECK_SETSTATUS
     [[nodiscard]] bool check(std::string_view name) const; // OMCHECK_GETSTATUS
     void setValue(std::string_view name, int v);           // OMSLIDE_SETVALUE / OMBAR_SETVALUE
@@ -188,9 +221,13 @@ private:
         std::optional<bool> shown;     // overrides the layout's SHOW
         bool disabled = false;
         std::optional<std::string> text;
-        int textId = -1, shapeNo = -1, value = 0, mode = 0;
+        int textId = -1, shapeNo = -1, value = 0, mode = 0, shapeSet = 0;
+        std::optional<std::string> shapeTag;
+        std::vector<std::pair<int, std::uint32_t>> palette; // replaced palette entries of a paletted shape
         std::optional<bool> checked;
         ListModel list;
+        FieldModel field;
+        FadeModel fade;
     };
     std::vector<ObjState> state_;
     ObjState* st(std::string_view name);

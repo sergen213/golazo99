@@ -67,7 +67,8 @@ struct FrameTime {
 // Territory statistics FUN_004560D8 (percent of the period spent per third).
 struct Territory {
     std::int32_t frames[3] = {}; // DAT_0065f430 middle, 0x65F434 z > length/6, 0x65F438 z < -length/6
-    std::int32_t percent[3] = {}; // 0x65F43C / 0x65F43E / 0x65F440 (u16 in the exe)
+    std::uint16_t percent[3] = {}; // 0x65F43C / 0x65F43E / 0x65F440
+    std::uint16_t pad = 0;         // keeps the hashed state padding-free
 };
 
 struct World {

@@ -55,15 +55,15 @@ static void original() {
     CHECK(bankroll(g, to) < before && g.teamManagement.transfers.size() == 1);
     CHECK(checkTransfer(g, p, to, to) == TransferResult::Refused);
     Game full = g;
-    while (full.data.db.teams[to].roster.size() < 25) full.data.db.teams[to].roster.push_back(9999);
+    while (squad(full, to).size() < 25) full.original.db.teams[to].roster.push_back(9999); // squads = FCDB roster + xfer.db (0x4ABD90)
     CHECK(checkTransfer(full, full.data.db.teams[from].roster[0], from, to) == TransferResult::BuyerFull);
     Game few = g;
-    few.data.db.teams[from].roster.resize(16);
+    few.original.db.teams[from].roster.resize(16);
     CHECK(checkTransfer(few, few.data.db.teams[from].roster[0], from, to) == TransferResult::SellerTooFew);
     Game poor = g;
     poor.data.db.teams[to].budget = 0;
     for (auto& pl : poor.data.db.players) pl.value = 0xFFFF;
-    poor.original = poor.data; // nothing sold -> bankroll = 0
+    for (auto& pl : poor.original.db.players) pl.value = 0xFFFF; // bankroll = 0 + n * v - (n + 1) * v < 0
     CHECK(checkTransfer(poor, poor.data.db.teams[from].roster[0], from, to) == TransferResult::NoMoney);
 
     // Native save round trip (competition + transfers + edited player in the per-save database).

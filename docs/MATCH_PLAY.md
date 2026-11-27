@@ -11,6 +11,7 @@ fifa99 --scene match --match-ticks 2700 --match-shots 0,300,900,2700 --screensho
 fifa99 --scene frontend                       kick-off on the controller screen plays the match
 SDL_VIDEO_DRIVER=offscreen fifa99 --scene match --smoke --match-ticks 150   window path, stops after N ticks
 fifa99 --scene frontend --fe-script ... --screenshot fe.png --match-ticks N   offscreen FE -> match -> FE
+fifa99 --scene match ... --perf-report perf.md [--present fifo|mailbox|immediate]   profile (docs/PERFORMANCE.md)
 ```
 
 `--scene match` builds a friendly through the gameplay layer (`Game::load`, options.sav or the exe
@@ -82,8 +83,9 @@ only, optionally mixed to WAV with `--match-audio`. The SFX set (GAME0x/PLRS0x, 
 Keyboard/gamepad bindings from settings.ini (`f99_input`). F1..F8 cameras (`Match_handleKeys`
 0x41AF54), ESC or the pad pause bit 0x2000: pause menu `DATA/BEART/PMPAUSG` (original layout, mouse
 or arrows + Enter): Resume Match, Quit Match / Exit to Windows (quit returns no result). The other
-pause entries (replay, camera/controller select, team management, options, statistics, restart)
-and the mode title text are not wired.
+pause entries (instant replay, camera/controller select, team management, options, statistics, restart)
+and the mode title text are not wired. Auto replay after a goal (options +0x25, local matches only):
+ESC / the pad pause bit skip it (0x41BB49), F1..F8 are ignored while it plays (docs/REPLAY_CUTSCENES.md).
 
 ## Multiplayer
 

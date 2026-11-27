@@ -20,6 +20,7 @@ bool g_blinkOn = false;
 // 0x4FA084(al): select video and switch to FEVIDEO. Ids index the table at 0x56E1E0:
 // 0 data\video\ealogo.mad, 1 intropc.mad, 2.. club intros (liverp, manchest, torino, milan, madrid, ...).
 void playVideo(FrontEnd& fe, int id) {
+    fe.music(""); // 0x4FA087: music hook 2 (fade out)
     g_video = id;
     fe.gotoScreen("FEVIDEO");
 }
@@ -27,7 +28,7 @@ void playVideo(FrontEnd& fe, int id) {
 // 0x4F9E44: what follows a finished/skipped video.
 void videoEnded(FrontEnd& fe) {
     if (g_video == 0 || g_video == 2) return playVideo(fe, 1);
-    if (g_video == 1) return fe.gotoScreen("TITLE"); // 0x4F9E30 (0x4ADF98 = FE music hook, see FRONTEND.md)
+    if (g_video == 1) return fe.music("title"), fe.gotoScreen("TITLE"); // 0x4F9E30: music hook 1 (resume) then title
     switch (fe.game().mode) { // club intro before a match: mode's loading screen
     case GameMode::Friendly: fe.gotoScreen("FLOAD"); break;
     case GameMode::DreamLeague: fe.gotoScreen("ELOAD"); break;
@@ -39,7 +40,7 @@ void videoEnded(FrontEnd& fe) {
 // LEGALSCR 0x4FA0C0: 5 s (500 ticks) then the EA logo video; button presses are swallowed.
 bool legal(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
-    case SM_INIT: g_t0 = fe.clock(); return true;
+    case SM_INIT: g_t0 = fe.clock(); fe.music(""); return true; // 0x4FA108..0x4FA112
     case SM_TICK:
         if (fe.clock() - g_t0 > 500) playVideo(fe, 0);
         return true;

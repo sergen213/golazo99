@@ -1227,7 +1227,7 @@ L5409c9:
                 }
             }
             if (fast && moving && p.turnClass == 0) reach += 0x20;
-            if (iabs(angSigned_W3(p.facing - dir)) > 0xab) {
+            if (iabs(angSigned_W3(p.angleBall - dir)) > 0xab) { // M+0x70 (0x540A4E)
                 const Vec3 t18 = offsetInDirection(p.posI, reach, dir); // y unused below
                 if (iabs(t18.x) < w.pitch.halfWidth && iabs(t18.z) < w.pitch.halfLength) { // 0x540FC7
                     Ball_kickGroundPass(w, pid, t18, 0xa, 0);
@@ -2024,7 +2024,7 @@ bool Player_interceptTarget_542EA0(World& w, int /*pid: exe uses DAT_0065F2A4*/,
         const std::int32_t dx = q.posI.x - p.posI.x, dz = q.posI.z - p.posI.z; // 0x5430EA
         const std::int32_t oct = octLength(dx, dz);
         const Angle ang = atan2i(dx, dz);
-        if (!(p.stateSub2 & 1) && octLength(q.posI.x - tgt.x, q.posI.z - tgt.z) <= 0x36) {
+        if (!(p.moveFlags & 1) && octLength(q.posI.x - tgt.x, q.posI.z - tgt.z) <= 0x36) {
             const Vec3 side = offsetInDirection(q.posI, 0x26, ang - 0x200); // 0x543187 (x/z only)
             loc.x = side.x;
             loc.z = side.z;
@@ -2033,7 +2033,7 @@ bool Player_interceptTarget_542EA0(World& w, int /*pid: exe uses DAT_0065F2A4*/,
             break; // -> 0x542FD4
         }
         const std::int32_t s = Math_asinRatio(0x36, oct); // 0x5431D8
-        if (p.stateTimer == 0) continue;
+        if (p.targetDist == 0) continue; // M+0x54 (0x5431E8)
         std::int32_t e = (Motion_dirToTarget(w, cur) - ang) & 0x3ff;
         if (e > 0x200) e -= 0x400;
         if (s <= best || s <= iabs(e)) continue;

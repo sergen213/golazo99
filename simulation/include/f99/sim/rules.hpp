@@ -215,6 +215,7 @@ const Vec3& Referee_posI(const World& w);         // 0x667668
 void Referee_onPhase_470C80(World& w, int kind); // speed cap + target for a phase / restart kind
 void MatchSeq_run(World& w, int id);            // table 0x581008[id]
 int SeqTrigger_busy(const World& w, int id);    // PTR 0x581BB4 (presentation triggers: never busy)
+void SeqTrigger_fire(World& w, int id);         // PTR 0x581BB0: only logs EventType::Trigger (replay/director input)
 void CutScene_play(World& w, int id);           // CutScene_playForEvent 0x4643F0 (no-script path)
 int CutScene_isReady(const World& w);           // 0x46520C
 

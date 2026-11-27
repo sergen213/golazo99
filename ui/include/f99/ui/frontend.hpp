@@ -71,6 +71,7 @@ struct AudioSink {
 class FrontEnd {
 public:
     FrontEnd(Resources& res, gameplay::Game& game, AudioSink* audio = nullptr);
+    void setAudio(AudioSink* audio) { audio_ = audio; }
     ~FrontEnd();
 
     [[nodiscard]] gameplay::Game& game() { return *game_; }

@@ -855,6 +855,7 @@ void Match_onEvent(World& w, int event, int team) {
         m.restartType = 0;
         CutScene_play(w, 0xc);
         Match_setPhase(w, 0xc, m.phaseTeam);
+        SeqTrigger_fire(w, 1); // 0x470FF3
         MatchSeq_push(w, 3);
         MatchSeq_push(w, 4);
         runNow = 1;
@@ -864,14 +865,12 @@ void Match_onEvent(World& w, int event, int team) {
         m.restartType = 0;
         m.status |= 1;
         MatchSeq_push(w, 4);
-        runNow = 1;
         w.emit(EventType::KickOff, team);
         break;
     case 1:
         m.restartType = 1;
         m.status |= 1;
         MatchSeq_push(w, 4);
-        runNow = 1;
         w.emit(EventType::ThrowIn, team);
         break;
     case 2:
@@ -879,14 +878,12 @@ void Match_onEvent(World& w, int event, int team) {
         ++m.stats[team].corners;
         m.restartType = 2;
         MatchSeq_push(w, 4);
-        runNow = 1;
         w.emit(EventType::Corner, team);
         break;
     case 3:
         m.status |= 1;
         m.restartType = 3;
         MatchSeq_push(w, 4);
-        runNow = 1;
         w.emit(EventType::GoalKick, team);
         break;
     case 4:
@@ -921,7 +918,6 @@ void Match_onEvent(World& w, int event, int team) {
             Match_lineUpRestart(w, 0);
             MatchSeq_push(w, 7);
             MatchSeq_push(w, 4);
-            runNow = 1;
         }
         break;
     }
@@ -931,6 +927,7 @@ void Match_onEvent(World& w, int event, int team) {
         m.phaseTeam = oppOf(w, teamOf(w, m.offender));
         m.restartType = m.foulInBox ? 4 : 5;
         MatchSeq_push(w, 5);
+        MatchSeq_push(w, 4); // 0x470FFE -> 0x471003 (runNow 1)
         runNow = 1;
         w.emit(EventType::Foul, teamOf(w, m.offender), m.offender, m.foulClass, m.victim);
         w.emit(m.foulInBox ? EventType::Penalty : EventType::FreeKick, m.phaseTeam);
@@ -948,6 +945,7 @@ void Match_onEvent(World& w, int event, int team) {
         m.restartType = 5;
         countOffside(w);
         MatchSeq_push(w, 6);
+        MatchSeq_push(w, 4); // 0x471437 -> 0x470FFE
         runNow = 1;
         w.emit(EventType::Offside, teamOf(w, m.offender), m.offender);
         break;
@@ -970,34 +968,32 @@ void Match_onEvent(World& w, int event, int team) {
         Match_setPhase(w, 9, team);
         Team_resetPlayersPeriod(w, 0, 1);
         Team_resetPlayersPeriod(w, 1, 1);
+        SeqTrigger_fire(w, 0); // 0x471500
         break;
     case 13:
         m.restartType = 5;
         m.status |= 1;
         MatchSeq_push(w, 0xd);
         MatchSeq_push(w, 4);
-        runNow = 1;
         break;
     case 15:
         m.restartType = 5;
         m.status |= 1;
         MatchSeq_push(w, 0xe);
         MatchSeq_push(w, 4);
-        runNow = 1;
         break;
     case 16: // goal kick after a near miss
         m.status |= 1;
         m.restartType = 3;
         MatchSeq_push(w, 0xf);
         MatchSeq_push(w, 4);
-        runNow = 1;
         w.emit(EventType::GoalKick, team);
         break;
     default: break; // 10, 14, > 16
     }
     Team_lateGameFormation(w, 0);
     Team_lateGameFormation(w, 1);
-    MatchSeq_startNext(w, runNow);
+    MatchSeq_startNext(w, runNow); // EDI: 1 only on the 0x471003 tail (cases 0, 7, 8) and case 9 (0x471448)
 }
 
 void Match_onShootoutEvent(World& w, int event, int team) {
@@ -1029,6 +1025,7 @@ void Match_onShootoutEvent(World& w, int event, int team) {
         const int k = findKeeper(w, other);
         if (w.teams[other].f1e4 >= 0 && k >= 0) Player_reset(w, k, nullptr, 6); // 0x4BBA2C(EDX 0, EBX 6)
         CutScene_play(w, 0xc);
+        SeqTrigger_fire(w, 1); // 0x47178D
         Match_setPhase(w, 0xc, m.phaseTeam);
         MatchSeq_push(w, 3);
         MatchSeq_push(w, 4);
@@ -1073,6 +1070,7 @@ void Match_onShootoutEvent(World& w, int event, int team) {
             MatchSeq_startNext(w, 0);
             return;
         }
+        SeqTrigger_fire(w, 2); // 0x471925
         Match_endPeriodSuddenDeath(w, r);
         MatchSeq_startNext(w, 0);
         return;
@@ -1084,6 +1082,7 @@ void Match_onShootoutEvent(World& w, int event, int team) {
         w.ball.flags &= ~1u;
         w.time.focus = -1;
         Match_setPhase(w, 9, team);
+        SeqTrigger_fire(w, 0); // 0x47198C
         w.emit(EventType::ShootoutKick, team, m.shootoutKicker);
         MatchSeq_push(w, 0xc);
         MatchSeq_startNext(w, 0);
@@ -1737,6 +1736,7 @@ void seq9PeriodEnd(World& w) { // 0x4723F8
         keepersReleaseAll(w); // 0x470188
         Referee_onPhase_470C80(w, m.nextPhase);
         Match_setPhase(w, m.nextPhase, m.endTeam);
+        SeqTrigger_fire(w, 9); // 0x47248C
         w.emit(EventType::PeriodEnd, m.endTeam, -1, m.nextPhase, m.periodType);
         if (m.nextPhase == 0x10 || m.nextPhase == 0x11) w.emit(EventType::MatchEnd, m.endTeam, -1, m.score[0], m.score[1]);
         if (w.opt.gameMode != 0 && w.opt.gameMode != 6 && (m.phase == 0x10 || m.phase == 0x11))
@@ -1835,6 +1835,7 @@ void seq8ShootoutMiss(World& w) { // 0x4727B4
         [[fallthrough]];
     case 4:
         if (scriptDone(w)) {
+            SeqTrigger_fire(w, 0x2a); // 0x4728E6
             if (!(m.flags278 & 0x80)) ffOn(w, 1);
             seqNext(m);
         }
@@ -1905,6 +1906,7 @@ void seq7GoalCelebration(World& w) { // 0x472C38
         m.flags278 |= 0x20;
         Referee_onPhase_470C80(w, m.restartType);
         Match_setPhase(w, 0xd, m.phaseTeam);
+        SeqTrigger_fire(w, 2); // 0x472CA9
         seqNext(m);
         return;
     case 1:
@@ -1923,6 +1925,7 @@ void seq7GoalCelebration(World& w) { // 0x472C38
         [[fallthrough]];
     case 4:
         if (scriptDone(w)) {
+            SeqTrigger_fire(w, 0x2a); // 0x472D8D
             if (!(m.flags278 & 0x80)) ffOn(w, 1);
             seqNext(m);
         }
@@ -1987,6 +1990,7 @@ void seq4TakeRestart(World& w) { // 0x472ED8
             Match_setPhase(w, rt, m.phaseTeam);
         }
         Referee_onPhase_470C80(w, rt); // 0x473042
+        SeqTrigger_fire(w, 0x14); // 0x47304C
         seqNext(m);
         [[fallthrough]];
     case 3:
@@ -2060,6 +2064,7 @@ void seq5FoulAndBooking(World& w) { // 0x4732A8
         Team_setPlayersState(w, 0, 0x18f, 0xff, 0xff);
         Team_setPlayersState(w, 1, 0x18f, 0xff, 0xff);
         m.f294 = m.victim;
+        SeqTrigger_fire(w, 4); // 0x473460
         seqNext(m);
         [[fallthrough]];
     }
@@ -2074,6 +2079,7 @@ void seq5FoulAndBooking(World& w) { // 0x4732A8
     case 5:
         m.flags278 |= 0x4000;
         m.seqTrigger = m.card ? 6 : 5;
+        SeqTrigger_fire(w, m.seqTrigger); // 0x47351C
         seqNext(m);
         return;
     case 6:
@@ -2095,6 +2101,7 @@ void seq5FoulAndBooking(World& w) { // 0x4732A8
             m.flags278 &= ~0x4000u;
             ffOff(w, 3);
             abandonMatch(w, t); // 0x4D03D0
+            SeqTrigger_fire(w, 0xa); // 0x4736B2
             Match_decidePeriodOutcome(w);
             Match_dispatchEvent(w, 9, 0);
         } else {
@@ -2118,6 +2125,7 @@ void seq6Offside(World& w) { // 0x4736F8
         Match_setPhase(w, 0xb, m.phaseTeam);
         m.f294 = m.offender;
         refApproachFoulSpot(w);
+        SeqTrigger_fire(w, 8); // 0x47379A
         seqNext(m);
     } else if (m.seqStep != 1) {
         return;
@@ -2330,6 +2338,7 @@ void MatchSeq_run(World& w, int id) { // table 0x581008
 }
 
 int SeqTrigger_busy(const World&, int) { return 0; } // PTR 0x581BB4: presentation triggers never block
+void SeqTrigger_fire(World& w, int id) { w.emit(EventType::Trigger, -1, -1, id); } // PTR 0x581BB0: log only
 
 // 0x4643F0 with DAT_0065EF54 & 0x40 clear (the script path 0x46442B is not modelled): DAT_0066341C = 1,
 // then 0x4644BE.. state 4 (Script_tick 0x463DD4 returns it to idle on the next tick).

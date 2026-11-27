@@ -566,7 +566,7 @@ void Player_dropBallAndReset(World& w, int pid) {
     p.flags22c = (p.flags22c & 0xffff0000u) | (p.flags22c & 0x7e7fu);
     p.speedCap = p.runMax;
     Ball_releaseFromPossessor(w, pid);
-    Player_setState(w, pid, 0, 0, 0);
+    Player_setState(w, pid, p.slot == 0 ? 4 : 0, 0, 0); // keeper: state 4 -> 0x200 (0x4BDF0B)
 }
 
 // 0x4BE804 (EAX = player, EDX = target): skip a target change smaller than an eighth of the
