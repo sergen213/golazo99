@@ -14,8 +14,8 @@ Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the
   from the real stream lengths, as in the executable), so an install with stub or missing speech files
   (e.g. the RIP version) plays a different match from the full CD for the same seed. `--no-audio` or no
   audio device does not change the match ([MATCH_AUDIO.md](MATCH_AUDIO.md#data)).
-* **Performance** — profiled per frame on one machine; matches reach full time, but whole-match,
-  network and replay performance are not profiled ([PERFORMANCE.md](PERFORMANCE.md)).
+* **Performance** — profiled on one machine (RX 7900 XTX, RADV): per frame, whole 90-minute matches,
+  extra time / shoot-outs, network lockstep, replays and the front end ([PERFORMANCE.md](PERFORMANCE.md)).
 * **Editions** — only the Europe CD 1.0 (+ patch 1.1) is known to Validate; other regional editions
   are untested.
 

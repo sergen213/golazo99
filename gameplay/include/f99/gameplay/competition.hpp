@@ -128,9 +128,10 @@ public:
     // 0x52D530: the match's team ids. Stage kinds (+0x34E) 5..10: stage 0's human teams +0x10 / +0x12 (kind 8: the
     // home team twice); other kinds: the current record (+0x11C). Object +0x114E6 set: that team on both sides.
     [[nodiscard]] std::array<std::uint16_t, 2> matchTeamIds() const;
-    // 0x52D530 intro part (0x52D972..0x52E02F, 0x52E154, 0x52E388): updates g.simIntroEf2c / simLeagueResult /
-    // simCompetitionStage / simIntroEf48 where the competition type sets them and always g.simIntroEf38.
-    void matchIntroGlobals(Game& g) const;
+    // 0x52D530 intro / setup part (0x52D760..0x52E02F, 0x52E034..0x52E0B0, 0x52E154, 0x52E388, 0x554324): updates the
+    // Game::sim* intro globals and team setup words where the competition type sets them, and `timeOfDay` (0x65EF10)
+    // with the fixture's when the stage kind is not 5..10 (0x52D7E5).
+    void matchIntroGlobals(Game& g, std::int32_t& timeOfDay) const;
     // Front-end queries: 0x4AACAC structure kind of stage 0 (1 / 2 = league / group phases, else 0),
     // 0x4AAFA4 round class (0..5), 0x4509F4 (via 0x4AAE30) true when no human team holds a qualification mark.
     [[nodiscard]] std::uint8_t structureKind() const;

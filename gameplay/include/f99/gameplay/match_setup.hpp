@@ -38,10 +38,13 @@ struct MatchSetup {
     // >= 0: play back highlight reel <dataDir>/user/replay%02d.sav instead of a match (LOADHIGH 0x4FE648 ->
     // 0x436788, type-3 replay); the match player loads it with MatchPlay::loadHighlight / playHighlight.
     std::int32_t highlightSlot = -1;
-    // Match audio inputs (audio::match::Options): options +0x1E / +0x1C volumes (0x43AFA4 / 0x43AF98) and the intro
-    // globals 0x65EF2C / 0x65EF38 / 0x65EF48 (Game::simIntro*, 0x52D530).
+    // Match audio inputs (audio::match::Options): options +0x1E / +0x1C volumes (0x43AFA4 / 0x43AF98), the intro
+    // globals 0x65EF2C / 0x65EF38 / 0x65EF3C / 0x65EF48 / 0x65EF4C and the team setup words +0x118 / +0xC0
+    // (Game::simIntro* / simSetup*, 0x52D530; 0x65EF10 is `timeOfDay`).
     std::int32_t sfxVolume = 80, speechVolume = 70;
-    std::int32_t introEf2c = 0, introEf38 = 0, introEf48 = 0;
+    std::int32_t introEf2c = 0, introEf38 = 0, introEf3c = 0, introEf48 = 0, introEf4c = 0;
+    std::array<std::uint16_t, 2> setupFlags{};
+    std::array<std::uint32_t, 2> setupC0{};
 };
 
 struct GoalEvent {

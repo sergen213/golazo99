@@ -124,6 +124,7 @@ struct HudView {
     bool cutScene = false;     // DAT_005B3404
     std::uint32_t cutEnds = 0; // number of 0x2E triggers seen (each restarts the countdown)
     bool replay = false;       // 0x44D734: a replay is showing
+    bool radarBlocked = false; // Radar_draw 0x417751..0x4177A8 match-state exits (phase / status / mode, set by the app)
     // Blinking main marker (0x412D9F): team+0x1B8 (team 0, else team 1) when that player is human controlled.
     int keyPlayer = -1;
     // spt3 highlight (render flag 0x80): DAT_0065F29C, the IGT off-ball runner (Indicators option only).

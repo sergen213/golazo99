@@ -37,5 +37,5 @@ skips). Details per area live in the linked docs.
   (`docs/MATCH_RENDERING.md` "Grass tint").
 - Fade-cut 0x41BC50, weather particles 0x421F70/0x4221A4 and shadow levels 0/1 are ported; night floodlights
   have no extra flare code (`docs/REPLAY_CUTSCENES.md`, `docs/MATCH_RENDERING.md`).
-- Network: the machine whose tick clock starts first (the host) keeps ~5 ticks more input delay for the whole
-  match (loopback: host 142 ms, client 8 ms; `docs/PERFORMANCE.md` "Network lockstep on loopback").
+- Network: tick clocks start together after the match-start barrier (exe 0x40A75F); loopback host latency
+  6.6 ms, client 22 ms (`docs/PERFORMANCE.md`). Serial / modem transports are not supported (UDP only).

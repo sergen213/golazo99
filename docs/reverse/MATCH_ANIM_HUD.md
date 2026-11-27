@@ -219,8 +219,14 @@ for each player: if controlled -> draw rsp[controller] then always rpl[team] at 
 ball: rbal at its position last.
 ```
 Pitch length runs horizontally (180 px), width vertically (120 px); +z → right, +x → down.
-Shown only when option `DAT_00633014 == 1`, not in phases 4/6, not during cards (phase 10 with
-card), not when period/match over, not in modes 2/3 or shoot-out.
+Exits, in order (0x417729..0x4177A8): countdown `DAT_005B3400` non-zero → decrement it and draw nothing
+(the post-cut-scene marker blackout, §2.3); radar option copy `DAT_005B33B0 != 1`; cut-scene `DAT_005B3404`;
+phase 0x65F22C == 10 with a card 0x65E01C; status byte 0x65F228 & 8 or & 0x10 (period / match over); game
+mode 0x65EEC8 == 2 or 3; period type 0x65F220 == 3; phase 6 or 4; game mode 1 (training) with drill type
+0x62BA78 == 3. Port: `HudView::radarBlocked` (app, from the sim state; the drill type is
+`MatchState::trainDrill`, the value the front end's 0x62BA78 block starts the drill with). Only frames that run
+the HUD pass count the countdown down: the transition 0x4051B4 shows the captured picture without calling the
+frame draw 0x403FDB, so the port's `build(…, redraw = true)` does not count.
 
 ### 2.3 Controlled-player indicator (confirmed) — ground marker, not an arrow
 

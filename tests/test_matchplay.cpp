@@ -72,6 +72,20 @@ void mapping() {
     // A clip missing from MOAI.VIV cannot be posed.
     a.clip = 6;
     CHECK(!snapshotOf(w, clips, base, humans).players[3].visible);
+    a.clip = 5;
+    // Radar_draw 0x417751..0x4177A8 exits.
+    CHECK(!snapshotOf(w, clips, base, humans).hud.radarBlocked);
+    w.match.status = 8;
+    CHECK(snapshotOf(w, clips, base, humans).hud.radarBlocked);
+    w.match.status = 0, w.match.phase = 10;
+    CHECK(!snapshotOf(w, clips, base, humans).hud.radarBlocked); // phase 10 only with a card shown
+    w.match.card = 1;
+    CHECK(snapshotOf(w, clips, base, humans).hud.radarBlocked);
+    w.match.card = 0, w.match.phase = 0, w.opt.gameMode = 1, w.match.trainDrill = 3;
+    CHECK(snapshotOf(w, clips, base, humans).hud.radarBlocked);
+    w.match.trainDrill = 2;
+    CHECK(!snapshotOf(w, clips, base, humans).hud.radarBlocked);
+    w.opt.gameMode = 0, w.match.trainDrill = 0;
 
     // Setup mapping: stadium records 0x57C688, "ddnn" time of day, Training forces record 0x13.
     CHECK(stadiumDir(1) == "MANC" && stadiumDir(11) == "PARI" && stadiumDir(19) == "PRAC" && stadiumDir(99) == "GEN1");

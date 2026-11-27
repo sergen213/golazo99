@@ -67,14 +67,15 @@ MatchSetup makeMatchSetup(Game& g) {
     s.options = toSimOptions(g.useMatchOptions ? g.matchOptions : g.options, s.mode, &g.input());
     s.options.goldenGoalTarget = g.selection.goldenGoalTarget;
     if (g.competition.active()) {
-        g.competition.matchIntroGlobals(g);       // 0x52D972..0x52D98E (0x52E154), 0x52D9A6..0x52E02F
+        g.competition.matchIntroGlobals(g, s.timeOfDay); // 0x52D760..0x52E02F, 0x52E154, 0x554324
         competitionSimMode(g, g.competition.type()); // 0x52D989
     }
     s.options.gameMode = g.simGameMode;                     // 0x65EEC8
     s.options.competitionKind = g.simCompetitionKind;       // 0x65EF28
     s.options.competitionStage = g.simCompetitionStage;     // 0x65EF34
     s.options.leagueResult = g.simLeagueResult;             // 0x65EF30
-    s.introEf2c = g.simIntroEf2c, s.introEf38 = g.simIntroEf38, s.introEf48 = g.simIntroEf48;
+    s.introEf2c = g.simIntroEf2c, s.introEf38 = g.simIntroEf38, s.introEf3c = g.simIntroEf3c, s.introEf48 = g.simIntroEf48;
+    s.introEf4c = g.simIntroEf4c, s.setupFlags = g.simSetupFlags, s.setupC0 = g.simSetupC0;
     s.sfxVolume = g.options.raw[0x1E], s.speechVolume = g.options.raw[0x1C]; // 0x43AFA4 / 0x43AF98 (global options)
     if (g.competition.active() && g.competition.type() == 0x17) { // trophy match (0x52DB27 .. 0x52DB57, 0x52E0D3)
         const std::uint16_t team = std::uint16_t(g.competition.object[0x114E6] | g.competition.object[0x114E7] << 8);

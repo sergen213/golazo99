@@ -160,6 +160,17 @@ int main() {
     click(fe, "IC03"); // SLOAD: its first SM_TICK hands the fixture over (0x4ED4BC)
     auto m = fe.takeMatchRequest();
     CHECK(m && m->competitionFixture >= 0 && m->mode == 9);
+    { // 0x52D530 intro / setup inputs on the custom league's first human fixture (8 teams, nothing played)
+        CHECK(m->introEf3c == 0); // the first date of the stage (0x52DABE)
+        CHECK(m->setupC0[0] == 8 && m->setupC0[1] == 8); // +0xC0 = phase team count (0x52D930)
+        // 0x554324 with every other team winning out: never alone first / second, always alone last (bits 3..5);
+        // flag 0x200 (last league match) clear
+        CHECK(m->setupFlags[0] == 0x38 && m->setupFlags[1] == 0x38);
+        const auto& db = game.data.db.teams;
+        const bool derby = db[std::size_t(m->teams[0])].rivalTeamId == db[std::size_t(m->teams[1])].id ||
+                           db[std::size_t(m->teams[1])].rivalTeamId == db[std::size_t(m->teams[0])].id;
+        CHECK(m->introEf4c == (derby ? 2 : 0));
+    }
     auto fixture = game.competition.match(std::uint16_t(m->competitionFixture));
     CHECK(int(game.data.teamIndex(fixture.home)) == m->teams[0]);
     gameplay::MatchResult r;
@@ -286,5 +297,22 @@ int main() {
     steps = simulateToEnd(fe, game, 300);
     std::printf("dream league finished after %d steps\n", steps);
     CHECK(game.competition.finished());
+    { // 0x52D760: a friendly between rivals sets 0x65EF4C bit 1; the one-off record (stage kind 8) keeps 0x65EF10
+        gameplay::Game g = gameplay::Game::load(root);
+        g.mode = gameplay::GameMode::Friendly;
+        std::size_t a = 0;
+        while (a < g.data.db.teams.size() && (g.data.db.teams[a].rivalTeamId == 0 || g.data.teamIndex(g.data.db.teams[a].rivalTeamId) == std::size_t(-1))) ++a;
+        CHECK(a < g.data.db.teams.size());
+        g.selection.sides[0].team = int(a), g.selection.sides[1].team = int(g.data.teamIndex(g.data.db.teams[a].rivalTeamId));
+        g.selection.timeOfDay = 2;
+        gameplay::startOneOffMatch(g);
+        auto s = gameplay::makeMatchSetup(g);
+        CHECK(s.introEf4c == 2 && s.timeOfDay == 2);
+        g.selection.sides[1].team = int(a == 0 ? 1 : 0);
+        if (g.data.db.teams[std::size_t(g.selection.sides[1].team)].id != g.data.db.teams[a].rivalTeamId) {
+            gameplay::startOneOffMatch(g);
+            CHECK(gameplay::makeMatchSetup(g).introEf4c == 0);
+        }
+    }
     return 0;
 }

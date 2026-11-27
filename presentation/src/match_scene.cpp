@@ -206,6 +206,7 @@ struct MatchScene::Impl {
     std::uint32_t cutEndsSeen = 0; // HudView::cutEnds last seen
     int cutDelay = 0;              // DAT_005B3400: frames left in the post-cut-scene marker blackout
     float viewAspect = 4.0f / 3.0f; // output width / height (setViewAspect)
+    bool redrawing = false;         // build(redraw): a captured picture shown again, no HUD pass in the exe
     // weather particles (0x421F70 / 0x4221A4), drawn after the players and foreground goals, before the HUD
     Weather weatherFx;
     bool weatherStarted = false;
@@ -1081,8 +1082,9 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
     // 0x4172F0(1) for this frame's player pass (markers), read before Radar_draw runs the countdown down.
     if (hud.cutEnds != cutEndsSeen) cutEndsSeen = hud.cutEnds, cutDelay = 2; // 0x4172D8
     const bool markersOn = hud.markers && !hud.cutScene && cutDelay == 0;
-    if (cutDelay) --cutDelay;                              // Radar_draw 0x4177B4: count down, no radar this frame
-    else if (hud.radar && !hud.cutScene) { // Radar_draw 0x417720 (0x417744: not during a cut-scene)
+    // A redraw (transition 0x4051B4 shows the captured picture) runs no HUD pass, so it does not count down.
+    if (cutDelay) cutDelay -= !redrawing;                  // Radar_draw 0x4177B4: count down, no radar this frame
+    else if (hud.radar && !hud.cutScene && !hud.radarBlocked) { // Radar_draw 0x417720..0x4177A8
         const float W = 640, sx = 180.0f / dims.y, sy = 120.0f / dims.x;
         ui.draw(misc.at("rpit"), {W - 193, 11, 180, 120});
         for (std::size_t i = 0; i < s.players.size(); ++i) {
@@ -1356,6 +1358,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 0); // 3darrow after the players (0x412CCC)
     m.drawBall(s.ball, cam, camYaw16);
     m.drawWeather(cam, camYaw16, redraw); // 0x403ABF / 0x403B5F after Goal_drawForeground 0x41D9E0
+    m.redrawing = redraw;
     m.drawHud(s, cam);
     m.draws.insert(m.draws.end(), m.glows.begin(), m.glows.end());
 

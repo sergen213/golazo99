@@ -220,6 +220,14 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
         if (p >= 0 && p < sim::kPlayers && w.players[std::size_t(p)].ctrl) s.hud.keyPlayer = p;
     }
     s.hud.highlight = w.match.offBallControl; // DAT_0065F29C (0x412DD2)
+    { // Radar_draw 0x417751..0x4177A8: no radar in phase 10 with a card shown (0x65E01C), once the period / match is
+      // over (status byte 0x65F228 & 8 / 0x10), in game modes 2 and 3 (0x65EEC8), period type 3 (0x65F220), phases 6
+      // and 4, or in training (mode 1) with drill type 3 (0x62BA78, the front end's drill block = trainDrill).
+        const sim::MatchState& m = w.match;
+        const int mode = w.opt.gameMode;
+        s.hud.radarBlocked = (m.phase == 10 && m.card != 0) || (m.status & 0x18) || mode == 2 || mode == 3 || m.periodType == 3 ||
+                             m.phase == 6 || m.phase == 4 || (mode == 1 && m.trainDrill == 3);
+    }
     // Set-piece aim block 0x632F20.. (0x4021E8) and the aim-point crosshair (0x411FFB..0x41207F, 0x4133D4).
     const sim::SetPieceAim& sp = w.pl.sp;
     s.aim.on = sp.f20 != 0;
@@ -332,7 +340,9 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
     o.gameMode = opt.gameMode;
     o.intro.presentationMode = opt.presentationMode, o.intro.competitionKind = opt.competitionKind; // 0x46B0BC inputs
     o.intro.leagueResult = opt.leagueResult, o.intro.stage = opt.competitionStage;
-    o.intro.ef2c = setup_.introEf2c, o.intro.ef38 = setup_.introEf38, o.intro.ef48 = setup_.introEf48; // 0x52D530
+    o.intro.ef2c = setup_.introEf2c, o.intro.ef38 = setup_.introEf38, o.intro.ef3c = setup_.introEf3c, o.intro.ef48 = setup_.introEf48; // 0x52D530
+    o.intro.ef10 = setup_.timeOfDay, o.intro.ef4c = setup_.introEf4c; // 0x65EF10 / 0x65EF4C
+    o.setupFlags = setup_.setupFlags, o.setupC0 = setup_.setupC0;     // team setup +0x118 / +0xC0
     o.sfxVolume = setup_.sfxVolume, o.speechVolume = setup_.speechVolume; // options +0x1E / +0x1C
     director_ = std::make_unique<audio::match::Director>(*audioData_, teams, o);
     // The sim runs the commentary detectors and calls the Director in exe order on one rand stream (w.rand2).

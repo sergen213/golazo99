@@ -2119,6 +2119,42 @@ struct CompetitionEngine {
         static constexpr u8 map[7] = {0, 1, 2, 3, 4, 0, 5};
         return c > 6 ? 0 : map[c];
     }
+    // 0x5545A0 in the form 0x554324 uses (no second team): with every other team of stage 0 phase 0 winning all
+    // its remaining matches (0x5548B0: (count - 1) * legs - played, points += that * phase +2, played += that) and
+    // `team` taking `result` (0 / 1 / 2: points += phase +2 / +3 / +4, played unchanged), the re-sorted table
+    // (0x4C9F84) has `team` alone at `place` (0 first; 1 second, also clear of the third with more than 2 teams;
+    // 2 last). The rows are restored afterwards.
+    bool securedPlace(u16 team, u8 result, u8 place) {
+        const A st = stageOf(kObj, 0), ph = phase(st, 0); // 0x4AAD44(obj, 0, 0)
+        std::array<u8, 0x20 * 0x12> keep;
+        std::copy_n(at(ph + 0x62, u32(keep.size())), keep.size(), keep.begin());
+        auto restore = [&] { std::copy(keep.begin(), keep.end(), wat(ph + 0x62, u32(keep.size()))); };
+        const u8 n = b(ph);
+        for (u32 i = 0; i < n; ++i) {
+            const A r = ph + 0x62 + i * 0x12;
+            if (h(r) == team || h(r) == 0) continue; // the two named teams (the second is 0 here)
+            const std::int32_t rem = (std::int32_t(n) - 1) * std::int32_t(b(ph + 1)) - std::int32_t(b(r + 3));
+            sh(r + 8, u32(std::int32_t(h(r + 8)) + rem * std::int8_t(b(ph + 2))));
+            sb(r + 3, u32(b(r + 3) + u32(rem)));
+        }
+        const A t = row(ph, team);
+        if (!t) { // shortcut: the exe adds through a null row (0x554663); a team outside the table is never placed
+            restore();
+            return false;
+        }
+        if (result <= 2) sh(t + 8, u32(std::int32_t(h(t + 8)) + std::int8_t(b(ph + 2 + result))));
+        sortPhase(st, ph);
+        const A r0 = ph + 0x62, r1 = r0 + 0x12, r2 = r1 + 0x12;
+        bool alone = false;
+        if (place == 0) alone = h(r0) == team && h(r1 + 8) != h(r0 + 8);
+        else if (place == 1) alone = h(r1) == team && h(r0 + 8) != h(r1 + 8) && (n <= 2 || h(r2 + 8) != h(r1 + 8));
+        else if (place == 2) {
+            const A last = r0 + (u32(n) - 1) * 0x12, prev = r0 + (u32(n) - 2) * 0x12;
+            alone = h(last) == team && h(prev + 8) != h(last + 8);
+        }
+        restore();
+        return alone;
+    }
     // 0x4AB5CC: fixtures screen "simulate".
     void simulate(A obj) {
         if (d(obj + 0x114EC) != 0) return;
@@ -2872,12 +2908,38 @@ std::array<std::uint16_t, 2> Competition::matchTeamIds() const { // 0x52D530 (0x
     if (const std::uint16_t t = rd16(object, 0x114E6)) ids = {t, t}; // 0x52DC2F
     return ids;
 }
-void Competition::matchIntroGlobals(Game& g) const {
+void Competition::matchIntroGlobals(Game& g, std::int32_t& timeOfDay) const {
     Competition copy = *this; // stage reads write the stage back-pointer
     CompetitionEngine e(copy, g);
     const u8 type = e.b(kObj + 0x11444);
     const A st = e.stageOf(kObj, e.h(kObj + 0x11448)); // 0x52D549
     const u8 kind = e.b(st + 0x34E);
+    const bool fixed = kind >= 5 && kind <= 10; // 0x52D59E / 0x52DBCE: teams from stage 0 (+0x10 / +0x12), no record
+    const auto ids = matchTeamIds();
+    // the current record (0x52DC21: stage + 0x68D4 + 0x14 * [+0x11C]) and the phase 0x52D57D / 0x52D5C5
+    A rec = st + 0x68D4 + u32(e.h(st + 0x11C)) * 0x14;
+    const A ph = CompetitionEngine::phase(st, fixed ? 0 : e.h(st + 0x11E));
+    // 0x52D760..0x52D7A9: 0x65EF4C bit 1 when a team's rival (team buffer +0x48 = FCDB t6 bits 11..21) is the other
+    g.simIntroEf4c &= ~2;
+    for (int s = 0; s < 2; ++s)
+        if (const std::size_t ti = g.data.teamIndex(ids[std::size_t(s)]); ti != std::size_t(-1) && g.data.db.teams[ti].rivalTeamId == ids[std::size_t(1 - s)])
+            g.simIntroEf4c |= 2;
+    if (!fixed) {
+        timeOfDay = e.b(rec + 0xB) >> 6; // 0x52D7E5: 0x65EF10 from the fixture
+        // 0x52D85C: the phase's last match day (+0x10 == +0xE - 1) before a code-0x22 round: the previous record
+        if (std::int32_t(e.h(ph + 0x10)) == std::int32_t(e.h(ph + 0xE)) - 1 && e.b(ph + 0x2C4) == 0x22) rec -= 0x14;
+    }
+    // 0x52D8B6 .. 0x52D955 (table 0x52D4A0): setup +0xC0 = the phase's team count, flag 0x200 = the team's last
+    // league match ((count - 1) * legs - 1 played); types 16..20 and the rest clear the flag (0x52DED5)
+    for (int s = 0; s < 2; ++s) {
+        std::uint16_t& f = g.simSetupFlags[std::size_t(s)];
+        if ((type >= 4 && type <= 15) || type == 21) {
+            g.simSetupC0[std::size_t(s)] = e.b(ph);
+            const A r = e.row(ph, ids[std::size_t(s)]); // shortcut: absent (the exe reads a null row): no flag
+            const bool last = r && std::int32_t(e.b(r + 3)) == std::int32_t(std::uint16_t((e.b(ph) - 1) * e.b(ph + 1))) - 1;
+            f = std::uint16_t(last ? f | 0x200 : f & ~0x200);
+        } else f &= std::uint16_t(~0x200);
+    }
     // 0x52E154: types 4..15 -> 0x65EF2C (table 0x52E114), 17 / 18 / 19 -> 0x65EF30 = 0 / 1 / 2
     static constexpr std::int8_t kRow[12] = {0, 9, 1, 4, 3, 6, 11, 5, 2, 7, 8, 10};
     if (type >= 4 && type <= 15) g.simIntroEf2c = kRow[type - 4];
@@ -2894,6 +2956,31 @@ void Competition::matchIntroGlobals(Game& g) const {
     if (type >= 4 && type <= 0x15 && e.h(kObj + 0x1148E) == 0) g.simIntroEf48 = g.simCompetitionStage; // 0x52D9B0 (0x4AAC74)
     // 0x52D9CF: stage kind < 2 -> 2; 2 / 3 -> current phase (+0x11E) word +0x10 != 0; else 2
     g.simIntroEf38 = kind == 2 || kind == 3 ? (e.h(CompetitionEngine::phase(st, e.h(st + 0x11E)) + 0x10) != 0 ? 1 : 0) : 2;
+    // 0x52D9E8..0x52DABE / 0x52E034..0x52E0B0: 0x65EF3C = 0 / 2 / 1 when the record has the date of the first /
+    // last match of stage 0 in date order (0x4AB2A4; byte +9 bits 2..6, word +4 bits 12..15, byte +9 bits 0..1)
+    if (!fixed) {
+        const u16 count = e.h(e.stageOf(kObj, 0) + 0x1CA); // 0x4AB290
+        auto dated = [&](u16 i) { const A s0 = e.stageOf(kObj, 0); return s0 + 0x68D4 + u32(e.h(s0 + 0x103E8 + u32(i) * 2)) * 0x14; };
+        auto sameDate = [&](A a, A b) {
+            return ((e.b(a + 9) & 0x7F) >> 2) == ((e.b(b + 9) & 0x7F) >> 2) && (e.h(a + 4) >> 12) == (e.h(b + 4) >> 12) && (e.b(a + 9) & 3) == (e.b(b + 9) & 3);
+        };
+        g.simIntroEf3c = sameDate(rec, dated(0)) ? 0 : sameDate(rec, dated(u16(count - 1))) ? 2 : 1;
+    }
+    // 0x52DB63 -> 0x554324 (types 4..15, 21): setup flags bits 0..8 per side for the current fixture's team
+    // (0x4AAD78 record +0 / +2): alone first after a win / loss / draw (bits 0 / 1 / 2), alone last (3 / 4 / 5),
+    // alone second (6 / 7 / 8), the others winning all their remaining matches (0x5545A0)
+    if ((type >= 4 && type <= 15) || type == 21) {
+        const A cs = e.stageOf(kObj, e.h(kObj + 0x11448));
+        const A cur = cs + 0x68D4 + u32(e.h(cs + 0x11C)) * 0x14;
+        static constexpr u8 kCheck[9][2] = {{0, 0}, {2, 0}, {1, 0}, {0, 2}, {2, 2}, {1, 2}, {0, 1}, {2, 1}, {1, 1}}; // result, place
+        for (int s = 0; s < 2; ++s) {
+            const u16 team = e.h(cur + u32(s) * 2);
+            std::uint16_t f = std::uint16_t(g.simSetupFlags[std::size_t(s)] & ~0x1FF);
+            for (int bit = 0; bit < 9; ++bit)
+                if (e.securedPlace(team, kCheck[bit][0], kCheck[bit][1])) f = std::uint16_t(f | 1u << bit);
+            g.simSetupFlags[std::size_t(s)] = f;
+        }
+    }
 }
 std::vector<CompetitionMatch> Competition::matchesInDateOrder() const { // stage +0x103E8, count +0x1CA (0x4C9C48)
     std::vector<CompetitionMatch> v;

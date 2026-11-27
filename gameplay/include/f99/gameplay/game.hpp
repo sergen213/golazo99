@@ -133,8 +133,12 @@ struct Game {
     // keeps them.
     std::int32_t simGameMode = 0, simCompetitionKind = 0, simCompetitionStage = 0;
     // Match intro globals 0x52D530 writes (Competition::matchIntroGlobals; persist like the above): 0x65EF2C group
-    // row (0x52E154), 0x65EF30 league result, 0x65EF38, 0x65EF48.
-    std::int32_t simIntroEf2c = 0, simLeagueResult = 0, simIntroEf38 = 0, simIntroEf48 = 0;
+    // row (0x52E154), 0x65EF30 league result, 0x65EF38, 0x65EF3C (first / middle / last fixture), 0x65EF48,
+    // 0x65EF4C (bit 1: derby), and per side of the team setup block 0x65EF58 + t * 0x134 the u16 flags +0x118
+    // (0x554324 bits 0..8, 0x52D8EC bit 9) and the u32 +0xC0 (phase team count).
+    std::int32_t simIntroEf2c = 0, simLeagueResult = 0, simIntroEf38 = 0, simIntroEf3c = 0, simIntroEf48 = 0, simIntroEf4c = 0;
+    std::array<std::uint16_t, 2> simSetupFlags{};
+    std::array<std::uint32_t, 2> simSetupC0{};
     std::uint32_t seed = 0; // seed of the input RNG (exe: rdtsc at startup 0x43AA08 -> 0x466FA0); app: clock, tests: fixed
 
     // Input-module RNG 0x466FD0 (state dwords 0x580DD0..0x580DE4, the same generator and "ArCaDe" key as
