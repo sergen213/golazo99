@@ -1,0 +1,40 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// RT joint-bilateral upsample: trace resolution -> G-buffer resolution. Bilinear weights of the 4 nearest trace texels
+// times their plane-distance and normal similarity to the full-resolution pixel; nearest valid texel as a fallback.
+#include "rt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Pc { uint src, dst, aux, scale, empty, pad0, pad1, pad2; } pc; // empty: value of sky texels (as vec4)
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, ivec2(rt.renderSize.xy)))) return;
+    float depth = texelFetch(gDepth, p, 0).r;
+    vec4 g = texelFetch(gNormal, p, 0);
+    if (depth >= 1.0 || g.w < 0.0) {
+        imageStore(rtOut[pc.dst], p, vec4(float(pc.empty)));
+        return;
+    }
+    vec3 n = octDecode(g.xy), P = worldPos(p, depth);
+    float tol = 0.004 * length(P - rt.eye.xyz) + 0.5;
+    ivec2 size = textureSize(rtImg[pc.src], 0);
+    vec2 fq = (vec2(p) - float(pc.scale >> 1)) / float(pc.scale);
+    ivec2 q0 = ivec2(floor(fq));
+    vec2 f = fq - vec2(q0);
+    vec4 sum = vec4(0.0);
+    float wsum = 0.0, best = 1e30;
+    vec4 nearest = vec4(float(pc.empty));
+    for (int y = 0; y <= 1; ++y)
+        for (int x = 0; x <= 1; ++x) {
+            ivec2 t = clamp(q0 + ivec2(x, y), ivec2(0), size - 1);
+            if (texelFetch(rtImg[pc.aux], t, 0).x <= 0.0) continue;
+            ivec2 pt = fullPixel(t, pc.scale);
+            float plane = abs(dot(worldPos(pt, texelFetch(gDepth, pt, 0).r) - P, n));
+            vec4 v = texelFetch(rtImg[pc.src], t, 0);
+            if (plane < best) best = plane, nearest = v;
+            float w = (x == 1 ? f.x : 1.0 - f.x) * (y == 1 ? f.y : 1.0 - f.y) * exp(-plane / tol) *
+                      pow(max(dot(n, octDecode(texelFetch(gNormal, pt, 0).xy)), 0.0), 16.0) + 1e-6;
+            sum += v * w, wsum += w;
+        }
+    imageStore(rtOut[pc.dst], p, wsum > 1e-4 ? sum / wsum : nearest);
+}

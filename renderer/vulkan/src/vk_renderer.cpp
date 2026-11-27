@@ -214,9 +214,10 @@ void VulkanRenderer::createDevice() {
     vkEnumerateDeviceExtensionProperties(phys_, nullptr, &n, available.data());
     std::vector<const char*> exts;
     if (surface_) exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    // F99_VK_NO_RT=1 hides ray tracing (tests the no-RT fallback on RT hardware).
     const bool rtExts = hasExtension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
                         hasExtension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
-                        hasExtension(available, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME);
+                        hasExtension(available, VK_KHR_DEFERRED_HOST_OPERATIONS_EXTENSION_NAME) && !std::getenv("F99_VK_NO_RT");
     const bool rtPipelineExt = rtExts && hasExtension(available, VK_KHR_RAY_TRACING_PIPELINE_EXTENSION_NAME);
 
     // Every supported optional feature is enabled (phase-2 passes: RT, FSR, compute) except robustness and
@@ -660,6 +661,7 @@ TextureId VulkanRenderer::createTexture(const Image& img, Wrap wrap, std::string
     t.key = key;
     t.live = true;
     t.clamp = wrap == Wrap::Clamp;
+    for (std::size_t i = 3; i < img.rgba.size() && !t.cutout; i += 4) t.cutout = img.rgba[i] != 255;
     auto mips = static_cast<std::uint32_t>(std::bit_width(std::max(img.width, img.height)));
     t.img = createImage(img.width, img.height, mips, VK_SAMPLE_COUNT_1_BIT, kColorFormat,
                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);

@@ -14,6 +14,10 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
 - **Ambient occlusion and contact shadows** in the enhanced lit pipeline: GTAO (default) or SSAO from the
   G-buffer (half resolution above 1440 rows), bilateral-filtered and accumulated over frames, darkening only
   ambient light; short screen-space rays towards the sun (or strongest floodlight) ground players' boots.
+- **Ray-traced shadows and global illumination** (enhanced lit pipeline, GPUs with Vulkan ray query): soft
+  shadows from the sun or up to four floodlights, sized by each light's radius, and one-bounce diffuse light
+  with sky occlusion and colour bleeding from the pitch, temporally and spatially denoised (`rt_shadows`,
+  `gi = raytraced`). About 2 ms at 4K on an RX 7900 XTX.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer

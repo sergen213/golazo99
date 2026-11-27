@@ -1,0 +1,51 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// RT temporal accumulation at trace resolution: the history is reprojected with the G-buffer motion vectors, rejected
+// on disocclusion (eye distance mismatch), clamped to the 3x3 neighbourhood mean +- k sigma of the new samples, then
+// blended with weight max(1 / length, 1 / maxLen). aux = (eye distance, history length) per texel (-1: no surface).
+#include "rt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Pc { uint raw, histPrev, histCur, auxPrev, auxCur, scale, maxLen, history; } pc; // history 0: reset
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy), size = imageSize(rtOut[pc.histCur]);
+    if (any(greaterThanEqual(q, size))) return;
+    ivec2 p = fullPixel(q, pc.scale);
+    float depth = texelFetch(gDepth, p, 0).r;
+    vec4 cur = texelFetch(rtImg[pc.raw], q, 0);
+    if (depth >= 1.0 || texelFetch(gNormal, p, 0).w < 0.0) {
+        imageStore(rtOut[pc.histCur], q, cur);
+        imageStore(rtOut[pc.auxCur], q, vec4(-1.0, 0.0, 0.0, 0.0));
+        return;
+    }
+    float dist = length(worldPos(p, depth) - rt.eye.xyz);
+
+    vec4 m1 = vec4(0.0), m2 = vec4(0.0);
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            vec4 s = texelFetch(rtImg[pc.raw], clamp(q + ivec2(x, y), ivec2(0), size - 1), 0);
+            m1 += s, m2 += s * s;
+        }
+    m1 /= 9.0, m2 /= 9.0;
+    vec4 sigma = sqrt(max(m2 - m1 * m1, 0.0));
+
+    float len = 0.0;
+    vec4 hist = cur;
+    if (pc.history != 0u) {
+        vec2 prevFull = (vec2(p) + 0.5) * rt.renderSize.zw + texelFetch(gMotion, p, 0).xy; // full-res UV
+        vec2 hq = (prevFull * rt.renderSize.xy - 0.5 - float(pc.scale >> 1)) / float(pc.scale); // trace texel coords
+        ivec2 pq = ivec2(floor(hq + 0.5));
+        if (all(greaterThanEqual(prevFull, vec2(0.0))) && all(lessThanEqual(prevFull, vec2(1.0))) && all(lessThan(pq, size))) {
+            vec2 a = texelFetch(rtImg[pc.auxPrev], clamp(pq, ivec2(0), size - 1), 0).xy;
+            if (a.x > 0.0 && abs(a.x - dist) < 0.04 * dist + 2.0) {
+                len = a.y;
+                hist = textureLod(rtImg[pc.histPrev], (hq + 0.5) / vec2(size), 0.0);
+            }
+        }
+    }
+    hist = clamp(hist, m1 - 1.25 * sigma, m1 + 1.25 * sigma);
+    len = min(len + 1.0, float(pc.maxLen));
+    vec4 res = mix(hist, cur, 1.0 / len);
+    imageStore(rtOut[pc.histCur], q, res);
+    imageStore(rtOut[pc.auxCur], q, vec4(dist, len, 0.0, 0.0));
+}

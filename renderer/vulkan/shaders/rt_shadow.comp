@@ -1,0 +1,32 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// RT shadows, trace: per trace texel one soft-shadow ray (spp on a history reset) towards each shadow-channel light.
+// Output rgba = visibility of rt.chan[0..3]; 1 for sky/unlit texels and lights that do not reach the point.
+#include "rt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Pc { uint scale, dst, spp, pad; } pc;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy), size = imageSize(rtOut[pc.dst]);
+    if (any(greaterThanEqual(q, size))) return;
+    ivec2 p = fullPixel(q, pc.scale);
+    float depth = texelFetch(gDepth, p, 0).r;
+    vec4 g = texelFetch(gNormal, p, 0);
+    vec4 vis = vec4(1.0);
+    if (depth < 1.0 && g.w >= 0.0) {
+        vec3 P = worldPos(p, depth), N = octDecode(g.xy), o = rayOrigin(P, N);
+        for (int c = 0; c < 4; ++c) {
+            int li = rt.chan[c];
+            if (li < 0) continue;
+            Light l = rt.lights[li];
+            float e, dist;
+            vec3 L = lightDir(l, P, e, dist);
+            if (e <= 0.0) continue;
+            if (dot(N, L) <= 0.0) { vis[c] = 0.0; continue; }
+            float v = 0.0;
+            for (uint s = 0u; s < pc.spp; ++s) v += lightVisibility(l, o, L, dist, rand2(q, rt.frame.x * pc.spp + s + uint(c) * 1237u), kMaskShadow);
+            vis[c] = v / float(pc.spp);
+        }
+    }
+    imageStore(rtOut[pc.dst], q, vis);
+}
