@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Install layout (FHS): bin/, share/applications, share/icons/hicolor, share/metainfo,
 # share/licenses/fifa99-native. Relative RPATH so a relocated tree (portable archive) finds lib/.
 include(GNUInstallDirs)

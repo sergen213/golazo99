@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # cmake -DSIMRUN=<f99-simrun> -DMODE=determinism|full_match|scripted -DOUT=<dir> [-DGAME=<dir>] -P sim_match.cmake
 # Headless full matches (4-minute halves, teams 0/1).
 # full_match plays seeds 1..16 at 4-minute halves: every match must finish both periods with kick-offs, passes and

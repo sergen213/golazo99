@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # The game executable. Scenes live in a small library so tests can render them too.
 add_library(f99_scenes STATIC scenes.cpp match_demo.cpp)
 target_include_directories(f99_scenes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})

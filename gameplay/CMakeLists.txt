@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Game modes, competitions, team management, options and saves (no rendering/platform code).
 # Front-end screen controllers that drive this live in ui/src/screens. Docs: docs/GAME_MODES.md,
 # docs/FRONTEND.md, docs/formats/SAVEGAME.md, docs/formats/OPTIONS_SAV.md.

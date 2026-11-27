@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # clang-format check and clang-tidy subset.
 #   lint.sh format             files listed in .github/clang-format-files.txt (the code formatted so far;
 #                              add a file when you format it, the rest of the tree predates the check)

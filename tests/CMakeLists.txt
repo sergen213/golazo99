@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Assert-based test executables, registered with CTest. Tests needing original game
 # files read F99_GAME_DIR from the environment and return 77 (skip) when it is unset.
 if(NOT F99_GAME_DIR AND DEFINED ENV{F99_GAME_DIR})

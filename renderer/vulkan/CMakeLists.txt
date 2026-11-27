@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Vulkan 1.3 backend. GLSL in shaders/ is compiled by glslc at build time into SPIR-V
 # word lists (-mfmt=num) that src/vk_renderer.cpp #includes into uint32_t arrays,
 # so the binary carries its shaders and needs no runtime shader files.

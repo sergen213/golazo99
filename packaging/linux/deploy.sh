@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Sourced by appimage/build-appimage.sh and portable/build-portable.sh.
 # f99_deploy <build-dir> <appdir>: installs the CMake build into <appdir>/usr and bundles every
 # shared-library dependency (SDL3, OpenAL, libarchive, Qt 6 + its platform plugins) with linuxdeploy,
@@ -43,7 +44,8 @@ f99_licenses() { # third-party licence texts of the bundled libraries
         done
     fi
     cat > "$dest/README.txt" <<'EOF'
-Bundled libraries and their licences:
+FIFA 99 Native (fifa99, fifa99-launcher) is licensed under GPL-3.0-or-later: ../LICENSE.
+Bundled libraries and their licences (all compatible with it):
   SDL3 (zlib), OpenAL Soft (LGPL-2.1-or-later), libarchive (BSD-2-Clause), OpenSSL libcrypto
   (Apache-2.0), Qt 6 (LGPL-3.0-only; dynamically linked, replaceable in usr/lib), FFmpeg libavcodec/
   libavutil/libswscale (LGPL-2.1-or-later; the distribution build bundled here is configured with

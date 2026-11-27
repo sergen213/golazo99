@@ -23,12 +23,15 @@
 
 ## Licences of the release packages
 
-* The project's own code has no licence file yet (`LicenseRef-fifa99-native` in the PKGBUILD): all
-  rights reserved by its contributors until one is chosen.
+* The project's own code — engine, launcher, tools, scripts and documentation — is licensed under the
+  **GNU General Public License, version 3 or later** (`SPDX-License-Identifier: GPL-3.0-or-later`; full
+  text in `LICENSE`, installed to `usr/share/licenses/fifa99-native/LICENSE`). The original FIFA 99
+  game assets and executable are © Electronic Arts, are not covered by this licence and are never
+  distributed by the project.
 * The AppImage and the portable archive bundle third-party libraries, listed with their licence texts
   in `usr/share/licenses/fifa99-native/third-party/` (SDL3 zlib, OpenAL Soft LGPL-2.1+, libarchive
-  BSD-2, OpenSSL Apache-2.0, Qt 6 LGPL-3.0, FFmpeg). The FFmpeg libraries bundled from the build
-  distribution (Arch Linux) are a GPL-3.0-only build (`--enable-gpl`); distributing them linked to
-  `fifa99` puts the binary packages under the GPL's terms. Before a public release either choose a
-  GPL-3.0-compatible licence for the project, or build the packages against an LGPL-only FFmpeg
-  (or with `-DF99_WITH_FFMPEG=OFF`, which disables front-end video only).
+  BSD-2, OpenSSL Apache-2.0, Qt 6 LGPL-3.0, FFmpeg). All are compatible with GPL-3.0-or-later; the
+  FFmpeg libraries bundled from the build distribution (Arch Linux) are a GPL-3.0 build
+  (`--enable-gpl`), which is compatible with distributing them linked to the GPL-3.0-or-later `fifa99`.
+  Corresponding source: this repository plus the upstream/distribution sources named in the
+  third-party README.

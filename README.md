@@ -6,6 +6,9 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
 * No Wine/Proton, and the original executable is never needed or read at run time.
 * **No original game content is in this repository or in the release packages.** You must supply
   your own legally obtained FIFA 99 CD or installation. See [docs/LEGAL.md](docs/LEGAL.md).
+* **Licence**: the engine, launcher and tools are free software under the **GNU GPL, version 3 or
+  later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
+  are not covered by this licence and are never distributed.
 
 ## Features (0.2.0)
 
@@ -17,7 +20,8 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   players on the original animation clips, ball, referee, eight cameras, HUD, cut-scenes, auto and
   instant replay, highlight saving; commentary, crowd and effects mixed by a port of the audio director.
 * **Multiplayer**: several keyboards/gamepads per side on one PC; UDP lockstep network play on a LAN
-  or to a direct address (replaces the original IPX/serial/modem play).
+  or to a direct address from the original Multiplayer lobby (browse, host/join, chat) or the launcher
+  (replaces the original IPX play; serial/modem links are not supported).
 * **Saves**: native save slots, options, user tables and highlights; original `USER` saves import.
 * **Presentation**: *original* (640×480, pixel-exact 4:3, optional integer/sharp/CRT scaling) or
   *enhanced* (native resolution, widescreen, MSAA/SSAA/FXAA, anisotropic filtering, soft shadows,

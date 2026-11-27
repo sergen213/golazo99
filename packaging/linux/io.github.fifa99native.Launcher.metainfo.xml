@@ -2,6 +2,7 @@
 <component type="desktop-application">
   <id>io.github.fifa99native.Launcher</id>
   <metadata_license>CC0-1.0</metadata_license>
+  <project_license>GPL-3.0-or-later</project_license>
   <name>FIFA 99 Native</name>
   <developer id="io.github.fifa99native">
     <name>FIFA 99 Native contributors</name>

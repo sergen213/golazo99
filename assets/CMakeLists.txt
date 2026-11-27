@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Game data access: installation discovery, validation manifest, safe ISO extraction, layered VFS.
 # Add with add_subdirectory(assets) after formats/ (tools/gamedata also includes it as a fallback).
 find_package(OpenSSL REQUIRED)

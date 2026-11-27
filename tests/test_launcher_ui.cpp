@@ -278,9 +278,9 @@ int main(int argc, char** argv) {
     button(page(5), "Import original saves…")->click();
     CHECK(slurp(dataDir / "options.sav") == slurp(tmp / "orig/USER/OPTIONS.SAV"));
     CHECK(slurp(dataDir / "user/replay03.sav") == "highlight" && slurp(dataDir / "user/custom.db") == "custom");
-    CHECK(!fs::exists(dataDir / "user/mltset.dat") && !fs::exists(dataDir / "user/notes.txt"));
+    CHECK(slurp(dataDir / "user/mltset.dat") == "multi" && !fs::exists(dataDir / "user/notes.txt"));
     CHECK(fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV") == before);
-    CHECK(page(5)->findChild<QTreeWidget*>()->topLevelItemCount() == 3);
+    CHECK(page(5)->findChild<QTreeWidget*>()->topLevelItemCount() == 4);
     button(page(5), "Back up now")->click();
     auto backups = dataDir / "save-backups";
     CHECK(fs::is_directory(backups) && std::distance(fs::directory_iterator(backups), fs::directory_iterator{}) == 1);

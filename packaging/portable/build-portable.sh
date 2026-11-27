@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds dist/fifa99-native-<version>-x86_64.tar.gz: a relocatable tree (usr/bin, usr/lib with
 # $ORIGIN-relative RPATHs, usr/plugins) plus ./fifa99-launcher and ./fifa99 run scripts.
 #   BUILD_DIR, OUT_DIR, SKIP_BUILD, VERSION as for appimage/build-appimage.sh.

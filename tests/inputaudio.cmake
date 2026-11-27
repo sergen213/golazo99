@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Input (f99_input) and match audio director (f99_match_audio).
 if(TARGET f99_input)
   f99_test(test_input test_input.cpp)

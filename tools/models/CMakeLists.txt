@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # PCMD model / player animation tools (models area).
 foreach(t model-export anim-inspect)
   string(REPLACE "-" "_" src ${t})

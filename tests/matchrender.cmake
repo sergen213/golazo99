@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # matchrender area: GPU skinning, snapshot interpolation, camera math, match-demo offscreen render.
 # Vulkan tests force validation on and fail on any message; game-data tests skip without F99_GAME_DIR.
 f99_test(test_matchrender_skin test_matchrender_skin.cpp)

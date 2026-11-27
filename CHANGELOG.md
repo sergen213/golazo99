@@ -26,7 +26,8 @@ The game is playable end to end from the front end, with the original data suppl
 - **Saves**: native versioned save slots, `options.sav` in the original format, user tables,
   highlights; original `game%04d.sav` import/export accepted by the executable's checksum check.
 - **Multiplayer**: several local controllers per side; UDP lockstep network play (LAN discovery or
-  direct address, IPv4/IPv6) with desync detection; the original IPX/serial/modem protocol documented.
+  direct address, IPv4/IPv6) with desync detection; the MLTIPLYR lobby on UDP (browse, host/join, chat,
+  `mltset.dat`); the original IPX/serial/modem protocol documented.
 - **Launcher**: Network page (host/join, port, machines, teams, sides, name — Play starts the network
   match); Saves page manages the game's real files (`saves/*.f99s`, `options.sav`, `user/`) and converts
   original `USER` saves (`OPTIONS.SAV` through the options loader port, `GAME####.SAV` through the save
@@ -41,6 +42,8 @@ The game is playable end to end from the front end, with the original data suppl
 - `fifa99` without `--scene` starts the front end (was the pitch test scene), so the desktop entry,
   the AppImage's `fifa99` mode and the launcher's Play start the game.
 - Packages bundle FFmpeg (front-end video) with its licence; PKGBUILD depends on `ffmpeg`.
+- Licensed under GPL-3.0-or-later (`LICENSE`): PKGBUILD `license`, AppStream `project_license`, SPDX
+  identifiers in the build files and packaging scripts, README and LEGAL.
 
 ### Fixed
 - Launcher Play started the pitch test scene instead of the game.

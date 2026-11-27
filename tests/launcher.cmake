@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # launcher area: settings model (f99_config) and the launcher's headless self-test.
 f99_test(test_config test_config.cpp)
 target_link_libraries(test_config PRIVATE f99_config)

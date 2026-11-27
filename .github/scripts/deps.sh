@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Arch Linux packages for the CI jobs (archlinux:latest container). Usage: deps.sh [build|lint|package]...
 # build: compilers + every library the modules link (FFmpeg for MAD video, Qt 6 for the launcher) and
 # lavapipe (vulkan-swrast) so the Vulkan tests run on the GPU-less runner.

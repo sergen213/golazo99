@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # vulkan area: platform (XDG paths), renderer layout, headless Vulkan backend.
 # Vulkan tests force the validation layer on and fail on any validation message;
 # they exit 77 (skip) when no Vulkan device exists.

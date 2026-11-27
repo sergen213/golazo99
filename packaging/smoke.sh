@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Smoke test of the release packages outside the source/build tree, with an empty HOME and no XDG
 # overrides, as a new user would run them.
 #   smoke.sh [DIST_DIR]   (default dist; needs SHA256SUMS, the AppImage and the tar.gz)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.28)
 project(fifa99native VERSION 0.2.0 LANGUAGES CXX)
 

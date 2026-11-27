@@ -4,10 +4,10 @@ Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the
 
 ## Game
 
-* **Network play from the menus** — the front end's MLTIPLYR lobby is being ported; network matches are
-  started from the launcher's Network page or with `fifa99 --scene match --net-host | --net-join`
-  (a friendly between FCDB teams; options come from the host). No NAT traversal
-  ([NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md)).
+* **Network play** — UDP only: the original serial null-modem and TAPI modem links are not supported
+  (MLTIPLYR shows the original failure box). No NAT traversal: on the Internet the host needs a
+  reachable address ([NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md)). The launcher's Network page starts a
+  friendly directly; the in-game MLTIPLYR lobby (browse, host/join, chat) is the full path.
 * **Front end** — results/charts layouts, some team-management row formatters and knockout bracket
   scrolling are incomplete ([FRONTEND.md](FRONTEND.md)).
 * **Simulation** — byte-identical to the executable in every oracle run, except one known long-match
@@ -29,8 +29,7 @@ Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the
 * Local multiplayer with several physical gamepads and network play between two physical machines
   were exercised through automated tests (scripted pad words, two processes on one host), not in a
   hands-on session ([GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md)).
-* No project licence has been chosen yet, and the packages bundle the distribution's GPL-3.0-only
-  FFmpeg build ([LEGAL.md](LEGAL.md)). The AppStream metadata has no homepage URL (no public repository).
+* The AppStream metadata has no homepage URL (no public repository yet).
 * CI formats only the files listed in `.github/clang-format-files.txt` and runs clang-tidy on the
   non-port modules; the exact-port modules (simulation, gameplay, ui, presentation) are excluded
   ([TESTING.md](TESTING.md)).

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # fifa99-launcher (Qt 6 Widgets): game files, settings, controls, saves, logs, diagnostics, Play.
 # Skipped with a message when Qt 6 Widgets is not installed; the game itself does not need Qt.
 find_package(Qt6 6.4 COMPONENTS Widgets Concurrent)

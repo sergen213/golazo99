@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Optional FFmpeg (libavcodec "eamad" decoder + libswscale) for EA MAD video frames.
 # MAD container parsing and its SCHl audio are native and do not need it.
 option(F99_WITH_FFMPEG "Decode EA MAD video frames through FFmpeg when available" ON)

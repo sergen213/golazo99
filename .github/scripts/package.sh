@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Packaging validation + release artifacts: desktop entries, AppStream metainfo, PKGBUILD, then
 # packaging/release.sh (clean Release build, tests, AppImage, portable tar.gz, SHA256SUMS) and a smoke
 # test of both packages from a scratch directory with an empty HOME.

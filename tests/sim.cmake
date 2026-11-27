@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Match simulation tests (area: sim). Needs the f99_sim target (root add_subdirectory(simulation)).
 # F99_SIM_LINKS: build the targets that need the fully linked simulation (default ON; f99_sim links).
 option(F99_SIM_LINKS "Build sim targets that need the fully linked simulation" ON)

@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds dist/fifa99-native-<version>-x86_64.AppImage (launcher + game, bundled SDL3/OpenAL/
 # libarchive/Qt 6; the host Vulkan loader and drivers are used).
 #   BUILD_DIR   build directory (default build-release)    OUT_DIR  output (default dist)

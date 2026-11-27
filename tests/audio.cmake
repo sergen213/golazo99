@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Audio/video formats (SCHl, BNKl, MicroTalk, speech indexes, MIDx, CRDl, MAD) and the f99_audio mixer.
 f99_test(test_audio_synthetic test_audio_synthetic.cpp)
 f99_test(test_audio_original test_audio_original.cpp)

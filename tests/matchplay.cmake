@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # matchplay area: playable match glue (app/match_play). The mapping part runs without game data; the
 # ingestion and render-rate determinism parts need F99_GAME_DIR and the fully linked simulation.
 if(TARGET f99_match_play AND F99_SIM_LINKS)

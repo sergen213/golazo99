@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Cut-scene script engine + replay/highlight tests (area: aiscript).
 if(TARGET f99_sim AND F99_SIM_LINKS)
   f99_test(test_aiscript test_aiscript.cpp)

@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Front-end / pause-menu / pop-up screens: resolution, draw commands, interaction, screen graph,
 # and the interactive front end (FrontEnd runtime + per-screen controllers in src/screens).
 file(GLOB F99_UI_SOURCES CONFIGURE_DEPENDS src/*.cpp src/screens/*.cpp)

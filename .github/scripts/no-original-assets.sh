@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Refuses original FIFA 99 content in the repository: in the checkout and in every commit of the
 # history (needs a full clone: actions/checkout fetch-depth 0). Flags original file types and names,
 # images/audio/video outside packaging/icons, and any blob above 1 MiB.

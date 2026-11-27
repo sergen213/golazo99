@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Build every module with ASan/UBSan and run the tests that need no game data (tests that need the
 # original files, the original executable or unicorn exit 77 and are reported as skipped).
 #   build-test.sh gcc|clang     BUILD_DIR (default build-ci-<compiler>)

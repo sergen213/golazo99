@@ -51,14 +51,15 @@ The first folder in the list that exists is the one the game uses (**Move up** t
 | Audio | master, music, sound effects, commentary and crowd volumes; OpenAL output device |
 | Controls | per device: keyboard, "Gamepad (any)" and each connected pad (by SDL GUID; hot-plug is detected live). Select an action, **Bind…** (replace) or **Add input…**, then press the key / button / stick direction. **Clear** unbinds, **Reset** restores the defaults below. Several devices may play on the same side (local multiplayer: choose the sides on the game's controller screen) |
 | Network | what **Play** starts: *Off* (the game's menus), *Host a network match* (UDP port, number of machines 2–8, home and away team) or *Join a network match* (`lan` = find a host by broadcast, or an address/name with optional `:port`); sides of this machine's controllers (`h`/`a`, comma-separated, keyboard first) and machine name. See [NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md) |
-| Saves | lists the game's files in `~/.local/share/fifa99-native`: `saves/game####.f99s` (saved games), `options.sav`, `user/` (highlights `replay##.sav`, `default.sav`, edited teams/transfers `*.db`). **Import original saves…** reads an original installation's `USER` folder: `OPTIONS.SAV` goes through the original options loader, `GAME####.SAV` is converted into the native slot of the same number (needs the game files), highlights, default teams and the team-management tables are copied (their format is unchanged); the originals are only read. **Back up now** / **Restore** keep timestamped copies in `~/.local/share/fifa99-native/save-backups` (the current files are backed up before every import or restore) |
+| Saves | lists the game's files in `~/.local/share/fifa99-native`: `saves/game####.f99s` (saved games), `options.sav`, `user/` (highlights `replay##.sav`, `default.sav`, edited teams/transfers `*.db`, multiplayer `mltset.dat`/`mltdir.dat`). **Import original saves…** reads an original installation's `USER` folder: `OPTIONS.SAV` goes through the original options loader, `GAME####.SAV` is converted into the native slot of the same number (needs the game files), highlights, default teams, the team-management tables and the multiplayer settings are copied (their format is unchanged); the originals are only read. **Back up now** / **Restore** keep timestamped copies in `~/.local/share/fifa99-native/save-backups` (the current files are backed up before every import or restore) |
 | Logs | the game's logs in `~/.local/state/fifa99-native/logs` (one per **Play**), with Copy / Open folder |
 | Troubleshooting | launcher, SDL, Qt and Vulkan versions, every GPU with driver name/version, OpenAL devices, settings problems, configured game paths and the features missing at the last validation; **Copy diagnostics** for bug reports |
 
 **Play** saves the settings and starts `fifa99` (next to the launcher, else from `PATH`): the front end
 (`--scene frontend`), or with network play on `fifa99 --scene match --net-host|--net-join …`. Its
 output goes to a new log file and the exit status appears in the status bar. All game modes
-(friendly, Golden Goal, Training, seasons, Dream League) are chosen in the game's menus.
+(friendly, Golden Goal, Training, seasons, Dream League) and the network lobby (Multiplayer) are
+chosen in the game's menus.
 
 Headless: `fifa99-launcher --validate [GAME-DIR|ISO]` (exit 0 = playable), `--self-test`,
 `--screenshot-pages DIR`, `--page NAME`.

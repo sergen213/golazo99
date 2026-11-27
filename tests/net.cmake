@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # net area: lockstep protocol (f99_net, docs/NETWORK_PROTOCOL.md) and multiplayer matches.
 if(TARGET f99_net)
   f99_test(test_net test_net.cpp)

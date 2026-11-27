@@ -636,9 +636,9 @@ QWidget* makeNetworkPage(Context& c) {
     auto* note = new QLabel(
         "Network play is a lockstep friendly over UDP (LAN broadcast discovery or a direct address, IPv4 or IPv6; "
         "port 1106 is the original IPX socket number). Every machine needs the same game files. The host starts the "
-        "match once all machines have joined; options come from the host. Friendlies, seasons, Golden Goal, Training "
-        "drills and local multiplayer (several keyboards/gamepads per side) are started from the game's menus with "
-        "network play off.");
+        "match once all machines have joined; options come from the host. With network play off, Play opens the "
+        "game's menus: friendlies, seasons, Golden Goal, Training drills, local multiplayer (several "
+        "keyboards/gamepads per side) and the Multiplayer lobby (browse, host or join a network game, chat).");
     note->setWordWrap(true);
     v->addWidget(note);
     v->addStretch();
@@ -656,7 +656,8 @@ std::string lower(std::string s) {
 
 // Original USER files whose format the game keeps unchanged in <dataDir>/user (gameplay/save.hpp).
 bool isUserFileName(const std::string& lowerName) {
-    static const std::regex re(R"(default\.sav|xfer\.db|tmmng\.db|custom\.db|cusplyr\.db|replay\d\d\.sav)");
+    static const std::regex re(
+        R"(default\.sav|xfer\.db|tmmng\.db|custom\.db|cusplyr\.db|replay\d\d\.sav|mltset\.dat|mltdir\.dat)");
     return std::regex_match(lowerName, re);
 }
 
@@ -747,7 +748,8 @@ QWidget* makeSavesPage(Context& c) {
     auto backups = dataDir / "save-backups";
     auto* info = new QLabel(
         QString("The game keeps its files in <tt>%1</tt>: <tt>saves/game####.f99s</tt> (saved games), "
-                "<tt>options.sav</tt> and <tt>user/</tt> (highlights, default teams, edited teams and transfers). "
+                "<tt>options.sav</tt> and <tt>user/</tt> (highlights, default teams, edited teams and transfers, "
+                "multiplayer settings). "
                 "Backups go to <tt>%2</tt>. <i>Import</i> reads an original FIFA 99 <tt>USER</tt> folder: options and "
                 "saved games are converted (saved games need the game files), the other files are copied; the "
                 "originals are never changed.")
@@ -811,7 +813,7 @@ QWidget* makeSavesPage(Context& c) {
             else if (!r.files)
                 QMessageBox::information(page, "No saves",
                                          "No FIFA 99 files (OPTIONS.SAV, GAME####.SAV, REPLAY##.SAV, DEFAULT.SAV, "
-                                         "XFER/TMMNG/CUSTOM/CUSPLYR.DB) were found in " +
+                                         "XFER/TMMNG/CUSTOM/CUSPLYR.DB, MLTSET/MLTDIR.DAT) were found in " +
                                              q(src));
         } catch (const std::exception& e) {
             QMessageBox::critical(page, "Import failed", e.what());

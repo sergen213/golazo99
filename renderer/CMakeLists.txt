@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Backend-neutral renderer types (camera, sprite batch, presentation layout) + Vulkan backend.
 find_package(glm REQUIRED CONFIG)
 add_library(f99_renderer STATIC src/renderer.cpp)

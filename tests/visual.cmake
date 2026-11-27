@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # visual area: native golden test. Renders the `golden` scenes of tools/visual-regress/manifest.json with
 # fifa99 and compares decoded-pixel SHA-256 (or, on another driver, an 8x6 block-luma grid within 2.0) with
 # tools/visual-regress/golden.json. Exit 77 (skip) without F99_GAME_DIR, Vulkan, or numpy/Pillow.

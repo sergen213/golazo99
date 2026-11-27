@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Release: clean Release build, full test suite, AppImage + portable archive, SHA256SUMS.
 #   OUT_DIR (default dist), BUILD_DIR (default build-release), F99_GAME_DIR (optional: enables
 #   the tests that need original game files), VERSION (optional override).

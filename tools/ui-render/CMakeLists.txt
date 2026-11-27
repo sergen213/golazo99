@@ -1,3 +1,4 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
 # Needs the f99_ui library (root CMakeLists: add_subdirectory(ui) before tools).
 if(TARGET f99_ui)
   add_executable(f99-ui-render main.cpp)
