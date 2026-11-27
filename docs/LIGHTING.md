@@ -123,8 +123,8 @@ Built-in material sections: `adboards` (glossier advertising boards), `floodligh
 * `Frame::lighting`: the rig's sun (directional) and floodlights (spots); `LocalLight::shadowMap` is the index of
   the matching `Frame::shadowLights` entry (the shadow maps are fitted from those lights' positions).
 * `Frame::post`: the rig's `[post]`; during replays and cut-scenes `dofFocus` ± `dofRange` = the view-depth span
-  kept sharp: the player / ball nearest the view axis (with hysteresis) plus every subject in frame within ~7 m of
-  it; the span widens at once and narrows with a short glide. Both 0 in live play.
+  kept sharp: from the nearest to the farthest player / ball in frame (body extent included); the span widens at
+  once and narrows with a short glide. Both 0 in live play.
 * `Material::{roughness, specular, emissive, lit}`: rig material sections (statics re-styled on reload).
 * `DrawItem::prevModel` (players, the ball's shadow caster) and `Frame::prevJoints`: last frame's placement and
   skeleton palette, for motion vectors; `Frame::cameraCut` on camera snaps (`MatchScene::markCut`, called by

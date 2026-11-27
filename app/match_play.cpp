@@ -585,8 +585,10 @@ void MatchPlay::scriptCamTick() {
     scriptCam_.update(sim::Script_clock(w), pos);
 }
 
-render::Camera MatchPlay::viewCamera() const {
-    if (!scriptCam_.active()) return camera.camera();
+render::Camera MatchPlay::viewCamera() const { return shotCamera(scriptView()); }
+
+render::Camera MatchPlay::shotCamera(bool script) const {
+    if (!script) return camera.camera();
     render::Camera c = camera.camera(); // same projection setup as MatchCamera::camera()
     c.eye = glm::vec3(scriptCam_.eye());
     c.target = c.eye + pr::cameraForward(scriptCam_.yaw(), scriptCam_.pitch()) * 1000.0f;
@@ -596,7 +598,7 @@ render::Camera MatchPlay::viewCamera() const {
 
 std::uint32_t MatchPlay::padOrientation() const {
     // In mode 0x19 the exe camera object shows the script shot; the port keeps that shot in scriptCam_.
-    const int yaw = scriptCam_.active() ? scriptCam_.yaw() : camera.yaw();
+    const int yaw = scriptView() ? scriptCam_.yaw() : camera.yaw();
     return std::uint32_t(pr::padOrientation(camera.exeMode(), yaw)) << 14;
 }
 
@@ -608,6 +610,8 @@ void MatchPlay::enterReplay(bool wipe) {
     // 0x41B9CC (directly, or as the 0x40422C transition callback before the next sim tick): replay line 0x4809D0.
     if (director_) director_->line4809D0();
     if (wipe) startWipe(false);
+    // The fade-out freezes the picture last shown: the cut-scene's script shot (the replay mode is already set).
+    if (wipe && scriptCam_.active()) wipeCam_ = shotCamera(true), wipeYaw_ = scriptCam_.yaw();
     fadeInAt_ = steps_ + 5;
     gameCamera_ = camera;
     if (replayCameraSaved_) camera = replayCamera_;
@@ -622,6 +626,7 @@ void MatchPlay::enterReplay(bool wipe) {
 // (0x44DBC8: 0x589C50 |= 0x400002). Fade-in 5 counted (sim) ticks later, as for enterReplay.
 void MatchPlay::leaveReplay() {
     startWipe(false);
+    wipeCam_ = camera.camera(), wipeYaw_ = camera.yaw(); // the fade-out freezes the last replay picture, not a script shot
     fadeInAt_ = steps_ + 5;
     replayCamera_ = camera;
     camera = gameCamera_;
@@ -718,7 +723,7 @@ void MatchPlay::replayTick() {
 void MatchPlay::cameraTicked() {
     const bool snap = camera.takeCut();
     if (snap && scene_) scene_->markCut(); // lit pipeline: no motion history across the snap
-    if (snap || scriptCam_.active()) prevCam_ = viewCamera();
+    if (snap || scriptView()) prevCam_ = viewCamera();
 }
 
 // Transition 0x4051B4 (13 presents): the frame just drawn is captured (0x404C00, 128-pixel tiles) and
@@ -738,7 +743,7 @@ void MatchPlay::startWipe(bool fadeIn) {
     if (!scene_) return;
     wipeSnap_ = cur_;
     wipeCam_ = viewCamera();
-    wipeYaw_ = scriptCam_.active() ? scriptCam_.yaw() : camera.yaw();
+    wipeYaw_ = scriptView() ? scriptCam_.yaw() : camera.yaw();
 }
 
 const render::Frame& MatchPlay::overlaid(const pr::MatchSnapshot& s, const render::Camera& cam, int yaw, bool enhanced, std::uint8_t alpha, bool redraw) {
@@ -779,7 +784,7 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     if (wipe_ > 0) return overlaid(wipeSnap_, wipeCam_, wipeYaw_, enhanced, std::uint8_t(0xFF - screenGrey()), true);
     // Black while a fade-in is pending: the scene is still drawn (not flipped, 0x403E0A); not at all in the
     // fade-cut's hidden ticks.
-    if (black_) return overlaid(cur_, viewCamera(), scriptCam_.active() ? scriptCam_.yaw() : camera.yaw(), enhanced, 0xFF, cutHidden_ > 0);
+    if (black_) return overlaid(cur_, viewCamera(), scriptView() ? scriptCam_.yaw() : camera.yaw(), enhanced, 0xFF, cutHidden_ > 0);
     pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
     s.hud.timer100 = std::uint32_t(t / 10.0); // DAT_0065FAA4: the 100 Hz timer, 10 ms per count (game time as above)
     s.hud.cutScene = cutScene_, s.hud.cutEnds = cutEnds_;
@@ -790,7 +795,7 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     const float u = std::clamp(alpha, 0.0f, 1.0f);
     cam.eye = glm::mix(prevCam_.eye, cur.eye, u), cam.target = glm::mix(prevCam_.target, cur.target, u);
     cam.verticalFovDeg = glm::mix(prevCam_.verticalFovDeg, cur.verticalFovDeg, u);
-    const render::Frame& f = scene_->build(s, cam, enhanced, scriptCam_.active() ? scriptCam_.yaw() : camera.yaw());
+    const render::Frame& f = scene_->build(s, cam, enhanced, scriptView() ? scriptCam_.yaw() : camera.yaw());
     if (perf) {
         const double ms = perf::nowMs() - t0;
         perf->add(perf::M::Scene, ms);

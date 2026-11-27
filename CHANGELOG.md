@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.4.4 — 2026-11-27
+
+### Fixed
+- Depth of field in cut-scenes and replays still blurred players, e.g. the celebrating group behind the net after
+  a goal (only subjects within ~7 m of one featured object counted, and the in-frame test ignored the horizontal
+  field of view). The sharp span now runs from the nearest to the farthest player or ball anywhere in frame;
+  only the foreground and the stands blur.
+- The automatic replay after a goal kept showing the celebration cut-scene's camera shot instead of following
+  the replay: the cut-scene's script camera stayed the view while replaying. It is now set aside for the replay
+  and resumes with the gameplay camera afterwards; the fade-out at the replay's end freezes the replay picture.
+
 ## 0.4.3 — 2026-11-27
 
 ### Fixed

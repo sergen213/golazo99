@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.4" date="2026-11-27">
+      <description><p>Goal celebrations no longer blur the players: depth of field keeps every player and the ball in frame sharp and only blurs the stands and foreground. The replay after a goal follows the action again instead of staying on the celebration shot.</p></description>
+    </release>
     <release version="0.4.3" date="2026-11-27">
       <description><p>Depth of field in replays and cut-scenes keeps every player around the action sharp; only the background (stands, distant players) is blurred.</p></description>
     </release>

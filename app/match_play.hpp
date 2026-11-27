@@ -155,6 +155,10 @@ public:
     // Cut-scene camera (mode 25) while a script plays: triggers 0x2D / 0x2E (director 0x467268).
     [[nodiscard]] const presentation::ScriptCam& scriptCam() const { return scriptCam_; }
     [[nodiscard]] render::Camera viewCamera() const;
+    [[nodiscard]] render::Camera shotCamera(bool script) const; // the script shot or the camera object's view
+    // The cut-scene's script shot is the view, except in a replay: the replay camera is a separate camera object
+    // (0x41B9CC swaps it in), the script shot resumes with the gameplay camera afterwards.
+    [[nodiscard]] bool scriptView() const { return scriptCam_.active() && !replaying(); }
     perf::Report* perf = nullptr; // per-frame profiling (--perf-report): sim / audio / snapshot / scene times
     bool menuOpen = false;        // an in-match menu is up (0x43D608): frame() hides the ground markers
     float viewAspect = 4.0f / 3.0f; // output width / height for the enhanced widescreen arrow cull (MatchScene::setViewAspect)
