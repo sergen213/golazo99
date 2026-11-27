@@ -57,7 +57,7 @@ jobs:
           useradd -m builder # makepkg refuses root
           chown -R builder .
           su builder -c 'OUT_DIR=dist .github/scripts/package.sh'
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v3 # v4 refuses non-GitHub servers (Gitea reports as GHES)
         with:
           name: fifa99-native-packages
           path: |
