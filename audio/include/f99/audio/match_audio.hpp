@@ -45,6 +45,11 @@ struct AudioData {
     std::filesystem::path chantDir;
     std::vector<std::string> chantBanks;
     Bytes chantEam;
+    // DATA/AUDIO/CRWD crowd sequences (loader 0x4331A8): CMIDI.BNK patches (SND bank 0x62BF9C), MIDx sequences of
+    // CRWD.BIG (0x62BFA0: nested archive per crowd event 0..15) and COMO.BIG (0x62BFA4, index 16 here).
+    Bytes cmidi, crwdBig, comoBig;
+    std::optional<formats::Bnk> cmidiBnk;
+    std::vector<std::vector<std::span<const std::uint8_t>>> crowdSeqs; // into crwdBig / comoBig
     // Duration of untimed fragments (synthetic data without .STR files).
     std::uint32_t fallbackFrames = 60;
 
@@ -66,7 +71,7 @@ struct Fragment {
     std::int32_t group = -1, variant = -1;
 };
 
-enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, Duck, Sfx, Whistle, ChantStart, ChantVolume, ChantStop };
+enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, Duck, Sfx, Whistle, ChantStart, ChantVolume, ChantStop, CrowdSeq };
 const char* cueName(Cue c);
 
 struct Entry {
@@ -86,6 +91,8 @@ struct Entry {
     std::int32_t chant = -1;
     std::uint32_t tick = 0;
     std::string name;
+    // CrowdSeq (0x432D9C): sequence `chant` of AudioData::crowdSeqs[bank] on CMIDI.BNK, started at SND tick `tick`
+    // at volume 0 and SNDseqautovol'd to `value` over `frames` (0x10) ticks.
 };
 
 inline constexpr std::uint32_t kSndHz = 100; // SND timer 0x65FAA4 and MIDx sequencer tick (0x45D510(100))
@@ -140,7 +147,8 @@ struct Options {
     std::int32_t halfWidth = 1800, halfLength = 2760; // 0x65F368 / 0x65F36C (75 x 115 yd)
     bool cupFinalAltClips = false;  // DAT_0065EF40 (0x52D530): TEAMS.OFF clips 2/3 and group remap
     bool cupFinalAltGroups = false; // DAT_0065EF44 (0x52D530): alternate group set (0x504648)
-    std::int32_t sfxVolume = 80;    // options +0x1E (default 0x50) -> audio channel 1 via 0x43AFA4
+    std::int32_t sfxVolume = 80;    // options +0x1E (default 0x50) -> audio channels 0, 1, 2 via 0x43AFA4
+    std::int32_t gameMode = 0;      // 0x65EEC8 (player shouts 0x4A171C skip modes 1 and 3)
 };
 
 // The commentary state machine of the AIAUD library (0x5042F8 .. 0x505268) plus the game-side
@@ -151,8 +159,9 @@ public:
 
     // Advances to `frame` (non-decreasing) and processes one event raised at that frame.
     void onEvent(const MatchEvent& e);
-    // World values the crowd mode machine / chants read each frame (phase 0x65F22C, ball posI 0x669148).
-    struct Live { int phase = 0; std::int32_t ballX = 0, ballZ = 0; };
+    // World values the crowd mode machine / chants read each frame (phase 0x65F22C, ball posI 0x669148,
+    // ball flags 0x669250, period type 0x65F220).
+    struct Live { int phase = 0; std::int32_t ballX = 0, ballZ = 0; std::uint32_t ballFlags = 0; std::int32_t periodType = 0; };
     // Per-tick update (crowd ramps, chants, ambience, deferred speech); call at least once per sim tick.
     // Without `live` the phase / ball tracked from events are used.
     void update(std::uint32_t frame);
@@ -193,7 +202,12 @@ private:
     void crowdEvent(int code);                          // 0x4A2BC4
     void ballSound(int kind, const MatchEvent& e);      // 0x4A2818
     void whistle(int patch, const char* why);           // 0x4A273C
-    void crowdUpdate();                                 // 0x4A16E0 / 0x4A19D8 / 0x4A1AF8
+    void crowdFn();                                     // 0x6673A4: 0x4A1954 / 0x4A19A4 / 0x4A19D8 per mode
+    void crowdExcitement();                             // 0x4A1AF8
+    void crowdCallback();                               // 0x6673C4: 0x4A2598 / 0x4A2624 / 0x4A2680 per mode
+    void crowdSfx(int raw);                             // p4 0x432F88: random COMO.BIG sequence
+    void crowdSeq(int group, int raw);                  // 0x432D9C
+    void shout();                                       // 0x4A171C
     // chants
     void initChants();                                  // 0x431F78 patterns + 0x4320B8 bank lists
     void setCrowdMode(int mode);                        // 0x4A12D8 setters (chant part)
@@ -244,6 +258,12 @@ private:
     std::int32_t ballX_ = 0, ballZ_ = 0;
     int possessor_ = -1;
     std::uint32_t nextAmbient_ = 0, ambientWindow_ = 0;  // 0x6673CC / 0x6673D0
+    std::uint8_t crowdState_ = 1;                       // 0x667398 (0x4A1498: 1; ramps set 0, reached -> 1)
+    std::uint8_t cbState_ = 0;                          // 0x6673B8 (mode A callback)
+    std::uint32_t cbSince_ = 0, cbWait_ = 0;            // 0x6673BC / 0x6673C0
+    std::array<std::uint32_t, 16> eventLast_{};         // 0x6673D4 per crowd event (class gap 0x4A2C7C)
+    std::uint32_t ballFlags_ = 0;                       // 0x669250
+    std::int32_t periodType_ = 0;                       // 0x65F220
     std::array<std::uint32_t, 46> hitLast_{};           // per ball-sound kind, 0x667380 table
 
     // chants: bank records (0x4320B8, 0x2C bytes), lists 0x62BF04 + i * 0x1C (1 generic, 2 home, 3 away)

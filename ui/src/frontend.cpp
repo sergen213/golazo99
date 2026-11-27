@@ -503,74 +503,151 @@ void FrontEnd::dispatch(int src, const LayoutMessage& m, std::uint32_t key) {
     // OM_SETREQDRAW, OM_UNHILITE, CLUT/sound ops: no visible state in this renderer.
 }
 
+// List scroll / cursor ops (jump table 0x5121C4). Scroll positions are pixels (+0x6FC x, +0x700 y); "whole" steps are
+// by ITEMHEIGHT rows while NUMITEMSV > 1 (+0x8C bit 0, ctor default 0x80) and ITEMWIDTH columns while NUMITEMSH > 1
+// (bit 1), otherwise the pixel path (2 px vertical, 8 px / ITEMWIDTH / 3 horizontal). A refused step plays FESFX_END
+// at priority 2 (0x45B57C is constant 1; 0x45B584 clears the never-read 0x65F9F0); a step FESFX_SCROLL.
 void FrontEnd::listOp(int t, std::string_view op) {
     Screen& s = screen();
     const auto& o = s.layout().objects[std::size_t(t)];
     auto& l = s.list(s.name(t));
-    int n = l.size();
-    if (n == 0) return;
-    int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
-    const int stride = l.stride(o.intProp("NUMITEMSH", 1)); // items per row (0x512F88)
-    bool wrap = o.intProp("WRAPROUND", 0) != 0; // +0x8C bit 2 (0x511E3A)
-    const bool right = iequals(op, "OMSBAR_SCROLLRIGHT"), down = iequals(op, "OMSBAR_SCROLLDOWN");
-    if (right || iequals(op, "OMSBAR_SCROLLLEFT")) {
-        // 0x5144F4 / 0x514738, by whole columns while NUMITEMSH > 1 (+0x8C bit 1, 0x51208E): scroll X +- ITEMWIDTH
-        // within 0..(min(items, NUMITEMSH) - NUMCOLUMNS) columns, past an end WRAPROUND jumps to the other end;
-        // the cursor stays (clamp 0x513F78). The 8-pixel path of single-column lists is not modelled.
-        if (stride <= 1) return;
-        const int maxc = std::max(0, std::min(n, stride) - cols);
-        int tc = l.top % stride + (right ? 1 : -1);
-        if (tc > maxc) tc = wrap ? 0 : maxc;
-        if (tc < 0) tc = wrap ? maxc : 0;
-        l.top = l.top - l.top % stride + tc;
-        return;
+    const int n = l.size();
+    const int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
+    const int stride = l.stride(o.intProp("NUMITEMSH", 1)); // +0x6EA
+    const int ih = std::max(1, o.intProp("ITEMHEIGHT", o.height)), iw = std::max(1, o.intProp("ITEMWIDTH", o.width));
+    const bool wrap = o.intProp("WRAPROUND", 0) != 0;                 // +0x8C bit 2 (0x511E3A)
+    const bool bitV = o.intProp("NUMITEMSV", 0x80) > 1, bitH = stride > 1; // 0x51209F / 0x51208E
+    const int rows = (n + stride - 1) / stride;
+    int x = l.scrollX(stride, iw), y = l.scrollY(stride, ih);
+    const auto store = [&] { l.setScroll(stride, iw, ih, x, y); };
+    const auto bump = [&] { queueSfx(t, FESFX_END, 2); };
+    const auto scrolled = [&](int prio) { queueSfx(t, FESFX_SCROLL, prio); };
+    const auto clampX = [&] { store(), s.listClamp(t, false), x = l.scrollX(stride, iw); };
+    const auto clampY = [&] { store(), s.listClamp(t, true), y = l.scrollY(stride, ih); };
+    // OMLIST_LINEUP 0x6A / SCROLLUP 0xA4 / PIXELSCROLLUP 0x7C -> 0x5140E0 (whole = NUMITEMSV > 1, pixel for 0x7C)
+    const auto up = [&](bool whole) {
+        if (!whole) {
+            if ((y -= 2) < 0) y = 0, bump(); else scrolled(0);
+        } else if ((y -= ih) < 0) {
+            if (wrap) y = (rows - 1) * ih, scrolled(0); else y = 0, bump();
+        } else scrolled(0);
+        store();
+    };
+    // LINEDOWN 0x6B / SCROLLDOWN 0xA5 / PIXELSCROLLDOWN 0x7D -> 0x514254
+    const auto down = [&](bool whole) {
+        if (!whole) {
+            y += 2;
+            if (const int lim = rows * ih - o.height; y > lim) y = lim, bump(); else scrolled(2);
+        } else if (wrap) {
+            y = y + ih < rows * ih ? y + ih : 0, scrolled(0);
+        } else if (const int mx = std::max(0, (rows - lines) * ih); y + ih > mx) bump();
+        else y += ih, scrolled(0);
+        store();
+    };
+    // SCROLLRIGHT 0xA6 / PIXELSCROLLRIGHT 0x7E -> 0x5144F4; then 0x513F78
+    const auto right = [&](bool whole) {
+        if (!whole) {
+            x += 8;
+            if (const int lim = stride * iw - o.width; x >= lim) x = lim, bump(); else scrolled(2);
+        } else if (const int lim = std::max(0, std::min(n, stride) - cols) * iw; (x += iw) > lim) {
+            if (wrap) x = 0, scrolled(2); else x = lim, bump();
+        } else scrolled(2);
+        clampX();
+    };
+    // SCROLLLEFT 0xA7 / PIXELSCROLLLEFT 0x7F -> 0x514738; then 0x513F78
+    const auto left = [&](bool whole) {
+        if (!whole) {
+            if ((x -= 8) < 0) x = 0, bump(); else scrolled(2);
+        } else if ((x -= iw) < 0) {
+            if (wrap) x = std::max(0, std::min(n, stride) - cols) * iw, scrolled(2); else x = 0, bump();
+        } else scrolled(2);
+        clampX();
+    };
+    // Cursor ops: the item's pixel position (0x514DC0) brought into the window by SETPOSV / SETPOSH.
+    const auto showRow = [&] {
+        const int iy = l.selected / stride * ih;
+        if (iy < y) y = iy, clampY();
+        else if (lines * ih + y <= iy) y = iy - (lines - 1) * ih, clampY();
+        scrolled(2);
+    };
+    const auto showCol = [&](int vis) {
+        const int ix = l.selected % stride * iw;
+        if (ix < x) x = ix, clampX();
+        else if (vis * iw + x <= ix) x = ix - (vis - 1) * iw, clampX();
+        scrolled(2);
+    };
+    const int repeat = o.intProp("AUTOREPEATRATE", -1); // +0x794 (ctor -1, 0x511A29): 0x45B574 sets the repeat delay
+    const auto autoRepeat = [&] { if (repeat >= 0) repeatDelay_ = repeat; };
+
+    if (iequals(op, "OMLIST_LINEUP") || iequals(op, "OMSBAR_SCROLLUP")) return up(bitV), autoRepeat();
+    if (iequals(op, "OMLIST_LINEDOWN") || iequals(op, "OMSBAR_SCROLLDOWN")) return down(bitV), autoRepeat();
+    if (iequals(op, "OMSBAR_SCROLLRIGHT")) return right(bitH), autoRepeat();
+    if (iequals(op, "OMSBAR_SCROLLLEFT")) return left(bitH), autoRepeat();
+    if (iequals(op, "OMLIST_PIXELSCROLLUP")) return up(false);
+    if (iequals(op, "OMLIST_PIXELSCROLLDOWN")) return down(false);
+    if (iequals(op, "OMLIST_PIXELSCROLLRIGHT")) return right(false);
+    if (iequals(op, "OMLIST_PIXELSCROLLLEFT")) return left(false);
+    const bool pageUp = iequals(op, "OMSBAR_PAGEUP");
+    if (pageUp || iequals(op, "OMSBAR_PAGEDOWN")) {
+        // 0x5148E0 / 0x514A08: only when the items outnumber NUMLINES; NUMLINES rows back / on, refused at 0 /
+        // rows - NUMLINES rows; clamp 0x51403C; the cursor pulled into the window, clamped (0x511A60).
+        if (n <= lines) return bump();
+        if (pageUp) {
+            if ((y -= lines * ih) < 0) y = 0, bump();
+        } else if (const int mx = (rows - lines) * ih; y + lines * ih < mx) y += lines * ih;
+        else y = mx, bump();
+        clampY();
+        const int topRow = y / ih; // compared with the cursor item index as the exe does (rows == items when NUMITEMSH is 1)
+        if (pageUp && l.selected > topRow + lines - 1) l.selected = topRow + lines - 1;
+        if (!pageUp && l.selected < topRow) l.selected = topRow;
+        l.clampSelected();
+        return scrolled(0);
     }
-    if (down || iequals(op, "OMSBAR_SCROLLUP")) {
-        // 0x514254 / 0x5140E0, by whole rows while NUMITEMSV > 1 (+0x8C bit 0): within 0..(rows - NUMLINES)
-        // (clamp 0x51403C), WRAPROUND to the other end; the cursor stays.
-        const int maxr = std::max(0, (n + stride - 1) / stride - lines);
-        int tr = l.top / stride + (down ? 1 : -1);
-        if (tr > maxr) tr = wrap ? 0 : maxr;
-        if (tr < 0) tr = wrap ? maxr : 0;
-        l.top = tr * stride + l.top % stride;
-        return;
-    }
-    if (iequals(op, "OMSBAR_PAGEDOWN") || iequals(op, "OMSBAR_PAGEUP")) {
-        // 0x514A08: only when the items outnumber NUMLINES, NUMLINES rows on, clamped to rows - NUMLINES;
-        // [INFERENCE] PAGEUP 0x5148E0 the same way back, clamped to 0.
-        if (n <= lines) return;
-        const int maxr = std::max(0, (n + stride - 1) / stride - lines);
-        const int tr = std::clamp(l.top / stride + (iequals(op, "OMSBAR_PAGEDOWN") ? lines : -lines), 0, maxr);
-        l.top = tr * stride + l.top % stride;
-        return;
-    }
-    if (iequals(op, "OMSBAR_PAGERIGHT") || iequals(op, "OMSBAR_PAGELEFT")) { // [INFERENCE] 0x514BA0 / 0x514D08 by NUMCOLUMNS
-        if (stride <= 1) return;
-        const int maxc = std::max(0, std::min(n, stride) - cols);
-        const int tc = std::clamp(l.top % stride + (iequals(op, "OMSBAR_PAGERIGHT") ? cols : -cols), 0, maxc);
-        l.top = l.top - l.top % stride + tc;
-        return;
+    const bool pageRight = iequals(op, "OMSBAR_PAGERIGHT");
+    if (pageRight || iequals(op, "OMSBAR_PAGELEFT")) {
+        // 0x514BA0 / 0x514D08: NUMCOLUMNS columns (ITEMWIDTH / 3 px while NUMITEMSH is 1); then 0x513F78.
+        if (pageRight && bitH) {
+            const int lim = (std::min(n, stride) - cols) * iw;
+            if (iw + x >= lim) x = lim, bump();
+            else if (x < lim) x += cols * iw;
+        } else if (pageRight) {
+            x += iw / 3;
+            if (const int lim = iw - o.width; x > lim) x = lim, bump();
+        } else if ((x -= bitH ? cols * iw : iw / 3) < 0) x = 0, bump();
+        clampX();
+        return scrolled(0);
     }
     if (op.starts_with("OMSBAR_")) return; // ADJUSTPOSITION etc.: no list state of its own
-    int step = 0;
-    if (iequals(op, "OMLIST_CURRIGHT")) step = 1;
-    else if (iequals(op, "OMLIST_CURLEFT")) step = -1;
-    else if (iequals(op, "OMLIST_CURDOWN")) step = stride;
-    else if (iequals(op, "OMLIST_CURUP")) step = -stride;
-    else if (iequals(op, "OMLIST_LINEDOWN")) l.top = std::clamp(l.top + stride, 0, std::max(0, n - stride * (lines - 1) - 1));
-    else if (iequals(op, "OMLIST_LINEUP")) l.top = std::max(0, l.top - stride);
-    if (step) {
-        int v = l.selected + step;
-        l.selected = wrap ? ((v % n) + n) % n : std::clamp(v, 0, n - 1);
+    if (n == 0) return;
+    const int was = l.selected;
+    if (iequals(op, "OMLIST_CURDOWN") || iequals(op, "OMLIST_CURUP")) {
+        // 0x51500C / 0x514E2C: NUMITEMSH items on / back; past the end WRAPROUND goes to item 0 / the last item, else
+        // refused; NUMITEMSV 1 lists pixel-scroll instead.
+        const bool dn = iequals(op, "OMLIST_CURDOWN");
+        if (!bitV) return (dn ? down(false) : up(false)), autoRepeat();
+        int v = l.selected + (dn ? stride : -stride);
+        if (dn ? v >= n : v < 0) {
+            if (!wrap) return bump(), autoRepeat();
+            queueSfx(t, FESFX_SCROLL, 2), v = dn ? 0 : n - 1;
+        }
+        if (!(wrap && v == was)) l.selected = v, showRow();
+        return autoRepeat();
     }
-    // keep the cursor inside the NUMLINES x NUMCOLUMNS window (scroll row / scroll column)
-    int tr = l.top / stride, tc = l.top % stride;
-    const int r = l.selected / stride, c = l.selected % stride;
-    if (r < tr) tr = r;
-    if (r >= tr + lines) tr = r - lines + 1;
-    if (c < tc) tc = c;
-    if (c >= tc + cols) tc = c - cols + 1;
-    l.top = tr * stride + tc;
+    if (iequals(op, "OMLIST_CURRIGHT") || iequals(op, "OMLIST_CURLEFT")) {
+        // 0x5151EC / 0x515444: within the cursor's row (rowLen = min(count - row start, NUMITEMSH) items; its first
+        // item is cursor - cursor % rowLen as the exe computes it); past the row end WRAPROUND goes to its other end.
+        const bool rt = iequals(op, "OMLIST_CURRIGHT");
+        if (!bitH) return (rt ? right(false) : left(false)), autoRepeat();
+        const int rest = n - l.selected / stride * stride, rowLen = std::min(rest, stride);
+        const int first = l.selected > 0 ? l.selected - l.selected % rowLen : 0;
+        int v = l.selected + (rt ? 1 : -1);
+        if (rt ? v >= first + rowLen : v < first) {
+            if (!wrap) return bump(), autoRepeat();
+            queueSfx(t, FESFX_SCROLL, 2), v = rt ? first : first + rowLen - 1;
+        }
+        if (!(wrap && v == was)) l.selected = v, showCol(std::min(rest, cols));
+        return autoRepeat();
+    }
 }
 
 void FrontEnd::setFocus(int t) {
@@ -579,6 +656,7 @@ void FrontEnd::setFocus(int t) {
     if (prev == t) return;
     s.setFocus(t);
     if (const std::string* g = s.layout().objects[std::size_t(t)].prop("GROUPID")) groupFocus_[upper(*g)] = t;
+    if (prev == sbRegionObj_) sbRegion_ = 0; // scroll bar OM_UNHILITE 0x519430: region bits &= 0xE0
     deliver(prev, "OM_UNHILITE", 0);
     if (!stack_.empty() && &screen() == &s) deliver(t, "OM_HILITE", 0);
 }
@@ -614,12 +692,10 @@ void FrontEnd::scrollTargets(const Screen::ScrollBarGeom& g, std::string_view op
     }
 }
 
-// 0x518DFC: the first region under the pointer of arrow 0 (POSARROW0 / DIMARROW0), arrow 1, the thumb (DIMTHUMB at
-// +0x114 / +0x118), the track before the thumb and the track after it (both +0x11C across, inclusive extents);
-// 0x519554 then sends, while the target's content exceeds its window, SCROLLUP / SCROLLDOWN / ADJUSTPOSITION /
-// PAGEUP / PAGEDOWN (horizontal: SCROLLLEFT / SCROLLRIGHT / - / PAGELEFT / PAGERIGHT) to every target; the thumb
-// starts a drag. shortcut: one action per press, the held-button repeat is not modelled.
-void FrontEnd::scrollBarPress(int t, int x, int y) {
+// 0x518DFC (tick 0x5189D8, pointer over the bar): +0x166 region bits = the first region under the pointer of arrow 0
+// (POSARROW0 / DIMARROW0) 1, arrow 1 2, the thumb (DIMTHUMB at +0x114 / +0x118) 4, the track before the thumb 8 and
+// after it 16 (both +0x11C across, inclusive extents).
+int FrontEnd::scrollBarHit(int t, int x, int y) {
     Screen& s = screen();
     const auto& o = s.layout().objects[std::size_t(t)];
     const Screen::ScrollBarGeom g = s.scrollBar(t);
@@ -632,17 +708,41 @@ void FrontEnd::scrollBarPress(int t, int x, int y) {
     };
     auto in = [](float v, float p, float d) { return v >= p && v <= p + d - 1; };
     auto region = [&](float pa, float pc, float da, float dc) { return in(along, pa, da) && in(across, pc, dc); };
-    int hit = 0;
-    if (region(pair("POSARROW0", true), pair("POSARROW0", false), pair("DIMARROW0", true), pair("DIMARROW0", false))) hit = 1;
-    else if (region(pair("POSARROW1", true), pair("POSARROW1", false), pair("DIMARROW1", true), pair("DIMARROW1", false))) hit = 2;
-    else if (region(g.thumb, g.cross, pair("DIMTHUMB", true), pair("DIMTHUMB", false))) hit = 4;
-    else if (region(g.start, g.cross, g.thumb - g.start, g.barCross)) hit = 8;
-    else if (region(g.thumb + g.thumbLen, g.cross, g.track - g.thumbLen, g.barCross)) hit = 16;
-    if (hit == 4) sbDrag_ = t, sbLast_ = g.vertical ? y : x;
-    if (g.targets.empty() || g.ext.window >= g.ext.content) return;
-    static constexpr const char* kOps[2][5] = {{"OMSBAR_SCROLLLEFT", "OMSBAR_SCROLLRIGHT", "OMSBAR_ADJUSTPOSITION", "OMSBAR_PAGELEFT", "OMSBAR_PAGERIGHT"},
-                                               {"OMSBAR_SCROLLUP", "OMSBAR_SCROLLDOWN", "OMSBAR_ADJUSTPOSITION", "OMSBAR_PAGEUP", "OMSBAR_PAGEDOWN"}};
-    if (hit) scrollTargets(g, kOps[g.vertical][std::countr_zero(unsigned(hit))]);
+    if (region(pair("POSARROW0", true), pair("POSARROW0", false), pair("DIMARROW0", true), pair("DIMARROW0", false))) return 1;
+    if (region(pair("POSARROW1", true), pair("POSARROW1", false), pair("DIMARROW1", true), pair("DIMARROW1", false))) return 2;
+    if (region(g.thumb, g.cross, pair("DIMTHUMB", true), pair("DIMTHUMB", false))) return 4;
+    if (region(g.start, g.cross, g.thumb - g.start, g.barCross)) return 8;
+    if (region(g.thumb + g.thumbLen, g.cross, g.track - g.thumbLen, g.barCross)) return 16;
+    return 0;
+}
+
+// OM_BUTTON_DOWN 0x51946C (only while the target's window is smaller than its content): FESFX_SCROLL when an arrow or
+// track region is set; keys add region bits (vertical FEJ_UP 1 / FEJ_DOWN 2, horizontal FEJ_LEFT 1 / FEJ_RIGHT 2);
+// the thumb region starts the drag 0x518FF7 (+0x170 -> +0x178).
+void FrontEnd::scrollBarPress(int t, std::uint32_t fej, int x, int y) {
+    Screen& s = screen();
+    const Screen::ScrollBarGeom g = s.scrollBar(t);
+    if (sbRegionObj_ != t) sbRegionObj_ = t, sbRegion_ = 0;
+    if (fej == FEJ_MOUSEL) sbRegion_ = scrollBarHit(t, x, y); // the tick's region of the pointer
+    if (g.ext.window >= g.ext.content) return;
+    if (sbRegion_ & 0x1B) queueSfx(t, FESFX_SCROLL, 0);
+    if (fej & (g.vertical ? FEJ_UP : FEJ_LEFT)) sbRegion_ |= 1;
+    if (fej & (g.vertical ? FEJ_DOWN : FEJ_RIGHT)) sbRegion_ |= 2;
+    if (sbRegion_ & 4) sbDrag_ = t, sbLast_ = g.vertical ? y : x;
+}
+
+// OM_BUTTON_UP 0x519554 (only while window < content): the highest set region bit by priority 8, 16, 1, 2, 4 sends
+// PAGEUP / PAGEDOWN / SCROLLUP / SCROLLDOWN / ADJUSTPOSITION (horizontal PAGELEFT / PAGERIGHT / SCROLLLEFT /
+// SCROLLRIGHT / ADJUSTPOSITION) to every target. The bits stay until OM_UNHILITE 0x519430 (or the pointer's tick).
+void FrontEnd::scrollBarRelease(int t) {
+    Screen& s = screen();
+    const Screen::ScrollBarGeom g = s.scrollBar(t);
+    if (sbRegionObj_ != t || g.targets.empty() || g.ext.window >= g.ext.content) return;
+    static constexpr int kBits[5] = {8, 16, 1, 2, 4};
+    static constexpr const char* kOps[2][5] = {{"OMSBAR_PAGELEFT", "OMSBAR_PAGERIGHT", "OMSBAR_SCROLLLEFT", "OMSBAR_SCROLLRIGHT", "OMSBAR_ADJUSTPOSITION"},
+                                               {"OMSBAR_PAGEUP", "OMSBAR_PAGEDOWN", "OMSBAR_SCROLLUP", "OMSBAR_SCROLLDOWN", "OMSBAR_ADJUSTPOSITION"}};
+    for (int i = 0; i < 5; ++i)
+        if (sbRegion_ & kBits[i]) return scrollTargets(g, kOps[g.vertical][i]);
 }
 
 void FrontEnd::pointerMove(int x, int y) {
@@ -676,7 +776,7 @@ void FrontEnd::pointerDown(int x, int y) {
         setFocus(pressed_);
         if (&screen() != origin) return;
         listPointer(pressed_, x, y); // the list's tick picks the item before the press reaches it
-        if (screen().layout().objects[std::size_t(pressed_)].type == int(LayoutObjectType::ScrollBar)) scrollBarPress(pressed_, x, y);
+        if (screen().layout().objects[std::size_t(pressed_)].type == int(LayoutObjectType::ScrollBar)) scrollBarPress(pressed_, FEJ_MOUSEL, x, y);
         deliver(pressed_, "OM_BUTTON_DOWN", FEJ_MOUSEL);
     }
     // Every input also reaches the screen handler as SM_BUTTON_DOWN/UP (title / legal / video use it).
@@ -691,25 +791,66 @@ void FrontEnd::pointerUp(int x, int y) {
     screen().setPressed(-1);
     int p = std::exchange(pressed_, -1);
     Screen* origin = &screen();
+    if (t >= 0 && t == p && screen().layout().objects[std::size_t(t)].type == int(LayoutObjectType::ScrollBar))
+        sbRegion_ = scrollBarHit(t, x, y), scrollBarRelease(t); // the tick's region where the button comes up
     if (t >= 0 && t == p) deliver(t, "OM_BUTTON_UP", FEJ_MOUSEL);
     if (!stack_.empty() && &screen() == origin && !pending_) send(ScreenMsg{.id = SM_BUTTON_UP, .sender = t, .key = FEJ_MOUSEL, .param1 = x, .param2 = y});
 }
 
-void FrontEnd::key(std::uint32_t fej) {
+void FrontEnd::key(std::uint32_t fej) { keyDown(fej), keyUp(fej); }
+
+void FrontEnd::keyDown(std::uint32_t fej) {
     lastInput_ = clock_;
     if (stack_.empty()) return;
     Screen& s = screen();
     if (s.focus() < 0) s.navigate("FEJ_DOWN"); // first interactive object
+    if (const int f = s.focus(); f >= 0 && s.layout().objects[std::size_t(f)].type == int(LayoutObjectType::ScrollBar)) scrollBarPress(f, fej, 0, 0);
     deliver(s.focus(), "OM_BUTTON_DOWN", fej);
     if (!stack_.empty() && &screen() == &s) send(ScreenMsg{.id = SM_BUTTON_DOWN, .sender = s.focus(), .key = fej});
+}
+
+void FrontEnd::keyUp(std::uint32_t fej) {
+    if (stack_.empty()) return;
+    Screen& s = screen();
+    if (const int f = s.focus(); f >= 0 && s.layout().objects[std::size_t(f)].type == int(LayoutObjectType::ScrollBar)) scrollBarRelease(f);
     if (!stack_.empty() && &screen() == &s) deliver(s.focus(), "OM_BUTTON_UP", fej);
     if (!stack_.empty() && &screen() == &s && !pending_) send(ScreenMsg{.id = SM_BUTTON_UP, .sender = s.focus(), .key = fej});
+}
+
+// FE input repeat 0x45B860..0x45C182 (timer 0x65F9BC, delay 0x65F9D4 = 6 at 0x45B3DC, list AUTOREPEATRATE via
+// 0x45B574): a new press sends DOWN with the next event due at clock + delay + 10; the UP follows on release or once
+// due, the next due then clock + delay (+ 0x14 the first time); a held direction (FEJ_UP/DOWN/LEFT/RIGHT) repeats DOWN
+// when due (UP the frame after) and resets the delay to 6. Other buttons send one DOWN / UP pair. Only a press made
+// while nothing is held starts (0x65F9E8 / 0x65F9EC clear).
+void FrontEnd::holdPress(std::uint32_t fej) {
+    if (held_.fej) return;
+    keyDown(fej);
+    held_ = Held{.fej = fej, .down = true, .waitUp = true, .first = true,
+                 .dir = (fej & (FEJ_UP | FEJ_DOWN | FEJ_LEFT | FEJ_RIGHT)) != 0, .next = clock_ + std::uint32_t(repeatDelay_) + 10};
+}
+
+void FrontEnd::holdRelease(std::uint32_t fej) {
+    if (held_.fej && (held_.fej & fej)) held_.down = false;
+}
+
+void FrontEnd::holdTick() {
+    if (!held_.fej) return;
+    const auto due = [&] { held_.next = clock_ + std::uint32_t(repeatDelay_) + (std::exchange(held_.first, false) ? 0x14u : 0u); };
+    if (held_.upNext) return held_.upNext = false, keyUp(held_.fej), due();
+    if (held_.waitUp) {
+        if (held_.down && clock_ <= held_.next) return;
+        held_.waitUp = false, keyUp(held_.fej), due();
+        if (!held_.down) held_ = {};
+        return;
+    }
+    if (!held_.down) { held_ = {}; return; }
+    if (held_.dir && clock_ > held_.next) keyDown(held_.fej), held_.upNext = true, repeatDelay_ = 6;
 }
 
 // Hotkeys: Input_readKeyboard 0x42E344 puts the table-0x57E030 index of a held key into the device record +2, which
 // the FE loop 0x45B88E sends as SM_HOTKEY (ECX = index) to the screen handler before the buttons. [INFERENCE] the key
 // word still reaches the screen (CREDITS 0x4FE7D8 and FOPTION react to Esc 0x1B, which is also hotkey 1).
-void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt) {
+void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt, bool hold) {
     const KeyboardInput k = keyboardInput(scan, shift, caps, ctrl, alt);
     bool typing = false;
     if (!stack_.empty()) {
@@ -721,14 +862,19 @@ void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt)
         lastInput_ = clock_;
         if (!send(ScreenMsg{.id = SM_HOTKEY, .param1 = hk})) hotkeyDefault(hk);
     }
-    if (k.fej && !typing) key(k.fej);
-    if (k.word) key(k.word);
+    if (k.fej && !typing) hold ? holdPress(k.fej) : key(k.fej);
+    if (k.word) key(k.word); // shortcut: character words send DOWN / UP at once (exe: UP on release, 0x45BDAD), no repeat either way
+}
+
+void FrontEnd::keyboardKeyUp(int scan) {
+    if (const KeyboardInput k = keyboardInput(scan, false, false, false, false); k.fej) holdRelease(k.fej);
 }
 
 void FrontEnd::tick(std::uint32_t ms) {
     clockMs_ += ms;
     clock_ += clockMs_ / 10;
     clockMs_ %= 10;
+    holdTick();
     if (pending_) {
         std::string n = *std::exchange(pending_, std::nullopt);
         switchNow(n, false);

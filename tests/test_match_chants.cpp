@@ -92,6 +92,37 @@ int main() {
     // Mode D at the final whistle: a chant rand[276, 420] frames later (+ the stoppage holdover rules).
     CHECK(std::ranges::any_of(ch, [](auto& kv) { return kv.second.start >= 90276 && kv.second.start <= 90424; }));
 
+    // Crowd callback 0x6673C4 (p4 0x432F88, random COMO.BIG sequence at AUDSFX u16 0x6C * 80 * 100 * 127 / 1e6):
+    // none in mode A without trigger 0x23; mode B every rand[0x4C, 0x50] frames (crowd events only delay it);
+    // mode D first after rand[0x54, 0x58].
+    CHECK(data.crowdSeqs.size() == 17 && data.crowdSeqs[16].size() == 6 && data.cmidiBnk);
+    auto u16 = [&](std::size_t o) { return int(data.audsfx[o] | data.audsfx[o + 1] << 8); };
+    auto u32 = [&](std::size_t o) { return std::uint32_t(u16(o) | u16(o + 2) << 16); };
+    std::vector<std::uint32_t> como;
+    const Entry* firstComo = nullptr;
+    for (const auto& e : d.timeline())
+        if (e.cue == Cue::CrowdSeq && e.bank == 16) {
+            CHECK(e.chant >= 0 && e.chant < 6 && e.value == u16(0x6C) * 80 * 100 * 127 / 1000000 && e.frames == 0x10);
+            CHECK(e.tick == sndTick(e.frame));
+            como.push_back(e.frame);
+            if (!firstComo) firstComo = &e;
+        }
+    CHECK(como.size() >= 10 && como.front() >= 1500);
+    for (std::size_t i = 1; i < como.size(); ++i)
+        if (como[i] < 90000) CHECK(como[i] - como[i - 1] >= u32(0x4C));
+    auto d0 = std::ranges::find_if(como, [](auto f) { return f >= 90000; });
+    CHECK(d0 != como.end() && *d0 >= 90000 + u32(0x54) && *d0 <= 90002 + u32(0x58));
+    {
+        Entry e = *firstComo;
+        e.frame = 6, e.tick = 10;
+        const std::uint32_t rate = 22050;
+        auto pcm = renderOffline(data, {e}, 600, rate), bed = renderOffline(data, {}, 600, rate);
+        for (std::size_t i = 0; i < pcm.samples.size(); ++i) pcm.samples[i] = std::int16_t(std::clamp(int(pcm.samples[i]) - int(bed.samples[i]), -32768, 32767));
+        double r = rms(pcm.samples, 0, pcm.samples.size());
+        std::printf("COMO sequence %d: rms %.0f\n", e.chant, r);
+        CHECK(r > 50);
+    }
+
     // Render the first chant that ran its own fade out (not cut by 0x432580) alone and check its envelope:
     // silence, fade in, hold, fade out, silence.
     auto it = std::ranges::find_if(ch, [](auto& kv) { return kv.second.out > kv.second.start && kv.second.stop > kv.second.out; });

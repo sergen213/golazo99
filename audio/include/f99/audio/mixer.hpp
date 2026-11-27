@@ -34,6 +34,8 @@ public:
     void setGain(SoundId id, float gain);
     // Mono voices: -1 left .. 1 right (listener-relative source position).
     void setPan(SoundId id, float pan);
+    // Playback rate multiplier (AL_PITCH).
+    void setPitch(SoundId id, float ratio);
     void setMasterGain(float gain);
     // Loopback devices only: refills streams and renders interleaved stereo output.
     void render(std::span<std::int16_t> stereo);

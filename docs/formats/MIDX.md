@@ -25,7 +25,7 @@ be a delay filler that lets waits exceed 255 ticks (hypothesis; it carries no da
   channels 0 and 1, matching the two hard-left/right panned slots of every chant bank.
 - Notes cluster around 60 (53–67): strong hypothesis that note 60 plays the sample at its recorded
   pitch and other notes transpose it.
-- Tick duration: unknown (not yet traced in the executable).
-
-## Open questions
-- Tick rate, note→pitch mapping and how the game picks a sequence (CRWD.BIG groups of 2–3).
+- Tick duration: 10 ms (SND sequencer 0x49BCF8 at 100 Hz); each delta is the wait after its event.
+- Pitch: cents = PT tag 0x10 − (root tag 0x07, default 60 − key) · 100 (voice start 0x529733).
+- Selection: crowd event e plays `rand % count` of CRWD.BIG group e (0x432F14); the crowd callbacks play
+  `rand % 6` of COMO.BIG (0x432F88). See `docs/MATCH_AUDIO.md` "Crowd".

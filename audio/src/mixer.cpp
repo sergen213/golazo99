@@ -191,6 +191,12 @@ void Mixer::setPan(SoundId id, float pan) {
         }
 }
 
+void Mixer::setPitch(SoundId id, float ratio) {
+    std::lock_guard lk(mu_);
+    for (auto& v : voices_)
+        if (v->id == id) alSourcef(v->source, AL_PITCH, ratio);
+}
+
 void Mixer::setMasterGain(float gain) {
     std::lock_guard lk(mu_);
     alListenerf(AL_GAIN, gain);

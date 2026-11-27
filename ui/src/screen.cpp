@@ -218,7 +218,7 @@ std::vector<DrawCommand> Screen::draw() {
             }
             out.push_back({o.z, int(i), std::move(d)});
         };
-        auto drawString = [&](const std::string& in, int fontId, int colourId, TextAlign align, Rect box) {
+        auto drawString = [&](const std::string& in, int fontId, int colourId, TextAlign align, Rect box, std::optional<Rect> clip = std::nullopt) {
             // The exe's text printer takes inline "{c<n>}" colour codes (e.g. fixture rows 0x573624, standings
             // "{c2}%s" 0x575418); a leading code selects the colour id for the rest of the string.
             std::string_view str = in;
@@ -234,7 +234,7 @@ std::vector<DrawCommand> Screen::draw() {
             if (!font) return miss("font", std::to_string(fontId));
             ++resolved_;
             auto [argb, shadow] = textColour(colourId);
-            out.push_back({o.z, int(i), DrawText{std::string(str), font, argb, shadow, align, box}});
+            out.push_back({o.z, int(i), DrawText{std::string(str), font, argb, shadow, align, box, clip}});
         };
         // Runtime text (OMTEXT_SETTEXT / SETTEXTID) wins over the layout's textID.
         auto text = [&](int textId, int fontId, int colourId, int align, Rect box) {
@@ -362,25 +362,39 @@ std::vector<DrawCommand> Screen::draw() {
             break;
         }
         case LayoutObjectType::List: {
-            // Visible window (0x512FE0): NUMCOLUMNS x NUMLINES items of ITEMWIDTH x ITEMHEIGHT; item (row r, column c) =
-            // top + r * NUMITEMSH + c; the first index past the item count ends the drawing.
+            // Visible window (0x512FE0): NUMCOLUMNS (+1 while NUMITEMSH > 1) x NUMLINES (+1 while NUMITEMSV > 1) items of
+            // ITEMWIDTH x ITEMHEIGHT, shifted up / left by the scroll remainders (+0x6FC % ITEMWIDTH, +0x700 % ITEMHEIGHT);
+            // item (row r, column c) = top + r * NUMITEMSH + c; the first index past the item count ends the drawing, or
+            // with WRAPROUND draws item 0. Each item is clipped to the clip rect (0x489974: CLIPRECT x0,y0,x1,y1 from
+            // the object origin, generic key 0x4885D9; default 0,0,WIDTH,HEIGHT from 0x4884FE / 0x48852D).
             const ListModel& l = s.list;
             if (l.items.empty()) break;
-            int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
             const int stride = l.stride(o.intProp("NUMITEMSH", 1));
+            const int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)) + (stride > 1);
+            const int lines = std::max(1, o.intProp("NUMLINES", 1)) + (o.intProp("NUMITEMSV", 0x80) > 1);
             int iw = o.intProp("ITEMWIDTH", o.width), ih = o.intProp("ITEMHEIGHT", o.height);
             const std::string* fmt = l.format ? &*l.format : o.prop("FORMAT");
             auto columns = parseListFormat(fmt ? *fmt : "{%s}");
             int font = o.intProp("FONTID", 0);
+            Rect clip{o.x, o.y, o.width, o.height};
+            if (const std::string* cr = o.prop("CLIPRECT")) {
+                int x0 = 0, y0 = 0, x1 = 0, y1 = 0;
+                if (std::sscanf(cr->c_str(), "%d , %d , %d , %d", &x0, &y0, &x1, &y1) == 4) clip = {o.x + x0, o.y + y0, x1 - x0, y1 - y0};
+            }
             // Text colours (keys 0x511BD5..0x511C53, ctor defaults 0x511981: 0 / 1 / 2 / 3). Item colour (0x51320B): the
             // focused list's cursor item HILITED, item status 2 DEPRESSED, status 4 DISABLED, else NORMAL.
             int normal = o.intProp("NORMALTEXTCOLOURID", o.intProp("TEXTCOLOURID", 0));
             int hilited = o.intProp("HILITEDTEXTCOLOURID", 1), depressed = o.intProp("DEPRESSEDTEXTCOLOURID", 2), disabled = o.intProp("DISABLEDTEXTCOLOURID", 3);
             bool showHilite = o.intProp("SHOWHILITE", 0) != 0;
+            const bool wrap = o.intProp("WRAPROUND", 0) != 0;
             for (int v = 0; v < cols * lines; ++v) {
                 int item = l.top + (v / cols) * stride + v % cols;
-                if (item < 0 || item >= l.size()) break;
-                int ix = o.x + (v % cols) * iw, iy = o.y + (v / cols) * ih;
+                if (item < 0) continue;
+                if (item >= l.size()) {
+                    if (!wrap) break;
+                    item = 0;
+                }
+                int ix = o.x + (v % cols) * iw - l.subX, iy = o.y + (v / cols) * ih - l.subY;
                 bool hi = showHilite && item == l.selected && int(i) == focus_;
                 if (item == l.selected && showHilite && int(i) == focus_)
                     if (const std::string* cur = firstProp(o, {"CURSORSHAPEID"})) image(o.fname, *cur, -1, ix, iy, true);
@@ -391,7 +405,7 @@ std::vector<DrawCommand> Screen::draw() {
                     const std::uint32_t st = l.status[std::size_t(item)];
                     int colour = hi ? hilited : (st & 2) ? depressed : (st & 4) ? disabled : col.colour >= 0 ? col.colour : normal;
                     int w = col.w ? col.w : iw - col.x;
-                    drawString(fillTemplate(col.tmpl, strs, next), font, colour, col.align, {ix + col.x, iy, w, ih});
+                    drawString(fillTemplate(col.tmpl, strs, next), font, colour, col.align, {ix + col.x, iy, w, ih}, clip);
                 }
             }
             break;
@@ -660,15 +674,15 @@ std::optional<Screen::ScrollExtent> Screen::scrollExtent(int object, bool vertic
     const LayoutObject& o = layout_.objects[std::size_t(object)];
     state_.resize(layout_.objects.size());
     ObjState& s = state_[std::size_t(object)];
-    if (o.type == int(LayoutObjectType::List)) {
+    if (o.type == int(LayoutObjectType::List)) { // TELL 0x9C..0xA1 (0x5129BC..0x512AB1)
         const ListModel& l = s.list;
         const int stride = l.stride(o.intProp("NUMITEMSH", 1)), n = l.size();
         const int ih = std::max(1, o.intProp("ITEMHEIGHT", o.height)), iw = std::max(1, o.intProp("ITEMWIDTH", o.width));
-        if (vertical) // rows * ITEMHEIGHT; window NUMLINES rows while NUMITEMSV > 1 (+0x8C bit 0), else the height
+        if (vertical) // rows * ITEMHEIGHT; window NUMLINES rows while NUMITEMSV > 1 (+0x8C bit 0, ctor default 0x80), else the height
             return ScrollExtent{(n + stride - 1) / stride * ih,
-                                o.intProp("NUMITEMSV", 1) > 1 ? std::max(1, o.intProp("NUMLINES", 1)) * ih : o.height, l.top / stride * ih};
+                                o.intProp("NUMITEMSV", 0x80) > 1 ? std::max(1, o.intProp("NUMLINES", 1)) * ih : o.height, l.scrollY(stride, ih)};
         return ScrollExtent{std::min(n, stride) * iw, stride > 1 ? std::max(1, o.intProp("NUMCOLUMNS", 1)) * iw : o.width,
-                            l.top % stride * iw};
+                            l.scrollX(stride, iw)};
     }
     if (o.type == int(LayoutObjectType::Bracket)) {
         bracketMetrics(std::size_t(object));
@@ -688,19 +702,37 @@ void Screen::scrollSet(int object, bool vertical, int pos) {
         return;
     }
     if (o.type != int(LayoutObjectType::List)) return;
-    // 0x513EF8 / 0x513F38 then the clamps 0x51403C / 0x513F78.
-    // shortcut: lists scroll by whole rows / columns here, the pixel offset is truncated to the item it falls in
+    // SETPOSV / SETPOSH 0x513EF8 / 0x513F38: the pixel position, then the clamps 0x51403C / 0x513F78.
     ListModel& l = s.list;
+    const int stride = l.stride(o.intProp("NUMITEMSH", 1));
+    const int ih = std::max(1, o.intProp("ITEMHEIGHT", o.height)), iw = std::max(1, o.intProp("ITEMWIDTH", o.width));
+    int x = l.scrollX(stride, iw), y = l.scrollY(stride, ih);
+    (vertical ? y : x) = pos;
+    l.setScroll(stride, iw, ih, x, y);
+    listClamp(object, vertical);
+}
+
+// 0x51403C (vertical, NUMITEMSV > 1): y below 0 -> 0, then y + NUMLINES rows past the rows -> rows - NUMLINES rows (may
+// go negative); 0x513F78 (horizontal, NUMITEMSH > 1): x below 0 -> 0, x + NUMCOLUMNS past min(count, NUMITEMSH)
+// columns -> that minus NUMCOLUMNS, not below 0.
+void Screen::listClamp(int object, bool vertical) {
+    const LayoutObject& o = layout_.objects[std::size_t(object)];
+    ListModel& l = state_[std::size_t(object)].list;
     const int stride = l.stride(o.intProp("NUMITEMSH", 1)), n = l.size();
-    int tr = l.top / stride, tc = l.top % stride;
+    const int ih = std::max(1, o.intProp("ITEMHEIGHT", o.height)), iw = std::max(1, o.intProp("ITEMWIDTH", o.width));
+    int x = l.scrollX(stride, iw), y = l.scrollY(stride, ih);
     if (vertical) {
-        const int maxr = std::max(0, (n + stride - 1) / stride - std::max(1, o.intProp("NUMLINES", 1)));
-        tr = std::clamp(pos / std::max(1, o.intProp("ITEMHEIGHT", o.height)), 0, maxr);
-    } else if (stride > 1) {
-        const int maxc = std::max(0, std::min(n, stride) - std::max(1, o.intProp("NUMCOLUMNS", 1)));
-        tc = std::clamp(pos / std::max(1, o.intProp("ITEMWIDTH", o.width)), 0, maxc);
+        if (o.intProp("NUMITEMSV", 0x80) <= 1) return;
+        y = std::max(y, 0);
+        const int full = (n + stride - 1) / stride * ih, win = std::max(1, o.intProp("NUMLINES", 1)) * ih;
+        if (y + win >= full) y = full - win;
+    } else {
+        if (stride <= 1) return;
+        x = std::max(x, 0);
+        const int full = std::min(n, stride) * iw, win = std::max(1, o.intProp("NUMCOLUMNS", 1)) * iw;
+        if (x + win >= full) x = std::max(0, full - win);
     }
-    l.top = tr * stride + tc;
+    l.setScroll(stride, iw, ih, x, y);
 }
 
 void Screen::bracketScroll(int object, std::string_view op) {
@@ -818,6 +850,7 @@ std::optional<Screen::VideoAudio> Screen::takeVideoAudio() { return std::exchang
 Screen::ListModel& Screen::list(std::string_view name) {
     auto* s = st(name);
     if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
+    if (!s->list.items.empty()) s->list.clampSelected(); // screen code reads the cursor as GETSELECTED (0x511A60 clamp)
     return s->list;
 }
 bool Screen::visible(int i) const {

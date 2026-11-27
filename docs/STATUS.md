@@ -29,8 +29,9 @@ skips). Details per area live in the linked docs.
 - Front end: results/charts layouts, TM row formatters, bracket scrolling; see `docs/FRONTEND.md`.
 - Simulation: one long-match divergence vs exe (teams 0/1, seed 9, 45-min halves, tick 84107)
   (`docs/SIMULATION_STATUS.md`).
-- Crowd chants ported (crowd mode machine, chant callbacks, bank selection, 100 Hz MIDx sequencer and
-  autovol ramps; `docs/MATCH_AUDIO.md` "Chants"); the SND voice volume curve is taken as linear.
+- Crowd chants, crowd functions / callbacks, crowd-event and COMO crowd sequences (CMIDI.BNK on the 100 Hz
+  SND sequencer, traced SND voice level / balance) ported on the exe's rand stream shared with the front end
+  (`docs/MATCH_AUDIO.md`); open: the 0x4A19D8 possession jump (needs the action-history ring 0x505084).
 - Grass/kit colours in 3D are bluer than the Wine capture although every traced step matches
   (`docs/MATCH_RENDERING.md` "Grass tint").
 - Fade-cut 0x41BC50, weather particles 0x421F70/0x4221A4 and shadow levels 0/1 are ported; night floodlights

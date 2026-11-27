@@ -19,8 +19,14 @@ f99::sim events (+ ball/shot snapshot) ──> Director ──> timeline of cues
                                                                   CROWD.BNK loops)
 ```
 
-`Director` is deterministic for a seed (the exe's `rand` 0x49715C is replaced by `minstd_rand`, so
-choices are not bit-identical to the original). Time is the sim frame counter `DAT_0065F1D4`.
+`Director` uses the exe's `rand` 0x49715C (`f99::audio::Rand49715c`, seed 0x4971C2) as one stream shared with
+the front end: `MatchPlayOptions::audioRand` hands the front end's state in and the match's state back. The
+draw order follows the exe for every ported consumer (match load 0x40A5D4: PLRS set 0x433D0C, chant init
+0x431E68, commentary timers 0x46A534, permutation 0x4A115C, cursors 0x4A111C; per frame: crowd functions,
+chant / crowd callbacks, shouts, detectors). It diverges where unported detectors draw in the exe, and SND voice
+starts whose patches randomise pan / volume / pitch (tags 0x0D / 0x0F / 0x11 / 0x1F / 0x23 via 0x52A840) draw
+from the same rand on the sound timer thread (timing-dependent in the original; no FIFA 99 crowd or chant
+patch sets them). A standalone match seeds `seed << 25`. Time is the sim frame counter `DAT_0065F1D4`.
 
 Callback wiring (traced, 0x4352C4): speech = `0x4A1030(EAX=0x434A04 name, EBX=0x434F18 variant
 count, ECX=0x434980 play, push 0x43493C play+tail)`; `0x4A12F8(EAX=0x433C18 SFX, EDX=0x433C30
@@ -123,20 +129,42 @@ Phrase semantics (what is said) are not transcribed; group numbers are the exe's
 ## Crowd (traced structure)
 
 Level `L` (16.16 percent, 0x667388) ramps toward a target (0x667384) by `(target - L) / frames`
-per frame (0x4A1F00, target clamped 1..100) and is sent as `SNDcrowdcontrol(L * 511 / 100)`
-(0x432FE0). Excitement 0x4A1E50: bilinear in |ball x| / halfWidth and |ball z| / halfLength between
-AUDSFX[0xC2] centre 20, [0xC3] goal line 100, [0xC4] touchline 30, [0xC5] corner 80; x 85 % with
-the carrier in his own half *[inferred side]*. Per match phase (`DAT_0065F22C`, jump table
-0x4A1AAC): 0 -> 20 over 960 frames; 1-3, 5, 10, 11 -> 60 % of excitement over 180; 4 (free kick)
--> 5 over 240; 9 (open play) -> excitement over 30; 13 (goal) -> 100 over 15; 14..18 -> 100 over 6;
-others hold. The Director derives the phase from events (kick-off 0xC, restarts 1..5, foul 0xA,
-offside 0xB, goal 0xD, period end 8, match end 0x10, open play 9 at the next kick/possession).
+per frame (0x4A1F00, target clamped 1..100; a new target sets the crowd state 0x667398 = 0; equal integer
+parts snap, 0x4A1F9E) and is sent as `SNDcrowdcontrol(L * 511 / 100)` (0x432FE0). Excitement 0x4A1AF8 /
+0x4A1E50: bilinear in |ball x| / halfWidth and |ball z| / halfLength between AUDSFX[0xC2] centre 20, [0xC3]
+goal line 100, [0xC4] touchline 30, [0xC5] corner 80; x 85 % with the carrier in his own half *[inferred
+side]*. Per match phase (`DAT_0065F22C`, jump table 0x4A1AAC): 0 -> 20 over 960 frames; 1-3, 5, 10, 11 ->
+60 % of excitement over 180; 4 (free kick) -> 5 over 240; 9 (open play) -> excitement over 30; 13 (goal) ->
+100 over 15; 14..18 -> 100 over 6; others hold.
 
-Crowd events (0x4A2BC4 -> SNDcrowdevent 0x49D000) index the 16 CRD records: the controller swells to
-`min(level + rise, peak)` (record words 0/1) and decays at the u32 rate (words 2/3, per 100 Hz
-tick); the next ambience check is 180/240/300 frames later. Player shouts 0x4A171C: in open play,
-PLRS patch `rand % 17` every `[lo, hi]` frames (AUDSFX 0x70 + 6*8), pan +-AUDSFX[0xBC], volume
-interpolated by ball z between AUDSFX 0xB0..0xB6, scaled by [0xB8] %.
+**Per frame** (0x4A16E0): mode transition 0x4A18F8, crowd function 0x6673A4, chant function 0x6673B4,
+crowd callback 0x6673C4, player shouts 0x4A171C (the chant service runs from 0x435554 after). Crowd
+functions: A 0x4A1954 (phase 0 → 20 %, phase 0xC → 60 %, over 180 frames); B 0x4A19A4 (state 0 waits until
+the level equals the target, state 1 runs the excitement 0x4A1AF8 — so a new target is ramped out before the
+next one); C 0x4A1DB4 (shoot-out, unreachable: no period selects mode 2); D only 0x4A19D8. All end in
+0x4A19D8, whose possession jump (level to 30 %, or 100, when the action-history ring 0x666FE8 holds kind 7 /
+5 for the ball holder, 0x50510C) is **not ported** — the ring is filled by sim / detector sites calling
+0x505084 that are not ported. The goal jump 0x4A2CD4 sets 100 (own goal 0x65F284: 80; a detector argument 1
+gives 90 + crowd event 0xC, not identified) and crowd state 1.
+
+**Crowd events** 0x4A2BC4(e): skipped inside the per-event class gap (class AUDSFX u8 0xEA + e, gaps
+0x4A1230, last times 0x6673D4); 0x6673BC = now + {180, 240, 300}[rand % 3]; volume u16 0xC8 + 2e · u16 0xE8
+/ 100 (e = 4: · 75 / 100) → callback 0x432F14: when the channel-2 volume 0x4354D0(2, v) = v · sfx option ·
+100 · 127 / 10⁶ is positive, a random sequence of CRWD.BIG group e (rand % count), SNDcrowdevent 0x49D000
+(the CRD record swell: `min(level + rise, peak)`, decay per 100 Hz tick) and the sequence start 0x432D9C.
+**Crowd callbacks** 0x6673C4 (p4 0x432F88 = random COMO.BIG sequence at u16 0x6C): A 0x4A2598 (after
+trigger 0x23: wait 300 − rand[0x64, 0x68] frames, then once unless trigger 0x24); B 0x4A2624 (every
+rand[0x4C, 0x50] frames since 0x6673BC; the B setter draws the first); D 0x4A2680 (every rand[0x5C, 0x60],
+the D setter draws rand[0x54, 0x58] first). Player shouts 0x4A171C: open play, not with ball flag 1
+(0x669250), not in a shoot-out period (0x65F220 = 3) or game modes 1 / 3; PLRS patch `rand % 17` every
+`[lo, hi]` frames (AUDSFX 0x70 + 6*8), pan +-AUDSFX[0xBC], volume interpolated by ball z between AUDSFX
+0xB0..0xB6, scaled by [0xB8] %.
+
+**Crowd sequences** 0x432D9C: SND bank CMIDI.BNK (loader 0x4331A8; programs 20..33, stereo EA-XA except 32 /
+33, patch volume tag 0x0E 80..120, no pan / root / random tags), SNDseqplayPVB at volume 0 then
+SNDseqautovol(0x10 ticks, 0x4354D0(2, v)); CRWD.BIG = 16 nested archives (event 0..15, 2–3 sequences each),
+COMO.BIG = 6 sequences; MIDx events: program change, CC 7 (channel volume), CC 10 (channel pan), notes 53–67.
+Cue `CrowdSeq` (group, entry, SND tick, target volume) runs on the same sequencer as the chants.
 
 Player (playback): the CRD lists bank slots 0..3 as looping layers; layer i's gain is CRD curve i
 at the controller value *[inferred: curves 0..3 = layer volumes, 4..7 unused]*; the SND library's
@@ -155,8 +183,8 @@ share the league (team), one random entry of the pair (rand & 1) gets it and the
 (`c0000000`). 0x4321E5 then empties the load list in random order (rand % remaining) into lists 0x62BF04 +
 0x1C·n: n = 1 generic, 2 home, 3 away. Default friendly: Manchester Utd 215 (England 37) → `c00215xx`,
 `cl0037xx`; AC Milan 143 (Italy 38, no league banks) → `c00143xx`. The league is the one the team was picked
-from on the team select screen (0x4AE2E4); the match setup does not carry it, so `app/match_play.cpp` uses
-the first FCDB league listing the team.
+from on the team select screen (0x4AE2E4): `gameplay::MatchSetup::leagues` carries it; without one (standalone
+matches) `app/match_play.cpp` uses the first FCDB league listing the team.
 
 **Request** 0x4323B8 (callback p2 0x5872D0): needs a free node of the 3-node pool 0x62BEAC; bank by type
 through table 0x431E50: home / away = 0x432510(list 2 / 3) = first entry passing 0x432548 (rejected when
@@ -181,18 +209,28 @@ next status F0 2F ends the sequence. Autovol 0x49AC60: `step = ((vol << 16) − 
 only while playing. CHANT.EAM: tick 0 programs ch0 = 0, ch1 = 1; tick 5 volume 127 both; tick 7 note 60
 vel 120 on ch0; tick 9 on ch1; note-offs at ≈ 6400, end ≈ 6600. Chant banks hold one looping recording
 (e.g. `c0021500`: 91861 samples at 16 kHz EA-XA, loop 0..91859) in programs 0 and 1 with patch pan
-(PT tag 0x0C) 0 / 127: a hard-left / hard-right pair 20 ms apart. Rendered: note 60 at the patch's own
-rate, loop points (AL_SOFT_loop_points), pan via `Mixer::setPan`, voice gain = vol / 127 · velocity / 127
-(the SND voice curve 0x529A0C is not traced: linear *[inferred]*; patch tags 0x06 = 98 / 0x13 = 50 unused
-*[meaning unknown]*).
+(PT tag 0x0C) 0 / 127: a hard-left / hard-right pair 20 ms apart.
 
-**Crowd mode machine**: init 0x4A1498 at the period-0 start (0x454CC2) → mode table 0x4A12D0[period
-0x65F224] = {0, 1, 1, 1, 2}; per frame 0x4A18F8: mode 0 → 1 when phase 0x65F22C = 9, modes 1/2 → 3 at phase
-0x10/0x11. Setters (chant part): 0x4A1508 (A) state 0, next type 2, one-shot handlers for presentation
-triggers 0x23 / 0x24 (0x474B04; they set 0x6673D9 bit 0 / 1); 0x4A1598 (B) keeps the state; 0x4A15F0 (C,
-shoot-out) state 1, no chant callback; 0x4A1628 (D) state 0, crowd ramp to 100 over 6 frames. The crowd
-functions 0x6673A4 and the third callback 0x6673C4 (0x4A2598 / 0x4A2624 / 0x4A2680 → p4 0x432F88) are not
-part of this port.
+**SND voice level** (traced): patch tags parsed by 0x529A0C into 0x5293E8 defaults; voice start 0x529588:
+level byte = min(127, tag 0x0E + random(tag 0x0F)) · velocity / 127, pan = tag 0x0C + random(tag 0x0D) +
+channel pan (CC 10) − 64 clamped 0..127, pitch cents = tag 0x10 − (root tag 0x07 − key) · 100; tag 0x06 is the
+voice-allocation priority (0x528F0C steals the lowest, byte +0xE; inaudible with ≤ 32 voices); tag 0x13 is the
+FX-bus send (· SNDfxmasterlevel 0x6828D0 / 127², 0x52994B), and the game sets the FX master level to 0
+(0x4A3AE8 from init), so inaudible. Level 0x54FFD0 = vol · byte · envelope (tag 0x19 table, default 0x593500
+= constant 127) · master 0x681AE5 (127) / 127³ with vol = channel volume · seq volume / 127. Balance
+0x55C170: L = R = level; pan < 64 → R = pan · level >> 6; pan > 64 → L = (127 − pan) · level >> 6 (centre =
+full level on both sides). The software mixer (0x552DDE, flag 0x57F3C0 clear) multiplies samples by L / 127
+and R / 127 (float 0x5A0310 = 1/127; mix loop 0x552E6E). The Player plays each voice as two hard-panned
+sources (left / right sample channel) with exactly these gains; pitch via `Mixer::setPitch` *[equal-tempered
+cents → rate inferred]*. The level slide of ±1 per mixer block (0x52BEB3) is not modelled.
+
+**Crowd mode machine**: init 0x4A1498 at the period-0 start only (0x454CC2, `0x65F224 == 0`) → mode table
+0x4A12D0[0] = 0 (the table is {0, 1, 1, 1, 2}, but later periods never re-init, so mode C is unreachable);
+crowd state 0x667398 = 1. Per frame 0x4A18F8: mode 0 → 1 when phase 0x65F22C = 9, modes 1/2 → 3 at phase
+0x10/0x11. Setters: 0x4A1508 (A) callback state 0x6673B8 = 0, chant state 0, next type 2, one-shot handlers
+for presentation triggers 0x23 / 0x24 (0x474B04; they set 0x6673D9 bit 0 / 1); 0x4A1598 (B) 0x6673BC = now,
+0x6673C0 = rand[0x4C, 0x50], chant state kept; 0x4A15F0 (C, shoot-out) chant state 1, no callbacks; 0x4A1628
+(D) chant state 0, 0x6673C0 = now + rand[0x54, 0x58], crowd ramp to 100 over 6 frames.
 
 **Chant callbacks** (0x6673B4, timers in frames 0x6673AC, AUDSFX offsets = address − 0x58F688):
 A 0x4A2048: st0 → st2 after rand[0x00, 0x04] (0x4A22B4); st1 → st2 after rand[0x08, 0x0C] (0x4A22F0);
@@ -210,12 +248,9 @@ Cues: `ChantStart` (bank, request id, timer tick), `ChantVolume` (autovol target
 `ChantStop`. `test_match_chants` scripts a 25-minute match (pre-match, play, a throw-in every 50 s, final
 whistle) and checks the pre-match generic chant at 480–1200 frames, chants only in stoppages, the fade after
 240 frames of play, home / away / generic banks of the right teams, the end chant 276–420 frames after the
-whistle, ≤ 3 at once, volume 45, and renders one chant offline (crowd bed subtracted): RMS 0 before,
-585 early in the fade-in, 2005 in the hold, 0 after. Spectrum of the hold (offline WAV): 73 % of the
-energy in 300–1000 Hz, 26 % in 1–3 kHz, L/R equal level with the 2-tick offset (17 ms at the offline
-renderer's frame granularity). Full match (`--scene match --seed 1 --match-audio`): 16 chants, e.g.
-`cgener89` at frame 852, `c0021505` at 11170, `c0014303` at 16044. Differences: bank loads take no time;
-the port's rand stream is not the exe's.
+whistle, ≤ 3 at once, volume 45, the COMO crowd callback timing / volume, and renders one chant and one COMO
+sequence offline (crowd bed subtracted): chant RMS 0 before, 747 early in the fade-in, 3102 in the hold, 0
+after; COMO RMS 1897. Differences: bank loads take no time.
 
 ## Ball sounds (traced)
 

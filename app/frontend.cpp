@@ -247,9 +247,13 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             case SDL_EVENT_MOUSE_BUTTON_DOWN: if (e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = virt(e.button.x, e.button.y); scene.fe().pointerDown(x, y); } break;
             case SDL_EVENT_MOUSE_BUTTON_UP: if (e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = virt(e.button.x, e.button.y); scene.fe().pointerUp(x, y); } break;
             case SDL_EVENT_KEY_DOWN:
+                if (e.key.repeat) break; // the FE repeats held buttons itself (0x45B860)
                 if (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) window.toggleFullscreen();
                 else if (int sc = pcScanCode(int(e.key.scancode)))
-                    scene.fe().keyboardKey(sc, e.key.mod & SDL_KMOD_SHIFT, e.key.mod & SDL_KMOD_CAPS, e.key.mod & SDL_KMOD_CTRL, e.key.mod & SDL_KMOD_ALT);
+                    scene.fe().keyboardKey(sc, e.key.mod & SDL_KMOD_SHIFT, e.key.mod & SDL_KMOD_CAPS, e.key.mod & SDL_KMOD_CTRL, e.key.mod & SDL_KMOD_ALT, true);
+                break;
+            case SDL_EVENT_KEY_UP:
+                if (int sc = pcScanCode(int(e.key.scancode))) scene.fe().keyboardKeyUp(sc);
                 break;
             default: break;
             }

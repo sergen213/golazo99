@@ -122,7 +122,9 @@ int main() {
     int p50 = findGroup([](Rule r) { return r.percent == 50 && r.mode == 1 && r.cooldownClass == 0; });
     CHECK(p50 >= 0);
     {
-        Director d(data, teams(), {.seed = 7});
+        Options opt;
+        opt.seed = 7;
+        Director d(data, teams(), opt);
         int ok = 0;
         for (int i = 0; i < 400; ++i) {
             d.setFrame(10000 + std::uint32_t(i) * 10);

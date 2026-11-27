@@ -102,6 +102,7 @@ struct DrawText {
     std::uint32_t argb = 0xFFFFFFFF, shadowArgb = 0; // shadow drawn at +1,+1 when alpha != 0
     TextAlign align = TextAlign::Left;
     Rect box; // text starts at box.y; alignment uses box.x / box.w
+    std::optional<Rect> clip; // glyph pixels outside are not drawn (the object's clip rect, 0x489974)
 };
 struct DrawCommand {
     int z = 0;
@@ -165,13 +166,21 @@ public:
         std::vector<std::vector<std::string>> items; // cp1252
         std::vector<std::uint32_t> status;           // OMLIST_SETITEMSTATUS 0x84 per item: 2 depressed, 4 disabled colour
         int selected = 0, top = 0;                    // top = first visible item (0x512F88: scroll row * stride + column)
+        int subX = 0, subY = 0;                       // pixels past top's column / row: scroll +0x6FC / +0x700 mod the item size
         int itemsH = 0;                               // OMLIST_SETNUMITEMSH 0x82 (0 = layout NUMITEMSH, ctor default 1)
         // Items per logical row (+0x6EA): item (row r, column c) of the visible window = top + r * stride + c (0x512FE0).
         [[nodiscard]] int stride(int layoutItemsH) const { return std::max(1, itemsH > 0 ? itemsH : layoutItemsH); }
+        // Scroll position in pixels (+0x6FC / +0x700) and back (0x512F88: top = y / ITEMHEIGHT * stride + x / ITEMWIDTH).
+        [[nodiscard]] int scrollX(int stride, int iw) const { return top % stride * iw + subX; }
+        [[nodiscard]] int scrollY(int stride, int ih) const { return top / stride * ih + subY; }
+        void setScroll(int stride, int iw, int ih, int x, int y) { top = y / ih * stride + x / iw, subX = x % iw, subY = y % ih; }
         std::optional<std::string> format;            // OMLIST_SETFORMAT 0x6C (overrides the layout FORMAT)
-        void reset() { items.clear(), status.clear(), selected = 0, top = 0; } // OMLIST_RESETITEMS
+        // OMLIST_RESETITEMS 0x513EB4: drops the items only; scroll and cursor stay (GETSELECTED clamps, 0x511A60).
+        void reset() { items.clear(), status.clear(); }
         void add(std::vector<std::string> cols) { items.push_back(std::move(cols)), status.push_back(0); } // OMLIST_ADDITEM
         [[nodiscard]] int size() const { return int(items.size()); }
+        // 0x511A60 (GETSELECTED 0x512C2F / SETCURITEM 0x512C44): the cursor clamped to 0..count - 1.
+        int clampSelected() { return selected = selected < 0 || items.empty() ? 0 : std::min(selected, size() - 1); }
     };
     // Formation pitch (objecttype 15, class 0x5103AC..0x511F20): players at screen positions computed by screen code
     // (team management 0x525918/0x525804), drawn by 0x511240 with the GID/GHLID (keeper) or PID/PHLID shapes
@@ -209,6 +218,7 @@ public:
     struct ScrollExtent { int content = 0, window = 0, pos = 0; };
     [[nodiscard]] std::optional<ScrollExtent> scrollExtent(int object, bool vertical);
     void scrollSet(int object, bool vertical, int pos);    // OMSBAR_SETPOSV 0xA3 / SETPOSH 0xA2 (pixels)
+    void listClamp(int object, bool vertical);            // list scroll clamps 0x51403C / 0x513F78
     void bracketScroll(int object, std::string_view op);  // OMSBAR_SCROLL* / PAGE* on a bracket (0x51B2A1..)
     // Scroll bar (objecttype 6, ctor 0x51831C, tick 0x5189D8): track along DIRECTION (default 1 = vertical) from
     // 6 px (+0xF8) over DIMBAR - 12 px (+0x120), thumb DIMTHUMB long (+0x140) at +0x118; targets = TARGETID objects.

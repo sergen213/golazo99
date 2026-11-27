@@ -58,6 +58,27 @@ int main() {
     fe.gotoScreen("MATCHSEL");
     fe.tick(20);
     CHECK(fe.currentName() == "MATCHSEL");
+    {
+        // Held-button repeat (0x45B860): a held FEJ_DOWN (scan 0x50) sends DOWN, its UP once clock > press + 6 + 10,
+        // then (next due UP + 6 + 0x14) a repeated DOWN with its UP the frame after. MATCHSEL moves the focus on
+        // OM_BUTTON_UP FEJ_DOWN: SEBN -> ESBN -> GGBN (the bottom).
+        std::vector<std::uint32_t> at;
+        int f = fe.screen().focus();
+        const std::uint32_t c0 = fe.clock();
+        fe.keyboardKey(0x50, false, false, false, false, true);
+        for (int k = 0; k < 50; ++k) { // 1 s
+            fe.tick(20);
+            if (fe.screen().focus() != f) at.push_back(fe.clock()), f = fe.screen().focus();
+        }
+        fe.keyboardKeyUp(0x50);
+        for (int k = 0; k < 10; ++k) fe.tick(20);
+        std::printf("held FEJ_DOWN from %u: moves at", c0);
+        for (auto t : at) std::printf(" %u", t);
+        std::printf("\n");
+        CHECK(at.size() == 2 && at[0] == c0 + 18 && at[1] == at[0] + 26 + 4);
+        fe.gotoScreen("MATCHSEL");
+        fe.tick(20);
+    }
 
     // Menu sounds (0x4AE054 / 0x4AE0A8): at most one per frame; a click on FRBN (button, message FESFX on the press)
     // yields exactly one sound for that frame.
@@ -101,6 +122,25 @@ int main() {
             if (auto* t = std::get_if<ui::DrawText>(&c.cmd)) std::printf("text: %s z=%d box=%d,%d,%d,%d argb=%08x\n", t->text.c_str(), c.z, t->box.x, t->box.y, t->box.w, t->box.h, t->argb);
     }
     CHECK(fe.screen().list("LI01").size() > 0);
+    {
+        // FTEAM LI01 (NUMITEMSH 50, NUMITEMSV 1, ClipRect 0,0,128,16): the window draws a second column (0x512FE0),
+        // clipped to the clip rect; CURRIGHT scrolls by ITEMWIDTH so the cursor item is the visible one (0x5151EC).
+        const int li = fe.screen().find("LI01");
+        auto& l = fe.screen().list("LI01");
+        const int sel = l.selected;
+        fe.listOp(li, "OMLIST_CURRIGHT");
+        const int now = fe.screen().list("LI01").selected;
+        const auto b = fe.screen().bounds(li);
+        int drawn = 0, clipped = 0;
+        for (auto& c : fe.draw())
+            if (auto* t = std::get_if<ui::DrawText>(&c.cmd); t && c.object == li) {
+                ++drawn;
+                clipped += t->clip && t->clip->w == 128 && t->clip->h == 16 && t->clip->x == fe.screen().layout().objects[std::size_t(li)].x;
+            }
+        std::printf("LI01: cursor %d -> %d, scroll x %d, %d texts\n", sel, now, l.scrollX(l.stride(50), 128), drawn);
+        CHECK(now != sel && l.subX == 0 && l.top % l.stride(50) == now % l.stride(50) && drawn == 2 && clipped == 2);
+        fe.listOp(li, "OMLIST_CURLEFT");
+    }
     // Away side: next team in its league (BTR4 = right team list, next).
     int awayBefore = game.selection.sides[1].team;
     click(fe, "BTR4");

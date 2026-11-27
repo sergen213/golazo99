@@ -333,6 +333,7 @@ void MatchPlay::attachAudio(audio::Mixer* mixer, std::optional<audio::Rand49715c
     o.seed = setup_.seed;
     o.rand = rng.state();
     o.chants = world().opt.gameMode != 1; // 0x40A600: training skips the speech and chant init
+    o.gameMode = world().opt.gameMode;
     o.halfWidth = world().pitch.halfWidth, o.halfLength = world().pitch.halfLength;
     director_ = std::make_unique<audio::match::Director>(*audioData_, teams, o);
     if (mixer) audioPlayer_ = std::make_unique<audio::match::Player>(*mixer, *audioData_);
@@ -428,7 +429,7 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
     if (director_) {
         perf::Scope t(perf, perf::M::Audio);
         for (; eventsSeen_ < w.events.size(); ++eventsSeen_) director_->onEvent(audioEvent(w, w.events[eventsSeen_]));
-        director_->update(std::uint32_t(w.time.totalFrames), {w.match.phase, w.ball.posI.x, w.ball.posI.z});
+        director_->update(std::uint32_t(w.time.totalFrames), {w.match.phase, w.ball.posI.x, w.ball.posI.z, w.ball.flags, w.match.periodType});
         if (audioPlayer_) audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
     } else eventsSeen_ = w.events.size();
     if (replayEnabled_) {

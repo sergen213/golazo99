@@ -72,7 +72,7 @@ std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int wi
                     for (int y = 0; y < g.height; ++y)
                         for (int x = 0; x < g.width; ++x) {
                             unsigned cov = atlas.rgba[((std::size_t(g.y) + y) * atlas.width + g.x + x) * 4 + 3];
-                            blendArgb(c, gx + x + ox, gy + y + oy, argb, cov);
+                            if (!t->clip || t->clip->contains(gx + x + ox, gy + y + oy)) blendArgb(c, gx + x + ox, gy + y + oy, argb, cov);
                         }
                 });
             };
@@ -254,6 +254,7 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
             h = mix(mix(mix(h, hashBytes(reinterpret_cast<const std::uint8_t*>(t->text.data()), t->text.size())), keys[i]),
                     std::uint64_t(t->argb) << 32 | t->shadowArgb);
             h = mix(mix(mix(h, std::uint64_t(t->align)), std::uint64_t(std::uint32_t(t->box.x)) << 32 | std::uint32_t(t->box.y)), std::uint64_t(std::uint32_t(t->box.w)));
+            if (t->clip) h = mix(mix(h, std::uint64_t(std::uint32_t(t->clip->x)) << 32 | std::uint32_t(t->clip->y)), std::uint64_t(std::uint32_t(t->clip->w)) << 32 | std::uint32_t(t->clip->h));
         }
         sig = mix(sig, h);
     }
@@ -292,13 +293,15 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
                 for (int x = q.x; x < q.x + q.w; ++x)
                     if (!r->outline || y < q.y + s || y >= q.y + q.h - s || x < q.x + s || x >= q.x + q.w - s) blendArgb(c, x, y, r->argb);
         } else if (const auto* t = std::get_if<DrawText>(&dc.cmd)) {
+            const std::optional<Rect> clip = t->clip ? std::optional<Rect>(Rect{t->clip->x * s, t->clip->y * s, t->clip->w * s, t->clip->h * s}) : std::nullopt;
             auto glyphs = [&](int ox, int oy, std::uint32_t argb) {
                 layoutText(*t, [&](const formats::FfnGlyph& g, int gx, int gy) {
                     const Scaled& up = m.glyph(*t->font, keys[i], g, s);
                     const int x0 = (gx + ox - 1) * s, y0 = (gy + oy - 1) * s; // the padding pixel
                     for (int y = 0; y < up.h; ++y)
                         for (int x = 0; x < up.w; ++x)
-                            if (unsigned cov = up.px[(std::size_t(y) * std::size_t(up.w) + std::size_t(x)) * 4 + 3]) blendArgb(c, x0 + x, y0 + y, argb, cov);
+                            if (unsigned cov = up.px[(std::size_t(y) * std::size_t(up.w) + std::size_t(x)) * 4 + 3]; cov && (!clip || clip->contains(x0 + x, y0 + y)))
+                                blendArgb(c, x0 + x, y0 + y, argb, cov);
                 });
             };
             if (t->shadowArgb >> 24) glyphs(1, 1, t->shadowArgb);

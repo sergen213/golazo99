@@ -74,7 +74,9 @@ int main() {
     }
     for (std::uint32_t seed = 1;; ++seed) {
         CHECK(seed < 64);
-        Director d(data, teams, {.seed = seed});
+        Options opt;
+        opt.seed = seed;
+        Director d(data, teams, opt);
         auto ev = [&](std::uint32_t f, T t, int team, int player, int a = 0) {
             MatchEvent e;
             e.ev = {.frame = f, .type = t, .team = std::int8_t(team), .player = std::int8_t(player), .a = a};

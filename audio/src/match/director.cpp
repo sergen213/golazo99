@@ -1,5 +1,6 @@
 // Match audio director: see match_audio.hpp and docs/MATCH_AUDIO.md (addresses refer to FIFA99.EXE v1.1).
 #include "f99/audio/match_audio.hpp"
+#include "f99/formats/big.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -42,7 +43,7 @@ const char* srcName(Src s) {
 }
 const char* cueName(Cue c) {
     constexpr const char* k[] = {"speech", "speech_stop", "crowd", "crowd_event", "duck", "sfx", "whistle",
-                                 "chant_start", "chant_volume", "chant_stop"};
+                                 "chant_start", "chant_volume", "chant_stop", "crowd_seq"};
     return k[int(c)];
 }
 
@@ -79,6 +80,18 @@ AudioData AudioData::load(const std::filesystem::path& gameDir, int gameSet, int
     std::ranges::sort(d.chantBanks);
     if (d.chantBanks.size() > 300) d.chantBanks.resize(300);
     if (!d.chantBanks.empty()) d.chantEam = readFile(d.chantDir / "CHANT.EAM");
+    // 0x4331A8: CMIDI.BNK, then CRWD.BIG / COMO.BIG (table 0x57E734) via 0x432C54.
+    d.cmidi = readFile(a / "CRWD" / "CMIDI.BNK");
+    d.cmidiBnk = formats::Bnk::parse(*d.cmidi);
+    d.crwdBig = readFile(a / "CRWD" / "CRWD.BIG");
+    d.comoBig = readFile(a / "CRWD" / "COMO.BIG");
+    auto entries = [](std::span<const std::uint8_t> b) { // 0x462040 count / 0x461F60 entry i
+        std::vector<std::span<const std::uint8_t>> v;
+        for (const auto& e : formats::BigArchive::parse(b).entries) v.push_back(formats::BigArchive::payload(b, e));
+        return v;
+    };
+    for (auto g : entries(*d.crwdBig)) d.crowdSeqs.push_back(entries(g));
+    d.crowdSeqs.push_back(entries(*d.comoBig));
     return d;
 }
 
@@ -130,9 +143,11 @@ Director::Director(const AudioData& data, Teams teams, Options opt)
 
 void Director::setFrame(std::uint32_t frame) {
     if (frame <= frame_) return;
-    // Crowd ramp integration (0x66738C added each step until the target 0x667384 is reached).
+    // Crowd ramp integration 0x4A1F9E: equal integer parts snap to the target 0x667384, else 0x66738C is added
+    // and clamped at the target.
     for (; frame_ < frame; ++frame_) {
         if (level_ == target_) continue;
+        if ((level_ >> 16) == (target_ >> 16)) { level_ = target_; continue; }
         level_ += step_;
         if ((step_ > 0 && level_ > target_) || (step_ < 0 && level_ < target_) || step_ == 0) level_ = target_;
     }
@@ -368,19 +383,50 @@ bool Director::sayName(int pid, int kind) {
 // ---- crowd / sfx --------------------------------------------------------------------------------
 
 void Director::crowdRamp(std::int32_t t, std::int32_t frames) {
-    // 0x4A1F00: target clamped to 1..100 (16.16); per-frame step = (target - level) / frames.
+    // 0x4A1F00: target clamped to 1..100 (16.16); per-frame step = (target - level) / frames; a new target puts
+    // the mode-B crowd state 0x667398 back to 0 (excitement waits for the ramp, 0x4A19A4).
     t = std::clamp<std::int32_t>(t, 0x10000, 0x640000);
     if (t == target_) return;
     target_ = t;
+    crowdState_ = 0;
     step_ = (t - level_) / std::max(1, frames);
     if (step_ == 0) step_ = t > level_ ? 1 : -1;
 }
 
 void Director::crowdEvent(int code) {
-    // 0x4A2BC4 -> SNDcrowdevent via 0x432F14; next ambience check 180/240/300 frames later.
+    // 0x4A2BC4: per-event class gap (class AUDSFX u8 0xEA + event, gaps 0x4A1230; 0x4A2C7C), then 0x6673BC =
+    // now + {180, 240, 300}[rand % 3], volume AUDSFX u16 0xC8 + 2 * event * u16 0xE8 / 100 (event 4: * 75 / 100),
+    // crowd event callback 0x432F14.
+    if (code < 0 || code >= 16) return;
+    auto cls = sfxU8(data_.audsfx, 0xEA + std::size_t(code));
+    auto& last = eventLast_[std::size_t(code)];
+    if (frame_ - last < kHitClassGap[cls & 15]) return;
+    last = frame_;
     constexpr std::uint32_t delay[] = {0xB4, 0xF0, 300};
-    nextAmbient_ = frame_ + delay[rnd(3)];
-    emit(mk(Cue::CrowdEvent, code, "0x4A2BC4 crowd event"));
+    cbSince_ = frame_ + delay[rnd(3)];
+    int v = int(sfxU16(data_.audsfx, 0xC8 + 2 * std::size_t(code))) * int(sfxU16(data_.audsfx, 0xE8)) / 100;
+    if (code == 4) v = v * 75 / 100;
+    // 0x432F14: needs the crowd sequences and channel-2 volume 0x4354D0(2, v) > 0; random sequence of the event's
+    // group (0x461F60 / 0x462040), SNDcrowdevent 0x49D000 swell, sequence start 0x432D9C.
+    if (data_.crowdSeqs.size() <= std::size_t(code) || v * opt_.sfxVolume * 100 * 127 / 1000000 <= 0) return;
+    auto& g = data_.crowdSeqs[std::size_t(code)];
+    auto pick = rnd(std::uint32_t(g.size()));
+    emit(mk(Cue::CrowdEvent, code, "0x49D000 crowd event"));
+    crowdSeq(int(code) << 8 | int(pick), v);
+}
+
+void Director::crowdSeq(int sel, int raw) {
+    // 0x432D9C: SNDseqplayPVB 0x49C5D8 at volume 0, SNDseqautovol 0x49AC60(0x10 ticks, 0x4354D0(2, raw)).
+    Entry e = mk(Cue::CrowdSeq, raw * opt_.sfxVolume * 100 * 127 / 1000000, "0x432D9C crowd sequence", 0x10);
+    e.bank = std::uint8_t(sel >> 8), e.chant = sel & 0xFF, e.tick = sndTick(frame_);
+    emit(std::move(e));
+}
+
+void Director::crowdSfx(int raw) {
+    // p4 0x432F88: channel-2 volume > 0, then a random COMO.BIG sequence.
+    if (data_.crowdSeqs.size() < 17 || raw * opt_.sfxVolume * 100 * 127 / 1000000 <= 0) return;
+    auto pick = rnd(std::uint32_t(data_.crowdSeqs[16].size()));
+    crowdSeq(16 << 8 | int(pick), raw);
 }
 
 void Director::ballSound(int kind, const MatchEvent& e) {
@@ -409,7 +455,7 @@ void Director::ballSound(int kind, const MatchEvent& e) {
 
 void Director::whistle(int patch, const char* why) { emit(mk(Cue::Whistle, patch, why)); }
 
-void Director::crowdUpdate() {
+void Director::crowdExcitement() {
     // 0x4A1AF8: excitement = bilinear over |x| (0..halfWidth) and |z| (0..halfLength) of the ball
     // between AUDSFX 0xC2 (centre), 0xC3 (goal line), 0xC4 (touchline), 0xC5 (corner) (0x4A1E50);
     // the phase action comes from jump table 0x4A1AAC.
@@ -430,8 +476,61 @@ void Director::crowdUpdate() {
     case CrowdAction::Peak6: crowdRamp(0x640000, 6); break;
     case CrowdAction::Hold: break;
     }
-    // 0x4A171C: random player shout (PLRS bank, patch rand % 17) in open play.
-    if (phase_ != 9) return;
+}
+
+void Director::crowdFn() {
+    // 0x6673A4 by crowd mode. All end in 0x4A19D8, whose possession jump (level * 30 / 100, or 100, when the
+    // action history ring 0x666FE8 holds kind 7 / 5 for the holder, 0x50510C) is not ported: the ring is fed by
+    // unported sim / detector sites (0x505084); its level integration is setFrame.
+    switch (crowdMode_) {
+    case 0: // 0x4A1954: kick-off wait 20 %, half-time (phase 0xC) 60 %, over 180 frames
+        if (phase_ == 0) crowdRamp(0x140000, 0xB4);
+        else if (phase_ == 0xC) crowdRamp(0x3C0000, 0xB4);
+        break;
+    case 1: // 0x4A19A4: state 0 waits until the ramp is reached, state 1 follows the play (0x4A1AF8)
+        if (crowdState_ == 0) {
+            if (level_ == target_) crowdState_ = 1;
+        } else if (crowdState_ == 1) crowdExcitement();
+        break;
+    default: break; // 2: 0x4A1DB4 (shoot-out, never set: the mode table 0x4A12D0 only holds periods' 0 / 3); 3: 0x4A19D8
+    }
+}
+
+void Director::crowdCallback() {
+    // 0x6673C4 by crowd mode; p4 volume AUDSFX u16 0x6C.
+    auto now = frame_;
+    int vol = int(sfxU16(data_.audsfx, 0x6C));
+    switch (crowdMode_) {
+    case 0: // 0x4A2598: after trigger 0x23 wait 300 - rand[0x64, 0x68] frames, then one sequence unless trigger 0x24
+        if (cbState_ == 0) {
+            if (chantFlags_ & 1) cbState_ = 1, cbWait_ = now + 300 - sfxRange(0x64);
+        } else if (cbState_ == 1 && now >= cbWait_ && !(chantFlags_ & 2)) {
+            cbState_ = 2;
+            crowdSfx(vol);
+        }
+        break;
+    case 1: // 0x4A2624: every rand[0x4C, 0x50] frames
+        if (cbSince_ + cbWait_ <= now) {
+            crowdSfx(vol);
+            cbWait_ = sfxRange(0x4C);
+            cbSince_ = now;
+        }
+        break;
+    case 3: // 0x4A2680: every rand[0x5C, 0x60] frames after the setter's rand[0x54, 0x58]
+        if (now >= cbWait_) {
+            crowdSfx(vol);
+            cbWait_ = now + sfxRange(0x5C);
+        }
+        break;
+    default: break; // mode 2: no callback
+    }
+}
+
+void Director::shout() {
+    // 0x4A171C: random player shout (PLRS bank, patch rand % 17) in open play, not with ball flag 1, in a
+    // shoot-out period (0x65F220 == 3) or in game modes 1 / 3.
+    const auto& a = data_.audsfx;
+    if (a.empty() || phase_ != 9 || (ballFlags_ & 1) || periodType_ == 3 || opt_.gameMode == 1 || opt_.gameMode == 3) return;
     constexpr std::size_t idx = 6; // DAT_00667024 (6 from 0x46A534)
     if (!ambientWindow_) {
         auto lo = sfxU32(a, 0x70 + idx * 8), hi = sfxU32(a, 0x74 + idx * 8);
@@ -450,12 +549,21 @@ void Director::crowdUpdate() {
             float(pan) / 127.0f, 1));
 }
 
-void Director::update(std::uint32_t frame) { update(frame, Live{phase_, ballX_, ballZ_}); }
+void Director::update(std::uint32_t frame) { update(frame, Live{phase_, ballX_, ballZ_, ballFlags_, periodType_}); }
 
 void Director::update(std::uint32_t frame, const Live& live) {
+    // 0x4A16E0 per frame: mode transition 0x4A18F8, crowd function 0x6673A4, chant function 0x6673B4,
+    // callback 0x6673C4, player shouts 0x4A171C; the chant service runs after (0x435554).
+    phase_ = live.phase, ballX_ = live.ballX, ballZ_ = live.ballZ, ballFlags_ = live.ballFlags, periodType_ = live.periodType;
     setFrame(frame);
-    crowdUpdate();
+    if (data_.audsfx.empty()) return; // synthetic data without AUDSFX.W: no crowd machine
+    if (crowdMode_ == 0 && phase_ == 9) setCrowdMode(1);
+    else if ((crowdMode_ == 1 || crowdMode_ == 2) && (phase_ == 0x10 || phase_ == 0x11)) setCrowdMode(3);
+    crowdFn();
     chantUpdate(live);
+    crowdCallback();
+    shout();
+    if (!data_.chantBanks.empty()) chantService();
 }
 
 // ---- chants -------------------------------------------------------------------------------------
@@ -506,17 +614,19 @@ void Director::initChants() {
 }
 
 void Director::setCrowdMode(int mode) {
-    // Chant part of the setters 0x4A1508 / 0x4A1598 / 0x4A15F0 / 0x4A1628 (crowd functions 0x6673A4 and the
-    // 0x6673C4 callback are not modelled here; mode D's crowd ramp is).
+    // Setters 0x4A1508 / 0x4A1598 / 0x4A15F0 / 0x4A1628 (table 0x4A12D8): crowd function 0x6673A4, chant
+    // function 0x6673B4 and callback 0x6673C4 are chosen by crowdMode_; their state is set here.
     crowdMode_ = mode;
     switch (mode) {
-    case 0: // 0x4A1508: state 0, next type generic; one-shot handlers for triggers 0x23 / 0x24 (0x474B04)
+    case 0: // 0x4A1508: callback state 0; chant state 0, next type generic; one-shot handlers for triggers 0x23 / 0x24 (0x474B04)
+        cbState_ = 0;
         chantState_ = 0, chantType_ = 2;
         chantHooks_ = {true, true};
         break;
-    case 2: chantState_ = 1, chantType_ = 2; break; // 0x4A15F0: no chant callback
-    case 3: chantState_ = 0; crowdRamp(0x640000, 6); break; // 0x4A1628
-    default: break;                                   // 0x4A1598: state kept
+    case 1: cbSince_ = frame_, cbWait_ = sfxRange(0x4C); break; // 0x4A1598: chant state kept
+    case 2: chantState_ = 1, chantType_ = 2; break;              // 0x4A15F0: no chant callback / crowd callback
+    case 3: chantState_ = 0, cbWait_ = frame_ + sfxRange(0x54), crowdRamp(0x640000, 6); break; // 0x4A1628
+    default: break;
     }
 }
 
@@ -631,9 +741,7 @@ void Director::chantUpdate(const Live& l) {
     if (data_.chantBanks.empty()) return; // chant system off (no CHANTS data): keep the rand stream of the rest
     auto frames = frame_ - std::min(frame_, lastUpdate_); // 0x65F1E0 frames this tick
     lastUpdate_ = frame_;
-    // 0x4A18F8: mode 0 -> 1 when open play starts; modes 1/2 -> 3 at the end (phase 0x10 / 0x11).
-    if (crowdMode_ == 0 && l.phase == 9) setCrowdMode(1);
-    else if ((crowdMode_ == 1 || crowdMode_ == 2) && (l.phase == 0x10 || l.phase == 0x11)) setCrowdMode(3);
+    // chant function 0x6673B4 by crowd mode (mode transitions 0x4A18F8 run first in update()).
     auto now = frame_;
     auto timer = [&](std::size_t lo, std::uint32_t base) { chantTimer_ = base + sfxRange(lo); chantState_ = 2; };
     switch (crowdMode_) {
@@ -666,7 +774,6 @@ void Director::chantUpdate(const Live& l) {
         break;
     default: break; // mode 2 (shoot-out): no chant callback
     }
-    chantService(); // 0x4326A0 from the audio service 0x435554 of the match loop
 }
 
 // ---- detectors ----------------------------------------------------------------------------------
@@ -686,12 +793,14 @@ bool Director::goalName(int pid) {
 }
 
 void Director::goal(const MatchEvent& e) {
-    // Crowd jump 0x4A2CD4: 100 (90 for an own goal), crowd events 2 / 4 [own-goal split inferred].
+    // Crowd jump 0x4A2CD4: 80 for an own goal (0x65F284), else 100 (90 + crowd event 0xC when the detector's
+    // argument is 1, not identified); crowd state 0x667398 = 1, crowd event 2, then 4 for an own goal.
     bool og = e.ev.type == sim::EventType::OwnGoal;
-    level_ = target_ = (og ? 90 : 100) << 16;
+    level_ = target_ = (og ? 80 : 100) << 16;
     step_ = 0;
-    emit(mk(Cue::Crowd, og ? 90 : 100, "0x4A2CD4 goal"));
-    levelOut_ = og ? 90 : 100;
+    crowdState_ = 1;
+    emit(mk(Cue::Crowd, og ? 80 : 100, "0x4A2CD4 goal"));
+    levelOut_ = og ? 80 : 100;
     crowdEvent(2);
     if (og) crowdEvent(4);
     phase_ = 0xD;
@@ -878,7 +987,6 @@ void Director::onEvent(const MatchEvent& e) {
         break;
     default: break;
     }
-    crowdUpdate();
 }
 
 } // namespace f99::audio::match

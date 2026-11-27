@@ -167,10 +167,12 @@ public:
     void pointerMove(int x, int y);
     void pointerDown(int x, int y);
     void pointerUp(int x, int y);
-    void key(std::uint32_t fej); // press+release
+    void key(std::uint32_t fej); // press+release at once (scripts, tests, controllers)
     // A keyboard press (scan code, modifiers): keyboardInput()'s FEJ bit then key word, or only the key word while
-    // the focused object is an Edit in input mode 1 (typing: A/S/D... are characters, not buttons).
-    void keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt);
+    // the focused object is an Edit in input mode 1 (typing: A/S/D... are characters, not buttons). `hold` (the app's
+    // physical key): the FEJ bit goes through the held-button repeat (UP on keyboardKeyUp / when due) instead of key().
+    void keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt, bool hold = false);
+    void keyboardKeyUp(int scan);
     // Advances the front end by `ms` milliseconds: FE clock, pending screen switch, SM_TICK.
     void tick(std::uint32_t ms = 20);
     // 0x45C22C: FE clock in 1/100 s; 0x45C23C: clock value of the last input.
@@ -213,10 +215,25 @@ private:
     void dispatch(int object, const formats::LayoutMessage& m, std::uint32_t key);
     void listPointer(int object, int x, int y); // list OM_TICK pointer pick 0x5138F0
     int listPointerRow_ = -1;                   // 0x67C798
-    // Scroll bar pointer: press action 0x519554 (region test 0x518DFC) and thumb drag 0x518FF7 (+0x170 / +0x178).
-    void scrollBarPress(int object, int x, int y);
+    // Scroll bar (class 0x518618): pointer region 0x518DFC, OM_BUTTON_DOWN 0x51946C, OM_BUTTON_UP 0x519554, thumb drag
+    // 0x518FF7 (+0x170 / +0x178); region bits +0x166 (cleared by OM_UNHILITE 0x519430).
+    int scrollBarHit(int object, int x, int y);
+    void scrollBarPress(int object, std::uint32_t fej, int x, int y);
+    void scrollBarRelease(int object);
     void scrollTargets(const Screen::ScrollBarGeom& g, std::string_view op);
-    int sbDrag_ = -1, sbLast_ = 0;
+    int sbDrag_ = -1, sbLast_ = 0, sbRegionObj_ = -1, sbRegion_ = 0;
+    // Held-button repeat (0x45B860): see holdPress.
+    void keyDown(std::uint32_t fej);
+    void keyUp(std::uint32_t fej);
+    void holdPress(std::uint32_t fej);
+    void holdRelease(std::uint32_t fej);
+    void holdTick();
+    struct Held {
+        std::uint32_t fej = 0;
+        bool down = false, waitUp = false, upNext = false, first = false, dir = false;
+        std::uint32_t next = 0;
+    } held_;
+    int repeatDelay_ = 6; // 0x65F9D4 (0x45B3DC; list AUTOREPEATRATE via 0x45B574)
     void pumpVideoAudio(Screen& s);
     // 0x4AE054: one sound per frame, the highest priority (ties: the latest) wins; object sounds need a
     // visible, enabled object of a class with sounds on (ctor flag 0x2000) whose `Sound` mask allows `fesfx`.
