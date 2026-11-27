@@ -6,6 +6,7 @@
 #include <array>
 #include <cstdint>
 #include <span>
+#include <utility>
 
 #include <glm/glm.hpp>
 
@@ -39,6 +40,9 @@ public:
     [[nodiscard]] int pitch() const { return out_[1]; }
     [[nodiscard]] glm::ivec3 eye() const { return {out_[2], out_[3], out_[4]}; }
     [[nodiscard]] int fovHalf16() const { return out_[5]; }
+    // Port only: an event since the last call put the eye, look-at point or FOV straight on its value (glide 0),
+    // i.e. the shot cut; the renderer must not interpolate the view across it.
+    bool takeCut() { return std::exchange(cut_, false); }
 
 private:
     std::uint8_t* at(std::uint32_t a) { return &blk_[a - 0x6632EC]; }
@@ -55,6 +59,7 @@ private:
     std::int32_t savedFov_ = 0; // 0x679478
     std::int32_t tmp_[5] = {};  // 0x679484 pitch, 0x679488 yaw, 0x67948C..94 eye
     bool active_ = false;
+    bool cut_ = false;
 };
 
 } // namespace f99::presentation

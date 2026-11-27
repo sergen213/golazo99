@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.3" date="2026-11-27">
+      <description><p>Cut-scene cameras are interpolated like the match camera: players no longer jitter while the camera pans during walk-outs, celebrations and other cut-scenes.</p></description>
+    </release>
     <release version="0.5.2" date="2026-11-27">
       <description><p>A ball kicked or thrown out of the goalkeeper's hands spins at a believable rate instead of strobing.</p></description>
     </release>

@@ -90,6 +90,7 @@ void ScriptCam::begin(int yaw16, int pitch16, glm::ivec3 eye, int fovHalf16) {
     blk_.fill(0); // Script_reset 0x462B94
     savedFov_ = fovHalf16; // 0x4E7E94
     smooth_ = 0;
+    cut_ = false;
     out_[0] = yaw16, out_[1] = pitch16, out_[2] = eye.x, out_[3] = eye.y, out_[4] = eye.z, out_[5] = fovHalf16;
     tmp_[0] = pitch16, tmp_[1] = yaw16, tmp_[2] = eye.x, tmp_[3] = eye.y, tmp_[4] = eye.z;
     fovI_ = fovHalf16;
@@ -112,6 +113,7 @@ void ScriptCam::apply(const ScriptCamEvent& e) { // 0x46312C
     case 4: case 5: case 0xB: // eye
         *at(kHi) |= 8;
         if (glide == 0) { // 0x463451
+            cut_ = true;
             wvec(kEye, pos);
             wvec(kEyeTo, vec(kEye));
             wvec(kEyeFrom, vec(kEyeTo));
@@ -128,6 +130,7 @@ void ScriptCam::apply(const ScriptCamEvent& e) { // 0x46312C
     case 9: case 0xA: // look-at point
         *at(kHi) |= 8;
         if (glide == 0) { // 0x4634C1
+            cut_ = true;
             wvec(B, pos);
             wvec(kOff, {});
             wvec(kTgtTo, vec(B));
@@ -143,6 +146,7 @@ void ScriptCam::apply(const ScriptCamEvent& e) { // 0x46312C
     case 0xC: case 0xD: // FOV
         *at(kHi) |= 8;
         if (glide == 0) {
+            cut_ = true;
             const i32 v = fovOf();
             w32(kFovRate, 0);
             w32(kFov, v);

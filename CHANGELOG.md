@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.5.3 — 2026-11-27
+
+### Fixed
+- Cut-scenes (walk-out, celebrations, set pieces): the script camera is now interpolated between game ticks like the
+  match camera. It used to step at 30 Hz under players drawn at the display rate, so while the camera panned each
+  tick's screen motion landed in one frame and the players jittered. Shot changes still cut cleanly.
+
 ## 0.5.2 — 2026-11-27
 
 ### Fixed

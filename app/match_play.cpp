@@ -722,12 +722,13 @@ void MatchPlay::replayTick() {
 
 // Native: the exe draws one picture per tick, the port interpolates the players per frame (pr::interpolate),
 // so the render camera is interpolated too; a camera stepped at 30 Hz under them shifts every moving player
-// back on screen at each tick (the "stutter"). Not across a snap (reset / mode change) or a cut-scene's
-// script camera, whose shots may cut.
+// back on screen at each tick (the "stutter"). Not across a snap (reset / mode change) or a cut-scene shot
+// change (a script event setting the view without a glide).
 void MatchPlay::cameraTicked() {
     const bool snap = camera.takeCut();
     if (snap && scene_) scene_->markCut(); // lit pipeline: no motion history across the snap
-    if (snap || scriptView()) prevCam_ = viewCamera();
+    const bool scriptCut = scriptCam_.takeCut();
+    if (snap || (scriptView() && scriptCut)) prevCam_ = viewCamera();
 }
 
 // Transition 0x4051B4 (13 presents): the frame just drawn is captured (0x404C00, 128-pixel tiles) and
