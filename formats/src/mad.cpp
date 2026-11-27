@@ -51,60 +51,85 @@ Mad Mad::parse(std::span<const std::uint8_t> data) {
 #ifdef F99_HAVE_FFMPEG
 bool madVideoSupported() { return true; }
 
-void decodeMadVideo(std::span<const std::uint8_t> data, const Mad& mad, const std::function<bool(const VideoFrame&)>& onFrame) {
-    auto fail = [&](const char* what, int err) {
+struct MadVideoDecoder::Impl {
+    std::span<const std::uint8_t> data;
+    const Mad* mad;
+    std::unique_ptr<AVCodecContext, void (*)(AVCodecContext*)> ctx{nullptr, [](AVCodecContext* p) { avcodec_free_context(&p); }};
+    std::unique_ptr<AVPacket, void (*)(AVPacket*)> pkt{av_packet_alloc(), [](AVPacket* p) { av_packet_free(&p); }};
+    std::unique_ptr<AVFrame, void (*)(AVFrame*)> frame{av_frame_alloc(), [](AVFrame* p) { av_frame_free(&p); }};
+    std::unique_ptr<SwsContext, void (*)(SwsContext*)> sws{nullptr, sws_freeContext};
+    std::size_t sent = 0;
+    int index = 0;
+    bool flushed = false;
+
+    [[noreturn]] static void fail(const char* what, int err) {
         char buf[128] = {};
         av_strerror(err, buf, sizeof buf);
         throw FormatError(std::format("MAD video: {}: {}", what, buf));
-    };
+    }
+    bool receive(VideoFrame& out) {
+        int e = avcodec_receive_frame(ctx.get(), frame.get());
+        if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return false;
+        if (e < 0) fail("decode", e);
+        out.index = index++, out.width = frame->width, out.height = frame->height;
+        out.rgba.resize(std::size_t(frame->width) * frame->height * 4);
+        sws.reset(sws_getCachedContext(sws.release(), frame->width, frame->height, AVPixelFormat(frame->format), frame->width,
+                                       frame->height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr));
+        if (!sws) throw FormatError("swscale context failed");
+        std::uint8_t* dst[1] = {out.rgba.data()};
+        int stride[1] = {frame->width * 4};
+        sws_scale(sws.get(), frame->data, frame->linesize, 0, frame->height, dst, stride);
+        return true;
+    }
+};
+
+MadVideoDecoder::MadVideoDecoder(std::span<const std::uint8_t> data, const Mad& mad) : impl_(std::make_unique<Impl>()) {
+    impl_->data = data, impl_->mad = &mad;
     const AVCodec* codec = avcodec_find_decoder(AV_CODEC_ID_MAD);
     if (!codec) throw FormatError("MAD video: this FFmpeg has no eamad decoder");
-    std::unique_ptr<AVCodecContext, void (*)(AVCodecContext*)> ctx(avcodec_alloc_context3(codec), [](AVCodecContext* p) { avcodec_free_context(&p); });
-    if (int e = avcodec_open2(ctx.get(), codec, nullptr); e < 0) fail("open decoder", e);
-    std::unique_ptr<AVPacket, void (*)(AVPacket*)> pkt(av_packet_alloc(), [](AVPacket* p) { av_packet_free(&p); });
-    std::unique_ptr<AVFrame, void (*)(AVFrame*)> frame(av_frame_alloc(), [](AVFrame* p) { av_frame_free(&p); });
-    std::unique_ptr<SwsContext, void (*)(SwsContext*)> sws(nullptr, sws_freeContext);
-    int index = 0;
-    bool stop = false;
-    auto drain = [&] {
-        for (;;) {
-            int e = avcodec_receive_frame(ctx.get(), frame.get());
-            if (e == AVERROR(EAGAIN) || e == AVERROR_EOF) return;
-            if (e < 0) fail("decode", e);
-            VideoFrame out{index++, frame->width, frame->height, std::vector<std::uint8_t>(std::size_t(frame->width) * frame->height * 4)};
-            sws.reset(sws_getCachedContext(sws.release(), frame->width, frame->height, AVPixelFormat(frame->format), frame->width,
-                                           frame->height, AV_PIX_FMT_RGBA, SWS_BILINEAR, nullptr, nullptr, nullptr));
-            if (!sws) throw FormatError("swscale context failed");
-            std::uint8_t* dst[1] = {out.rgba.data()};
-            int stride[1] = {frame->width * 4};
-            sws_scale(sws.get(), frame->data, frame->linesize, 0, frame->height, dst, stride);
-            if (!onFrame(out)) { stop = true; return; }
+    impl_->ctx.reset(avcodec_alloc_context3(codec));
+    if (int e = avcodec_open2(impl_->ctx.get(), codec, nullptr); e < 0) Impl::fail("open decoder", e);
+}
+MadVideoDecoder::~MadVideoDecoder() = default;
+
+bool MadVideoDecoder::next(VideoFrame& out) {
+    auto& m = *impl_;
+    for (;;) {
+        if (m.receive(out)) return true;
+        if (m.flushed) return false;
+        if (m.sent == m.mad->frames.size()) {
+            avcodec_send_packet(m.ctx.get(), nullptr);
+            m.flushed = true;
+            continue;
         }
-    };
-    for (std::size_t i = 0; i < mad.frames.size() && !stop; ++i) {
-        const auto& f = mad.frames[i];
-        if (f.offset + f.size > data.size()) throw FormatError("MAD video: frame chunk past end of data");
+        const auto& f = m.mad->frames[m.sent];
+        if (f.offset + f.size > m.data.size()) throw FormatError("MAD video: frame chunk past end of data");
         // The decoder expects the whole chunk including its 8-byte header (as FFmpeg's demuxer passes it).
-        if (int e = av_new_packet(pkt.get(), int(f.size)); e < 0) fail("packet", e);
-        std::copy_n(data.begin() + std::ptrdiff_t(f.offset), f.size, pkt->data);
-        pkt->pts = std::int64_t(i);
-        if (f.type == 'k') pkt->flags |= AV_PKT_FLAG_KEY;
-        int e = avcodec_send_packet(ctx.get(), pkt.get());
-        av_packet_unref(pkt.get());
-        if (e < 0) fail("send packet", e);
-        drain();
-    }
-    if (!stop) {
-        avcodec_send_packet(ctx.get(), nullptr);
-        drain();
+        if (int e = av_new_packet(m.pkt.get(), int(f.size)); e < 0) Impl::fail("packet", e);
+        std::copy_n(m.data.begin() + std::ptrdiff_t(f.offset), f.size, m.pkt->data);
+        m.pkt->pts = std::int64_t(m.sent++);
+        if (f.type == 'k') m.pkt->flags |= AV_PKT_FLAG_KEY;
+        int e = avcodec_send_packet(m.ctx.get(), m.pkt.get());
+        av_packet_unref(m.pkt.get());
+        if (e < 0) Impl::fail("send packet", e);
     }
 }
 #else
 bool madVideoSupported() { return false; }
 
-void decodeMadVideo(std::span<const std::uint8_t>, const Mad&, const std::function<bool(const VideoFrame&)>&) {
+struct MadVideoDecoder::Impl {};
+MadVideoDecoder::MadVideoDecoder(std::span<const std::uint8_t>, const Mad&) {
     throw FormatError("built without FFmpeg (F99_WITH_FFMPEG): MAD video frames cannot be decoded");
 }
+MadVideoDecoder::~MadVideoDecoder() = default;
+bool MadVideoDecoder::next(VideoFrame&) { return false; }
 #endif
+
+void decodeMadVideo(std::span<const std::uint8_t> data, const Mad& mad, const std::function<bool(const VideoFrame&)>& onFrame) {
+    MadVideoDecoder dec(data, mad);
+    VideoFrame f;
+    while (dec.next(f))
+        if (!onFrame(f)) return;
+}
 
 } // namespace f99::formats

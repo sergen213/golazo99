@@ -628,9 +628,9 @@ void Player_lineUp_4BCDE0(World& w, int pid) {
     }
 }
 
-// 0x4BBB3C: leaving state 0x308 resets the shot-setup globals 0x6731F4..0x67321C.
-static void leave308(World& w) {
-    w.pl.g6731f4 = 0;
+// 0x4BBB3C: shot-setup globals 0x6731F4..0x67321C (leaving state 0x308, Match_resetPhase).
+void Player_resetShotSetup(World& w) {
+    w.pl.g6731f4 = -1;
     const std::uint32_t r = w.rng.next();
     w.pl.g673218 = w.pl.g673214 = 0;
     w.time.timer673210 = 0;
@@ -645,7 +645,7 @@ void Player_setState(World& w, int pid, int state, std::int32_t arg0, std::int32
     if (p.slot == 0 && state == 4) state = 0x200;
     const int old = p.state;
     if (old == state && !force) return;
-    if (old == 0x308) leave308(w);
+    if (old == 0x308) Player_resetShotSetup(w);
     if (old == 0x30d) p.pendingCode = (p.pendingCode & 0xffff0000u) | 0xffffu;
     if (state == 0x309) {
         Ball_releaseFromPossessor(w, pid);

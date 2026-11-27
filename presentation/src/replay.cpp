@@ -214,6 +214,7 @@ int ReplayBuffer::start() { // 0x44DAB0 (EAX = 0, EDX = -1)
     total_ = count_;
     if (total_ < 0) return 0;
     playing_ = true;
+    src_ = ring_.data();
     play_ = rec_[std::size_t(cur_)];
     alpha_ = 0;
     pos_ = total_;
@@ -247,7 +248,7 @@ int ReplayBuffer::stepBack(std::int32_t amount) { // 0x44D744
     markJump(play_);
     for (int i = pos_ - 1; i >= target; --i) {
         next_ = play_;
-        if (std::size_t(i) < table_.size()) applyRecordDelta(play_, ring_.data() + table_[std::size_t(i)], false);
+        if (std::size_t(i) < table_.size()) applyRecordDelta(play_, src_ + table_[std::size_t(i)], false);
         markJump(play_);
     }
     markJump(next_);
@@ -265,12 +266,12 @@ int ReplayBuffer::stepForward(std::int32_t amount) { // 0x44D8C4
     flags_ &= ~2u;
     markJump(play_);
     for (int k = pos_; k < target; ++k) {
-        if (std::size_t(k) < table_.size()) applyRecordDelta(play_, ring_.data() + table_[std::size_t(k)], true);
+        if (std::size_t(k) < table_.size()) applyRecordDelta(play_, src_ + table_[std::size_t(k)], true);
         markJump(play_);
     }
     next_ = play_;
     if (target < total_) {
-        if (std::size_t(target) < table_.size()) applyRecordDelta(next_, ring_.data() + table_[std::size_t(target)], true);
+        if (std::size_t(target) < table_.size()) applyRecordDelta(next_, src_ + table_[std::size_t(target)], true);
         markJump(next_);
     } else {
         alpha_ = 0;
@@ -282,6 +283,98 @@ int ReplayBuffer::stepForward(std::int32_t amount) { // 0x44D8C4
 std::size_t ReplayBuffer::ringBytes() const {
     return write_ >= oldest_ ? write_ - oldest_ : kBytes - kGuard - oldest_ + write_;
 }
+
+std::vector<std::uint8_t> ReplayBuffer::exportBlock(int frames, std::size_t maxBytes) const { // 0x44DC3C
+    int n = std::min(frames, count_ + 1) - 1;
+    if (n < 0) return {};
+    const std::size_t limit = kBytes - kGuard;
+    std::size_t a = 0, b = 0, c = 0;
+    for (;; --n) { // 0x44DEEC (EAX = n): segment lengths of the newest n entries
+        a = b = c = 0;
+        if (n > 0) {
+            std::size_t o = oldest_;
+            for (int k = 0; k < count_ - n; ++k)
+                if ((o += entrySize(o)) > limit) o = 0;
+            c = o;
+            if (o < write_) {
+                for (int k = 0; k < n; ++k) o += entrySize(o);
+                a = o - c;
+            } else {
+                for (int k = 0; k < n; ++k)
+                    if ((o += entrySize(o)) > limit) a = o - c, o = 0;
+                b = o;
+            }
+        }
+        if (a + b + 0x2F8 <= maxBytes) break;
+    }
+    std::vector<std::uint8_t> out(4 + rec::kSize);
+    for (int i = 0; i < 4; ++i) out[std::size_t(i)] = std::uint8_t(std::uint32_t(n) >> (8 * i));
+    std::copy(rec_[std::size_t(cur_)].b.begin(), rec_[std::size_t(cur_)].b.end(), out.begin() + 4); // 0x632F70
+    out.insert(out.end(), ring_.begin() + std::ptrdiff_t(c), ring_.begin() + std::ptrdiff_t(c + a));
+    out.insert(out.end(), ring_.begin(), ring_.begin() + std::ptrdiff_t(b));
+    return out;
+}
+
+int ReplayBuffer::startBlock(std::span<const std::uint8_t> block) { // 0x44DAB0 (EAX = block)
+    if (playing_ || block.size() < 4 + rec::kSize) return 0;
+    const std::int32_t n = std::int32_t(block[0] | block[1] << 8 | block[2] << 16 | std::uint32_t(block[3]) << 24);
+    if (n < 0) return 0;
+    // 0x44E1C8: entries are contiguous after the record. Bounds are checked here (file data); the exe trusts them.
+    std::vector<std::size_t> table;
+    std::size_t o = 4 + rec::kSize;
+    for (std::int32_t k = 0; k < n; ++k) {
+        if (o + 2 > block.size()) return 0;
+        const std::size_t len = std::size_t(block[o]) << 8 | block[o + 1];
+        if (len < 2 + 0x5E || o + len > block.size()) return 0;
+        table.push_back(o);
+        o += len;
+    }
+    total_ = n;
+    playing_ = true;
+    src_ = block.data();
+    std::copy_n(block.begin() + 4, rec::kSize, play_.b.begin());
+    alpha_ = 0;
+    pos_ = total_;
+    table_ = std::move(table);
+    return total_ + 1;
+}
+
+namespace highlight {
+
+std::uint32_t checksum(std::span<const std::uint8_t> bytes) { // 0x4994D0
+    std::uint32_t c = 0xFBEA;
+    for (std::uint8_t v : bytes) {
+        std::uint32_t t = (c ^ v) & 0xFF;
+        for (int k = 0; k < 8; ++k) t = (t & 1) ? (t >> 1) ^ 0xA001 : t >> 1; // table 0x586888
+        c = (c >> 8) ^ t;
+    }
+    return c;
+}
+
+std::vector<std::uint8_t> encode(const Header& header, std::span<const std::uint8_t> block, std::span<const std::uint8_t> extra) {
+    std::vector<std::uint8_t> f(kFileSize, 0); // 0x4369EC
+    for (std::size_t i = 0; i < 8; ++i)
+        for (int k = 0; k < 4; ++k) f[i * 4 + std::size_t(k)] = std::uint8_t(header[i] >> (8 * k));
+    std::copy_n(block.begin(), std::min(block.size(), kData), f.begin() + 0x24);
+    std::copy_n(extra.begin(), std::min(extra.size(), kExtra), f.begin() + 0x24 + std::ptrdiff_t(kData));
+    const std::uint32_t c = checksum(std::span(f).subspan(0x24, kData + kExtra));
+    for (int k = 0; k < 4; ++k) f[0x20 + std::size_t(k)] = std::uint8_t(c >> (8 * k));
+    return f;
+}
+
+std::optional<File> decode(std::span<const std::uint8_t> f) { // 0x436788
+    if (f.size() < kFileSize) return std::nullopt;
+    auto u32 = [&](std::size_t o) { return f[o] | f[o + 1] << 8 | f[o + 2] << 16 | std::uint32_t(f[o + 3]) << 24; };
+    if (u32(0x1C) != kMagic) return std::nullopt;
+    if (checksum(f.subspan(0x24, kData + kExtra)) != u32(0x20)) return std::nullopt; // -2
+    File r;
+    for (std::size_t i = 0; i < 8; ++i) r.header[i] = u32(i * 4);
+    r.block.assign(f.begin() + 0x24, f.begin() + 0x24 + std::ptrdiff_t(kData));
+    r.extra.assign(f.begin() + 0x24 + std::ptrdiff_t(kData), f.begin() + std::ptrdiff_t(kFileSize));
+    return r;
+}
+
+} // namespace highlight
 
 // ------------------------------------------------------------------------------------- director
 
@@ -335,11 +428,11 @@ void ReplayDirector::pollTicked(int polling, std::int32_t frame, int restartType
     std::erase_if(ticked_, [](const Ticked& t) { return !t.active; });
 }
 
-void ReplayDirector::begin() { // 0x4365F8 (type != 3)
+void ReplayDirector::begin() { // 0x4365F8
     if (active_) return;
     active_ = true;
     speed_ = 0, pos16_ = 0;
-    length_ = buffer.start(); // 0x44DAB0
+    length_ = type_ == 3 ? buffer.startBlock(loaded_) : buffer.start(); // 0x44DAB0 (EAX = 0x62C76C / 0)
     if (type_ == 1 && length_ > autoLen_) length_ = autoLen_; // 0x43664C (autoLen_ is 16.16: never caps)
     buffer.stepBack(length_ << 16);
 }
@@ -417,6 +510,21 @@ void ReplayDirector::startUser() {
     begin();
     mode_ = Mode::User;
     lastFrame_ = buffer.current().frame(), lastFrac_ = 0;
+}
+
+bool ReplayDirector::startLoaded(std::vector<std::uint8_t> block) {
+    if (mode_ != Mode::Play) return false;
+    loaded_ = std::move(block);
+    type_ = 3, status_ = 0; // 0x4368FB
+    begin();
+    if (length_ <= 0) {
+        active_ = false;
+        type_ = 0;
+        return false;
+    }
+    mode_ = Mode::User;
+    lastFrame_ = buffer.current().frame(), lastFrac_ = 0;
+    return true;
 }
 
 void ReplayDirector::stopUser() {

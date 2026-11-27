@@ -2,6 +2,7 @@
 #include "f99/gameplay/save.hpp"
 #include "f99/ui/frontend.hpp"
 
+#include <algorithm>
 #include <format>
 #include <fstream>
 #include <span>
@@ -158,7 +159,7 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
         }
         if (m.from("IC18")) { // 0x7A2 "reset to defaults?"
             g_dialog = 2;
-            fe.messageBox(fe.game().data.string(0x7A2), 2);
+            fe.messageBox(fe.game().data.string(0x7A2), 1);
             return true;
         }
         if (m.senderName.size() == 4 && m.senderName.starts_with("AR")) {
@@ -174,7 +175,7 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
     case SM_BACKWARD: // 0x491F28: changes -> FCLG 0x9B1 "discard changes?"
         if (changed(fe)) {
             g_dialog = 1;
-            fe.messageBox(fe.game().data.string(0x9B1), 2);
+            fe.messageBox(fe.game().data.string(0x9B1), 1);
         } else fe.back();
         return true;
     case SM_DIALOG_RETURN:
@@ -184,23 +185,24 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
         g_dialog = 0;
         return true;
     case SM_GOTO_SCREEN:
-        if (m.from("IC01")) { g_dialog = 3; fe.messageBox(fe.game().data.string(0x11C), 2); }
+        if (m.from("IC01")) { g_dialog = 3; fe.messageBox(fe.game().data.string(0x11C), 1); }
         return true;
     default: return false;
     }
 }
 
 // ---- LOADGAME 0x4FC964 / SAVEGAME 0x4FD0A4: 100 slots in list TEAM ("w230 al {%s} w241 ar {%s}") -----------
-// Slots are native saves (gameplay/save.hpp); row = save name | "Empty" (FCLG 0x321). The right column (exe:
-// "%s %s %s" = next fixture "home v away" from the save header) is left blank: native saves keep no header.
+// Slots are native saves (gameplay/save.hpp). Row 0x4FCCA4: "%s;%s" = "Empty" (FCLG 0x321) | "" for a free slot,
+// else "%s %s %s" (home, FCLG 0xA3F, away; header +0 / +0x21) | competition title (header +0x42).
 std::string g_saveReturn;
 void paintSlots(FrontEnd& fe) {
     auto& l = fe.screen().list("TEAM");
     int keep = l.selected;
     l.reset();
-    std::vector<std::string> names(gameplay::kSaveSlots, fe.game().data.string(0x321));
-    for (const auto& s : gameplay::listSaves()) names[std::size_t(s.slot)] = s.name;
-    for (auto& n : names) l.add({n, std::string()});
+    std::vector<std::array<std::string, 2>> rows(gameplay::kSaveSlots, {fe.game().data.string(0x321), std::string()});
+    for (const auto& s : gameplay::listSaves())
+        rows[std::size_t(s.slot)] = {std::format("{} {} {}", s.home, fe.game().data.string(0xA3F), s.away), s.name};
+    for (auto& r : rows) l.add({r[0], r[1]});
     l.selected = std::max(keep, 0);
 }
 int slot(FrontEnd& fe) { return fe.screen().list("TEAM").selected; }
@@ -227,7 +229,7 @@ bool loadGame(FrontEnd& fe, const ScreenMsg& m) {
                 if (!fe.game().competition.active()) throw std::runtime_error("no competition");
                 enterLoaded(fe);
             } catch (const std::exception&) {
-                g_dialog = 0, fe.messageBox(fe.game().data.string(0x32E), 1);
+                g_dialog = 0, fe.messageBox(fe.game().data.string(0x32E), 0);
             }
         } else if (m.from("IC03")) fe.gotoScreen("MATCHSEL");
         return true;
@@ -243,9 +245,9 @@ bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
             std::filesystem::create_directories(gameplay::savesDir());
             gameplay::writeSave(gameplay::slotPath(slot(fe)), fe.game(), gameplay::competitionTitle(fe.game()));
             paintSlots(fe);
-            g_dialog = 0, fe.messageBox(fe.game().data.string(0x414), 1);
+            g_dialog = 0, fe.messageBox(fe.game().data.string(0x414), 0);
         } catch (const std::exception&) {
-            g_dialog = 0, fe.messageBox(fe.game().data.string(0x32F), 1);
+            g_dialog = 0, fe.messageBox(fe.game().data.string(0x32F), 0);
         }
     };
     switch (m.id) {
@@ -255,7 +257,7 @@ bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
         return false;
     case SM_PROCESS_SELECTION: case SM_GOTO_SCREEN:
         if (m.from("IC05")) { // occupied slot -> "OK to overwrite data?" (0x66F)
-            if (std::filesystem::exists(gameplay::slotPath(slot(fe)))) g_dialog = 4, fe.messageBox(fe.game().data.string(0x66F), 2);
+            if (std::filesystem::exists(gameplay::slotPath(slot(fe)))) g_dialog = 4, fe.messageBox(fe.game().data.string(0x66F), 1);
             else write();
         } else if (m.from("IC03")) fe.gotoScreen(g_saveReturn);
         return true;
@@ -269,18 +271,38 @@ bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
 }
 
 // ---- LOADHIGH 0x4FE2D4: saved replay highlights. 0x4FE574 fills HIGH with OMLIST_GETMAXITEMS rows (list default
-// NUMITEMSH*NUMITEMSV = 1*128, 0x511924/0x51192D/0x511FF0): a row is the highlight name when 0x43B9B8 finds a saved
-// highlight, else "Empty" (FCLG 0x321) with item status 4. Highlights are written only by the in-match replay saver
-// (0x4292DB/0x4294E6), which the native match does not have, so every row is "Empty"; IC06 then reports
-// FCLG 0x33C (0x4FE648 -> 0x487710).
+// NUMITEMSH*NUMITEMSV = 1*128, 0x511924/0x51192D/0x511FF0): rows 0..99 with a reel (0x43B9B8 -> 0x43B8E4: file
+// user\replay%02d.sav with 'FIFA' at +0x1C) show its name (header +4, "%s" 0x575A60), the rest "Empty" (FCLG 0x321)
+// with item status 4. IC06 / selection (0x4FE648): the reel must load (0x436788, CRC); else FCLG 0x33C. Then
+// profile words +0x14/+0x16 (0x48D690, not modelled), teams +0x18/+0x1A (0x48D630), one-off competition 0x4AE6C4,
+// mode byte +0x10 -> 0x63302B, and the mode's loading screen (3 eload 0x575A64, 8..11 sload 0x575A6C, else fload
+// 0x575A74), whose match request carries the slot (0x679920).
 bool loadHigh(FrontEnd& fe, const ScreenMsg& m) {
+    auto& g = fe.game();
     if (m.id == SM_INIT) {
         auto& l = fe.screen().list("HIGH");
         l.reset();
-        for (int i = 0; i < 128; ++i) l.add({fe.game().data.string(0x321)}), l.status.back() = 4;
+        for (int i = 0; i < 128; ++i) {
+            auto h = i < gameplay::kHighlightSlots ? gameplay::highlightHeader(i, false) : std::nullopt;
+            if (h) {
+                const char* name = reinterpret_cast<const char*>(h->data() + 1);
+                l.add({std::string(name, std::find(name, name + 12, '\0') - name)});
+            } else l.add({g.data.string(0x321)}), l.status.back() = 4;
+        }
         return false;
     }
-    if (m.id == SM_GOTO_SCREEN && m.from("IC06")) { fe.messageBox(fe.game().data.string(0x33C), 1); return true; }
+    if ((m.id == SM_GOTO_SCREEN && m.from("IC06")) || (m.id == SM_PROCESS_SELECTION && m.from("HIGH"))) {
+        int slot = fe.screen().list("HIGH").selected;
+        auto h = slot < gameplay::kHighlightSlots ? gameplay::highlightHeader(slot, true) : std::nullopt;
+        auto home = h ? g.data.teamIndex(std::uint16_t((*h)[6])) : std::size_t(-1), away = h ? g.data.teamIndex(std::uint16_t((*h)[6] >> 16)) : std::size_t(-1);
+        if (home == std::size_t(-1) || away == std::size_t(-1)) { fe.messageBox(g.data.string(0x33C), 1); return true; }
+        g.selection.sides[0].team = int(home), g.selection.sides[1].team = int(away);
+        gameplay::startOneOffMatch(g);
+        std::uint8_t mode = std::uint8_t((*h)[4]);
+        g.mode = gameplay::GameMode(mode), g.highlightSlot = slot;
+        fe.gotoScreen(mode == 3 ? "ELOAD" : mode >= 8 && mode <= 11 ? "SLOAD" : "FLOAD");
+        return true;
+    }
     if (m.id == SM_BACKWARD || ((m.id == SM_GOTO_SCREEN || m.id == SM_PROCESS_SELECTION) && m.from("IC03"))) { fe.gotoScreen("MATCHSEL"); return true; }
     return false;
 }
@@ -340,12 +362,13 @@ void creditsPage(FrontEnd& fe) { // 0x4FEBF0
 }
 
 bool credits(FrontEnd& fe, const ScreenMsg& m) {
-    auto leave = [&] { fe.gotoScreen("MATCHSEL"); return true; }; // 0x575A84 (after VIDE 0xD0 stops the video)
+    auto leave = [&] { fe.screen().stopVideo("VIDE"); fe.gotoScreen("MATCHSEL"); return true; }; // 0xD0, 0x575A84
     switch (m.id) {
     case SM_INIT:
         g_crEnded = false, g_crEnd = 0, g_crLeft = 0;
         loadCredits(fe);
         g_crCounter = 0, g_crState = 2, g_crBlock = -1;
+        fe.screen().playVideo("VIDE", 0x17); // 0x4FE809 / 0x4FE86B: credits.mad, looped (REPEAT=1, id 23)
         return false;
     case SM_TICK:
         if (g_crEnded) return fe.clock() > g_crEnd ? leave() : true;

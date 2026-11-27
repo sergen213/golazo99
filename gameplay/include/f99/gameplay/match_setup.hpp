@@ -22,6 +22,9 @@ struct MatchSetup {
     std::array<sim::TeamSheet, 2> sheets; // squads in line-up order (team management applied)
     std::uint32_t seed = 0;
     std::int32_t competitionFixture = -1; // fixture index the result belongs to (-1 = friendly)
+    // >= 0: play back highlight reel <dataDir>/user/replay%02d.sav instead of a match (LOADHIGH 0x4FE648 ->
+    // 0x436788, type-3 replay); the match player loads it with MatchPlay::loadHighlight / playHighlight.
+    std::int32_t highlightSlot = -1;
 };
 
 struct GoalEvent {

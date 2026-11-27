@@ -17,8 +17,8 @@ int g_video = 0;
 std::uint32_t g_t0 = 0, g_blink = 0;
 bool g_blinkOn = false;
 
-// 0x4FA084(al): select video and switch to FEVIDEO. Ids index the table at 0x56E1E0:
-// 0 data\video\ealogo.mad, 1 intropc.mad, 2.. club intros (liverp, manchest, torino, milan, madrid, ...).
+// 0x4FA084(al): select video and switch to FEVIDEO. Ids index the file table 0x57EC90 (kVideoFiles):
+// 0 ealogo.mad, 1 intropc.mad, 2.. club intros (2 and 18 are ealogo again), 23 credits.mad.
 void playVideo(FrontEnd& fe, int id) {
     fe.music(""); // 0x4FA087: music hook 2 (fade out)
     g_video = id;
@@ -49,13 +49,17 @@ bool legal(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
-// FEVIDEO 0x4F9EE0: VIDE object plays video g_video (OMVIDEO_PLAY); OMVIDEO_GETSTATUS == 0 or a
-// button (SM_BUTTON_DOWN/UP -> OMVIDEO_STOP) ends it. MAD playback in the front end is not wired:
-// the video counts as finished on the first tick (FRONTEND.md, partial).
+// FEVIDEO 0x4F9EE0 (jump table 0x4F9EAC): SM_INIT plays g_video on VIDE (0xCF, 0x4F9F0C); SM_TICK ends the video
+// when OMVIDEO_GETSTATUS (0xD1) reads 0 (0x4F9FEE); SM_BUTTON_DOWN is swallowed; SM_BUTTON_UP stops it (0xD0)
+// and ends it (0x4FA046). A video that cannot play reads status 0 on the first tick.
 bool video(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
-    case SM_INIT: return true;
-    case SM_TICK: case SM_BUTTON_DOWN: case SM_BUTTON_UP: videoEnded(fe); return true;
+    case SM_INIT: fe.screen().playVideo("VIDE", g_video); return true;
+    case SM_TICK:
+        if (!fe.screen().videoStatus("VIDE")) videoEnded(fe);
+        return true;
+    case SM_BUTTON_DOWN: return true;
+    case SM_BUTTON_UP: fe.screen().stopVideo("VIDE"); videoEnded(fe); return true;
     default: return false;
     }
 }
@@ -144,7 +148,7 @@ bool matchSel(FrontEnd& fe, const ScreenMsg& m) {
         return true;
     case SM_GOTO_SCREEN:
         if (m.from("IC01")) {
-            fe.messageBox(fe.game().data.string(0x11C), 2); // 0x487650: FCLG 0x11C, yes/no
+            fe.messageBox(fe.game().data.string(0x11C), 1); // 0x487650: FCLG 0x11C, yes/no
             return true;
         }
         for (const auto& c : kMatchSel)
@@ -157,8 +161,13 @@ bool matchSel(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
-// MESSAGE 0x487D44: BTN1 / BTN2 close the pop-up and return 0 / 1 to the screen below.
+// MESSAGE 0x487D44: BTN1 / BTN2 close the pop-up and return 0 / 1 to the screen below; a timed box (set 6) returns 2
+// once the FE clock passes its deadline (SM_TICK 0x487D6E).
 bool message(FrontEnd& fe, const ScreenMsg& m) {
+    if (m.id == SM_TICK) {
+        if (fe.messageDeadline() && fe.clock() > fe.messageDeadline()) fe.closePopup(2);
+        return false;
+    }
     if (m.id != SM_GOTO_SCREEN) return false;
     fe.closePopup(m.from("BTN2") ? 1 : 0);
     return true;

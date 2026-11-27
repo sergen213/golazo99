@@ -13,5 +13,12 @@ presentation::RecordIdentity recordIdentity(const sim::World& w, const presentat
 // The SeqTrigger_busy poll the running restart sequence makes this tick (seq 7 step 1 -> 2, seq 4
 // step 3 -> 0x14), or -1: the ticked recorder handlers are only evaluated by those polls (0x474A44).
 int pollingTrigger(const sim::World& w);
+// Highlight match block 0x5A3328 (0xAB8 bytes, 0x402FEC): per team (+t*0x530) players on the pitch +0
+// (0x65F048) and team list count +4 (0x65A618); pitch +0xA6C..+0xA84 (0x65F328, 0x65F324, 0x65F330,
+// 0x65F32C, 0x65F33C, 0x65F338, 0x65F358), score +0xA88/+0xA8C, period seconds +0xA90 (0x65F1C8), 11 at
+// +0xA94, loaded flag +0xA98 = 0. Left zero: the exe's copies of its team record (+8, 0xC4 bytes), player
+// records (+0xCC + i*0x44) and kit (+0x3B8, 0x178) and the stadium/light/weather words +0xA60..+0xA68,
+// whose exe layouts the port does not model.
+std::vector<std::uint8_t> highlightMatchBlock(const sim::World& w);
 
 } // namespace f99::app

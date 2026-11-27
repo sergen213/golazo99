@@ -68,7 +68,8 @@ void Sim_frame(World& w, Fixed simDt, Fixed clockDt) {
             t.fatigueCounter = 0;
         }
     }
-    Players_animate(w, simDt); // 0x4CC8F4 (0x462824 instead while a cut-scene plays; not modelled)
+    if (w.match.scriptState & 8) Script_runActors(w, simDt); // 0x462824 while a cut-scene plays
+    else Players_animate(w, simDt);                         // 0x4CC8F4
     if (t.timer673210 > 0) {
         t.timer673210 -= frames;
         if (t.timer673210 < 0) t.timer673210 = 0;
@@ -78,6 +79,7 @@ void Sim_frame(World& w, Fixed simDt, Fixed clockDt) {
     w.match.offBallControl = -1; // DAT_0065f29c = 0 every frame
     Input_updateControllers(w);
     SetPiece_updateAim(w);
+    Script_tick(w); // 0x463DD4 (Sim_frame 0x4551BF)
     Ball_update(w);
     Match_updateRules(w);
     Team_updateSupportTargets(w, 0);
@@ -257,6 +259,7 @@ SimRunner::SimRunner(const MatchData& data, const Options& opt, std::uint32_t se
     w_.data = &data;
     w_.opt = opt;
     Match_init(w_, seed);
+    Script_loadAll(w_); // 0x40A240 (match loader, after the match objects are set up)
     if (w_.opt.gameMode != 2) // 0x40A6D3
         for (const HumanBinding& h : humans) Input_assignController(w_, h.controller, h.team, h.devType);
     Match_startPeriod(w_);

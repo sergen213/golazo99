@@ -78,6 +78,7 @@ struct Game {
     Selection selection;
     Competition competition;
     TeamManagementState teamManagement;
+    std::int32_t highlightSlot = -1; // LOADHIGH reel picked (0x679920); the next match setup plays it back
     std::uint32_t seed = 0; // seed of the input RNG (exe: rdtsc at startup 0x43AA08 -> 0x466FA0); app: clock, tests: fixed
 
     // Input-module RNG 0x466FD0 (state dwords 0x580DD0..0x580DE4, the same generator and "ArCaDe" key as

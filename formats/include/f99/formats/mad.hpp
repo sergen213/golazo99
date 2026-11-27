@@ -5,6 +5,7 @@
 #include "f99/formats/schl.hpp"
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -39,5 +40,20 @@ bool madVideoSupported();
 // `onFrame` returns false to stop early. Throws FormatError if unsupported in this build or on
 // decode failure. (FFmpeg's own "ea" demuxer stops at SCEl and misses trailing frames.)
 void decodeMadVideo(std::span<const std::uint8_t> data, const Mad& mad, const std::function<bool(const VideoFrame&)>& onFrame);
+
+// Incremental decoder (one frame per next(); `data` and `mad` must outlive it). Throws like decodeMadVideo.
+class MadVideoDecoder {
+public:
+    MadVideoDecoder(std::span<const std::uint8_t> data, const Mad& mad);
+    ~MadVideoDecoder();
+    MadVideoDecoder(const MadVideoDecoder&) = delete;
+    MadVideoDecoder& operator=(const MadVideoDecoder&) = delete;
+    // Next frame in stream order into `out` (buffer reused); false after the last frame.
+    bool next(VideoFrame& out);
+
+private:
+    struct Impl;
+    std::unique_ptr<Impl> impl_;
+};
 
 } // namespace f99::formats

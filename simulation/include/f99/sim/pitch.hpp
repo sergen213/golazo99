@@ -121,6 +121,12 @@ struct Options {
     std::int32_t handicapMode = 0;      // DAT_0065EECC (1: FUN_0045564C balances team ratings)
     std::int32_t skillLevel = 0;        // DAT_0065EEF8 (EAX of FUN_0045564C)
     std::int32_t aiAssist = 0;          // DAT_0065EEFC 0..2 (Team_setControlLevels 0x45159C; added by TeamAI)
+    // Cut-scene selection inputs (Script context 0x4646FC, end-of-match 0x4655C4 / 0x46549C); front-end
+    // writers 0x52D9A6..0x52E3D1. Defaults = friendly.
+    std::int32_t presentationResult = 0; // DAT_0065EF04 (presentationMode != 0: 1 = show the win scene)
+    std::int32_t competitionKind = 0;    // DAT_0065EF28 (gameMode 5: 0 / 1 / 2 / 3 league)
+    std::int32_t leagueResult = 0;       // DAT_0065EF30 (competitionKind 3: 0 / 1 / 2)
+    std::int32_t competitionStage = 0;   // DAT_0065EF34 (0 none, 1 first, 8 final; >= 6 late rounds)
 };
 
 } // namespace f99::sim

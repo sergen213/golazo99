@@ -615,6 +615,7 @@ bool loadMatchAnimData(MatchData& d, const std::filesystem::path& gameDir) {
     }
     blendPass(a);
     locoPass(a);
+    loadScriptData(d, gameDir); // AISCRIPT.VIV (Script_loadAll 0x40A240); missing = no cut-scenes
     return true;
 }
 
@@ -1112,6 +1113,26 @@ int Anim_playScripted(World& w, int pid, int animId, std::int32_t startFrame, st
     const PlayerState& M = w.players[static_cast<std::size_t>(pid)];
     const Vec3 m16 = mpos16(M);
     w.anim.motionPid = pid;
+    if (animId >= 0x1c4) { // 0x4CDBB7: registered cut-scene anim (Script_animEntry, slots 0x675A10)
+        std::int32_t clip = -1;
+        u32 f = 0;
+        Script_animEntry(w, animId, clip, f);
+        if (mirror) f ^= 0x8000;
+        if (blend <= 0) blend = 2;
+        ctl.chooser = 0;
+        ctl.type() = 0xb;
+        ctl.stamp30 = 0;
+        ctl.stamp32 = 0;
+        ctl.rateReq = 0;
+        ctl.seq = 0x166 + 1; // DAT_00675A0C = sequence record 0x166 (idle)
+        ctl.height = 0;
+        ctl.flags() = static_cast<std::uint8_t>((ctl.flags() | 0x44) & 0x64);
+        ctl.setAngle(angle); // raw (0x4CDC50)
+        Desc d{clip, 0, (f >> 15) | 0x2004, static_cast<std::int32_t>((startFrame << 8) + (static_cast<u32>(w.time.simAcc) >> 8)),
+               animId, pid, kCbScripted, angle, {m16.x, 0, m16.z}};
+        playBlend(w, ctl.inst, d, blend << 8);
+        return animId;
+    }
     const int id = Anim_resolveId(w, animId);
     const AnimSeq& rec = seqRec(w, id);
     if (blend == 0) blend = 2;

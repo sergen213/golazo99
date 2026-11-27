@@ -100,4 +100,21 @@ int pollingTrigger(const sim::World& w) {
     return -1;
 }
 
+std::vector<std::uint8_t> highlightMatchBlock(const sim::World& w) { // 0x402FEC
+    std::vector<std::uint8_t> b(presentation::highlight::kExtra, 0);
+    auto put = [&](std::size_t o, std::int32_t v) {
+        for (int k = 0; k < 4; ++k) b[o + std::size_t(k)] = std::uint8_t(std::uint32_t(v) >> (8 * k));
+    };
+    for (int t = 0; t < 2; ++t) {
+        put(std::size_t(t) * 0x530, w.opt.teamPlayers[t]);
+        put(std::size_t(t) * 0x530 + 4, w.teams[std::size_t(t)].playerCount);
+    }
+    const sim::Pitch& p = w.pitch;
+    put(0xA6C, p.length), put(0xA70, p.width), put(0xA74, p.penAreaDepth), put(0xA78, p.penAreaWidth);
+    put(0xA7C, p.goalAreaDepth), put(0xA80, p.goalAreaWidth), put(0xA84, p.goalWidthVisual);
+    put(0xA88, w.match.score[0]), put(0xA8C, w.match.score[1]), put(0xA90, w.match.elapsedSec);
+    put(0xA94, 11);
+    return b;
+}
+
 } // namespace f99::app

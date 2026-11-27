@@ -192,8 +192,6 @@ int Player_tryTackle(World& w, int pid, int kind);                          // 0
 bool Player_dodgesTackle_4E03E4(const World& w, int pid, int tackler);       // 0x4E03E4
 int Team_nearestToBall_4522FC(const World& w, int team, int skipSlot);      // 0x4522FC
 // Pending externals owned by SimPorter3 (squad / cut-scene / set-piece / input / kick aim):
-int CutScene_playerReady(const World& w, int pid);                       // 0x465294 (nonzero = ready)
-int CutScene_active663420(const World& w);                               // DAT_00663420
 int Training_ctrl66741C(const World& w);                                 // DAT_0066741C training controller index
 void SetPiece_begin(World& w, int pid, Angle a, int flag);               // 0x44C3E0 (EDX angle, EBX flag)
 void SetPiece_reset(World& w);                                           // 0x44C5B4

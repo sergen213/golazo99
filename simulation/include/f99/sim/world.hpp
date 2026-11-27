@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <vector>
 
+#include "f99/sim/aiscript.hpp"
 #include "f99/sim/anim.hpp"
 #include "f99/sim/ball.hpp"
 #include "f99/sim/events.hpp"
@@ -87,6 +88,10 @@ struct World {
     std::array<PlayerAttr, 2 * kSquadMax> attrs{}; // 0x65E230 + t*0x60C (Players agent)
     PlayerShared pl{};                              // player-subsystem globals (Players agent)
     AnimShared anim{};                              // anim engine 0x65FFAC pool + clock (SpAnim, anim.hpp)
+    ScriptEngine script{};                          // cut-scene engine 0x6632EC.. (aiscript.hpp)
+    SeqTriggerState triggers{};                     // presentation-trigger table 0x66772C (aiscript.hpp)
+    std::vector<std::uint8_t> scriptArena;          // loaded .sci scripts, patched in place (hashed)
+    std::vector<ScriptCamEvent> scriptCam;          // camera script events for the presentation (not hashed)
     std::vector<SimEvent> events; // not hashed
 
     void emit(EventType t, int team = -1, int player = -1, std::int32_t a = 0, std::int32_t b = 0) {

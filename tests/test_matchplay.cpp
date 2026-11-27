@@ -158,7 +158,9 @@ void determinism(const std::filesystem::path& root) {
         hashes.push_back(sim::stateHash(m.world()));
         std::printf("frame %2d ms: %ld ticks, hash %016llx, %zu events, ball %d,%d\n", ms, m.ticks(), static_cast<unsigned long long>(hashes.back()),
                     m.world().events.size(), m.world().ball.posI.x, m.world().ball.posI.z);
-        CHECK(m.ticks() == kTicks && !(m.world().ball.posI == ball0) && !m.world().events.empty());
+        // a goal puts the ball back on the centre spot for the kick-off, so "moved" also holds after one
+        const sim::World& w = m.world();
+        CHECK(m.ticks() == kTicks && (!(w.ball.posI == ball0) || w.match.score[0] + w.match.score[1] > 0) && !w.events.empty());
     }
     for (auto h : hashes) CHECK(h == hashes[0]);
 }

@@ -6,6 +6,7 @@
 #include "f99/gameplay/options.hpp"
 
 #include <cstdint>
+#include <array>
 #include <filesystem>
 #include <optional>
 #include <string>
@@ -30,6 +31,7 @@ struct SaveInfo {
     int slot = 0;
     std::string name;
     std::uint8_t mode = 0;
+    std::string home, away; // current match teams (NEXT chunk; original header +0 / +0x21)
 };
 std::vector<SaveInfo> listSaves(); // occupied slots in slot order
 
@@ -43,6 +45,13 @@ OptionsBlock importOriginalOptions(const std::filesystem::path& originalOptionsS
 // file leaves that table empty (0x4A6868). loadUserTables also re-derives Game::data rosters.
 void saveUserTables(const Game& g, unsigned mask = 0xF, const std::filesystem::path& dir = dataDir() / "user");
 void loadUserTables(Game& g, const std::filesystem::path& dir = dataDir() / "user");
+
+// Highlight reels <dataDir>/user/replay%02d.sav (format docs/REPLAY_CUTSCENES.md, written by the match's replay
+// saver): the 8-dword header when the file exists and +0x1C is 'FIFA' (0x43B8E4, list check); with `verify` also
+// the CRC 0x4994D0 at +0x20 over [+0x24, +0x10ADC) (0x436788, load check). Header: +0x04 name, +0x10 mode byte,
+// +0x14/+0x16 profile words (0x48D690), +0x18/+0x1A home/away team ids (0x48D630).
+inline constexpr int kHighlightSlots = 100; // 0x43B820
+std::optional<std::array<std::uint32_t, 8>> highlightHeader(int slot, bool verify, const std::filesystem::path& dir = dataDir() / "user");
 
 // Original game%04d.sav (writer 0x43A3D8 / loader 0x43A744, docs/formats/SAVEGAME.md): 0xA0 header,
 // RefPack(competition block 0x25EE0), RefPack(FCDB user-table blob with all four tables). Both throw

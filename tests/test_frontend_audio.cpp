@@ -45,7 +45,7 @@ int main() {
     CHECK(loud() > 0);
     a.music(""); // fade out, stopped after 1 s
     loud();
-    CHECK(loud() == 0);
+    CHECK(loud() <= 1); // OpenAL-soft output dither leaves at most 1 LSB
     a.sfx(2); // FESFX_SELECT -> GAME00.BNK patch 82
     CHECK(loud() > 0);
     std::printf("front-end audio ok (%d tracks)\n", n);

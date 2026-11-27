@@ -157,6 +157,7 @@ void Team_setMentality(World& w, int team, int m); // 0x451750
 void Team_buildSupportLinks(World& w, int team);   // 0x4A047C (order[] / links[] by mentality)
 void Team_setFormation(World& w, int team, int f); // 0x4A0730
 void Team_buildTacticsBlock(World& w, int team);   // FE default tactics block (0x52168C default path) -> team.blk
+void Team_convertTacticsIds(World& w, int team);  // 0x49E970: FE block DB ids -> squad indices (if team+0x0E == 0)
 int Team_dbByte6f(const World& w, int team);       // team DB record byte +0x6F = raw[5] bits 10..14 (0x4ABE84)
 std::int32_t Formation_styleForTeam(int dbByte6f); // 0x4CF350 (table 0x58AE34)
 void Team_bindFormationSlots(World& w, int team);  // 0x49EBCC

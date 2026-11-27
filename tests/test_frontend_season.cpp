@@ -5,6 +5,7 @@
 #include "f99/ui/frontend.hpp"
 
 #include <cstdio>
+#include <format>
 
 using namespace f99;
 
@@ -77,6 +78,25 @@ int main() {
     CHECK(fe.currentName() == "SLEASTND" && game.competition.active());
     CHECK(game.competition.humanTeams().size() == 1);
     CHECK(fe.screen().list("STAT").size() >= 8);
+    { // SFIXTURE "Play" checkboxes (0x4AEFF0): toggling a CPU match's box sets its human bit (0x4CA620)
+        click(fe, "IC10");
+        CHECK(fe.currentName() == "SFIXTURE");
+        auto ms = game.competition.matchesInDateOrder();
+        int top = fe.screen().list("LIST").top, row = -1;
+        for (int r = 0; r < 10 && row < 0; ++r)
+            if (std::size_t(top + r) < ms.size() && !ms[std::size_t(top + r)].played && !ms[std::size_t(top + r)].user) row = r;
+        CHECK(row >= 0);
+        std::string ck = std::format("CK{:02d}", row + 1);
+        const auto idx = ms[std::size_t(top + row)].index;
+        CHECK(!fe.screen().check(ck));
+        click(fe, ck);
+        CHECK(fe.screen().check(ck) && game.competition.match(idx).user);
+        click(fe, ck);
+        CHECK(!fe.screen().check(ck) && !game.competition.match(idx).user);
+        fe.send({.id = ui::SM_BACKWARD});
+        fe.tick(20);
+        CHECK(fe.currentName() == "SLEASTND");
+    }
     int steps = simulateToEnd(fe, game, 200);
     std::printf("league season finished after %d steps (type %d)\n", steps, game.competition.type());
     CHECK(game.competition.finished());

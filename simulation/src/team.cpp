@@ -120,6 +120,10 @@ std::int32_t Formation_styleForTeam(int b) { return kStyleMap[b & 31]; }
 // (0x5246EC/0x522EA4, FE positional matching) are not traced: tags = k for the k-th used slot.
 void Team_buildTacticsBlock(World& w, int team) {
     TeamState& t = w.teams[team];
+    if (const auto& fe = w.data->sheets[team].tactics) {
+        std::memcpy(t.blk, fe->data(), sizeof t.blk);
+        return;
+    }
     std::memset(t.blk, 0, sizeof t.blk);
     const std::uint16_t id = w.data->sheets[team].team.id;
     std::memcpy(t.blk, &id, 2); // block +0 (team+0x0C)
@@ -148,6 +152,47 @@ void Team_buildTacticsBlock(World& w, int team) {
     // converts them to squad indices, unmatched ids becoming 0xFF/0xFFFF, which 0x4A0AA0 then
     // re-allocates. Without that struct every tag is left unmatched (0xFF).
     for (int k = 0; k < 9; ++k) t.blk[0x154 + k * 2] = 0xff;
+    t.blk[0x0E - 0x0C] = 1; // tags are squad indices already: 0x49E970 leaves the block alone
+}
+
+// 0x49E970: DB player ids in the FE tactics block -> squad indices (0x4A0FA8 linear search of the squad's
+// ids; unmatched -> 0xFFFF). Slot tags of used slots (unused slots -> 0), takers +0x154/+0x156/+0x158/
+// +0x15A, and outside training +0x15C..+0x164 (unmatched -> 0xFF while the squad has < 5 players,
+// [esp+0x30] counter seeded with the squad size). Sets the converted flag team+0x0E.
+void Team_convertTacticsIds(World& w, int team) {
+    TeamState& t = w.teams[team];
+    const auto& squad = w.data->sheets[team].squad;
+    const std::uint32_t n = static_cast<std::uint32_t>(squad.size()); // 0x65F044
+    if (t.blk[2] != 0 || n == 0) return;
+    auto find = [&](std::uint8_t* p) -> std::int32_t {
+        std::uint16_t id;
+        std::memcpy(&id, p, 2);
+        for (std::uint32_t i = 0; i < n; ++i)
+            if (squad[i].id == id) return static_cast<std::int32_t>(i);
+        return -1;
+    };
+    auto put = [](std::uint8_t* p, std::int32_t v) {
+        const auto u = static_cast<std::uint16_t>(v);
+        std::memcpy(p, &u, 2);
+    };
+    for (int r = 0; r < 3; ++r)
+        for (int s = 0; s < kSlots; ++s) {
+            std::uint8_t* sr = t.rec(r) + 8 + s * 6;
+            put(sr + 4, sr[0] ? find(sr + 4) : 0);
+        }
+    for (int o : {0x154, 0x156, 0x158, 0x15a}) put(t.blk + o, find(t.blk + o));
+    if (w.opt.gameMode != 1) {
+        std::uint32_t cnt = n;
+        for (int o = 0x15c; o < 0x166; o += 2) {
+            std::int32_t v = find(t.blk + o);
+            if (v < 0 && cnt < 5) {
+                ++cnt;
+                v = 0xff;
+            }
+            put(t.blk + o, v);
+        }
+    }
+    t.blk[2] = 1;
 }
 
 // 0x4A047C: team.order (players by slot priority) and team.links (4 support team-mates per slot).
@@ -213,11 +258,10 @@ void Team_setFormation(World& w, int team, int f) {
     Team_humanAfterSendOff(w, team, 0);
 }
 
-// 0x49EBCC. The FE tag conversion 0x49E970 (DB ids -> squad indices) is not needed: Team_buildTacticsBlock
-// already writes squad indices. Its "converted" flag team+0x0E (0x49EACE) is kept.
+// 0x49EBCC.
 void Team_bindFormationSlots(World& w, int team) {
     TeamState& t = w.teams[team];
-    t.blk[0x0E - 0x0C] = 1;
+    Team_convertTacticsIds(w, team); // 0x49EC09
     std::uint8_t* sheet = w.pl.lineup[team];
     const std::uint16_t zero = 0, left = static_cast<std::uint16_t>(w.opt.maxSubs);
     std::memcpy(sheet + 0x22, &zero, 2); // 0x66E586 pending

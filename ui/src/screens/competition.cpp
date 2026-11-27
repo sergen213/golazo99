@@ -33,7 +33,7 @@ int g_dialog = 0; // which dialog (exe EBX of 0x487710) is open; SM_DIALOG_RETUR
 
 void quitDialog(FrontEnd& fe) { // 0x48A2C0 / 0x487650: FCLG 0x11C "quit?"
     g_dialog = 100;
-    fe.messageBox(fe.game().data.string(0x11C), 2);
+    fe.messageBox(fe.game().data.string(0x11C), 1);
 }
 bool quitReturn(FrontEnd& fe, const ScreenMsg& m) {
     if (g_dialog != 100) return false;
@@ -336,10 +336,18 @@ struct Picker {
             for (auto n : {tx, std::format("FLG{}", r + 1), std::format("BTN{}", r + 1), std::format("TM{:02d}", r + 1)}) s.show(n, on);
             if (!on) continue;
             int st = state[std::size_t(league)][std::size_t(i)];
-            // BTNn shows the state with its shape set (OMBUT_NEXTSET, not modelled): the name colour stands in
-            // for it, using 0x5270CC's colours (human {c2}, CPU {c4}).
-            bool human = mode == 0 ? st == 1 : st == 2;
-            s.setText(tx, (human ? "{c2}" : st ? "{c4}" : "") + teamName(g, teams[std::size_t(league)][std::size_t(i)]));
+            const u16 id = teams[std::size_t(league)][std::size_t(i)];
+            s.setText(tx, teamName(g, id)); // 0x526252: "%s" of the 0x4ABD90 name (0x526978)
+            // 0x52626E: national teams show crest "%04d" (0x488DB8); clubs "0000" with palette entries 2/1/0 = kit
+            // colours 0x48D9D0 (palette 0x5863BC).
+            const std::string flg = std::format("FLG{}", r + 1);
+            auto sw = gameplay::teamSwatch(g.data, g.data.teamIndex(id));
+            if (kind == 2) s.setShapeName(flg, std::format("{:04d}", id));
+            else {
+                s.setShapeName(flg, "0000");
+                for (int e = 0; e < 3; ++e) s.setPaletteEntry(flg, e, sw.palette[std::size_t(e)]);
+            }
+            s.setShapeSet(std::format("BTN{}", r + 1), st); // 0x5262BB: button shape set = state (0x62, 0x50E26B)
         }
         s.setText("NB01", std::to_string(count));
         s.setText("NB02", std::to_string(need));
@@ -355,6 +363,20 @@ struct Picker {
                 l.add({(h ? "{c2}" : "{c4}") + n});
             }
         }
+    }
+    // ETEAM 0x526730 + 0x5267C8 for row `row`: rating bars ALL1..SPD1 of the team (0x48D6B4 -> OMBAR value, names
+    // 0x593200), crest BRON = Ecrest shape "%04d" of its id and its name on TXT2.
+    void showHilite(FrontEnd& fe, int row) {
+        const int i = top + row;
+        if (i < 0 || i >= size()) return;
+        Screen& s = fe.screen();
+        const Game& g = fe.game();
+        const u16 id = teams[std::size_t(league)][std::size_t(i)];
+        auto bars = gameplay::teamRatingBars(g, g.data.teamIndex(id));
+        static constexpr const char* kBars[5] = {"ALL1", "DEF1", "SHT1", "PAS1", "SPD1"};
+        for (int k = 0; k < 5; ++k) s.setValue(kBars[k], bars[std::size_t(k)]);
+        s.setShapeName("BRON", std::format("{:04d}", id));
+        s.setText("TXT2", teamName(g, id));
     }
     bool handle(FrontEnd& fe, const ScreenMsg& m) {
         auto btn = [&]() -> int {
@@ -373,7 +395,10 @@ struct Picker {
             return true;
         }
         if (m.id == SM_PROCESS_HIGHLIGHT) {
-            if (int b = btn(); b >= 0) hilite = top + b; // 0x526730 (rating bars 0x48D6B4 untraced)
+            if (int b = btn(); b >= 0) {
+                hilite = top + b;
+                if (kind == 0) showHilite(fe, b); // ETEAM only (0x4F2C2D)
+            }
             return true;
         }
         if (m.id == SM_PROCESS_SCROLL) { // 0x526E98: BTN1 up, BTN8/BTN9 down
@@ -440,7 +465,7 @@ bool customTeams(FrontEnd& fe, const ScreenMsg& m) {
     case SM_FORWARD: forward(); return true;
     case SM_BACKWARD: fe.gotoScreen(league ? "SLECREAT" : "SCPCREAT"); return true;
     case SM_PROCESS_SELECTION:
-        if (m.from("CPUS")) { g_dialog = 1; fe.messageBox(fclg(fe, 0x121), 2); return true; } // CPU select
+        if (m.from("CPUS")) { g_dialog = 1; fe.messageBox(fclg(fe, 0x121), 1); return true; } // CPU select
         return p.handle(fe, m);
     case SM_PROCESS_HIGHLIGHT: case SM_PROCESS_SCROLL: return p.handle(fe, m);
     case SM_GOTO_SCREEN:
@@ -536,6 +561,7 @@ bool dreamTeams(FrontEnd& fe, const ScreenMsg& m) {
         p.mode = 0, p.kind = 0, p.need = 0;
         p.build(fe);
         p.paint(fe);
+        p.showHilite(fe, 0); // 0x4F2BB4 / 0x4F2BBD: row 0
         return false;
     case SM_FORWARD: forward(); return true;
     case SM_BACKWARD: fe.gotoScreen("MATCHSEL"); return true;
@@ -567,7 +593,7 @@ bool dreamGroups(FrontEnd& fe, const ScreenMsg& m) {
     case SM_INIT: paintDreamGroups(fe); return false;
     case SM_PROCESS_SELECTION: // RND1
         if (g.competition.randomiseCount() < 100) g.competition.randomiseGroups(g), paintDreamGroups(fe);
-        else g_dialog = 2, fe.messageBox(fclg(fe, 0xA16), 1);
+        else g_dialog = 2, fe.messageBox(fclg(fe, 0xA16), 0);
         return true;
     case SM_FORWARD: fe.gotoScreen("ESTAND"); return true;
     case SM_BACKWARD: fe.gotoScreen("ETEAM"); return true;
@@ -666,25 +692,78 @@ bool standings(FrontEnd& fe, const ScreenMsg& m) {
 }
 
 // ---- fixtures 0x4AE890: SFIXTURE / EFIXTURE -------------------------------------------------------------
-// Rows 0x4AEB28: "%2d. %s;%2d.%02d;{c%d}%s;{c4}%s-%s;{c%d}%s" (day, month, kick-off, home, score, away; human teams
-// in colour 2). The list holds every fixture in date order (0x4C9C48); the exe's paging window (0x4AB290/0x4AB2A4)
-// is not modelled.
+// LIST is a callback list (0x4AEE80: row painter 0x4AEB6C, count = date-ordered matches 0x4AB290); rows 0x4AEB70 by
+// language byte 0x633047: 3 "%2d. %s;%2d.%02d;…", 1 "%s %2d;%2d:%02d;…", 0/4 "%2d %s;%2d:%02d;…", else
+// "%2d %s;%2d.%02d;…", then "{c%d}%s;{c4}%s-%s;{c%d}%s" (team colour 2 for human teams 0x4AAF6C, else 4; scores
+// "%d" once played, else empty). CK01..CK10 (0x587984) are the "Play" checkboxes of the ten visible rows.
+constexpr int kFixRows = 10;
+int g_fixIndex = 0; // 0x66F914: first unplayed date index (object +0x1144E)
+int g_fixTop = -1;  // 0x5879F8
+std::string fixDate(FrontEnd& fe, const gameplay::CompetitionMatch& mt, bool row) {
+    const int lang = fe.game().options[gameplay::opt::Language];
+    std::string mon = fclg(fe, kMonths[mt.month % 12]);
+    if (row) {
+        if (lang == 3) return std::format("{:2d}. {}", mt.day, mon);
+        if (lang == 1) return std::format("{} {:2d}", mon, mt.day);
+        return std::format("{:2d} {}", mt.day, mon);
+    }
+    // 0x4AF3C4 date part: weekday 0x5879AC, then "%d. %s" (3) / "%d %s" (6) / "%s %d" (1) / " %d %s" (else)
+    static constexpr int kWeekdays[7] = {0x907, 0x5B0, 0x9A0, 0x9E2, 0x96B, 0x3DE, 0x823};
+    std::string wd = fclg(fe, kWeekdays[mt.weekday % 7]);
+    if (lang == 3) return std::format("{}, {}. {}", wd, mt.day, mon);
+    if (lang == 6) return std::format("{}, {} {}", wd, mt.day, mon);
+    if (lang == 1) return std::format("{}, {} {}", wd, mon, mt.day);
+    return std::format("{} {} {}", wd, mt.day, mon);
+}
 void paintFixtures(FrontEnd& fe) {
     Screen& s = fe.screen();
     if (s.find("LIST") < 0) return;
     Game& g = fe.game();
     auto& l = s.list("LIST");
+    int top = l.top;
     l.reset();
     auto humans = g.competition.humanTeams();
-    auto col = [&](u16 t) { return std::ranges::find(humans, t) != humans.end() ? 2 : 0; };
-    const auto* cur = g.competition.currentMatch();
+    auto col = [&](u16 t) { return std::ranges::find(humans, t) != humans.end() ? 2 : 4; };
+    const int lang = g.options[gameplay::opt::Language];
     for (const auto& mt : g.competition.matchesInDateOrder()) {
-        if (cur && mt.index == cur->index) l.selected = l.top = l.size();
-        l.add({std::format("{:2d}. {}", mt.day, fclg(fe, kMonths[mt.month % 12])), std::format("{:2d}.{:02d}", mt.kickoff, mt.minutes),
-               std::format("{{c{}}}{}", col(mt.home), teamName(g, mt.home)),
+        std::string time = std::format("{:2d}{}{:02d}", mt.kickoff, lang == 0 || lang == 1 || lang == 4 ? ':' : '.', mt.minutes);
+        l.add({fixDate(fe, mt, true), time, std::format("{{c{}}}{}", col(mt.home), teamName(g, mt.home)),
                mt.played ? std::format("{{c4}}{}-{}", mt.homeGoals, mt.awayGoals) : std::string("{c4}-"),
                std::format("{{c{}}}{}", col(mt.away), teamName(g, mt.away))});
     }
+    l.top = std::clamp(top, 0, std::max(0, l.size() - 1));
+}
+// 0x4AF0F8: OMLIST make-visible (0x74) of the first unplayed row +/- 5.
+void scrollFixtures(FrontEnd& fe) {
+    auto& l = fe.screen().list("LIST");
+    const int n = l.size(), i = g_fixIndex;
+    int t = i - 5 <= 0 ? 0 : i + 5 >= n - 1 ? n - 1 : i < l.top ? i - 5 : i + 5;
+    t = std::max(t, 0);
+    if (t < l.top) l.top = t;
+    else if (t >= l.top + kFixRows) l.top = t - kFixRows + 1;
+}
+// 0x4AEEC0: CKnn status = human bit of the unplayed match on visible row n (0 otherwise).
+void paintPlayChecks(FrontEnd& fe) {
+    Screen& s = fe.screen();
+    auto ms = fe.game().competition.matchesInDateOrder();
+    const int top = s.find("LIST") >= 0 ? s.list("LIST").top : 0;
+    for (int r = 0; r < kFixRows; ++r) {
+        std::string ck = std::format("CK{:02d}", r + 1);
+        if (s.find(ck) < 0) continue;
+        std::size_t k = std::size_t(top + r);
+        s.setCheck(ck, k < ms.size() && !ms[k].played && ms[k].user);
+    }
+    g_fixTop = top;
+}
+// 0x4AF3C4: NEXT = "<round label> <date> home v away" of the current match; label FCLG 0x3A3 (round class 5),
+// 0x885 (4), else 0x636.
+void paintNextMatch(FrontEnd& fe) {
+    Game& g = fe.game();
+    const auto* cur = g.competition.currentMatch();
+    if (!cur || fe.screen().find("NEXT") < 0) return;
+    int rc = g.competition.roundClass();
+    std::string label = fclg(fe, rc == 5 ? 0x3A3 : rc == 4 ? 0x885 : 0x636);
+    fe.screen().setText("NEXT", std::format("{} {} {} {} {}", label, fixDate(fe, *cur, false), teamName(g, cur->home), fclg(fe, 0xA3F), teamName(g, cur->away)));
 }
 void fixturesForward(FrontEnd& fe, bool fromForward) { // 0x4AF1C0
     Game& g = fe.game();
@@ -704,18 +783,38 @@ bool fixtures(FrontEnd& fe, const ScreenMsg& m) {
     Game& g = fe.game();
     auto& c = g.competition;
     switch (m.id) {
-    case SM_INIT: // 0x4AF65C + advance 0x4AAA00 + painters; 0x5879FC = round class at entry
+    case SM_INIT: { // 0x4AF65C + advance 0x4AAA00 + painters; 0x5879FC = round class at entry
         g_fixRound = c.roundClass();
         c.advance(g);
+        // 0x4AE8EB: +0x1144E (records played); type 0x11 with stage byte +7 == 1 counts 0x20 fewer
+        g_fixIndex = c.object[0x1144E] | c.object[0x1144F] << 8;
+        if (c.type() == 0x11 && c.object[4 + 7] == 1) g_fixIndex -= 0x20;
+        fe.screen().list("LIST").top = 0;
         paintFixtures(fe);
-        if (const auto* cur = c.currentMatch(); cur && !c.finished()) // 0x4AF3C4 next-match line ("%s v %s" FCLG 0xA3F)
-            fe.screen().setText("SUBT", teamName(g, cur->home) + " " + fclg(fe, 0xA3F) + " " + teamName(g, cur->away));
+        scrollFixtures(fe);
+        paintNextMatch(fe);
+        paintPlayChecks(fe);
         return false;
+    }
+    case SM_TICK: // 0x4AE9FE: checkboxes follow the list scroll
+        if (fe.screen().find("LIST") >= 0 && fe.screen().list("LIST").top != g_fixTop) paintPlayChecks(fe);
+        return false;
+    case SM_PROCESS_SELECTION: { // 0x4AE997 -> 0x4AEFF0(row, 0): the checkbox state becomes the human bit
+        if (m.senderName.size() != 4 || !m.senderName.starts_with("CK")) return false;
+        int row = std::atoi(m.senderName.c_str() + 2) - 1;
+        if (row < 0 || row >= kFixRows) return false;
+        auto ms = c.matchesInDateOrder();
+        std::size_t k = std::size_t(fe.screen().list("LIST").top + row);
+        if (k < ms.size() && !ms[k].played) c.setUserMatch(g, ms[k].index, fe.screen().check(m.senderName));
+        else fe.screen().setCheck(m.senderName, false);
+        paintNextMatch(fe);
+        return true;
+    }
     case SM_FORWARD: c.advance(g), fixturesForward(fe, true); return true;
     case SM_BACKWARD: fe.back(); return true;
     case SM_GOTO_SCREEN:
         if (m.from("SIMU")) { // simulate the human match
-            if (!c.finished() && !c.waitingForTable()) g_dialog = 3, fe.messageBox(fclg(fe, 0x11F), 2);
+            if (!c.finished() && !c.waitingForTable()) g_dialog = 3, fe.messageBox(fclg(fe, 0x11F), 1);
             return true;
         }
         if (m.from("IC03") || m.from("IC02")) return fixtures(fe, {.id = SM_FORWARD});
@@ -735,7 +834,7 @@ bool fixtures(FrontEnd& fe, const ScreenMsg& m) {
             auto r = c.match(idx);
             paintFixtures(fe);
             g_dialog = 4;
-            fe.messageBox(std::format("{} {} {} {} - {}", teamName(g, r.home), fclg(fe, 0xA3F), teamName(g, r.away), r.homeGoals, r.awayGoals), 1);
+            fe.messageBox(std::format("{} {} {} {} - {}", teamName(g, r.home), fclg(fe, 0xA3F), teamName(g, r.away), r.homeGoals, r.awayGoals), 0);
         }
         return true;
     }
@@ -817,7 +916,7 @@ bool groupDraw(FrontEnd& fe, const ScreenMsg& m) {
     }
     if (m.id == SM_PROCESS_SELECTION && m.from("RND1")) { // RANDOMISE 0x4ABB24 (refused from 100 on, FCLG 0xA16)
         if (c.randomiseCount() < 100) c.randomiseGroups(g), groupDraw(fe, {.id = SM_INIT});
-        else g_dialog = 2, fe.messageBox(fclg(fe, 0xA16), 1);
+        else g_dialog = 2, fe.messageBox(fclg(fe, 0xA16), 0);
         return true;
     }
     bool bracket = fe.currentName() == "SCPBRACK";

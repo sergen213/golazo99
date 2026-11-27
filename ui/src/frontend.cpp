@@ -121,14 +121,12 @@ void FrontEnd::pushPopup(std::string_view name) { switchNow(upper(name), true); 
 
 void FrontEnd::closePopup(int result) {
     if (stack_.size() < 2) return;
-    send(ScreenMsg{.id = SM_PURGE}); // 0x486B30: SM_PURGE then SM_DESTROY on every pop
-    send(ScreenMsg{.id = SM_DESTROY});
-    stack_.pop_back();
+    popScreen();
     send(ScreenMsg{.id = SM_DIALOG_RETURN, .param1 = result});
 }
 
 // 0x487710: up to 5 lines of 261 px (0x105) in LIN1..LIN5, word-wrapped at spaces; BTN2 only for two-button sets.
-void FrontEnd::messageBox(std::string text, int buttons) {
+void FrontEnd::messageBox(std::string text, int buttonSet, std::uint32_t delayCs) {
     switchNow("MESSAGE", true);
     Screen& s = screen();
     int lin = s.find("LIN1");
@@ -146,8 +144,18 @@ void FrontEnd::messageBox(std::string text, int buttons) {
         pos = sp + 1;
     }
     if (!cur.empty()) lines.push_back(cur);
-    for (int i = 0; i < 5; ++i) s.setText("LIN" + std::to_string(i + 1), i < int(lines.size()) ? lines[std::size_t(i)] : std::string());
-    if (buttons < 2) s.show("BTN2", false);
+    // 0x487710 keeps three lines (0x66C2A8 / 0x66C30D / 0x66C371; the third takes the rest of the text) and 0x487BF8
+    // places them: one line on LIN2, two on LIN4 + LIN5, three on LIN1..LIN3.
+    while (lines.size() > 3) lines[2] += " " + lines[3], lines.erase(lines.begin() + 3);
+    for (int i = 0; i < 5; ++i) s.setText("LIN" + std::to_string(i + 1), std::string());
+    static constexpr const char* kPlace[3][3] = {{"LIN2"}, {"LIN4", "LIN5"}, {"LIN1", "LIN2", "LIN3"}};
+    for (std::size_t i = 0; i < lines.size(); ++i) s.setText(kPlace[lines.size() - 1][i], lines[i]);
+    // 0x487B8C (jump table 0x487B70): BTN1 / BTN2 get OM_SHOW (0x35) or OM_HIDE (0x36); sets above 6 show both.
+    static constexpr bool kShow[7][2] = {{true, false}, {true, true}, {false, true}, {true, false}, {false, true}, {true, true}, {false, false}};
+    const bool b1 = buttonSet < 0 || buttonSet > 6 || kShow[buttonSet][0], b2 = buttonSet < 0 || buttonSet > 6 || kShow[buttonSet][1];
+    s.show("BTN1", b1), s.show("BTN2", b2);
+    if (buttonSet == 2 || buttonSet == 4 || buttonSet == 7 || buttonSet == 8) setFocus(s.find("BTN2")); // 0x66C29C -> 0x487E94
+    messageDeadline_ = buttonSet == 6 ? clock_ + delayCs : 0; // 0x487CBF: 0x66C290 = 1, deadline 0x66C28C
 }
 
 void FrontEnd::switchNow(const std::string& name, bool popup) {
@@ -158,11 +166,7 @@ void FrontEnd::switchNow(const std::string& name, bool popup) {
     }
     if (!popup) {
         if (!stack_.empty() && currentName() != name) previous_ = stack_.front().screen->ref().name;
-        while (!stack_.empty()) {
-            send(ScreenMsg{.id = SM_PURGE});
-            send(ScreenMsg{.id = SM_DESTROY});
-            stack_.pop_back();
-        }
+        while (!stack_.empty()) popScreen();
     }
     groupFocus_.clear();
     stack_.push_back({std::make_unique<Screen>(Screen::load(*res_, it->second))});
@@ -170,6 +174,21 @@ void FrontEnd::switchNow(const std::string& name, bool popup) {
     send(ScreenMsg{.id = SM_INIT});
     // HILITEPANE object receives OM_HILITE on entry (fires its OM_HILITE message lines).
     if (int f = s.focus(); f >= 0) deliver(f, "OM_HILITE", 0);
+    if (!stack_.empty()) pumpVideoAudio(screen());
+}
+
+void FrontEnd::popScreen() {
+    send(ScreenMsg{.id = SM_PURGE}); // 0x486B30: SM_PURGE then SM_DESTROY on every pop
+    send(ScreenMsg{.id = SM_DESTROY});
+    Screen& s = screen();
+    for (const auto& o : s.layout().objects)
+        if (o.type == int(LayoutObjectType::Video)) s.stopVideo(o.name); // object destructor -> player stop
+    pumpVideoAudio(s);
+    stack_.pop_back();
+}
+
+void FrontEnd::pumpVideoAudio(Screen& s) {
+    if (auto a = s.takeVideoAudio(); a && audio_) audio_->videoAudio(a->file, a->stream ? &*a->stream : nullptr);
 }
 
 bool FrontEnd::send(const ScreenMsg& m) {
@@ -194,8 +213,70 @@ bool FrontEnd::send(const ScreenMsg& m) {
     return false;
 }
 
-void FrontEnd::sfx(int fesfx) {
-    if (audio_ && fesfx >= 0 && fesfx != FESFX_NONE) audio_->sfx(fesfx);
+namespace {
+// Classes whose constructors set object flag 0x2000 (sounds on; OM_ENABLESFX / OM_DISABLESFX are never sent):
+// button 0x50D7B8, list 0x511955, scroll bar 0x517E8D, anim button 0x50BF17, slider 0x51971C, check box 0x50E750,
+// edit 0x50EF10, chat 0x51D5C7.
+bool sfxClass(int type) {
+    switch (LayoutObjectType(type)) {
+    case LayoutObjectType::Button: case LayoutObjectType::List: case LayoutObjectType::ScrollBar: case LayoutObjectType::AnimButton:
+    case LayoutObjectType::Slider: case LayoutObjectType::CheckBox: case LayoutObjectType::Edit: case LayoutObjectType::Chat: return true;
+    default: return false;
+    }
+}
+// `Sound = FESFX_a, FESFX_b` (0x48892C): obj +0x85 = 0xFF with the listed bits cleared; FESFX_NONE keeps 0xFF and
+// ends the list; no key = 0 (nothing masked).
+std::uint32_t sfxMask(const formats::LayoutObject& o) {
+    const std::string* v = o.prop("SOUND");
+    if (!v) return 0;
+    std::uint32_t mask = 0xFF;
+    std::string_view rest = *v;
+    while (!rest.empty()) {
+        auto comma = rest.find(',');
+        std::string_view tok = rest.substr(0, comma);
+        while (!tok.empty() && (tok.front() == ' ' || tok.front() == '\t')) tok.remove_prefix(1);
+        while (!tok.empty() && (tok.back() == ' ' || tok.back() == '\t' || tok.back() == '\r')) tok.remove_suffix(1);
+        int id = symbol(tok);
+        if (id == FESFX_NONE) return 0xFF;
+        if (id >= 0 && id < 8) mask &= ~(1u << id);
+        if (comma == std::string_view::npos) break;
+        rest.remove_prefix(comma + 1);
+    }
+    return mask;
+}
+// Object default sound +0x84, played on OM_BUTTON_DOWN with FEJ_BUTC / FEJ_MOUSEL (0x489568): class default (button,
+// anim button, check box, list 2 = FESFX_SELECT; others 0xFF = none), then the `SFX` key (0x4888A2), then for buttons
+// the init rule 0x50DE62: IC01..IC99 -> FESFX_SELECTNEXT, except IC01/IC02/IC04/IC14/IC17/IC18 -> FESFX_ABORT.
+int defaultSfx(const formats::LayoutObject& o) {
+    const auto t = LayoutObjectType(o.type);
+    int v = t == LayoutObjectType::Button || t == LayoutObjectType::AnimButton || t == LayoutObjectType::CheckBox || t == LayoutObjectType::List ? 2 : -1;
+    if (const std::string* k = o.prop("SFX")) v = symbol(*k, v);
+    const std::string& n = o.name;
+    if (t == LayoutObjectType::Button && n.size() == 4 && (n[0] == 'I' || n[0] == 'i') && (n[1] == 'C' || n[1] == 'c') &&
+        std::isdigit(static_cast<unsigned char>(n[2])) && std::isdigit(static_cast<unsigned char>(n[3])) && n != "IC00") {
+        v = 3;
+        for (auto a : {"IC01", "IC02", "IC04", "IC14", "IC17", "IC18"})
+            if (iequals(n, a)) v = 0;
+    }
+    return v;
+}
+} // namespace
+
+void FrontEnd::queueSfx(int object, int fesfx, int priority) {
+    if (fesfx < 0 || fesfx > 7) return;
+    if (object >= 0) {
+        if (stack_.empty()) return;
+        Screen& s = screen();
+        if (std::size_t(object) >= s.layout().objects.size()) return;
+        const auto& o = s.layout().objects[std::size_t(object)];
+        if (!s.visible(object) || !s.enabled(object) || !sfxClass(o.type) || (sfxMask(o) >> fesfx & 1)) return; // +0x1C & 0xC, 0x2000, +0x85
+    }
+    if (priority >= sfxPriority_) sfxQueued_ = fesfx, sfxPriority_ = priority;
+}
+
+void FrontEnd::flushSfx() {
+    if (audio_ && sfxQueued_ >= 0 && sfxQueued_ < 7) audio_->sfx(sfxQueued_); // 0x4AE0CF: patch table 0x587938
+    sfxQueued_ = -1, sfxPriority_ = 0;
 }
 void FrontEnd::music(std::string_view track) {
     if (audio_) audio_->music(track);
@@ -206,6 +287,15 @@ void FrontEnd::deliver(int object, std::string_view trigger, std::uint32_t key) 
     if (stack_.empty() || object < 0) return;
     Screen& s = screen();
     if (std::size_t(object) >= s.layout().objects.size()) return;
+    // Object handlers: OM_HILITE 0x489398 queues FESFX_CURSOR, OM_BUTTON_DOWN 0x4894F8 the default sound (priority 0).
+    if (iequals(trigger, "OM_HILITE")) queueSfx(object, FESFX_CURSOR, 0);
+    else if (iequals(trigger, "OM_BUTTON_DOWN") && (key == FEJ_BUTC || key == FEJ_MOUSEL))
+        if (int d = defaultSfx(s.layout().objects[std::size_t(object)]); d >= 0) queueSfx(object, d, 0);
+    // Checkbox class 0x50EC20: OM_BUTTON_UP with FEJ_BUTC / FEJ_MOUSEL on a visible, enabled box toggles its status
+    // (+0x90 ^= 1, 0x50EE44) before the layout messages run.
+    if (iequals(trigger, "OM_BUTTON_UP") && (key == FEJ_BUTC || key == FEJ_MOUSEL) &&
+        s.layout().objects[std::size_t(object)].type == int(LayoutObjectType::CheckBox) && s.interactive(object))
+        s.setCheck(s.name(object), !s.check(s.name(object)));
     // Copy: dispatch may switch screens or change state.
     std::vector<LayoutMessage> msgs = s.layout().objects[std::size_t(object)].messages;
     Screen* origin = &s;
@@ -218,7 +308,7 @@ void FrontEnd::deliver(int object, std::string_view trigger, std::uint32_t key) 
 
 void FrontEnd::dispatch(int src, const LayoutMessage& m, std::uint32_t key) {
     Screen& s = screen();
-    if (!m.sfx.empty()) sfx(symbol(m.sfx));
+    if (!m.sfx.empty()) queueSfx(src, symbol(m.sfx), 1); // 0x488BF6: message record +1, priority 1
     const std::string& srcName = s.name(src);
     if (m.target == "0") { // screen message
         int id = symbol(m.send);
@@ -342,11 +432,13 @@ void FrontEnd::tick(std::uint32_t ms) {
         std::string n = *std::exchange(pending_, std::nullopt);
         switchNow(n, false);
     }
-    if (!stack_.empty()) screen().tickObjects(), send(ScreenMsg{.id = SM_TICK});
+    if (!stack_.empty()) screen().tickObjects(ms), send(ScreenMsg{.id = SM_TICK});
+    if (!stack_.empty()) pumpVideoAudio(screen());
     if (pending_) {
         std::string n = *std::exchange(pending_, std::nullopt);
         switchNow(n, false);
     }
+    flushSfx();
 }
 
 std::vector<DrawCommand> FrontEnd::draw() {

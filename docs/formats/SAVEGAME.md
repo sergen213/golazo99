@@ -47,9 +47,10 @@ loads them at start-up; TMMENU IC05 writes mask 3 (0x43B578). Loading re-derives
 `$XDG_DATA_HOME/fifa99-native/saves/game%04d.f99s` (fallback `~/.local/share/fifa99-native`), slots 0..99.
 
 ```
-"F99NSAVE" u32 version (2; version 1 files are refused)
+"F99NSAVE" u32 version (2; version 1 files load with TMGT = packed u32 xfer records and empty other tables)
 chunks: char tag[4], u32 size, bytes
   NAME  slot name (UTF-8)
+  NEXT  optional: current match "home\0away" team names (original header +0 / +0x21; LOADGAME column)
   OPTS  57-byte options block
   MODE  game mode byte
   SELC  per side {league, team, kit} i32, stadium, time of day, weather, golden-goal target, training drill

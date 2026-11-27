@@ -2,6 +2,7 @@
 
 #include "f99/gameplay/game.hpp"
 #include "f99/gameplay/tactics.hpp"
+#include "f99/gameplay/team_management.hpp"
 #include "f99/gameplay/team_select.hpp"
 
 #include <algorithm>
@@ -22,7 +23,9 @@ MatchSetup makeMatchSetup(Game& g) {
         auto& sh = s.sheets[std::size_t(side)] = sim::makeTeamSheet(g.data.db, std::size_t(sel.team));
         sh.squad.clear();
         for (auto id : squad(g, std::size_t(sel.team)))
-            if (auto pi = g.data.playerIndex(id); pi != std::size_t(-1)) sh.squad.push_back(g.data.db.players[pi]);
+            if (auto p = playerRecord(g, id)) sh.squad.push_back(*p); // 0x5202B0: cusplyr.db overrides
+        // 0x52D530 copies the FE block to team+0x0C: DB player ids, +2 = 0 (the match converts them, 0x49E970).
+        sh.tactics = buildTacticsBlock(g, std::size_t(sel.team));
     }
     s.stadium = g.selection.stadium;
     s.timeOfDay = g.selection.timeOfDay;

@@ -59,7 +59,7 @@ std::size_t pickTeam(FrontEnd& fe, const char* lg, const char* tm, std::size_t c
     return t >= 0 && t < int(teams.size()) ? teams[std::size_t(t)] : current;
 }
 
-void quit(FrontEnd& fe) { g_dialog = 100, fe.messageBox(fe.game().data.string(0x11C), 2); }
+void quit(FrontEnd& fe) { g_dialog = 100, fe.messageBox(fe.game().data.string(0x11C), 1); }
 
 // Team-management module state (0x592FB0) shared by the sub screens; 0x66C760 IGM preset, 0x66C6E8 screen copy of
 // the line sets, 0x66C748 last IGM tab (0 tmforma, 1 tmpositn, 2 tmstratg; screen table 0x58654C).
@@ -112,10 +112,10 @@ bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
         if (m.from("IC03") || m.from("IC02")) fe.gotoScreen(g_tmExit);
         else if (m.from("IC01")) quit(fe);
         // 0x487710(string, set 1, dialog): IC05 save to disk, RSTT reset team, IC14 reset all tactics, RSTA reset transfers.
-        else if (m.from("IC05")) g_dialog = 5, fe.messageBox(g.data.string(0x827), 2);
-        else if (m.from("RSTT")) g_dialog = 3, fe.messageBox(g.data.string(0x7A0), 2);
-        else if (m.from("IC14")) g_dialog = 4, fe.messageBox(g.data.string(0x79A), 2);
-        else if (m.from("RSTA")) g_dialog = 6, fe.messageBox(g.data.string(0x79C), 2);
+        else if (m.from("IC05")) g_dialog = 5, fe.messageBox(g.data.string(0x827), 1);
+        else if (m.from("RSTT")) g_dialog = 3, fe.messageBox(g.data.string(0x7A0), 1);
+        else if (m.from("IC14")) g_dialog = 4, fe.messageBox(g.data.string(0x79A), 1);
+        else if (m.from("RSTA")) g_dialog = 6, fe.messageBox(g.data.string(0x79C), 1);
         return true;
     case SM_DIALOG_RETURN:
         if (m.param1 == 0) switch (g_dialog) { // Yes (ECX 1)
@@ -134,17 +134,33 @@ bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
 
 // ---- TMTRANFR 0x4EE12C: club-to-club transfers (checks 0x52D084, confirm 0x4EEB00) -------------------------
 std::size_t g_otherTeam = 1;
+// 0x4A68BC: money in the display currency of language `lang` (16.16 factor, rounded).
+std::int64_t money(std::int64_t v, int lang) {
+    static constexpr std::int64_t kFactor[8] = {0x326E9, 0x10000, 0x960C4, 0x2CC8B, 0xAC80000, 0x20432, 0xEDE666, 0xD970A};
+    const std::int64_t p = v * (lang >= 0 && lang < 8 ? kFactor[lang] : 0x10000);
+    return lang == 4 ? p >> 16 : (p >> 16) + (p >> 15 & 1); // case 4 has no rounding term
+}
 void paintSquad(FrontEnd& fe, const char* list, const char* bank, std::size_t team) {
     Screen& s = fe.screen();
     Game& g = fe.game();
+    const int lang = g.options[gameplay::opt::Language];
+    static constexpr int kPosName[17] = {0x3EF, 0x81A, 0x760, 0x761, 0x1B1, 0x501, 0x500, 0x772, 0x763, 0x1BE, 0x503, 0x50C, 0x771, 0x762, 0x1B2, 0x502, 0x509};
     auto& l = s.list(list);
     l.reset();
     for (auto p : gameplay::squad(g, team)) {
-        auto pi = g.data.playerIndex(p);
-        if (pi == std::size_t(-1)) continue;
-        l.add({g.data.playerName(pi), std::string(), std::to_string(g.data.db.players[pi].value)}); // position column "%c." untraced
+        auto rec = gameplay::playerRecord(g, p);
+        if (!rec) continue;
+        // Row callback 0x4EE5EC: "%s%s;%s;%d" = "%c." initial (runtime +0x3A when set and not ' ') + name, position name
+        // (0x48F64C table 0x48F600; TMTRANFR lists clubs, so the club position +0x11), value (+6) via 0x4A68BC.
+        const char initial = char(rec->raw[4] >> 20 & 0xFF);
+        std::string name = (initial && initial != ' ' ? std::format("{}.", initial) : std::string()) + g.data.playerName(g.data.playerIndex(p));
+        std::string pos = rec->position < 17 ? g.data.string(std::size_t(kPosName[rec->position])) : std::string();
+        l.add({name, pos, std::to_string(money(rec->value, lang))});
     }
-    s.setText(bank, std::to_string(gameplay::bankroll(g, team)));
+    // 0x4EE684: BNK3 / BNK4 = FCLG 0xA43 ("£%s") of "%d" bankroll (+0x38) via 0x4A68BC.
+    std::string fmt = g.data.string(0xA43), amount = std::to_string(money(gameplay::bankroll(g, team), lang));
+    if (auto at = fmt.find("%s"); at != std::string::npos) fmt.replace(at, 2, amount);
+    s.setText(bank, fmt);
 }
 void paintTransfers(FrontEnd& fe) {
     g_tmTeam = pickTeam(fe, "LEAG", "TEAM", g_tmTeam);
@@ -169,7 +185,7 @@ void proposeTransfer(FrontEnd& fe, std::size_t from, std::size_t to, const char*
         if (auto p = text.find("%d"); p != std::string::npos) text.replace(p, 2, std::to_string(left));
         if (auto p = text.find("%s"); p != std::string::npos) text.replace(p, 2, g.data.playerName(g.data.playerIndex(g_pending.player)));
         if (auto p = text.find("%s"); p != std::string::npos) text.replace(p, 2, g.data.teamName(to));
-        fe.messageBox(text, 2);
+        fe.messageBox(text, 1);
         return;
     case gameplay::TransferResult::BuyerFull: text = g.data.string(0xA03); break;
     case gameplay::TransferResult::SellerTooFew: text = g.data.string(0xA21); break;
@@ -179,7 +195,7 @@ void proposeTransfer(FrontEnd& fe, std::size_t from, std::size_t to, const char*
         if (auto p = text.find("%d"); p != std::string::npos) text.replace(p, 2, std::to_string(g.teamManagement.transfers.size()));
     }
     g_dialog = 8;
-    fe.messageBox(text, 1);
+    fe.messageBox(text, 0);
 }
 bool tmTransfer(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
@@ -464,12 +480,12 @@ void leaveTm(FrontEnd& fe, bool forward) { // 0x4900EC
     Game& g = fe.game();
     if (g_tm.dirty()) {
         if (!forward) { // 0x490618: "Cancel Changes?" -> Yes reverts (dialog 1)
-            g_dialog = 1, fe.messageBox(g.data.string(5), 2);
+            g_dialog = 1, fe.messageBox(g.data.string(5), 1);
             return;
         }
         // 0x49066C: with room in tmmng.db the change is saved (SM_DIALOG_RETURN 2 -> 0x525668), else 0xA1F (dialog 8)
         if (!gameplay::findTmmng(g, g.data.db.teams[g_tmTeam].id) && g.teamManagement.tmmng.size() >= gameplay::kTmmngCapacity) {
-            g_dialog = 8, fe.messageBox(g.data.string(0xA1F), 1);
+            g_dialog = 8, fe.messageBox(g.data.string(0xA1F), 0);
             return;
         }
         g_tm.save(g);

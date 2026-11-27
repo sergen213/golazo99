@@ -316,7 +316,7 @@ int Kick_execute(World& w, int pid) { // 0x4D07B0 (EAX = player+0x190)
     }
     // kick sound 0x4A2F20 and commentary 0x4D54F8 are presentation
     w.emit(kickEvent(k.kind), P.team, p, k.kind, k.mode);
-    if (p == w.match.ai6731f4) w.time.timer673210 = 0x14;
+    if (p == w.pl.g6731f4) w.time.timer673210 = 0x14; // 0x4D0A20 (pointer never set: never true)
     Kick_clearPending(w, pid);
     k.flags |= 0x10;
     return 1;

@@ -8,6 +8,7 @@
 #include "f99/gameplay/competition.hpp"
 
 #include "f99/gameplay/game.hpp"
+#include "f99/gameplay/tactics.hpp"
 #include "f99/gameplay/team_management.hpp"
 
 #include <algorithm>
@@ -2222,7 +2223,8 @@ struct CompetitionEngine {
 
     // ---- squads and line-ups (0x4ABD90, 0x524F14) -----------------------------------------------------------
     struct Lineup { std::array<u8, 17> flag{}; std::array<u16, 17> player{}; };
-    // 0x524F14 -> 0x52168C, default line-up path (no tmmng.db record; the native state has none): block 0 of the
+    // 0x524F14 -> 0x52168C. With a tmmng.db record the line-up is block 0 of the saved tactics (tactics.cpp). Default
+    // line-up path (no record): block 0 of the
     // line-up = the team's formation (0x592C4C) shrunk to the available players (0x524DD4), entry flags by
     // 0x524C8C, players chosen by 0x5246EC / 0x524630 / 0x5244CC with the slot table 0x592CC4.
     struct Pick { u16 id = 0; u8 overall = 0, pos = 0, s10 = 0, s11 = 0, flag = 0, out = 0, taken = 0, inLineup = 0, slotPos = 0, pref = 0; };
@@ -2230,6 +2232,14 @@ struct CompetitionEngine {
         Lineup lu;
         auto ti = g.data.teamIndex(team);
         if (ti == std::size_t(-1)) return lu;
+        if (findTmmng(g, team)) {
+            auto b = buildTacticsBlock(g, ti);
+            for (std::size_t e = 0; e < 17; ++e) {
+                const std::size_t o = kFormationRecord + kSlotsOffset + e * 6;
+                lu.flag[e] = b[o], lu.player[e] = u16(b[o + 4] | b[o + 5] << 8);
+            }
+            return lu;
+        }
         const auto& t = g.data.db.teams[ti];
         bool club = t.isClub;
         u32 formation = (t.raw[5] << 0x11) >> 0x1B; // team unpack 0x4ABD90 +0x6F (w5 bits 10..14)
@@ -2673,6 +2683,10 @@ bool Competition::humansOut() const { // 0x4509F4 (called through 0x4AAE30)
 void Competition::randomiseGroups(const Game& g) { // EGROUP RND1 -> 0x4EF380 -> 0x4ABB24
     CompetitionEngine e(*this, g);
     e.randomiseGroups(kObj);
+}
+void Competition::setUserMatch(const Game& g, std::uint16_t index, bool user) { // fixtures CKnn -> 0x4AEFF0 -> 0x4CA620
+    CompetitionEngine e(*this, g);
+    e.setUserBit(kObj + 4 + 0x68D4 + std::uint32_t(index) * 0x14, user); // stage 0 (0x4C6090 = object +4)
 }
 std::uint16_t Competition::randomiseCount() const { return std::uint16_t(object[0x1152C] | object[0x1152D] << 8); }
 

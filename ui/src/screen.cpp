@@ -1,5 +1,6 @@
 #include "f99/file.hpp"
 #include "f99/ui/ui.hpp"
+#include "video.hpp"
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -316,29 +317,36 @@ std::vector<DrawCommand> Screen::draw() {
             out.push_back({o.z, int(i), DrawRect{{o.x, o.y, o.width, o.height}, argb, o.type == int(LayoutObjectType::FrameRect)}});
             break;
         }
-        case LayoutObjectType::Bar:
-            // 0x50D088/0x50D200/0x50D468: without SCALABLE=1 every FSH entry is one bar step; value v of
-            // MAXVALUE (default 100, 0x50CFEC) shows entry v*count/max - 1 (entry 0 at v = 0). OMBAR_SETSHAPENO
-            // overrides. SCALABLE bars (one shape clipped by v/max along DIRECTION) draw the whole shape.
-            // DIRECTION (jump table 0x50D458) anchors the step shape: 1 at the right edge (x + width - shape
-            // width, 0x50D600), 2 at the bottom (y + height - shape height, 0x50D650), 0/3 at x,y.
-            if (s.shapeNo < 0 && o.intProp("SCALABLE", 0) != 1 && !isNullFsh(o.fname)) {
-                if (auto f = resolveFsh(o.fname); f && !f->entries.empty()) {
-                    int n = int(f->entries.size()), mx = std::max(1, o.intProp("MAXVALUE", 100));
-                    int v = std::clamp(s.value, 0, mx);
-                    int e = std::clamp(v ? v * n / mx - 1 : 0, 0, n - 1);
-                    int x = o.x, y = o.y;
-                    if (const auto& bm = f->entries[std::size_t(e)].bitmap) {
-                        int dir = o.intProp("DIRECTION", 0);
-                        if (dir == 1) x += o.width - bm->width;
-                        else if (dir == 2) y += o.height - bm->height;
-                    }
-                    image(o.fname, o.sname, e, x, y, blend);
-                    break;
-                }
+        case LayoutObjectType::Bar: {
+            // 0x50D468: entry e = v*count/max - 1 (v = 0 -> 0; clamped to the entries; MAXVALUE default 100,
+            // 0x50CFEC); OMBAR_SETSHAPENO overrides. DIRECTION (jump table 0x50D458) picks the rect, with
+            // SCALABLE=1 (+0x4C bit 0x40) sized by v/max of the object, else by the entry's size:
+            // 0 x,y,W,H / 1 right-anchored W / 2 bottom-anchored H (width = object width) / 3 top H (width = object
+            // width). Entries are stretched into the rect (0x449A80); unscaled bars with 10+ entries draw the entry
+            // at the rect origin instead (0x4499E4).
+            if (isNullFsh(o.fname)) break;
+            auto f = resolveFsh(o.fname);
+            if (!f || f->entries.empty()) { image(o.fname, o.sname, s.shapeNo >= 0 ? s.shapeNo : o.intProp("SHAPEINDEX", -1), o.x, o.y, blend); break; }
+            int n = int(f->entries.size()), mx = std::max(1, o.intProp("MAXVALUE", 100));
+            int v = std::clamp(s.value, 0, mx);
+            int e = s.shapeNo >= 0 ? s.shapeNo : std::clamp(v ? v * n / mx - 1 : 0, 0, n - 1);
+            const auto& be = f->entries[std::size_t(std::clamp(e, 0, n - 1))].bitmap;
+            const formats::FshBitmap* bm = be ? &*be : nullptr;
+            if (!bm) break;
+            bool scal = o.intProp("SCALABLE", 0) == 1;
+            int x = o.x, y = o.y, w = bm->width, h = bm->height;
+            switch (o.intProp("DIRECTION", 0)) {
+            case 0: if (scal) w = o.width * v / mx; h = scal ? o.height : bm->height; break;
+            case 1: w = scal ? o.width * v / mx : bm->width; h = scal ? o.height : bm->height; x += o.width - w; break;
+            case 2: w = o.width; h = scal ? o.height * v / mx : bm->height; y += o.height - h; break;
+            case 3: w = o.width; h = scal ? o.height * v / mx : bm->height; break;
+            default: break;
             }
-            image(o.fname, o.sname, s.shapeNo >= 0 ? s.shapeNo : o.intProp("SHAPEINDEX", -1), o.x, o.y, blend);
+            image(o.fname, o.sname, e, x, y, blend);
+            if (!scal && n >= 10) break;
+            if (auto* d = out.empty() ? nullptr : std::get_if<DrawImage>(&out.back().cmd); d && d->file == f) d->dst.w = w, d->dst.h = h;
             break;
+        }
         case LayoutObjectType::List: {
             // Visible window: NUMCOLUMNS x NUMLINES items of ITEMWIDTH x ITEMHEIGHT, row-major from `top`.
             const ListModel& l = s.list;
@@ -405,7 +413,14 @@ std::vector<DrawCommand> Screen::draw() {
             }
             break;
         }
-        default: // bracket, video, chat: contents come from screen code
+        case LayoutObjectType::Video: // 0x43DE64 draws the frame (2x, mode 3) at the player's position
+            if (s.video && s.video->playing() && s.video->hasFrame()) {
+                const auto& b = s.video->frame();
+                out.push_back({o.z, int(i), DrawImage{nullptr, b.get(), {0, 0, b->width, b->height},
+                                                      {s.video->x(), s.video->y(), b->width, b->height}, true, b}});
+            }
+            break;
+        default: // bracket, chat: contents come from screen code
             if (!isNullFsh(o.fname) && !o.sname.empty()) image(o.fname, o.sname, -1, o.x, o.y, blend);
             break;
         }
@@ -451,6 +466,10 @@ bool Screen::check(std::string_view name) const {
     if (std::size_t(i) < state_.size() && state_[std::size_t(i)].checked) return *state_[std::size_t(i)].checked;
     return layout_.objects[std::size_t(i)].intProp("DEFAULT", 0) != 0;
 }
+std::string Screen::text(std::string_view name) const {
+    int i = find(name);
+    return i >= 0 && std::size_t(i) < state_.size() && state_[std::size_t(i)].text ? *state_[std::size_t(i)].text : std::string();
+}
 void Screen::setValue(std::string_view name, int v) { if (auto* s = st(name)) s->value = v; }
 int Screen::value(std::string_view name) const {
     int i = find(name);
@@ -477,9 +496,13 @@ int Screen::fadeFrames(std::string_view name) const {
     int i = find(name);
     return i < 0 ? 1 : layout_.objects[std::size_t(i)].intProp("FADESPEED", 1);
 }
-void Screen::tickObjects() {
+void Screen::tickObjects(std::uint32_t ms) {
     state_.resize(layout_.objects.size());
     for (std::size_t i = 0; i < state_.size(); ++i) {
+        if (auto& v = state_[i].video; v && v->playing()) {
+            v->tick(ms);
+            if (v->restarted()) videoAudio_ = VideoAudio{v->file(), v->mad().audio};
+        }
         if (layout_.objects[i].type != int(LayoutObjectType::FadeText)) continue;
         auto& f = state_[i].fade;
         int frames = layout_.objects[i].intProp("FADESPEED", 1);
@@ -487,6 +510,30 @@ void Screen::tickObjects() {
         else if (f.state == 2 && --f.step == 0) f.state = 4;
     }
 }
+void Screen::playVideo(std::string_view name, int id) { // 0x4AFC9C: 0xD0 first, +0x9C = id, play(obj + 0x8C)
+    stopVideo(name);
+    auto* s = st(name);
+    if (!s) return;
+    const auto& o = layout_.objects[std::size_t(find(name))];
+    auto v = std::make_shared<VideoPlayer>(res_->gameRoot(), id, o.x, o.y, o.intProp("REPEAT", 0) != 0); // +0xA0 REPEAT
+    if (!v->ok()) return;
+    (void)v->restarted();
+    videoAudio_ = VideoAudio{v->file(), v->mad().audio};
+    s->video = std::move(v);
+}
+void Screen::stopVideo(std::string_view name) { // 0x43DB68
+    auto* s = st(name);
+    if (!s || !s->video) return;
+    if (s->video->playing()) videoAudio_ = VideoAudio{};
+    s->video.reset();
+}
+int Screen::videoStatus(std::string_view name) const {
+    int i = find(name);
+    if (i < 0 || std::size_t(i) >= state_.size()) return 0;
+    const auto& v = state_[std::size_t(i)].video;
+    return v && v->playing() ? 1 : 0;
+}
+std::optional<Screen::VideoAudio> Screen::takeVideoAudio() { return std::exchange(videoAudio_, std::nullopt); }
 Screen::ListModel& Screen::list(std::string_view name) {
     auto* s = st(name);
     if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));

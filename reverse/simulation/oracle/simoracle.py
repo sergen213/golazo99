@@ -546,6 +546,7 @@ def match_setup(o, home, away, seed):
     e.watch[0x541468] = lambda e: e.u.mem_write(e.u.reg_read(UC_X86_REG_ESP) - 0x44, bytes(12))
     nsq = [int(x) for x in p.cmd('load_data %s %d %d' % (o.game, home, away)).split()]
     p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
+    p.load('opt.halfLengthMinutes', struct.pack('<i', int(os.environ.get('F99_ORACLE_HALF', '4'))))
     o.to_exe([n for n in p.rows if n.startswith('opt.')])
     for t in (0, 1):
         b = 0x65EF58 + t * 0x134
@@ -566,8 +567,22 @@ def match_setup(o, home, away, seed):
     e.w32(0x582E8C, 0x41DF38)  # stand-wall handler (stadium setup 0x41CEDF, untraced)
     e.call(0x4544D0, eax=files[0], edx=files[1], ebx=files[2])
     e.call(0x4546F8, eax=seed)
+    # Ticked SeqTrigger handlers that make SeqTrigger_busy (PTR 0x581BB4 -> 0x474A44) report busy, registered with
+    # 0x474C20 (EAX id, EDX handler) as Match_loadAIData 0x40A354 does via the camera director 0x467128 and the
+    # replay recorder 0x468154. Their immediate handlers and the replay-ring callees are presentation: stubbed.
+    for i, h in ((5, 0x4678DC), (6, 0x4678DC), (8, 0x4678DC), (0x1A, 0x4678DC), (0x14, 0x4678DC),
+                 (2, 0x4680F4), (0x14, 0x46810C)):
+        e.call(0x474C20, eax=i, edx=h)
+    for a in (0x474A00, 0x44DE58, 0x44D610, 0x44DEC0):  # immediate dispatch, recorder pause / ring reset
+        e.stubs[a] = lambda e: None
     e.call(0x454888, eax=0, edx=0)  # Match_run 0x40A414: game mode 0 -> table mode 0
     p.call('match_init', seed)
+    # Script_loadAll 0x40A240 (end of Match_loadAIData 0x40A354): AISCRIPT.VIV as a memory image; 0x40A16C
+    # (open VIV file 0x35) only returns the image, the exe then reads it with 0x461F90 like MOAI.VIV.
+    viv = e.halloc(game_file(o.game, 'DATA/CMN/AI/AISCRIPT.VIV'))
+    e.stubs[0x40A16C] = lambda e: viv
+    e.call(0x40A240)
+    p.call('script_load_all')
     e.call(0x454B14, eax=0)
     p.call('start_period')
 

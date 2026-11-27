@@ -143,7 +143,7 @@ bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) return teamSelect(fe, {.id = SM_FORWARD});
         if (m.from("IC02")) return teamSelect(fe, {.id = SM_BACKWARD});
-        if (m.from("IC01")) { fe.messageBox(fe.game().data.string(0x11C), 2); return true; } // 0x48A2C0 quit
+        if (m.from("IC01")) { fe.messageBox(fe.game().data.string(0x11C), 1); return true; } // 0x48A2C0 quit
         return true; // IC05 (save default teams dialog 0x521344): see FRONTEND.md
     case SM_DIALOG_RETURN:
         if (m.param1 == 0) fe.quit();
@@ -259,7 +259,7 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) return stadium(fe, {.id = SM_FORWARD});
         if (m.from("IC02")) return stadium(fe, {.id = SM_BACKWARD});
-        if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 2); return true; }
+        if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 1); return true; }
         return true; // IC04 = help (0x4876A0)
     case SM_DIALOG_RETURN:
         if (m.param1 == 0) fe.quit();
@@ -338,7 +338,7 @@ bool control(FrontEnd& fe, const ScreenMsg& m) {
             return true;
         }
         if (m.from("IC02")) { fe.gotoScreen(g.mode == GameMode::Training ? "TTEAM" : stadiumScreen(g.mode)); return true; } // 0x45B5C8 back
-        if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 2); return true; }
+        if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 1); return true; }
         return true;
     case SM_DIALOG_RETURN:
         if (m.param1 == 0) fe.quit();
@@ -367,6 +367,8 @@ bool load(FrontEnd& fe, const ScreenMsg& m) {
         }
         auto setup = gameplay::makeMatchSetup(g);
         if (cm) setup.competitionFixture = cm->index;
+        setup.highlightSlot = std::exchange(g.highlightSlot, -1);
+        if (setup.highlightSlot >= 0) setup.competitionFixture = -1; // a reel is watched, not played
         fe.requestMatch(std::move(setup));
         fe.matchFinished(false); // screen to resume on; the app calls matchFinished again after the match
         return true;

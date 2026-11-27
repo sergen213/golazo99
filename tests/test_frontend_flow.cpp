@@ -2,6 +2,7 @@
 // stadium -> controllers -> loading screen -> kick-off request (MatchSetup), plus the options screen.
 #include "check.hpp"
 #include "f99/gameplay/team_select.hpp"
+#include "f99/formats/mad.hpp"
 #include "f99/ui/frontend.hpp"
 
 #include <cstdio>
@@ -36,6 +37,14 @@ bool hasText(ui::FrontEnd& fe, std::string_view s) {
     return false;
 }
 
+// Counts the sounds reaching the app per frame and the video audio events.
+struct Sink : ui::AudioSink {
+    std::vector<int> sounds;
+    int videoStarts = 0, videoStops = 0;
+    void sfx(int n) override { sounds.push_back(n); }
+    void videoAudio(std::shared_ptr<const std::vector<std::uint8_t>>, const formats::SchlStream* s) override { ++(s ? videoStarts : videoStops); }
+};
+
 } // namespace
 
 int main() {
@@ -44,10 +53,28 @@ int main() {
     auto game = gameplay::Game::load(root);
     game.selection.controllerSides = {0};
     ui::Resources res(root, ui::Language::English);
-    ui::FrontEnd fe(res, game);
+    Sink sink;
+    ui::FrontEnd fe(res, game, &sink);
     fe.gotoScreen("MATCHSEL");
     fe.tick(20);
     CHECK(fe.currentName() == "MATCHSEL");
+
+    // Menu sounds (0x4AE054 / 0x4AE0A8): at most one per frame; a click on FRBN (button, message FESFX on the press)
+    // yields exactly one sound for that frame.
+    sink.sounds.clear();
+    {
+        int o = fe.screen().find("FRBN");
+        auto b = fe.screen().bounds(o);
+        fe.pointerMove(b.x + b.w / 2, b.y + b.h / 2);
+        fe.pointerDown(b.x + b.w / 2, b.y + b.h / 2);
+        fe.tick(20);
+        CHECK(sink.sounds.size() == 1);
+        fe.pointerUp(b.x + b.w / 2, b.y + b.h / 2);
+        fe.tick(20);
+        CHECK(sink.sounds.size() <= 2);
+        fe.gotoScreen("MATCHSEL");
+        fe.tick(20);
+    }
 
     // Friendly: mode 2, team select with the English defaults (0x4AE39C: league 37, teams 215 v 203).
     click(fe, "FRBN");
@@ -107,14 +134,53 @@ int main() {
     // after 38 more ticks the page fades out and the next block (4705, one name) comes in.
     click(fe, "IC07");
     CHECK(fe.currentName() == "CREDITS");
+    const bool video = formats::madVideoSupported();
+    if (video) { // credits.mad (id 23): 160x240 drawn 2x at the VIDE position (0, 0), looped
+        CHECK(fe.screen().videoStatus("VIDE") == 1);
+        bool frame = false;
+        for (auto& c : fe.draw())
+            if (auto* im = std::get_if<ui::DrawImage>(&c.cmd); im && im->dst.w == 320 && im->dst.h == 480 && im->dst.x == 0 && im->dst.y == 0) frame = true;
+        CHECK(frame);
+    }
     for (int i = 0; i < 12; ++i) fe.tick(20);
     auto& fad1 = fe.screen().fade("FAD1");
     CHECK(fad1.lines.size() == 1 && fad1.lines[0] == *res.text(4767) && fad1.state == 1);
     for (int i = 0; i < 38 + 12; ++i) fe.tick(20);
     CHECK(fad1.lines[0] == *res.text(4705) && fe.screen().fade("FAD2").lines == std::vector<std::string>{"Bruce McMILLAN"});
-    fe.pointerDown(100, 100), fe.pointerUp(100, 100);
+    if (video) {
+        for (int i = 0; i < 1400; ++i) fe.tick(20); // past the 26.6 s clip: REPEAT keeps it playing
+        CHECK(fe.currentName() == "MATCHSEL" || fe.screen().videoStatus("VIDE") == 1);
+    }
+    if (fe.currentName() == "CREDITS") fe.pointerDown(100, 100), fe.pointerUp(100, 100);
     fe.tick(20);
     CHECK(fe.currentName() == "MATCHSEL");
-    std::printf("friendly %s v %s at stadium %d: ok\n", homeName.c_str(), game.data.teamName(std::size_t(m->teams[1])).c_str(), stadium);
+
+    // Boot: LEGALSCR 5 s -> FEVIDEO ealogo (video 0, 3.1 s with its sound) -> intropc (video 1); a click ends it -> TITLE.
+    fe.gotoScreen("LEGALSCR");
+    for (int i = 0; i < 252; ++i) fe.tick(20);
+    CHECK(fe.currentName() == "FEVIDEO");
+    if (video) {
+        CHECK(fe.screen().videoStatus("VIDE") == 1 && sink.videoStarts >= 1);
+        bool full = false;
+        for (auto& c : fe.draw())
+            if (auto* im = std::get_if<ui::DrawImage>(&c.cmd); im && im->dst.w == 640 && im->dst.h == 480 && im->dst.x == 0) full = true;
+        CHECK(full); // 320x240 doubled and centred (0x43DAB3)
+        int starts = sink.videoStarts;
+        for (int i = 0; i < 170; ++i) fe.tick(20);
+        CHECK(fe.currentName() == "FEVIDEO" && sink.videoStarts == starts + 1); // intropc started with its sound
+    }
+    fe.pointerDown(100, 100), fe.tick(20), fe.pointerUp(100, 100), fe.tick(20);
+    CHECK(fe.currentName() == "TITLE" && (!video || sink.videoStops >= 1));
+    { // MESSAGE button sets 0x487B8C: 2 = BTN2 only with the default hilite; 6 = no buttons, closes itself (result 2)
+        fe.messageBox("set two", 2);
+        const ui::Screen& ms = fe.screen();
+        CHECK(fe.currentName() == "MESSAGE" && !ms.visible(ms.find("BTN1")) && ms.visible(ms.find("BTN2")) && ms.focus() == ms.find("BTN2"));
+        fe.closePopup(1);
+        fe.messageBox("timed", 6, 50);
+        CHECK(fe.currentName() == "MESSAGE" && !fe.screen().visible(fe.screen().find("BTN1")) && !fe.screen().visible(fe.screen().find("BTN2")));
+        for (int i = 0; i < 30 && fe.currentName() == "MESSAGE"; ++i) fe.tick(20);
+        CHECK(fe.currentName() == "TITLE");
+    }
+    std::printf("video %d, friendly %s v %s at stadium %d: ok\n", int(video), homeName.c_str(), game.data.teamName(std::size_t(m->teams[1])).c_str(), stadium);
     return 0;
 }

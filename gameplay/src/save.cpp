@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <fstream>
 #include <map>
 #include <stdexcept>
 
@@ -64,7 +65,7 @@ std::map<std::string, std::vector<std::uint8_t>> readChunks(const fs::path& p, s
     auto magic = r.bytes(8);
     if (std::memcmp(magic.data(), kMagic, 8) != 0) throw std::runtime_error("save: not a fifa99-native save");
     *version = r.u32();
-    if (*version != kSaveVersion) throw std::runtime_error(std::format("save: unsupported version {}", *version));
+    if (*version == 0 || *version > kSaveVersion) throw std::runtime_error(std::format("save: unsupported version {}", *version));
     std::map<std::string, std::vector<std::uint8_t>> chunks;
     while (r.p < data.size()) {
         auto tag = r.bytes(4);
@@ -90,6 +91,14 @@ void writeSave(const fs::path& p, const Game& g, std::string_view name) {
     w.bytes({reinterpret_cast<const std::uint8_t*>(kMagic), 8});
     w.u32(kSaveVersion);
     chunk(w, "NAME", {name.begin(), name.end()});
+    { // header +0 / +0x21 of the original save (0x43A524): the current match "home", "away" (LOADGAME column, 0x4FCD9D)
+        std::string next;
+        if (const auto* m = g.competition.active() ? g.competition.currentMatch() : nullptr) {
+            auto team = [&](std::uint16_t id) { auto i = g.data.teamIndex(id); return i == std::size_t(-1) ? std::string() : g.data.teamName(i); };
+            next = team(m->home) + '\0' + team(m->away);
+        }
+        chunk(w, "NEXT", {next.begin(), next.end()});
+    }
     chunk(w, "OPTS", {g.options.raw.begin(), g.options.raw.end()});
     chunk(w, "MODE", {std::uint8_t(g.mode)});
     {
@@ -136,7 +145,13 @@ void readSave(const fs::path& p, Game& g) {
     for (auto& side : n.selection.sides) side.league = int(s.u32()), side.team = int(s.u32()), side.kit = int(s.u32());
     n.selection.stadium = int(s.u32()), n.selection.timeOfDay = int(s.u32()), n.selection.weather = int(s.u32());
     n.selection.goldenGoalTarget = int(s.u32()), n.selection.trainingDrill = int(s.u32());
-    n.teamManagement = deserializeTeamManagement(c["TMGT"]);
+    if (version == 1) { // v1 TMGT: the packed xfer records only (u32le each); the other user tables start empty
+        if (c["TMGT"].size() % 4) throw std::runtime_error("save: bad v1 TMGT");
+        n.teamManagement = {};
+        Reader x{c["TMGT"]};
+        while (x.p < x.d.size()) n.teamManagement.transfers.push_back(Transfer::unpack(x.u32()));
+    } else
+        n.teamManagement = deserializeTeamManagement(c["TMGT"]);
     n.data = n.original;
     Reader t{c["TEAM"]};
     while (t.p < t.d.size()) {
@@ -167,7 +182,13 @@ std::vector<SaveInfo> listSaves() {
         try {
             std::uint32_t v = 0;
             auto c = readChunks(p, &v);
-            out.push_back({slot, std::string(c["NAME"].begin(), c["NAME"].end()), c["MODE"].empty() ? std::uint8_t(0) : c["MODE"][0]});
+            SaveInfo info{slot, std::string(c["NAME"].begin(), c["NAME"].end()), c["MODE"].empty() ? std::uint8_t(0) : c["MODE"][0]};
+            if (auto it = c.find("NEXT"); it != c.end()) { // absent in older files: both names empty
+                std::string n(it->second.begin(), it->second.end());
+                auto z = n.find('\0');
+                info.home = n.substr(0, z), info.away = z == std::string::npos ? std::string() : n.substr(z + 1);
+            }
+            out.push_back(std::move(info));
         } catch (const std::exception&) {
             // unreadable slot: listed as empty, like a failed checksum in the exe's list
         }
@@ -207,6 +228,21 @@ void putStr(std::vector<std::uint8_t>& b, std::size_t at, std::string_view s, st
     std::memcpy(b.data() + at, s.data(), std::min(s.size(), max - 1));
 }
 constexpr std::size_t kHeader = 0xA0, kPersist = 0x25EE0;
+} // namespace
+
+std::optional<std::array<std::uint32_t, 8>> highlightHeader(int slot, bool verify, const fs::path& dir) {
+    std::ifstream in(dir / std::format("replay{:02d}.sav", slot), std::ios::binary);
+    if (!in) return std::nullopt;
+    std::vector<std::uint8_t> d(verify ? 0x10ADC : 0x20); // 0x24 + 0x10000 block + 0xAB8 match block
+    if (!in.read(reinterpret_cast<char*>(d.data()), std::streamsize(d.size()))) return std::nullopt;
+    if (get32(d, 0x1C) != 0x46494641) return std::nullopt;
+    if (verify && get32(d, 0x20) != saveCrc(std::span(d).subspan(0x24))) return std::nullopt;
+    std::array<std::uint32_t, 8> h;
+    for (std::size_t i = 0; i < 8; ++i) h[i] = get32(d, i * 4);
+    return h;
+}
+
+namespace {
 std::string setupName(std::span<const std::uint8_t> state) { // setup copy at block +0xAC, name at setup +0xA4
     const char* p = reinterpret_cast<const char*>(state.data() + 0xAC + 0xA4);
     return {p, strnlen(p, 0x14)};

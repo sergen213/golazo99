@@ -65,12 +65,13 @@ int FrontEndAudio::nextTrack() {
 
 void FrontEndAudio::attach(audio::Mixer* mixer) {
     if (mixer_ && state_ != 2) mixer_->stop(voice_);
-    mixer_ = mixer, state_ = 2, pcm_.clear();
+    if (mixer_ && video_) mixer_->stop(video_);
+    mixer_ = mixer, state_ = 2, video_ = 0, pcm_.clear();
 }
 
 void FrontEndAudio::start(int fadeMs) { // 0x433974
     if (!mixer_) return;
-    target_ = game_.options[gameplay::opt::MusicVolume] / 100.0f; // [inferred] channel volume scaling
+    target_ = game_.options[gameplay::opt::MusicVolume] / 100.0f; // 0x4354D0(4, 100): 100*vol[4]*127/10000, vol[4] = options +0x1A (0x44E5A4 kind 1 -> 0x43AF80)
     if (state_ == 2) {
         int t = nextTrack();
         if (t < 0) return;
@@ -90,6 +91,7 @@ void FrontEndAudio::music(std::string_view track) {
 }
 
 void FrontEndAudio::update(std::uint32_t ms) {
+    clockMs_ += ms;
     if (state_ == 2 || !mixer_) return;
     gain_ = step_ > 0 ? std::min(target_, gain_ + step_ * float(ms)) : std::max(target_, gain_ + step_ * float(ms));
     mixer_->setGain(voice_, gain_);
@@ -101,16 +103,25 @@ void FrontEndAudio::update(std::uint32_t ms) {
     }
 }
 
+void FrontEndAudio::videoAudio(std::shared_ptr<const std::vector<std::uint8_t>> file, const formats::SchlStream* stream) {
+    if (!mixer_) return;
+    if (video_) mixer_->stop(video_), video_ = 0;
+    if (stream) video_ = mixer_->stream(std::move(file), *stream, 1.0f);
+}
+
 void FrontEndAudio::sfx(int fesfx) { // 0x4AE0A8 -> 0x433B90 with patch 0x587938[fesfx] = 80 + fesfx
     if (!mixer_ || !bnk_ || fesfx < 0 || fesfx >= 7) return;
     const int patch = 80 + fesfx;
+    const int vol = game_.options[gameplay::opt::MenuSfxVolume];
+    if (vol <= 0 || (patch == lastPatch_ && clockMs_ < guardUntil_)) return; // 0x433B96..0x433BBB
+    lastPatch_ = patch, guardUntil_ = clockMs_ + 20 * 10;                   // 0x433BC3: timer + 0x14
     auto it = pcm_.find(patch);
     if (it == pcm_.end()) {
         auto s = std::ranges::find_if(bnk_->sounds, [&](const auto& x) { return int(x.slot) == patch; });
         if (s == bnk_->sounds.end()) return;
         it = pcm_.emplace(patch, formats::Bnk::decode(*bank_, *s)).first;
     }
-    mixer_->play(it->second, game_.options[gameplay::opt::MenuSfxVolume] / 100.0f); // 0x433BF4: vol * 127 / 100
+    mixer_->play(it->second, vol / 100.0f); // 0x433BF4: vol * 127 / 100
 }
 
 } // namespace f99::app

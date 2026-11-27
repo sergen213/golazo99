@@ -56,10 +56,10 @@ difference, wins, away wins, head-to-head 0x4CA354, human-team order), qualifica
 head-to-head matrix 0x450720 and RANDOMISE 0x4ABB24/0x4ABCA4, forfeits 0x4C6A0C/0x4C6AD0, persistent block
 0x4AA010/0x4AA248/0x4AA3E0/0x4AA454/0x4AA4C4, stats blob 0x4A746C/0x4A77C8, user-DB table sections 0x4A6B04.
 
-Limits (honest): only table 5 (xfer.db) of the user database is native; tables 3/4/6 (custom teams, custom
-players, tmmng line-ups) are saved as empty and ignored on load; with tmmng empty the exe always uses the
-default line-up, which is what is ported (the tmmng path of 0x52168C, blocks 1/2, kick takers 0x522EA4 and
-bench 0x522C60 are not). Non-cup types (friendlies 0..3, 22) are created exactly but never saved (0x4AA010
+Line-ups: a team with a tmmng.db record (team management, gameplay/tm_editor) plays the saved line-up — block 0
+of 0x52168C's record path (gameplay/tactics.cpp, oracle-verified) — else the default line-up above. All four user
+tables (xfer 5, tmmng 6, custom 3, cusplyr 4) are kept, saved and loaded (docs/formats/SAVEGAME.md); custom team /
+player records are carried but not yet applied to the team and player data (PLYREDIT / TEAMEDIT are not ported). Non-cup types (friendlies 0..3, 22) are created exactly but never saved (0x4AA010
 leaves EDI unset for them). Custom type 20 with format 0 divides by zero in the exe too (0x4C8D7C).
 
 ## Team management, player and team edit
@@ -71,7 +71,12 @@ Implemented from 0x52D084 / 0x52CFE4 / 0x52D258 / 0x4ABD90:
 - Records follow xfer.db (player id, original team index, current team index; removed when back home).
 - Edits apply to the per-save database copy `Game::data`; `Game::original` is never changed.
 
-Not traced: line-up/formation/strategy/positioning/kick-taker storage (tmmng.db 0x70-byte records), custom team
-records (custom.db 0x2C), player edit packer, line-up validity messages (0xA05/0xA07 min 11, 0xA08 max 22, 0xA22
-starting keeper, 0xA23 ≥ 7 starters, 0xA09 suspended sub — known strings, rules not ported). The match line-up is
-the current squad in roster order.
+- Squads (0x4ABD90): FCDB roster minus players transferred away, then players transferred in (xfer.db table
+  order), at most 25; `syncRosters` re-derives `Game::data` rosters from the table.
+- Team management (TMMENU / TMSTART / TMFORMA / TMSTRATG / TMPOSITN / TMKICKRS, docs/FRONTEND.md): edits the
+  0x178-byte tactics block through the module [0x592FB0] and saves it as a 0x70-byte tmmng.db record (packer
+  0x523460, capacity 200). The block reaches the match through MatchSetup once the sim's TeamSheet accepts it.
+
+Not ported: custom team records (custom.db 0x2C, packer 0x4AC974), the player edit packer 0x520914 (cusplyr.db),
+line-up validity messages (0xA05/0xA07 min 11, 0xA08 max 22, 0xA22 starting keeper, 0xA23 ≥ 7 starters, 0xA09
+suspended sub — known strings, rules not ported).

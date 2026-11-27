@@ -82,10 +82,13 @@ only, optionally mixed to WAV with `--match-audio`. The SFX set (GAME0x/PLRS0x, 
 
 Keyboard/gamepad bindings from settings.ini (`f99_input`). F1..F8 cameras (`Match_handleKeys`
 0x41AF54), ESC or the pad pause bit 0x2000: pause menu `DATA/BEART/PMPAUSG` (original layout, mouse
-or arrows + Enter): Resume Match, Quit Match / Exit to Windows (quit returns no result). The other
-pause entries (instant replay, camera/controller select, team management, options, statistics, restart)
-and the mode title text are not wired. Auto replay after a goal (options +0x25, local matches only):
-ESC / the pad pause bit skip it (0x41BB49), F1..F8 are ignored while it plays (docs/REPLAY_CUTSCENES.md).
+or arrows + Enter): Resume Match, Instant Replay, Quit Match / Exit to Windows (quit returns no result).
+Instant Replay opens `PMREPLAY`: speed buttons, play/stop, camera cycle, 1..9 cameras, save highlight (first
+free `user/replayNN.sav`), Esc / Back to the pause menu. The other pause entries (camera/controller select,
+team management, options, statistics, restart) and the mode title text are not wired. Auto replay after a
+goal (options +0x25, local matches only): a 13-frame fade (0x4051B4) on entry and exit; ESC / the pad pause
+bit skip it (0x41BB49), F1..F8 are ignored while it plays. Cut-scenes (AISCRIPT engine, camera mode 25)
+play at restarts, goals, bookings, half-time and full-time (docs/REPLAY_CUTSCENES.md).
 
 ## Multiplayer
 

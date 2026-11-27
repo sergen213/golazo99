@@ -11,6 +11,7 @@
 #include "f99/presentation/camera.hpp"
 #include "f99/presentation/match_scene.hpp"
 #include "f99/presentation/replay.hpp"
+#include "f99/presentation/script_cam.hpp"
 #include "f99/renderer/vulkan.hpp"
 #include "f99/sim/sim.hpp"
 
@@ -99,6 +100,20 @@ public:
     void skipReplay() { skipRequest_ = true; }
     [[nodiscard]] bool replaying() const { return replay_.mode() != presentation::ReplayDirector::Mode::Play; }
     [[nodiscard]] const presentation::ReplayDirector& replay() const { return replay_; }
+    // Pause-menu Instant Replay (screen pmreplay, handler 0x42A240): entry 0x42A403 (0x4365F8 type 0,
+    // camera = the match camera 0x57B8E8), exit BUT1 / Esc 0x42A8A0 (0x436698, match camera back).
+    void startUserReplay();
+    void stopUserReplay();
+    void setReplaySpeed(std::int32_t speed16) { replay_.setSpeed(speed16); } // 0x436530 (16.16, < 0 rewinds)
+    // Replay_setCamera 0x42A1C0: 0x57D880 = cam; camera mode cam (0..7) or 8 (orbit) when cam > 7.
+    void setReplayCamera(int cam);
+    [[nodiscard]] int replayCamera() const { return replayCam_; }
+    // Highlights user\replay%02.2d.sav under gameplay::dataDir(): save 0x43B9D4 -> 0x4369EC (the caller's
+    // header; +0x1C 'FIFA' and the team ids +0x18 / +0x1A are filled here), load 0x436788, play type 3.
+    [[nodiscard]] static std::filesystem::path highlightPath(int slot);
+    bool saveHighlight(int slot, presentation::highlight::Header header) const;
+    [[nodiscard]] static std::optional<presentation::highlight::File> loadHighlight(int slot);
+    bool playHighlight(const presentation::highlight::File& f);
     // One 30 Hz game tick: sim step, record, snapshot, camera, audio — or, while a replay plays, one
     // replay step (MatchLoop_stepTick modes 1/2). False once the match is over.
     bool tick();
@@ -113,6 +128,9 @@ public:
     [[nodiscard]] const audio::match::Director* director() const { return director_.get(); }
     [[nodiscard]] gameplay::MatchResult result() const { return resultOf(world()); }
     presentation::MatchCamera camera;
+    // Cut-scene camera (mode 25) while a script plays: triggers 0x2D / 0x2E (director 0x467268).
+    [[nodiscard]] const presentation::ScriptCam& scriptCam() const { return scriptCam_; }
+    [[nodiscard]] render::Camera viewCamera() const;
     perf::Report* perf = nullptr; // per-frame profiling (--perf-report): sim / audio / snapshot / scene times
 
 private:
@@ -137,9 +155,20 @@ private:
     bool replayCameraSaved_ = false;                     // 0x62C78C
     std::size_t triggersSeen_ = 0;
     bool skipRequest_ = false;
+    presentation::ScriptCam scriptCam_;
+    std::size_t scriptCamSeen_ = 0, scriptTrigSeen_ = 0;
+    void scriptCamTick();
+    int replayCam_ = 0; // 0x57D880
     void replayTick();
     void enterReplay();
     void leaveReplay();
+    // auto-replay transition fade 0x4051B4 (13 presents)
+    void startWipe();
+    int wipe_ = 0, wipeYaw_ = 0;
+    presentation::MatchSnapshot wipeSnap_;
+    render::Camera wipeCam_;
+    render::Frame wipeFrame_;
+    render::SpriteBatch wipeUi_;
     // audio
     std::unique_ptr<audio::match::AudioData> audioData_;
     std::unique_ptr<audio::match::Director> director_;

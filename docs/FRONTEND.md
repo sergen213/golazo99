@@ -5,7 +5,7 @@ by `0x485F34(name, handler)`), `gameplay/` (state), `app/frontend.cpp` (`fifa99 
 Tests: `tests/test_frontend_flow.cpp`, `tests/test_frontend_gameplay.cpp`, `tests/test_frontend_season.cpp`
 (league season / custom league with play hand-off / custom cup / Dream League to the end),
 `tests/test_frontend_teamsave.cpp` (transfers, team-management edits, SAVEGAME/LOADGAME, original save export/import with
-all four user tables, user\*.db files, RefPack round trip), `tests/test_frontend_tactics.cpp` (tactics block 0x52168C,
+all four user tables, user\*.db files, RefPack round trip), `tests/test_frontend_audio.cpp` (jukebox / menu sounds), `tests/test_frontend_tactics.cpp` (tactics block 0x52168C,
 validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn oracle dumps
 `reverse/gameplay/oracle/otactics.py` / `otm.py`, asserted as hashes) (`tests/frontend.cmake`; ctest takes
 `F99_GAME_DIR` from the cache or the environment at configure time). Scripted screenshots: `/mnt/2nd4TB/FIFA99/generated/frontend/shots/`.
@@ -23,8 +23,12 @@ validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn
 - Lists (type 4): FORMAT columns (`w` width, `x` offset, `a[lcr]`, `c` colour, `{...%s...}`), NUMCOLUMNS x NUMLINES
   window, hilite colour for the selected item of the focused list. Strong (matches the original look), list
   internals (OM_SWITCHMODE input modes, auto-repeat) partial.
-- MESSAGE pop-up (0x487710 / 0x487D44): text word-wrapped at 261 px into LIN1..LIN5, BTN1/BTN2 return 0/1 via
-  SM_DIALOG_RETURN. Button-set variants (ebx 1/2/4/7/8) are reduced to one/two buttons — partial.
+- MESSAGE pop-up (0x487710 / 0x487D44): text word-wrapped at 260 px into at most three lines (the third keeps the
+  rest), placed by 0x487BF8 on LIN2 (one), LIN4/LIN5 (two) or LIN1..LIN3 (three); BTN1/BTN2 return 0/1 via
+  SM_DIALOG_RETURN. Button set = the caller's EBX (0x66C2A0; jump table 0x487B70 in 0x487B8C): 0/3 BTN1, 1/5 and
+  above 6 both, 2/4 BTN2 (OM_SHOW 0x35 / OM_HIDE 0x36); sets 2/4/7/8 hilite BTN2 by default (0x66C29C → 0x487E94);
+  set 6 shows no button and returns 2 once the FE clock passes now + ECX (0x487CBF / 0x487D6E). Every ported call
+  site uses 0 (OK) or 1 (Yes/No) like the exe; set 6 only appears on the network screens.
 - FE clock 0x45C22C = 1/100 s; `tick(ms)` advances it.
 - Input RNG: the exe's front-end/menu draws use 0x466FD0 — the same generator as Rng_next 0x4BB000 (key
   "ArCaDe-CoInOp" 0x570048) with its own state 0x580DD0, seeded by 0x466FA0 from rdtsc at start-up (0x43AA06).
@@ -38,22 +42,48 @@ validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn
 - Formation pitch (type 15, class 0x5103AC..0x511F20): FID field shape, GID/GHLID (keeper) or PID/PHLID players
   centred on positions from screen code, NUMBERS shirt numbers at FONTXY, arrow AID<n> at AXY<n> (0x511240).
 - Mouse is primary (hover hilites, press/release = OM_BUTTON_DOWN/UP + FEJ_MOUSEL). Keyboard: arrows, Enter/Space =
-  FEJ_BUTC, Backspace = FEJ_BUTZ — **untraced** (Input_readKeyboard 0x42E2D0 mapping not read).
+  FEJ_BUTC, Backspace = FEJ_BUTZ — **untraced**. Traced so far: WM_KEYDOWN 0x495570 sets 0x57F608[scancode]
+  (remap 0x586834) and queues {scancode, char} in the ring 0x66CC40 (0x494D40); 0x497B20 pops it (0x494DD0 /
+  0x497A30 translate) into device record +0 (Input_readKeyboard 0x42E2D0, which also fills d-pad / A S D Q W E
+  buttons from 0x57E188 / 0x57E130); the step from that record to the FE's FEJ_* masks and key codes was not located.
 - Rendering: the draw list is CPU-composited (`ui::composite`, original FFN fonts and blending) into one 640x480
   texture drawn by the SpriteBatch. Button shape sets: every FNAME line (LAY, INC, VIS order) is one set
   (0x50D930, count +0xAC, current +0xAD; OMBUT_NEXTSET 0x50E1D1 wraps at the count); screens set the current set
-  with `Screen::setShapeSet` (x STADIUM value icons; the competition picker BTNn state is still untraced). Bars
-  (type 5) without `SCALABLE=1` draw FSH entry `value*count/MAXVALUE - 1` (0x50D468, MAXVALUE default 100),
-  anchored by DIRECTION (0x50D458: 1 right edge, 2 bottom edge); SCALABLE bars draw the whole shape (clip by value
-  not modelled). Image message 0x57 (shape by tag, 0x51753C) and 0x4F (palette entry recolour, 0x517868) are
-  modelled for paletted shapes. Open: 8-bit shapes with a 0x2A palette whose RGB equals alpha (e.g. Ehilite.fsh
+  with `Screen::setShapeSet` (x STADIUM value icons, picker BTNn state). Bars (type 5, 0x50D468): entry
+  `v*count/MAXVALUE - 1` (v = 0 → 0; MAXVALUE default 100) drawn into a DIRECTION rect (jump table 0x50D458): 0 x,y /
+  1 right-anchored / 2 bottom-anchored / 3 top, width (dir 0/1) or height (dir 2/3) = the entry's size, or
+  object size·v/MAXVALUE with `SCALABLE=1` (+0x4C bit 0x40); dir 2/3 use the object width. The entry is stretched
+  into the rect (0x449A80, nearest sampling [inferred]); unscaled bars with 10+ entries draw it unstretched at the
+  rect origin (0x4499E4). Image message 0x57 (shape by tag, 0x51753C) and 0x4F (palette entry recolour, 0x517868)
+  are modelled for paletted shapes. Open: 8-bit shapes with a 0x2A palette whose RGB equals alpha (e.g. Ehilite.fsh
   option value fields) look lighter in the original than with plain alpha blending — measured fit is
-  white×alpha; the exe path producing it (palette helpers 0x449E14/0x449F0C) is **untraced**.
+  white×alpha. The palette helpers 0x449E14 (grey) / 0x449F0C (tint) / 0x449EAC (alpha scale) are message
+  helpers, not the default path; the texture upload goes through the THRASH table (talloc 0x6300D8 at
+  0x42FA23/0x42FAD7 with format tables 0x57E25C/0x57E254/0x57E258/0x57E250, tupdate 0x6300D4, conversion callback
+  0x57E6CC via 0x42F320) into the D3D driver, where the 0x2A conversion is **untraced**.
 - Scripted input: `fifa99 --scene frontend --fe-start SCREEN --fe-script 'click:FRBN;wait:30;shot:a.png' --screenshot out.png`
   (steps click/move/clickxy/key/wait/goto/shot; 20 ms per frame).
-- Audio: AudioSink hooks (`sfx`, `music`) exist and FESFX ids from messages are emitted; the app does not attach
-  a sink yet and the FE music/SFX files are **untraced** (0x4ADFAC / 0x4ADF98 music hooks).
-- Match hand-off: `takeMatchRequest()` yields `gameplay::MatchSetup` (competition modes set `competitionFixture`
+- Audio (`app/frontend_audio.cpp`, windowed app; `tests/test_frontend_audio.cpp`): menu sounds and the music jukebox
+  on an f99_audio Mixer with the default output device.
+  - FESFX n (the 9th Message field) plays GAME00.BNK patch 80+n (table 0x587938, bank slot 0 0x433D2C, player
+    0x4AE0A8 → 0x433B90) at MenuSfxVolume (vol·127/100). One sound per frame (0x4AE054): message sounds queue
+    with priority 1 (0x488BF6); OM_HILITE → FESFX_CURSOR priority 0 (0x489398); OM_BUTTON_DOWN with
+    FEJ_BUTC/FEJ_MOUSEL → the object's default sound priority 0 (0x4894F8/0x489568: class default 2 for
+    button/animbutton/checkbox/list, `SFX` key overrides, button IC## → 3 except IC01/02/04/14/17/18 → 0, 0x50DE62).
+    Object sounds need a visible, enabled object of a class with ctor flag 0x2000 and its `Sound` mask (0x48892C).
+    Higher-or-equal priority replaces the queued id; the end of the frame plays ids 0..6 and resets. Repeat guard
+    (0x433BA8): the same patch within 20 ticks of timer 0x65FAA4 (100 Hz, 0x45D510(100) from 0x435A95) = 200 ms is
+    dropped; volume ≤ 0 plays nothing.
+  - Music: up to 10 DATA/AUDIO/MUSC/*.ASF in directory order (0x4335E4, "%s\\*.asf"), shuffled rounds with rand
+    0x49715C (seeded with the input-RNG seed << 25 by 0x466FA0 → 0x4971C2; oracle-checked), a round never starts
+    with the last track (0x433794; the first round never starts with track 0), next track when one ends
+    (0x433820). Hook 2 (0x4ADFAC → 0x4338F8(500): fade out, stop) on LEGALSCR init 0x4FA112, video start 0x4FA087
+    and the loading screens 0x4ED4CD; hook 1 (0x4ADF98 → 0x433974(0x257, 100)) before TITLE (0x4F9E30); FE loop
+    entry 0x43AD46 (0x433974(0x2BC, 100)) at start and after every match. Volume: 0x4354D0(4, 100) =
+    100·vol[4]·127/10000 with vol[4] = MusicVolume (options +0x1A: 0x44E5A4 kind 1 → 0x43AF80 sets channels 4 and 5).
+- Match hand-off: `takeMatchRequest()` yields `gameplay::MatchSetup` (0x52D530: squads with the cusplyr.db overrides
+  and the 0x52168C tactics block in `TeamSheet::tactics` with DB player ids, +2 = 0, converted in the match by
+  0x49E970; competition modes set `competitionFixture`
   and call `beforeUserMatch`); `app/frontend.cpp` plays it (docs/MATCH_PLAY.md), folds the result back with
   `gameplay::ingestResult` and calls `FrontEnd::matchFinished(played)`, which resumes on the mode's table screen
   (Dream League ESTAND, leagues SLEASTND, cups SCUPSTND/SCPKNOC) or MATCHSEL. The exe's post-match return path
@@ -64,32 +94,32 @@ validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn
 | Screen | Handler | Status |
 |---|---|---|
 | LEGALSCR | 0x4FA0C0 | exact (5 s, then video 0) |
-| FEVIDEO | 0x4F9EE0 | partial: sequencing exact (0x4F9E44: ealogo → intropc → title; club intros → mode loading screen), MAD playback not wired (video ends on first tick) |
+| FEVIDEO | 0x4F9EE0 | exact: sequencing (0x4F9E44: ealogo → intropc → title; club intros → mode loading screen) with the music hooks above; jump table 0x4F9EAC: INIT plays the VIDE object, TICK status 0 → next, BUTTON_DOWN swallowed, BUTTON_UP stops and ends. Video object class 0x4AFA44 (ctor 0x4AFB54, keys VIDEO id +0x9C / REPEAT +0xA0; 0xCF play 0x43D944, 0xD0 stop 0x43DB68, 0xD1 status +0xA4, 0x2A update 0x43DBD0, 0x33/0x34 hide/show) in `ui/src/video.cpp`: file table 0x57EC90 (24 ids), MAD frames via `formats::MadVideoDecoder`, frame time from the key-frame header +0xC (16.16 ms), scale mode table 0x57ECF0 fixed at row 3 (2× with interpolation, 0x52EF6E/0x52EFCA; the exe picks the row from a 32-bit CPU-clock count 0x587324 that wraps on modern CPUs), centred at (320 − w, 240 − h) except id 23 (object position), end = max(frames·step, audio length), loops on REPEAT or id 23. SCHl audio streams through `AudioSink::videoAudio` at gain 1.0 [inferred: 0x4B0FB0 → 0x49E2FC has no volume argument]. Timing follows the FE tick, not the exe's audio-clock correction (0x43E120) |
 | TITLE | 0x4FA180 | exact (PRES blink 1.0/0.5 s, any button → matchsel, 30 s → demo with teams 0x4AE548 and one-off competition 0x4AE6C4) |
 | MATCHSEL | 0x4EBD74 | exact: 12 icons + icon bar, modes per icon, 300 s idle → attract, quit dialog FCLG 0x11C; busy-loader disabling of MLBN/HLBN/IC07 (0x459B84(0xC)) not applicable |
-| FTEAM / GTEAM / TTEAM | 0x4ED9C8 / 0x4EDC88 / 0x4EDF34 | partial: league lists (14 ids 0x586424, per-language order 0x48DC58), team lists sorted by 0x4A9588 (full name, first letter folded by 0x5876A4), name fitting 0x51F564, defaults 0x4AE39C, forward/back exact; big flags LEG1/LEG2 (0x4AE660 → 0x48DD34, table 0x586504), team swatch FLG1/FLG2 (0x51F8B5: national "%04d", clubs "0000" recoloured with kit colours 0x48D9D0 / palette 0x5863BC), rating bars (0x4AE240 → 0x48D6B4 from the 0x4ABD90 squad averages +0x4A..+0x4E); custom.db / cusplyr.db overrides not applied; golden-goal target and training drill selection untraced; IC05 save-default-teams dialog not wired |
+| FTEAM / GTEAM / TTEAM | 0x4ED9C8 / 0x4EDC88 / 0x4EDF34 | partial: league lists (14 ids 0x586424, per-language order 0x48DC58), team lists sorted by 0x4A9588 (full name, first letter folded by 0x5876A4), name fitting 0x51F564, defaults 0x4AE39C, forward/back exact; big flags LEG1/LEG2 (0x4AE660 → 0x48DD34, table 0x586504), team swatch FLG1/FLG2 (0x51F8B5: national "%04d", clubs "0000" recoloured with kit colours 0x48D9D0 / palette 0x5863BC), rating bars (0x4AE240 → 0x48D6B4 from the 0x4ABD90 squad averages +0x4A..+0x4E, with the cusplyr.db overrides of 0x5202B0 via `gameplay::playerRecord`; custom.db kits/names/bankroll folded into `Game::data` by `syncRosters`); golden-goal target and training drill selection untraced; IC05 save-default-teams dialog not wired |
 | FSTADIUM/ESTADIUM/GSTADIUM/SSTADIUM | 0x4EC580 | partial: all six rows (half length, weather, speed, stadium 19 rows 0x58E04C, difficulty, day/night) write the per-match block 0x632FB1 exactly; default stadium = home team's +0x71 (0x48D630/0x4EC637); STAD name, PICT P001+row (0x4ECFA0), NEXT "home v away" (0x4ED010, FCLG 0xA3F); value icons = button shape set per value (0x4ECF58) |
 | FCONTROL/… | 0x465E48 | partial: local device sides only (network/8-machine model untraced); CN<side><row> icons (KEYB device 0 / GPAD) and HL highlights shown only for assigned slots, TMM1..4 hidden off-network (0x465D7C / 0x4659BC / 0x465C94); FLG swatches reuse the FTEAM swatch (FCONTROL setter not located); IC03 → mode loading screen |
 | FLOAD/ELOAD/… | 0x4ED4BC | partial: first SM_TICK requests the match, then `matchFinished` (see runtime) |
 | MLTIPLYR | 0x4FBA58 | shown, connection buttons disabled: network play out of scope |
 | FOPTION | 0x491F28 | exact rows/labels/values for MACH/GAME/ADVD (row table 0x493428, painters 0x49294C..), arrows 0x493088/0x493130, sliders, commit/discard/defaults dialogs; IC05 saves options.sav; in-game / network-client row hiding not applicable |
-| MESSAGE | 0x487D44 | partial (see runtime) |
+| MESSAGE | 0x487D44 | exact (see runtime); the callback mode 0x66C298 (set by 0x487D3C) is not modelled |
 | (engine) | 0x4AA5C0 … | competition engine exact and oracle-verified (GAME_MODES.md); `ingestResult` feeds human matches (0x52E600/0x4A9E10/0x52E3DC). |
 | SEASMENU | 0x4F5904 | exact: CUP1 → mode 10 SPFTEAM (European cups), CUP2 → mode 8 SCPCREAT, LEG1 → mode 11 SPFTEAM (12 national leagues, type table 0x4F3AC0), LEG2 → mode 9 SLECREAT |
 | SLECREAT / SCPCREAT | 0x4F81E0 / 0x4F6344 | partial: defaults 0x4F61E0 and setup fields exact, commit 0x4F7E50; the dependent-list fix-ups (0x4F7378/0x4F7210/0x4F729C/0x4F7338/0x4F725C/0x4F8084) are reduced to rebuilding every list with clamping |
-| STEAM / SPFTEAM / ETEAM | 0x4F3128 / 0x4F3B48 / 0x4F2B6C | partial: team picker module (0x526xxx), BTN human/CPU toggles, CPUS (FCLG 0x121), routing exact (SPFTEAM mode 10 bracket rule with the 8 team ids). Picker button shape sets not modelled (human/CPU shown by name colour); league team lists sorted by id; draws use the input RNG 0x466FD0 (fill-random 0x52703C, lanes, human pick 0x4F3878, one draw per SM_TICK 0x4F3347) |
+| STEAM / SPFTEAM / ETEAM | 0x4F3128 / 0x4F3B48 / 0x4F2B6C | exact: team picker module (0x526xxx), BTN human/CPU toggles (0x5264F4), CPUS (FCLG 0x121), routing exact (SPFTEAM mode 10 bracket rule with the 8 team ids). Rows 0x526130: TXnn name "%s", FLGn national crest "%04d" (0x488DB8) or club "0000" with palette entries 2/1/0 = kit colours (0x48D9D0), BTNn shape set = row state (msg 0x62 → 0x50E26B; the lock 0x66/0x67 on full selections only blocks user set cycling). ETEAM only (callers 0x4F2BB4 init row 0, 0x4F2C2D..0x4F2E08 highlight): rating bars ALL1..SPD1 0x526730 → 0x48D6B4 and crest BRON "%04d" + TXT2 name (0x5267C8); STEAM/SPFTEAM never set their bars (value 0 → nothing drawn). League team lists sorted by 0x4A9588 (0x5269E4); draws use the input RNG 0x466FD0 (fill-random 0x52703C, lanes, human pick 0x4F3878, one draw per SM_TICK 0x4F3347) |
 | EGROUP / SCGROUP / SCPBRACK | 0x4EEF78 / 0x4F9774 / 0x4F8EE4 | exact routing: RND1 RANDOMISE 0x4ABB24 (refused at 100, FCLG 0xA16), SCGROUP → SCUPSTND, SCPBRACK → SCPKNOC (0x4F970C), back → STEAM/SPFTEAM |
-| standings S*/E* (SLEASTND, SCUPSTND, SFLESTND, SCPFSTND, ESTAND, EFINSTND) | 0x4F1520 | exact state 0x6796B8 and forward/back routing, IC10/11/12/13/05/08; rating bars 0x48D6B4 **untraced** |
-| SFIXTURE / EFIXTURE | 0x4AE890 | partial: all fixtures in date order (paging 0x4AB290/0x4AB2A4 not modelled), SIMU dialog FCLG 0x11F + result message, forward 0x4AF1C0 exact; next-match header simplified |
+| standings S*/E* (SLEASTND, SCUPSTND, SFLESTND, SCPFSTND, ESTAND, EFINSTND) | 0x4F1520 | exact state 0x6796B8 and forward/back routing, IC10/11/12/13/05/08. No rating bars: 0x48D6B4 has only two callers (0x4AE285 team select, 0x526793 picker/ETEAM) and the standings layouts have no bar objects |
+| SFIXTURE / EFIXTURE | 0x4AE890 | exact: LIST callback rows 0x4AEB70 over the date-ordered matches (0x4AB290 count / 0x4AB2A4 by date index) with the language formats (0x633047: 3 "%2d. %s;%2d.%02d", 1 "%s %2d;%2d:%02d", 0/4 "%2d %s;%2d:%02d", else "%2d %s;%2d.%02d"; human teams {c2} else {c4}, 0x4AAF6C); first-unplayed index object +0x1144E (−0x20 for type 0x11 with stage +7 == 1) made visible ±5 (0x4AF0F8); CK01..CK10 "Play" boxes (0x587984) = human bit of the visible unplayed rows (0x4AEEC0, refreshed when the list scrolls), a click sets it on the match and its linked leg (0x4AEFF0 → 0x4CA620; checkbox self-toggle 0x50EE44); NEXT = round label (FCLG 0x3A3 / 0x885 / 0x636 by round class) + weekday (0x5879AC) date + "home v away" (0x4AF3C4); SIMU dialog FCLG 0x11F + result message, forward 0x4AF1C0 |
 | results / charts (S/E) | 0x4FDC04, 0x4FD534 / 0x4F0564, 0x4EF594 | partial: content from the engine accessors; layout details simplified |
 | SCPKNOC/SCPFKNOC, EFSTPLAY/ESTDPLAY | 0x4F5C54 / 0x4F1F24 | partial: knockout lists and routing; AREA bracket drawing (type 17) **untraced**; trophy cut-scene → MATCHSEL |
 | TMMENU | 0x48E4B4 | exact: screen table 0x58654C (TRAN → tmtranfr, KICK → tmkickrs, IGMS → last IGM tab 0x66C748, STRT → tmstart), league/team lists, module reload 0x48E3F4 (0x52507C) on init / team change with FELD; dialogs via 0x487710: IC05 FCLG 0x827 → 0x521344 → 0x43B578 (xfer.db + tmmng.db, mask 3), RSTT 0x7A0 → delete the team's tmmng record (0x4A89A8), IC14 0x79A → clear tmmng (0x4A8F3C 0x5874F4), RSTA 0x79C → clear xfer (0x4A8F3C 0x5874C8) |
-| TMTRANFR | 0x4EE12C | partial: two league/team/squad panels, bankrolls, checks 0x52D084 with FCLG 0xA0D/0xA03/0xA21/0xA0A/0xA0E, perform 0x52CFE4. The exe's drag-and-drop (0x4EE910/0x4EEA14) is replaced by select-a-player → same confirm; position column "%c." blank |
+| TMTRANFR | 0x4EE12C | partial: two league/team/squad panels, bankrolls, checks 0x52D084 with FCLG 0xA0D/0xA03/0xA21/0xA0A/0xA0E, perform 0x52CFE4. The exe's drag-and-drop (0x4EE910/0x4EEA14) is replaced by select-a-player → same confirm; rows from the row callback 0x4EE5EC: "%s%s;%s;%d" = "%c." initial (runtime +0x3A) + name, club position name (0x48F64C, table 0x48F600), value via the currency converter 0x4A68BC (16.16 factor per language byte 0x633047); BNK3/BNK4 = FCLG 0xA43 "£%s" of the converted bankroll (0x4EE684) |
 | TMSTART, TMFORMA, TMSTRATG, TMPOSITN, TMKICKRS | 0x490D0C, 0x49012C, 0x490980, 0x48F8C4, 0x48F054 | data exact (gameplay/tm_editor: module [0x592FB0] load 0x52507C, line edit 0x525A80 + 0x5255EC, mentality 0x4908C8/0x525FA8, swap 0x525FD8, takers 0x526094, dirty 0x5256A8, save 0x525668 → 0x523460, revert 0x52576C; tactics block 0x52168C and record layout traced, oracle-verified). Screens: IGMT/BTL2/BTR2 preset 0x48FC68, FORM/BTL1/BTR1 tabs (forma → positn → stratg), TMFORMA TXT3..8 + BAR/BTN (0x48FF3C, option labels 0x3BD/0x2DE/0x915, IGM1..3 "%d-%d-%d"), TMSTRATG BUT1/BUT2 + BAR1 shape + IGM1..3 {4,2,0,-2,-4}, TMKICKRS BARS/BRS2 + LST1 (rows 0x586584), TMSTART pick/swap rules 0x491C98 + ICON pitch/attribute toggle + AR01/AR02 attribute columns (0x586640), forward auto-save 0x49066C (FCLG 0xA1F when tmmng.db is full) / back "Cancel Changes?" (FCLG 5) 0x490618. Reductions: player row texts come from the team widget's row callback (0x51EFB0 module, not ported): rows here are shirt / name / position (0x48F600) [/ status — inferred]; card shapes YE/RE hidden; FELD drag converts pixels with the player-shape scale (the exe keeps float offsets, 0x525EC0) |
-| PLYREDIT / TEAMEDIT | 0x4F4E7C / 0x4F437C | **exit only** (→ MATCHSEL); cusplyr/custom packers untraced |
-| LOADGAME / SAVEGAME | 0x4FC964 / 0x4FD0A4 | partial: 100 native slots (TEAM list, "Empty" FCLG 0x321), overwrite 0x66F, "Game Saved" 0x414 / errors 0x32F/0x32E, load route 0x4FCDF4 exact; right column (header "home v away") blank |
-| LOADHIGH | 0x4FE2D4 | exact for the no-highlights case: HIGH filled by 0x4FE574 with OMLIST_GETMAXITEMS = 128 rows (list default NUMITEMSH 1 × NUMITEMSV 0x80, 0x511924/0x51192D/0x511FF0), "Empty" FCLG 0x321 with item status 4; IC06 → FCLG 0x33C (0x4FE648). Highlight files exist only through the in-match replay saver (0x4292DB/0x4294E6 → 0x43B9B8 table of 100 × 0x24), which the native match lacks, so no row can be loaded; loading a reel (0x4FE648: teams 0x48D690, stadiums 0x48D630, one-off competition 0x4AE6C4 type 0, mode byte header +0x28 → screen) is therefore unreachable |
-| CREDITS | 0x4FE7D8 | exact text sequence: DATA/FEART/CREDITS.TXT parsed by 0x4FEDF8/0x4FF048 (fields split on tab/newline; field 0 non-zero = new block titled by layout textID 0x48D4C0, field 2 = name), pacing 0x4FEABC (12 ticks then page 0x4FEBF0 + fade in, 38 ticks then fade out; title fades with its block), FAD2 font 8 for blocks 0x43..0x46 else 5, 10 names per page, end + 1 s → matchsel; Esc / mouse / IC02 → matchsel. Fade text objecttype 22 (0x51D004) implemented: VIS FONTID/ALIGN/LINEHEIGHT/FADESPEED/TEXTCOLOURID, alpha (step+1)·255/FADESPEED. VIDE background video 23 (0xCF/0xD1/0xD0) not played — see FEVIDEO |
+| PLYREDIT / TEAMEDIT | 0x4F4E7C / 0x4F437C | **exit only** (→ MATCHSEL); the editor UI is not ported. Custom records are applied: cusplyr.db (table 4) through `gameplay::playerRecord` (0x5202B0 custom branch: positions, shirt, appearance +0xB..+0xF, skills +0x15..+0x23 written into the FCDB bits the FCDB branch reads; used by the match squads 0x52D530 and the team buffer averages) and custom.db (table 3) by `syncRosters` (0x4ABD90 custom branch: bankroll +0x40, stadium +0x71, kit fields +0x72..+0x89, name at +0x18 replacing full/short/abbreviation when it differs, 0x460B20). Shortcut: FCDB shirts hold 6 bits, so custom shirts 64..99 wrap. Packers 0x520914 / 0x4AC974 are only needed by the editor |
+| LOADGAME / SAVEGAME | 0x4FC964 / 0x4FD0A4 | partial: 100 native slots (TEAM list, "Empty" FCLG 0x321), overwrite 0x66F, "Game Saved" 0x414 / errors 0x32F/0x32E, load route 0x4FCDF4 exact; native save v1 files (TMGT = packed xfer records only) migrate on load with empty tmmng/custom/cusplyr tables; rows 0x4FCCA4 "%s;%s": "Empty" | "" or "home v away" (FCLG 0xA3F; the NEXT chunk = original header +0 / +0x21, current match) | competition title (header +0x42) |
+| LOADHIGH | 0x4FE2D4 | exact list/load: HIGH filled by 0x4FE574 with OMLIST_GETMAXITEMS = 128 rows (list default NUMITEMSH 1 × NUMITEMSV 0x80, 0x511924/0x51192D/0x511FF0); rows 0..99 with `<dataDir>/user/replay%02d.sav` carrying 'FIFA' at +0x1C (0x43B8E4) show the header name (+4), the rest "Empty" FCLG 0x321 with item status 4 (`gameplay::highlightHeader`). IC06 / selection (0x4FE648): CRC check 0x436788 else FCLG 0x33C; teams +0x18/+0x1A (0x48D630), one-off competition 0x4AE6C4, mode byte +0x10 → loading screen (3 eload, 8..11 sload, else fload), match request with `MatchSetup::highlightSlot`. Not modelled: profile words +0x14/+0x16 (0x48D690). Playback: app/match_play playMatch / runMatchOffscreen play the slot as replay type 3 (MatchPlay::loadHighlight / playHighlight, docs/REPLAY_CUTSCENES.md) and return an empty result |
+| CREDITS | 0x4FE7D8 | exact text sequence: DATA/FEART/CREDITS.TXT parsed by 0x4FEDF8/0x4FF048 (fields split on tab/newline; field 0 non-zero = new block titled by layout textID 0x48D4C0, field 2 = name), pacing 0x4FEABC (12 ticks then page 0x4FEBF0 + fade in, 38 ticks then fade out; title fades with its block), FAD2 font 8 for blocks 0x43..0x46 else 5, 10 names per page, end + 1 s → matchsel; Esc / mouse / IC02 → matchsel. Fade text objecttype 22 (0x51D004) implemented: VIS FONTID/ALIGN/LINEHEIGHT/FADESPEED/TEXTCOLOURID, alpha (step+1)·255/FADESPEED. VIDE background video id 0x17 played on INIT (0x4FE809/0x4FE86B, 160×240 at the object position, looping) and stopped on exit (0x4FE8E2/0x4FE96D/0x4FEA3F) — see FEVIDEO |
 | DEBUGGER | 0x4FF138 | not reachable in the retail exe: its name string 0x575AD0 is referenced only by the registration 0x4FF124 and no goto names it (the DATA/FEART/DEBUGGER layout ships unused); not ported |
 
 Exe data used at run time comes only from committed generated tables: `ui/src/exe_tables.inc`,

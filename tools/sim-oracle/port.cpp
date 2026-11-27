@@ -150,6 +150,7 @@ const std::map<std::string, std::function<Out(const Args&)>> kFns = {
      }},
     {"match_init", [](const Args& a) { g->data = gData.get(); Match_init(*g, static_cast<std::uint32_t>(a.at(0))); return Out{}; }},
     {"start_period", [](const Args&) { Match_startPeriod(*g); return Out{}; }},
+    {"script_load_all", [](const Args&) { Script_loadAll(*g); return Out{}; }},
     {"sim_advance", [](const Args& a) { Sim_advance(*g, I(a, 0), I(a, 1)); return Out{Match_periodResult(*g)}; }},
     {"clock_update", [](const Args&) { MatchClock_update(*g); return Out{}; }},
     {"check_ball_out", [](const Args&) { Rules_checkBallOut(*g); return Out{}; }},

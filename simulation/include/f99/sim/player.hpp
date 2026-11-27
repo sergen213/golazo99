@@ -328,8 +328,9 @@ struct PlayerShared {
     // Skill-move table 0x58B6EC (10 x 0x1C): {anim, dist(mark0, bone), angle, dist(mark0, root), angle,
     // frames, u32}; static rows from the exe, anim/dist/angle/frames rebuilt by SkillMoves_build 0x4E073C.
     std::int32_t skillMoves[10][7];
-    // Shot-setup globals reset when leaving state 0x308 (0x4BBB3C); DAT_00673210 is FrameTime::timer673210.
-    std::int32_t g673208, g67320c, g673214, g673218, g67321c, g6731f4;
+    // Shot-setup globals 0x673208..0x67321C, reset by 0x4BBB3C (leaving state 0x308, Match_resetPhase);
+    // DAT_00673210 is FrameTime::timer673210. 0x6731F4 is a player pointer the exe only ever zeroes (-1 = null).
+    std::int32_t g673208 = 0, g67320c = 0, g673214 = 0, g673218 = 0, g67321c = 0, g6731f4 = -1;
     std::int32_t dribbleVec[4];    // DAT_006731F8..0x673204 {len, x, z, angle} human dribble push (State308 0x540658, Player_dribbleVector 0x4BDCAC)
     // --- SimPorter2 --- (player state handlers 0x18x / 0x20x)
     std::int32_t spWait185 = 0, spWait182 = 0; // DAT_0059F324 / 0x59F328 set-piece auto-take deadline (elapsedSec + 0x1E)
@@ -375,6 +376,7 @@ void Player_clearArrivalCb(World& w, int pid);                // 0x4BBD78
 void Player_updateSpeedCap(World& w, int pid);                // 0x4BBD84
 void Player_requestSprint(World& w, int pid);                 // 0x4BBF28
 void Player_dropBallAndReset(World& w, int pid);              // 0x4BDED0
+void Player_resetShotSetup(World& w);                         // 0x4BBB3C
 void Player_moveToward_4BE804(World& w, int pid, const Vec3& v); // 0x4BE804
 void Player_lineUp_4BCDE0(World& w, int pid);                 // 0x4BCDE0
 // 0x4BC124 (EBX = head-aim mode = flags22c bit 4, ECX = speed-cap mode = bit 5, stack = keeper/intercept check).

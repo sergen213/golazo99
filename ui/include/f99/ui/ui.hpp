@@ -6,6 +6,7 @@
 #include "f99/formats/ffn.hpp"
 #include "f99/formats/fsh.hpp"
 #include "f99/formats/layout.hpp"
+#include "f99/formats/schl.hpp"
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -127,6 +128,8 @@ struct UnresolvedRef {
     std::string object, kind, what; // kind: image|font|text
 };
 
+class VideoPlayer; // ui/src/video.cpp
+
 class Screen {
 public:
     static Screen load(Resources& res, const ScreenRef& ref); // throws on unreadable LAY
@@ -192,7 +195,17 @@ public:
     };
     FadeModel& fade(std::string_view name); // throws std::out_of_range when absent
     [[nodiscard]] int fadeFrames(std::string_view name) const; // FADESPEED (default 1, ctor 0x51CD64)
-    void tickObjects(); // per-frame object update (fade text 0x51D220)
+    void tickObjects(std::uint32_t ms = 20); // per-frame object update (fade text 0x51D220, video 0x43DBD0)
+    // Video (objecttype 18, class 0x4AFA44; player callbacks 0x43D944 play / 0x43DB68 stop / 0x43DBD0 update).
+    void playVideo(std::string_view name, int id);         // OMVIDEO_PLAY 0xCF (stops first, then plays id)
+    void stopVideo(std::string_view name);                 // OMVIDEO_STOP 0xD0
+    [[nodiscard]] int videoStatus(std::string_view name) const; // OMVIDEO_GETSTATUS 0xD1 (obj +0xA4: 1 playing)
+    // Audio of the playing video: start (stream set) / stop (stream empty) events since the last call.
+    struct VideoAudio {
+        std::shared_ptr<const std::vector<std::uint8_t>> file;
+        std::optional<formats::SchlStream> stream;
+    };
+    std::optional<VideoAudio> takeVideoAudio();
     // Size of shape `tag` of an object's FSH ({0, 0} when it does not resolve).
     [[nodiscard]] std::pair<int, int> shapeSize(std::string_view object, const std::string& tag);
     [[nodiscard]] int find(std::string_view name) const;   // 0x488D60 (object by OBJECTNAME), -1 when absent
@@ -200,6 +213,7 @@ public:
     void show(std::string_view name, bool on = true);      // OM_SHOW / OM_HIDE (no-op for unknown names)
     void enable(std::string_view name, bool on = true);    // OM_ENABLE / OM_DISABLE (disabled shape, no hit)
     void setText(std::string_view name, std::string text); // OMTEXT_SETTEXT / OMBUT_SETTEXT (cp1252)
+    [[nodiscard]] std::string text(std::string_view name) const; // last setText ("" when none)
     void setTextId(std::string_view name, int stringIndex); // OMTEXT_SETTEXTID / OMBUT_SETTEXTID (FCLG string index)
     void setShapeNo(std::string_view name, int index);     // OMPICT_SETSHAPENO / OMBAR_SETSHAPENO (FSH entry index)
     void setShapeName(std::string_view name, std::string tag); // image msg 0x57 (0x51753C): entry by 4-char tag
@@ -228,7 +242,9 @@ private:
         ListModel list;
         FieldModel field;
         FadeModel fade;
+        std::shared_ptr<VideoPlayer> video; // shared: Screen stays copyable
     };
+    std::optional<VideoAudio> videoAudio_;
     std::vector<ObjState> state_;
     ObjState* st(std::string_view name);
     Resources* res_ = nullptr;

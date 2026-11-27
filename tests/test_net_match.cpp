@@ -48,7 +48,9 @@ SDL_Joystick* attachPad(const char* name, std::uint16_t product) {
 gameplay::MatchSetup setup() {
     NetRecipe r;
     r.seed = 7, r.halfIndex = 0;
-    return recipeSetup(gGame, r);
+    gameplay::MatchSetup s = recipeSetup(gGame, r);
+    s.options.rules &= ~0x40; // Cinemas off: keeps the kick-off walk-out scene out of the scripted window
+    return s;
 }
 
 // Scripted virtual buttons for pad k at tick t (SDL gamepad buttons; default bindings: south = pass,
@@ -79,8 +81,10 @@ LocalRun localMatch(input::Input& in, std::span<const std::int8_t> sides, std::s
     MatchPlay m(gGame, s, humans);
     LocalRun out;
     for (std::size_t c = 0; c < humans.size() && c < 2; ++c) out.firstPlayer[c] = m.world().controllers[c].player - 1;
-    for (long t = 0; t < ticks; ++t) {
-        for (std::size_t k = 0; k < pads.size(); ++k) drive(pads[k], int(k), t, withInput);
+    // The kick-off sequence holds on SeqTrigger_busy(0x14) (0x474A44) for ~170 ticks; script the input after it.
+    constexpr long kLead = 200;
+    for (long t = -kLead; t < ticks; ++t) {
+        for (std::size_t k = 0; k < pads.size(); ++k) drive(pads[k], int(k), t, withInput && t >= 0);
         SDL_UpdateJoysticks();
         pump(in);
         for (std::size_t c = 0; c < ids.size(); ++c) {

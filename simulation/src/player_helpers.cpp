@@ -43,7 +43,8 @@ void closestNormal(const Vec3& p1, const Vec3& d1, Fixed radius, const Vec3& pt,
                                                                       (radius >> 16) * (radius >> 16)))
                                << 16);
     } else {
-        std::int32_t a = fx(len, len) - fx(radius, radius);
+        std::int32_t a = static_cast<std::int32_t>(static_cast<std::uint32_t>(fx(len, len)) -
+                                                   static_cast<std::uint32_t>(fx(radius, radius))); // 32-bit `sub` wraps
         if (a < 0) a = 0; // `xor eax,ecx`
         k = Math_sqrtFx(static_cast<std::uint32_t>(a));
     }

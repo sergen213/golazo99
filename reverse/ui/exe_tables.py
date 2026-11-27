@@ -6,6 +6,8 @@ Only indices, colours and font file names are emitted (no game text):
   front-end/pause fontID       VA 0x57f288, 9 char* (loaded from "<art>\\global\\" by 0x4492f0)
   pop-up (in-game) fontID      VA 0x57eb78, 6 char* (loaded from "data\\fe\\" by 0x436e18)
   textColourID                 VA 0x57f2b4, 16 x {u32 ARGB colour, u32 ARGB shadow}
+  video file names             VA 0x57ec90, 24 char* (FE video object id -> path, read by 0x43e464)
+  video scale-mode table       VA 0x57ecf0, 4 x {u32 CPU-clock bound, u32, u32 mode} (0x43d848)
 
 Usage: exe_tables.py FIFA99.EXE > ui/src/exe_tables.inc
 """
@@ -18,6 +20,8 @@ TEXT_IDS, TEXT_ID_COUNT = 0x5835C4, 5863
 FE_FONTS, FE_FONT_COUNT = 0x57F288, 9
 GAME_FONTS, GAME_FONT_COUNT = 0x57EB78, 6
 COLOURS, COLOUR_COUNT = 0x57F2B4, 16
+VIDEOS, VIDEO_COUNT = 0x57EC90, 24
+VIDEO_MODES = 0x57ECF0
 
 
 def main():
@@ -60,6 +64,17 @@ def main():
     for i in range(COLOUR_COUNT):
         out.append(f"    {{{u32(COLOURS + 8 * i):#010x}, {u32(COLOURS + 8 * i + 4):#010x}}},")
     out.append("};")
+    videos = [cstr(u32(VIDEOS + 4 * i)) for i in range(VIDEO_COUNT)]
+    assert all(v.lower().startswith("data\\video\\") and v.lower().endswith(".mad") for v in videos)
+    out += [
+        f"// FE video object id -> file (VA {VIDEOS:#x}, 0x43e464; path as stored, '\\' separators).",
+        f"constexpr const char* kVideoFiles[{VIDEO_COUNT}] = {{" + ", ".join('"' + v.replace("\\", "/").upper() + '"' for v in videos) + "};",
+        f"// Video scale mode by measured CPU clock (VA {VIDEO_MODES:#x}, 0x43d848): first row with clock < bound, else 0.",
+        "constexpr std::array<std::array<std::uint32_t, 3>, 4> kVideoModes = {{",
+    ]
+    for i in range(4):
+        out.append("    {" + ", ".join(f"{u32(VIDEO_MODES + 12 * i + 4 * k):#x}" for k in range(3)) + "},")
+    out.append("}};")
     print("\n".join(out))
 
 

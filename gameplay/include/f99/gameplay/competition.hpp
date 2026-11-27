@@ -120,6 +120,8 @@ public:
     // Dream League RANDOMISE (EGROUP 0x4EF380 -> 0x4ABB24); object +0x1152C counts them (EGROUP refuses at 100).
     void randomiseGroups(const Game& g);
     [[nodiscard]] std::uint16_t randomiseCount() const;
+    // 0x4CA620: human-match bit of record `index` and of its linked leg (+0xD); the fixtures "Play" checkboxes.
+    void setUserMatch(const Game& g, std::uint16_t index, bool user);
     [[nodiscard]] CompetitionMatch match(std::uint16_t index) const;
     [[nodiscard]] std::vector<CompetitionMatch> matchesInDateOrder() const; // stage +0x103E8 (0x4C9C48)
     [[nodiscard]] std::uint16_t matchDay() const;    // object +0x1145A

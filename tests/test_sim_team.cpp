@@ -77,10 +77,10 @@ void slotTarget(const MatchData& data) {
     w.teams[0].side = 1;
     Formation_slotPosition(w, 0, o, 149, 0x40);
     CHECK(o.x == -1313 && o.z == 212);
-    // DF lerp (0x4CF5F8): mentality 2 -> 35/128 toward a.
+    // DF lerp (0x4CF5F8, EBX = a base, ECX = b): mentality 2 -> a + (b - a) * 35/128.
     w.teams[0].mentality = 2;
     Vec3 r;
-    Formation_lerpByMentality(w, r, 0, Vec3{1280, 0, 0}, Vec3{0, 0, 0});
+    Formation_lerpByMentality(w, r, 0, Vec3{0, 0, 0}, Vec3{1280, 0, 0});
     CHECK(r.x == 350); // fx((1280<<16)>>7, 35)
 }
 

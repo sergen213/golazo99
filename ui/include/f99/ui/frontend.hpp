@@ -66,6 +66,10 @@ struct AudioSink {
     virtual ~AudioSink() = default;
     virtual void sfx(int fesfx) { (void)fesfx; }
     virtual void music(std::string_view track) { (void)track; } // "" stops
+    // Sound of the playing FE video (its SCHl stream, SNDSTRM 0x43D73C / 0x4B0FB0); stream == nullptr stops it.
+    virtual void videoAudio(std::shared_ptr<const std::vector<std::uint8_t>> file, const formats::SchlStream* stream) {
+        (void)file, (void)stream;
+    }
 };
 
 class FrontEnd {
@@ -89,9 +93,11 @@ public:
     // Overlay (ISPOPUP screen) on top of the current one; closing returns SM_DIALOG_RETURN to the screen below.
     void pushPopup(std::string_view name);
     void closePopup(int result);
-    // 0x487710: the MESSAGE pop-up with an FCLG string and the given button set; result comes back as
-    // SM_DIALOG_RETURN (param1 = button index).
-    void messageBox(std::string text, int buttons);
+    // 0x487710: the MESSAGE pop-up with an FCLG string and the exe's button set (EBX, 0x66C2A0: 0/3 BTN1, 1/5/7/8
+    // both, 2/4 BTN2, 6 none + auto-close after `delayCs` FE-clock ticks); result comes back as SM_DIALOG_RETURN
+    // (param1 = 0 BTN1, 1 BTN2, 2 timeout).
+    void messageBox(std::string text, int buttonSet, std::uint32_t delayCs = 0);
+    [[nodiscard]] std::uint32_t messageDeadline() const { return messageDeadline_; } // 0x66C28C (0 = none)
     void quit() { quit_ = true; } // Exit confirmed (0x48A2C0 path)
     [[nodiscard]] bool quitRequested() const { return quit_; }
 
@@ -117,7 +123,8 @@ public:
 
     // Sends a screen message to the current screen's controller (default handling when absent/unhandled).
     bool send(const ScreenMsg& m);
-    void sfx(int fesfx);
+    // 0x4AE054: queue a menu sound for this frame (screen code: no object, priority 0); flushed by tick().
+    void sfx(int fesfx) { queueSfx(-1, fesfx, 0); }
     void music(std::string_view track);
 
     // Registry (all controllers of ui/src/screens; screens without a controller still navigate by data).
@@ -136,6 +143,7 @@ private:
     std::optional<gameplay::MatchSetup> match_;
     bool quit_ = false;
     std::uint32_t clock_ = 0, clockMs_ = 0, lastInput_ = 0;
+    std::uint32_t messageDeadline_ = 0;
     int pressed_ = -1;
     std::map<std::string, ScreenRef> refs_;
     void switchNow(const std::string& name, bool popup);
@@ -143,6 +151,13 @@ private:
     void deliver(int object, std::string_view trigger, std::uint32_t key);
     void dispatch(int object, const formats::LayoutMessage& m, std::uint32_t key);
     void listOp(int object, std::string_view op);
+    void pumpVideoAudio(Screen& s);
+    // 0x4AE054: one sound per frame, the highest priority (ties: the latest) wins; object sounds need a
+    // visible, enabled object of a class with sounds on (ctor flag 0x2000) whose `Sound` mask allows `fesfx`.
+    void queueSfx(int object, int fesfx, int priority);
+    void flushSfx(); // 0x4AE0A8 (per frame from 0x45B7CA)
+    int sfxQueued_ = -1, sfxPriority_ = 0; // 0x58792C, 0x587930
+    void popScreen(); // SM_PURGE + SM_DESTROY, stops its videos (0x486B30)
 
 public:
     // OM_HILITE on an object: moves focus, fires OM_UNHILITE on the old and OM_HILITE on the new object.

@@ -144,8 +144,6 @@ struct MatchState {
     ShootoutState so;                // 0x65EE14
     std::int32_t kickOrder[2][11] = {}; // 0x66755C shoot-out takers (player index in team)
 
-    // --- AI timers 0x6731F4.. (FUN_004BBB3C, called by Match_resetPhase) ---
-    std::int32_t ai6731f4 = 0, ai673208 = 0, ai67320c = 0, ai673214 = 0, ai673218 = 0, ai67321c = 0;
 
     // --- training block 0x667410.. (training module 0x46D420.. untraced) ---
     std::int32_t trainDrill = 0;     // DAT_00667410
@@ -214,10 +212,6 @@ void MatchSeq_reset(World& w);                  // FUN_0046F2EC (sequences + ref
 const Vec3& Referee_posI(const World& w);         // 0x667668
 void Referee_onPhase_470C80(World& w, int kind); // speed cap + target for a phase / restart kind
 void MatchSeq_run(World& w, int id);            // table 0x581008[id]
-int SeqTrigger_busy(const World& w, int id);    // PTR 0x581BB4 (presentation triggers: never busy)
-void SeqTrigger_fire(World& w, int id);         // PTR 0x581BB0: only logs EventType::Trigger (replay/director input)
-void CutScene_play(World& w, int id);           // CutScene_playForEvent 0x4643F0 (no-script path)
-int CutScene_isReady(const World& w);           // 0x46520C
 
 // ---------------------------------------------------------------------------------------------
 // Functions of other subsystems called by the rules code. Declared here until they appear in the

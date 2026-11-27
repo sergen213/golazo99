@@ -31,9 +31,12 @@ std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int wi
     for (const auto& dc : cmds) {
         if (const auto* im = std::get_if<DrawImage>(&dc.cmd)) {
             const auto& b = *im->bitmap;
-            for (int y = 0; y < im->dst.h && y < im->src.h; ++y)
-                for (int x = 0; x < im->dst.w && x < im->src.w; ++x) {
-                    int sx = im->src.x + x, sy = im->src.y + y;
+            // dst larger/smaller than src stretches (0x449A80 draws the shape as a quad over the rect); nearest
+            // sample [inferred: the texture filter of the FE quad was not traced].
+            for (int y = 0; y < im->dst.h; ++y)
+                for (int x = 0; x < im->dst.w; ++x) {
+                    int sx = im->src.x + (im->dst.w == im->src.w ? x : x * im->src.w / im->dst.w);
+                    int sy = im->src.y + (im->dst.h == im->src.h ? y : y * im->src.h / im->dst.h);
                     if (sx < 0 || sy < 0 || sx >= b.width || sy >= b.height) continue;
                     const std::uint8_t* s = &b.rgba[(std::size_t(sy) * b.width + std::size_t(sx)) * 4];
                     c.blend(im->dst.x + x, im->dst.y + y, s[0], s[1], s[2], s[3]);

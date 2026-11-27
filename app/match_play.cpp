@@ -319,12 +319,54 @@ bool MatchPlay::tick() {
         if (replayEnabled_) identity_ = recordIdentity(w, cur_);
         camera.tick(cur_, std::max(0, w.time.simFrames)); // 60 Hz frames of this tick (DAT_0065F1E0)
     }
+    scriptCamTick();
     return more;
+}
+
+// Camera director 0x467268: trigger 0x2D -> camera mode 0x19 (0x45A4C4; init 0x4E7E94 saves the FOV),
+// 0x2E -> 0x4E8860 restores it and the gameplay camera snaps (0x589C52 |= 0x40), 0x25 while in mode
+// 0x19 -> back to the user's camera (0x467859). Then the tick's camera events (0x46312C) and
+// ScriptCam_update 0x4E821C with the engine clock 0x663308.
+void MatchPlay::scriptCamTick() {
+    const sim::World& w = world();
+    for (; scriptTrigSeen_ < w.events.size(); ++scriptTrigSeen_) {
+        const sim::SimEvent& e = w.events[scriptTrigSeen_];
+        if (e.type != sim::EventType::Trigger) continue;
+        if (e.a == 0x2d) {
+            scriptCam_.begin(camera.yaw(), camera.pitch(), camera.eye(), camera.fovHalf16());
+        } else if ((e.a == 0x2e || e.a == 0x25) && scriptCam_.active()) {
+            scriptCam_.end();
+            camera.reset();
+        }
+    }
+    for (; scriptCamSeen_ < w.scriptCam.size(); ++scriptCamSeen_) {
+        const sim::ScriptCamEvent& s = w.scriptCam[scriptCamSeen_];
+        if (!scriptCam_.active()) continue;
+        pr::ScriptCamEvent e{};
+        std::copy(std::begin(s.raw), std::end(s.raw), e.raw);
+        std::copy(std::begin(s.anchor), std::end(s.anchor), e.anchor);
+        e.mirX = s.mirX, e.mirZ = s.mirZ, e.track = s.track, e.trackFallback = s.trackFallback;
+        scriptCam_.apply(e);
+    }
+    if (!scriptCam_.active()) return;
+    std::array<glm::ivec3, 23> pos;
+    for (int i = 0; i < 23; ++i) pos[i] = {w.players[i].posI.x, w.players[i].posI.y, w.players[i].posI.z};
+    scriptCam_.update(sim::Script_clock(w), pos);
+}
+
+render::Camera MatchPlay::viewCamera() const {
+    if (!scriptCam_.active()) return camera.camera();
+    render::Camera c = camera.camera(); // same projection setup as MatchCamera::camera()
+    c.eye = glm::vec3(scriptCam_.eye());
+    c.target = c.eye + pr::cameraForward(scriptCam_.yaw(), scriptCam_.pitch()) * 1000.0f;
+    c.verticalFovDeg = pr::verticalFovDeg4x3(scriptCam_.fovHalf16());
+    return c;
 }
 
 // 0x41B9CC: save the gameplay camera and restore the replay camera (0x436D00), camera mode 0
 // (0x436B38(0) -> Cam_queueMode; a mode change snaps).
 void MatchPlay::enterReplay() {
+    startWipe();
     gameCamera_ = camera;
     if (replayCameraSaved_) camera = replayCamera_;
     replayCameraSaved_ = true;
@@ -337,6 +379,7 @@ void MatchPlay::enterReplay() {
 // 0x41BA00 / 0x436698: replay camera kept for the next replay, gameplay camera back with a snap
 // (0x44DBC8: 0x589C50 |= 0x400002).
 void MatchPlay::leaveReplay() {
+    startWipe();
     replayCamera_ = camera;
     camera = gameCamera_;
     camera.reset();
@@ -345,6 +388,65 @@ void MatchPlay::leaveReplay() {
         camera.tick(cur_, 0);
     }
     prev_ = cur_;
+}
+
+void MatchPlay::setReplayCamera(int cam) { // Replay_setCamera 0x42A1C0
+    replayCam_ = cam;
+    camera.setMode(pr::CameraMode(cam > 7 ? 8 : cam)); // 0x45A4C4: a mode change snaps
+}
+
+void MatchPlay::startUserReplay() { // pmreplay entry 0x42A403
+    if (!replayEnabled_ || replaying()) return;
+    replay_.startUser(); // 0x4365F8 (type 0)
+    if (!replaying()) return;
+    gameCamera_ = camera;
+    setReplayCamera(int(camera.mode())); // 0x57B8E8: the match camera
+    prev_ = cur_;
+}
+
+void MatchPlay::stopUserReplay() { // BUT1 / Esc 0x42A8A0
+    if (replay_.mode() != pr::ReplayDirector::Mode::User) return;
+    replay_.stopUser(); // 0x436698
+    camera = gameCamera_;
+    camera.reset();
+    if (scene_) {
+        cur_ = snapshotOf(world(), clips_, base_, humans_);
+        camera.tick(cur_, 0);
+    }
+    prev_ = cur_;
+}
+
+std::filesystem::path MatchPlay::highlightPath(int slot) { // "%sreplay%02.2d.sav" 0x56DD3C
+    return gameplay::dataDir() / "user" / std::format("replay{:02}.sav", slot);
+}
+
+bool MatchPlay::saveHighlight(int slot, pr::highlight::Header header) const { // 0x43B9D4 -> 0x4369EC
+    const int frames = replay_.buffer.frames(); // 0x44D73C
+    if (frames <= 0) return false;
+    header[7] = pr::highlight::kMagic; // 0x43BA1C
+    header[6] = std::uint32_t(data_->sheets[0].team.id & 0xFFFF) | std::uint32_t(data_->sheets[1].team.id & 0xFFFF) << 16; // team record +0x32
+    const auto bytes = pr::highlight::encode(header, replay_.buffer.exportBlock(frames, pr::highlight::kData), highlightMatchBlock(world()));
+    const auto p = highlightPath(slot);
+    std::filesystem::create_directories(p.parent_path());
+    std::ofstream f(p, std::ios::binary | std::ios::trunc);
+    f.write(reinterpret_cast<const char*>(bytes.data()), std::streamsize(bytes.size()));
+    return bool(f.flush()); // 0x42EDD4 failure -> -1
+}
+
+std::optional<pr::highlight::File> MatchPlay::loadHighlight(int slot) { // 0x436788
+    const auto p = highlightPath(slot);
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(p, ec)) return std::nullopt;
+    return pr::highlight::decode(readFile(p));
+}
+
+bool MatchPlay::playHighlight(const pr::highlight::File& f) { // type 3, played in tick mode 1
+    if (!replayEnabled_ || replaying()) return false;
+    if (!replay_.startLoaded(f.block)) return false;
+    gameCamera_ = camera;
+    setReplayCamera(int(camera.mode()));
+    prev_ = cur_;
+    return true;
 }
 
 // MatchLoop_stepTick modes 1/2: 0x436578(step), then the camera with the replay frame delta.
@@ -364,12 +466,34 @@ void MatchPlay::replayTick() {
     camera.tick(cur_, replay_.cameraFrames() >> 16);
 }
 
+// Transition 0x40422C -> 0x404588 -> 0x4051B4 (type 0, fade out): the last frame is captured (0x404C00,
+// 128-pixel tiles) and drawn modulated by grey b = 0xFF - (k * 0xFF / 9) for k = 0..9, then three black
+// presents (0x40530E), before the callback (0x41B9CC / 0x41BA00) switches. Drawn here as a black overlay
+// of alpha 0xFF - b over the frozen frame. shortcut: the exe blocks its loop during the 13 presents; the
+// port keeps ticking underneath (the switch itself already holds two ticks).
+void MatchPlay::startWipe() {
+    if (!scene_) return;
+    wipeSnap_ = cur_;
+    wipeCam_ = viewCamera();
+    wipeYaw_ = scriptCam_.active() ? scriptCam_.yaw() : camera.yaw();
+    wipe_ = 13;
+}
+
 const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     if (!scene_) throw std::logic_error("MatchPlay::frame without attachRenderer");
     const double t0 = perf ? perf::nowMs() : 0;
     perf::AllocScope a(perf, perf::M::SceneAllocs);
+    if (wipe_ > 0) {
+        const int k = 13 - wipe_--;
+        const int b = k < 10 ? 0xFF - ((k * 0xFF / 9) & 0xFF) : 0;
+        wipeFrame_ = scene_->build(wipeSnap_, wipeCam_, enhanced, wipeYaw_);
+        wipeUi_ = wipeFrame_.ui ? *wipeFrame_.ui : render::SpriteBatch{};
+        wipeUi_.draw(0, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight}, {0, 0, 1, 1}, render::packRgba(0, 0, 0, std::uint8_t(0xFF - b)));
+        wipeFrame_.ui = &wipeUi_;
+        return wipeFrame_;
+    }
     const pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
-    const render::Frame& f = scene_->build(s, camera.camera(), enhanced, camera.yaw());
+    const render::Frame& f = scene_->build(s, viewCamera(), enhanced, scriptCam_.active() ? scriptCam_.yaw() : camera.yaw());
     if (perf) {
         const double ms = perf::nowMs() - t0;
         perf->add(perf::M::Scene, ms);
@@ -549,9 +673,9 @@ struct PerfFrame {
     }
 };
 
-// The original in-match pause menu (DATA/BEART/PMPAUSG): Resume Match (RESM), Quit Match (QUIT),
-// Exit to Windows (EXIT). The other entries (replay, camera/controller select, team management,
-// options, statistics, restart) are not wired.
+// The original in-match pause menu (DATA/BEART/PMPAUSG): Resume Match (RESM), Instant Replay (INST ->
+// pmreplay, 0x426588 -> 0x4267CB), Quit Match (QUIT), Exit to Windows (EXIT). The other entries
+// (camera/controller select, team management, options, statistics, restart) are not wired.
 class PauseMenu {
 public:
     explicit PauseMenu(const std::filesystem::path& gameDir) : res_(gameDir, ui::Language::English) {
@@ -561,7 +685,7 @@ public:
         reset();
     }
     void reset() { screen_->setFocus(screen_->find("RESM")); }
-    enum class Choice { None, Resume, Quit };
+    enum class Choice { None, Resume, Quit, Replay };
     Choice key(std::string_view fej) {
         if (fej != "FEJ_BUTC") {
             screen_->navigate(fej);
@@ -585,17 +709,110 @@ private:
         const std::string& n = screen_->name(o);
         if (n == "RESM") return Choice::Resume;
         if (n == "QUIT" || n == "EXIT") return Choice::Quit;
+        if (n == "INST") return Choice::Replay;
         return Choice::None;
     }
     ui::Resources res_;
     std::unique_ptr<ui::Screen> screen_;
 };
 
+// Instant Replay screen (DATA/BEART/PMREPLAY, handler 0x42A240). Button down (event 0x12, 0x42A517):
+// BUT3 fast forward 0x30000, BUT4 slow forward 0x8000, BUT5 play/pause, BUT6 slow rewind -0x8000, BUT7
+// fast rewind -0x30000, LAR1 / RAR1 previous / next camera (mod 9); button up (ECX = 1) stops any speed
+// but play. BUT1 exits (0x42A8A0), BUT2 saves (pmsave). Keys (event 0x11, table 0x42A218): Esc exits,
+// 1..9 select cameras 0..8. Not reproduced: the gauge / play-pause / camera-name widget updates
+// (0x42A456), the orbit camera's mouse steering (0x42A6A0) and the gate 0x5B3758 on cameras 1, 3, 5.
+class ReplayMenu {
+public:
+    explicit ReplayMenu(const std::filesystem::path& gameDir) : res_(gameDir, ui::Language::English) {
+        for (const auto& ref : ui::listScreens(gameDir))
+            if (ref.name == "PMREPLAY") screen_ = std::make_unique<ui::Screen>(ui::Screen::load(res_, ref));
+        if (!screen_) throw std::runtime_error("PMREPLAY layout not found");
+    }
+    void reset() { screen_->setFocus(screen_->find("BUT5")); }
+    void navigate(std::string_view fej) { screen_->navigate(fej); }
+    [[nodiscard]] std::string focusName() const { return screen_->focus() >= 0 ? screen_->name(screen_->focus()) : std::string(); }
+    std::string hit(int x, int y) {
+        const int o = screen_->hitTest(x, y);
+        if (o >= 0) screen_->setFocus(o);
+        return o >= 0 ? screen_->name(o) : std::string();
+    }
+    render::Image image() { return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw())}; }
+
+private:
+    ui::Resources res_;
+    std::unique_ptr<ui::Screen> screen_;
+};
+
+enum class ReplayAction { None, Exit, Save };
+ReplayAction replayButton(MatchPlay& m, std::string_view n, bool released) { // 0x42A517 / 0x42A2D2
+    if (released) { // ECX == 1
+        if (m.replay().speed() != 0x10000) m.setReplaySpeed(0);
+        return ReplayAction::None;
+    }
+    if (n == "BUT1") return ReplayAction::Exit;
+    if (n == "BUT2") return ReplayAction::Save;
+    if (n == "BUT3") m.setReplaySpeed(0x30000);
+    else if (n == "BUT4") m.setReplaySpeed(0x8000);
+    else if (n == "BUT5") m.setReplaySpeed(m.replay().speed() == 0x10000 ? 0 : 0x10000);
+    else if (n == "BUT6") m.setReplaySpeed(-0x8000);
+    else if (n == "BUT7") m.setReplaySpeed(-0x30000);
+    else if (n == "LAR1") m.setReplayCamera(m.replayCamera() - 1 < 0 ? 8 : m.replayCamera() - 1);
+    else if (n == "RAR1") m.setReplayCamera((m.replayCamera() + 1) % 9);
+    return ReplayAction::None;
+}
+
+// pmsave (0x42A2E5) asks for a name and a slot; here the highlight goes to the first free slot.
+void saveFirstFreeHighlight(const MatchPlay& m) {
+    for (int s = 0; s < 100; ++s) {
+        std::error_code ec;
+        if (std::filesystem::exists(MatchPlay::highlightPath(s), ec)) continue;
+        if (m.saveHighlight(s, {})) log::info("replay: highlight saved to {}", MatchPlay::highlightPath(s).string());
+        else log::warn("replay: highlight save failed");
+        return;
+    }
+}
+
 } // namespace
+
+// Saved highlight reel (LOADHIGH 0x4FE648 -> MatchSetup::highlightSlot): replay type 3 until it ends or
+// ESC; no sim result. Returns false when the reel cannot be loaded or played.
+static bool playHighlightReel(render::Renderer& r, platform::Window& window, const std::filesystem::path& gameDir,
+                              const gameplay::MatchSetup& setup, const MatchPlayOptions& opt) {
+    const auto f = MatchPlay::loadHighlight(setup.highlightSlot);
+    if (!f) {
+        log::warn("highlight: slot {} not loadable ({})", setup.highlightSlot, MatchPlay::highlightPath(setup.highlightSlot).string());
+        return false;
+    }
+    MatchPlay match(gameDir, setup, {});
+    match.setReplayEnabled(true);
+    match.attachRenderer(r, opt.camera, opt.radar, opt.numbers);
+    if (!match.playHighlight(*f)) return false;
+    TickClock clock;
+    std::uint64_t last = SDL_GetTicks();
+    while (match.replaying()) {
+        SDL_Event e;
+        while (SDL_PollEvent(&e)) {
+            if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) return true;
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key == SDLK_ESCAPE) return true;
+            if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat && e.key.key >= SDLK_F1 && e.key.key <= SDLK_F8)
+                match.setReplayCamera(int(e.key.key - SDLK_F1));
+        }
+        const std::uint64_t now = SDL_GetTicks();
+        for (int n = clock.advance(now - last); n > 0 && match.replaying(); --n) match.tick();
+        last = now;
+        if (window.minimized() || !r.present(match.frame(clock.alpha(), opt.enhanced))) SDL_Delay(16);
+    }
+    return true;
+}
 
 std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Window& window, input::Input& in,
                                                const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup,
                                                const MatchPlayOptions& opt) {
+    if (setup.highlightSlot >= 0) { // highlight reel: nothing to ingest (the FE calls matchFinished(false))
+        playHighlightReel(r, window, gameDir, setup, opt);
+        return std::nullopt;
+    }
     std::vector<std::uint32_t> devices;
     std::vector<sim::HumanBinding> humans;
     if (opt.net) { // this machine's devices with a side, in device order = its roster entry (0x466600)
@@ -615,7 +832,25 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         }
     }
     PauseMenu pause(gameDir);
-    bool paused = false;
+    ReplayMenu replayMenu(gameDir);
+    bool paused = false, inReplay = false; // inReplay: screen pmreplay (MatchLoop 0x41B764 plays the user replay)
+    auto replayAct = [&](ReplayAction a) {
+        if (a == ReplayAction::Exit) { // 0x42A8A0 -> previous screen (the pause menu)
+            match.stopUserReplay();
+            inReplay = false;
+            paused = true;
+        } else if (a == ReplayAction::Save) {
+            saveFirstFreeHighlight(match);
+        }
+    };
+    auto pauseChoice = [&](PauseMenu::Choice c, bool& quitFlag) {
+        if (c == PauseMenu::Choice::Resume) paused = false;
+        if (c == PauseMenu::Choice::Quit) quitFlag = true;
+        if (c == PauseMenu::Choice::Replay) { // 0x4267CB: pmreplay
+            match.startUserReplay();
+            if (match.replaying()) paused = false, inReplay = true, replayMenu.reset();
+        }
+    };
     render::TextureId pauseTex = 0;
     render::SpriteBatch overlay;
     TickClock clock;
@@ -638,8 +873,20 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         bool quit = false;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) quit = true;
+            if (inReplay && e.type == SDL_EVENT_KEY_UP && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER || e.key.key == SDLK_SPACE)) {
+                replayAct(replayButton(match, replayMenu.focusName(), true));
+                continue;
+            }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                 const SDL_Keycode k = e.key.key;
+                if (inReplay && k != SDLK_F11) { // event 0x11 (table 0x42A218) and focus navigation
+                    if (k == SDLK_ESCAPE) replayAct(ReplayAction::Exit);
+                    else if (k >= SDLK_1 && k <= SDLK_9) match.setReplayCamera(int(k - SDLK_1));
+                    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) replayAct(replayButton(match, replayMenu.focusName(), false));
+                    else if (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT)
+                        replayMenu.navigate(k == SDLK_UP ? "FEJ_UP" : k == SDLK_DOWN ? "FEJ_DOWN" : k == SDLK_LEFT ? "FEJ_LEFT" : "FEJ_RIGHT");
+                    continue;
+                }
                 if (k == SDLK_F11 || (k == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) {
                     window.toggleFullscreen();
                     continue;
@@ -657,13 +904,20 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 if (!paused && !match.replaying() && k >= SDLK_F1 && k <= SDLK_F8) match.camera.setMode(pr::CameraMode(k - SDLK_F1)); // camera ids 0..7
                 if (paused) {
                     const char* fej = k == SDLK_UP ? "FEJ_UP" : k == SDLK_DOWN ? "FEJ_DOWN" : (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) ? "FEJ_BUTC" : nullptr;
-                    if (fej) {
-                        auto c = pause.key(fej);
-                        if (c == PauseMenu::Choice::Resume) paused = false;
-                        if (c == PauseMenu::Choice::Quit) quit = true;
-                    }
+                    if (fej) pauseChoice(pause.key(fej), quit);
                     continue;
                 }
+            }
+            if (inReplay && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
+                const float mx = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, my = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
+                render::Rect rr = render::fit4x3(w, h);
+                if (rr.w && rr.h) {
+                    const int vx = int((mx * scale - float(rr.x)) * 640 / float(rr.w)), vy = int((my * scale - float(rr.y)) * 480 / float(rr.h));
+                    const std::string n = replayMenu.hit(vx, vy);
+                    if (e.type != SDL_EVENT_MOUSE_MOTION && e.button.button == SDL_BUTTON_LEFT)
+                        replayAct(replayButton(match, n, e.type == SDL_EVENT_MOUSE_BUTTON_UP));
+                }
+                continue;
             }
             if (paused && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
                 const float mx = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, my = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
@@ -672,9 +926,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                     const int vx = int((mx * scale - float(rr.x)) * 640 / float(rr.w)), vy = int((my * scale - float(rr.y)) * 480 / float(rr.h));
                     if (e.type == SDL_EVENT_MOUSE_MOTION) pause.hover(vx, vy);
                     else if (e.button.button == SDL_BUTTON_LEFT) {
-                        auto c = pause.click(vx, vy);
-                        if (c == PauseMenu::Choice::Resume) paused = false;
-                        if (c == PauseMenu::Choice::Quit) quit = true;
+                        pauseChoice(pause.click(vx, vy), quit);
                     }
                 }
                 continue;
@@ -730,9 +982,9 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             }
         }
         render::Frame f = match.frame(paused ? 1.0f : clock.alpha(), opt.enhanced);
-        if (paused) {
+        if (paused || inReplay) {
             if (pauseTex) r.destroyTexture(pauseTex);
-            pauseTex = r.createTexture(pause.image(), render::Wrap::Clamp);
+            pauseTex = r.createTexture(inReplay ? replayMenu.image() : pause.image(), render::Wrap::Clamp);
             overlay = f.ui ? *f.ui : render::SpriteBatch{};
             overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
             f.ui = &overlay;
@@ -773,6 +1025,28 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     std::vector<sim::HumanBinding> humans;
     for (std::size_t i = 0; i < setup.controllerSides.size() && humans.size() < std::size_t(sim::kMaxControllers); ++i)
         if (setup.controllerSides[i]) humans.push_back({int(humans.size()), setup.controllerSides[i] < 0 ? 0 : 1, 0});
+    if (setup.highlightSlot >= 0) { // highlight reel: play it to the end (or maxTicks), shots as usual, empty result
+        const auto f = MatchPlay::loadHighlight(setup.highlightSlot);
+        if (!f) throw std::runtime_error("highlight slot " + std::to_string(setup.highlightSlot) + " not loadable");
+        MatchPlay hm(o.gameDir, setup, {});
+        hm.setReplayEnabled(true);
+        hm.attachRenderer(r, o.camera, o.radar, o.numbers);
+        if (!hm.playHighlight(*f)) throw std::runtime_error("highlight slot " + std::to_string(setup.highlightSlot) + " cannot be played");
+        std::vector<long> hs = o.shotTicks;
+        std::sort(hs.begin(), hs.end());
+        std::size_t next = 0;
+        for (long t = 0; hm.replaying() && (o.maxTicks <= 0 || t < o.maxTicks);) {
+            hm.tick();
+            ++t;
+            for (; next < hs.size() && hs[next] <= t; ++next) {
+                const std::string path = std::format("{}_t{:06d}.png", o.shotStem, t);
+                render::Image img = r.renderOffscreen(hm.frame(1.0f, o.enhanced), o.width, o.height);
+                writeFile(path, formats::encodePng(img.width, img.height, img.rgba));
+                log::info("wrote {} (highlight tick {})", path, t);
+            }
+        }
+        return {};
+    }
     MatchPlay match(o.gameDir, setup, humans);
     match.setReplayEnabled(true);
     match.attachRenderer(r, o.camera, o.radar, o.numbers);

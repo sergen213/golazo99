@@ -5,9 +5,10 @@ match simulation. Every function names its exe address in the source. Exe numeri
 byte-exact with `tools/sim-tables/dump.py` and keep their `// exe 0xADDR` comment. Large data is
 loaded from the user's game files: FCDB.DBI, GEN4TBLS.T, AISEQS.TBI and MOAI.VIV.
 
-Status: **f99_sim links** (with `-DF99_SIM_LINKS=ON`; nm over libf99_sim.a shows no unresolved `f99::sim`
-symbols, and test_sim_players / test_sim_team / f99-simrun link). Match results (event counts, hash
-determinism on a real match) are not recorded here yet. See "Remaining work".
+Status: **f99_sim links** (F99_SIM_LINKS defaults to ON). f99-simrun plays complete deterministic matches
+(goals, restarts, fouls, cards, substitutions, both periods). The whole Sim_advance is **byte-identical to the
+exe** for 15000 ticks (more than one full match of 4-minute halves) under the differential oracle; see
+"Differential oracle" and "Measured match results" below.
 
 Legend: **exact** = transcribed instruction by instruction; **partial** = exact except what is
 listed; **untraced** = isolated behind a named `untraced_*` function (or absent).
@@ -23,7 +24,7 @@ listed; **untraced** = isolated behind a named `untraced_*` function (or absent)
 | 0x4BB0D0 / 0x4BB11C offset by angle | `offsetInDirection` | exact |
 | 0x4BB000 RNG, 0x4BAFD8 seed ("ArCaDe" + seed<<25) | `Rng::next/seed` | exact (the exe's match seed comes from the input module's generator 0x466FD0; replays re-seed with seed+12) |
 | 0x455930 pitch sizes + derived globals | `Pitch::make` | exact |
-| 0x4550C0 Sim_frame | `Sim_frame` | partial: cut-scene script (0x463DD4/0x462824), commentary (0x453E58) and the timed presentation callback list (0x46A7DC) are skipped |
+| 0x4550C0 Sim_frame | `Sim_frame` | partial: commentary (0x453E58) and the timed presentation callback list (0x46A7DC) are skipped; the cut-scene engine (Script_tick 0x463DD4, Script_runActors 0x462824 when 0x6633D8 & 8) runs (aiscript.cpp, docs/formats/AISCRIPT.md) |
 | 0x4DFED4 time-slice dispatch + 0x4DFE80/0x4DFFB8 split list | `Sim_dispatchTimeSlice`, `Sim_initSplitList`, `Sim_scheduleSplit` | exact |
 | 0x454ED8 Sim_advance (game speed, low-byte clear, fast-forward bits 0x40/0x80) | `Sim_advance` | exact except presentation triggers |
 | 0x454E94 frame stamp, 0x4D02AC possession by third, 0x4560D8 territory | sim.cpp | exact |
@@ -73,13 +74,13 @@ Ported by SimRules; the sequences are by Simulation. Exact:
 Restart sequences (queue 0x6675BC, handler table 0x581008):
 - MatchSeq_push 0x471F78, clear 0x471FA8, startNext 0x472344, reset (sequence part of 0x46F2EC): exact.
 - All 16 handlers are ported with frame-exact waits: 1 0x4722E4, 2 0x472244, 3 0x4720A4, 4 0x472ED8, 5 0x4732A8 (card bits 0x4D0338), 6 0x4736F8, 7 0x472C38, 8 0x4727B4, 9 0x4723F8, 10 0x473D5C, 11 0x473F84, 12 0x4737FC, 13 0x473834, 14 0x473938, 15 0x472A08, 16 0x474094.
-- They are partial in one respect: cut-scene scripts take zero time. `CutScene_play` only raises 0x66341C and the script engine stays idle, so `CutScene_isReady` returns -1. That is exactly the exe's path when no script is selected.
+- Cut-scene scripts run through the ported AISCRIPT engine (`simulation/src/aiscript.cpp`): `CutScene_playForEvent` 0x4643F0 selects and starts a script, `CutScene_isReady` 0x46520C / `CutScene_playerReady` 0x465294 wait for it, and `SeqTrigger_busy` 0x474A44 is exact (handlers 0x4678DC / 0x4680F4 / 0x46810C).
 - Camera, referee movement (0x4CB7FC/0x4CB904 on object 0x66764C), whistles, replay and commentary are dropped.
 - Sequences 13/14 wait for the camera to settle (`[0x6676A0] <= 0x20`); without a modelled camera this counts as settled.
 
 Untraced:
 - `untraced_Subs_pending_66E586` / `untraced_Subs_next_49F630`: the substitution queue, filled by the IGM/AI substitution system, which is not ported. It is always empty.
-- `untraced_CutScene_pickEndScript_46549C`: end-of-game script selection.
+- (`CutScene_pickEndScript` 0x46549C is ported in aiscript.cpp.)
 - `untraced_Competition_fullTime_46CDE0`.
 - The training module 0x46D420..0x46DC00 and the set-piece aim helpers 0x44C3E0/0x44C560/0x44C5B4.
 - Referee position 0x667668: `Referee_posI` is still pending.
@@ -216,5 +217,104 @@ field was removed). Not modelled in input: analog sticks (controller +0x30 is ne
 
 Still open:
 1. (done) Anim_evalSkeleton 0x460ACC and Anim_poseExtent 0x4CDD54, see "Animation engine".
-2. f99-simrun JSON log / per-tick hash / `--input` with `Input_assignController`, tests in tests/sim.cmake, and
-   measured match results: not done. No match has been run; there are no event counts or determinism results.
+2. (done) f99-simrun JSON log, per-tick hash, `--input` and `Input_assignController`; the tests are in tests/sim.cmake.
+   Measured results are under "Measured match results".
+3. Scenario to watch, not observed at present: a dispatch 8 from Rules_checkOffside 0x4BC610 on a pass played
+   inside a foul sequence. It clears the queue (Match_onEvent always runs MatchSeq_clear 0x471FA8 first), so seq 5
+   ends with nothing queued and the fast-forward loop 0x454F49 never sees phase 9. This hung seed 9 at
+   45-minute halves while SeqTrigger_busy was a stub returning 0. With the exact busy (AIScript, 0x474A44 +
+   ticked handlers), that match and all 30 seeds finish. The path is exe-identical instruction by instruction.
+
+## Differential oracle (reverse/simulation/oracle)
+
+`simoracle.py` runs FIFA99.EXE code under unicorn (static image, never at runtime) next to the port tool
+`f99-sim-port` (tools/sim-oracle) and compares state byte for byte after every call. `gen_layout.py`
+generates the field map (tools/sim-oracle/layout.inc) from the `// 0xADDR` comments and the record structs
+(PlayerState/TeamState/AnimCtl/KickRequest/KickVec at their static_asserted exe offsets). Pointer fields are
+normalised to ids. Run with:
+`python reverse/simulation/oracle/simoracle.py --port <build>/tools/sim-oracle/f99-sim-port [--only match]`
+(venv with unicorn + pefile). Env `F99_ORACLE_TICKS/SEED/HOME/AWAY/HALF` select the match and
+`F99_ORACLE_SHOW` the number of rows printed. ctest `test_sim_oracle` uses cache `F99_ORACLE_PYTHON` and exits
+77 (skip) without the exe, unicorn or pefile.
+
+Verified identical:
+- Leaf tests: RNG, math/trig, Pitch_setDimensions, Ball_init and its tables, Ball_placeAt, Ball_kick, the
+  trajectory integration (whole ring), consume and collide, and the intercept solvers.
+- `match`: both sides initialise themselves from the same FE data (exe 0x4544D0 / 0x4546F8 / 0x454888 /
+  0x454B14; FE block 0x65EF58 built by the port's FE layer). Then Sim_advance 0x454ED8 runs every tick with all
+  world globals, 22 players + referee, both teams, controllers and the anim engine (69 instances) compared.
+  Teams 0/1, seed 1: 15000 ticks identical, which covers both halves of a 4-minute-half match: kick-offs, throw-ins,
+  corners, goal kicks, fouls, set pieces and keeper play.
+
+Masked or pinned, each with its reason in the source:
+- kick.vec.angle: Kick_planToPoint 0x4D0BF0 hands the caller's EDX record to Kick_plan, which copies 4 dwords.
+  The 4th is whatever follows each caller's 3-dword record, and nothing reads it.
+- match.skillPlayer: cleared by the possession-stats tracker 0x46A9C4 (presentation, not ported); no sim code reads it.
+- State309 0x541468 target local [esp+0x1C]: an uninitialised stack read on the "opponent in 0x304" path.
+  The port uses {0,0,0} (`untraced_staleTarget_541468`) and the oracle writes the same value into the exe frame.
+- Anim clip/key pointers (+0x94/+0xA4/+0xA8 of each instance).
+- The exe gets the ticked SeqTrigger handlers that the match loader registers (0x474C20: 5/6/8/0x1A/0x14 ->
+  0x4678DC camera director, 2 -> 0x4680F4, 0x14 -> 0x46810C replay recorder), so SeqTrigger_busy is
+  compared for real. The immediate dispatch 0x474A00 and the recorder callees 0x44DE58/0x44D610/0x44DEC0 are
+  presentation and are stubbed. Both sides load the cut-scene scripts: the exe runs Script_loadAll 0x40A240 on
+  an AISCRIPT.VIV memory image (0x40A16C stubbed to return it; 112 scripts registered) and the port runs
+  Script_loadAll. Without the exe loader its script table stays empty, while the port selects from the data
+  table. So the booking scene's random pick (0x46484C) desynchronised the RNG (seed 9 at 45-minute halves,
+  tick 12544).
+
+Bugs found by the oracle and fixed, with the exe evidence:
+1. player.hpp defaults: kick.kicker, kick.receiver and f248 are -1 (exe memset = null pointer).
+2. Team_bindFormationSlots sets team+0x0E (0x49EACE).
+3. State004 phase-0 clear test inverted (0x533C95/0x533CC2).
+4. Player_chooseRunTarget: self-exclusion is flags22c bit 2, not 0x200 (0x4DB3D4).
+5. Motion_rootMotionPre stores the unclamped turn in turnDelta (0x4CACFF).
+6. Player_reset 0x4BBA2C always faces the ball. Motion_warpTo head aim uses ECX = look-at.
+7. Anim syncStart: the key cap of 6 applies only to non-looping clips (0x50093C/0x500A1F).
+8. Kick_execute: take + release only when the kicker is not the possessor (0x4D097B).
+9. Player_refreshSpeedCap phase-9 caps (0x4BBE93..0x4BBF26).
+10. Null tests on player-id fields: f1b4 and f1e4 used `== 0` where -1 means null.
+11. Formation_lerpByMentality operand order: base EBX, delta ECX - EBX (0x4CF618/0x4CF620).
+12. Team_attackAi_4D2F24 push-up candidates: the listed conditions select a player instead of skipping
+    him (0x4D3486 -> 0x4D340D).
+13. Motion_update re-reads the anim flags after Anim_moveStep (0x4CB70C).
+14. Player_interceptTarget_542EA0 tests M+0x50/M+0x54 (moveFlags/targetDist), not player+0x50/+0x54.
+15. Sim_frame re-reads the possessor after the team updates (0x4552B2).
+16. Player_avoidPlayer re-reads *EBX at the end (0x532AE3), so aliased callers see the steered point.
+17. Territory percentages are u16 (0x65F43C).
+18. State308 first touch compares against angleBall M+0x70, not facing (0x540A4E).
+19. State281 zone value is taken for the marked player (EAX at 0x53D9A7).
+20. openLofted 0x545FBC: the late branch uses tb - tm (0x54600E).
+21. Match_onEvent: only cases 0/7/8/9 run the next sequence at once (EDI on the 0x471003 tail). Fouls and
+    offsides queue seq 4 after seq 5/6 (0x470FFE).
+22. TeamAI_planAirKick clearance: 0x4DCD5E writes the descent-point-to-mate distance over the kick vector.
+23. Player_dropBallAndReset: the keeper goes to state 4 -> 0x200 (0x4BDF0B).
+24. The shot-setup globals 0x6731F4..0x67321C existed twice (MatchState and PlayerSystem), and 0x6731F4 (a
+    player pointer the exe only zeroes, 0x4BBB3C) was 0 = player 0. So Kick_execute's 0x4D0A20 test armed
+    timer 0x673210 whenever player 0 kicked. Now one copy (`w.pl`, -1 = null) and one reset,
+    Player_resetShotSetup 0x4BBB3C, used by both callers.
+25. Trigger table: registration 0x474C20 sets each handler's active flag. The port started at 0, so the first
+    busy query was never busy (seq 4 step 3 at tick 3). Fixed by AIScript in SeqTriggerState.
+Earlier, from the leaf and short-match runs: State300 esi loop reset, fixed.hpp iabs/octLength wrap, the
+ball hitPost/hitBar `better()` argument order, and CutScene_play scriptState=4 (0x4644E5).
+
+New: Team_convertTacticsIds 0x49E970. When TeamSheet::tactics supplies a front-end tactics block that still
+holds DB ids (byte +2 = 0), it converts the slot tags and taker words to squad indices, as the exe does at
+0x49EC09.
+
+## Measured match results (f99-simrun, build RelWithDebInfo)
+
+- Teams 0/1, 4-minute halves, seeds 1..60: all 60 finish both periods (14727..15706 ticks, about 0.8 s each);
+  23 have a goal. Seed 5 has a goal, foul, free kick and yellow card. Seed 52 has a goal, foul, yellow card,
+  penalty and corner. Seed 15 has an offside.
+- 45-minute halves, seeds 1..30 (30 matches, 162278..163890 ticks, about 1 s per 162k ticks). Per match:
+  goals 3.57 (own goals 0.13; max 8; 2 goalless), shots 196.2, saves 12.7, posts 8.6, crossbars 3.4,
+  corners 7.1, throw-ins 23.6, goal kicks 3.8, fouls 2.8, free kicks 2.7, penalties 0.10, offsides 0.57,
+  yellow cards 0.20, red cards 0.07, substitutions 2.0, crosses 38.4, headers 23.6, catches 22.1. `pass`
+  (1678/match) and `shot` count every executed kick of that kind class (`kickEvent` in kick.cpp: every kind
+  other than cross/shot/header/keeper is `pass`). match_end is raised only for decided matches (draws end with
+  period_end 15).
+- Determinism: the per-tick hashes of two runs are identical (test_sim_determinism). An ASan+UBSan build
+  (build-simharness-asan) gives the same per-tick hashes as the release build (seeds 5/52/15).
+  UBSan reported one wrapping `sub` in closestNormal (player_helpers.cpp; now unsigned, same value)
+  and an aiscript list index of 75; AIScript fixed it (exe list 0x660724 holds 200 entries).
+- The earlier first-half stall (teams 110/69, seed 0x1234) is gone: that match finishes after 162164 ticks.

@@ -72,41 +72,53 @@ MatchLoop_selectMode 0x41BA40 / MatchLoop_stepTick:
 * The sim does not advance during a replay, so the replay is transparent to the match state
   (`test_replay_match`: identical `stateHash` after the same number of sim frames with and without replays).
 
-Not reproduced: the ~13-frame tiled transition wipe 0x4051B4 / 0x404F70 drawn during the switch ticks (the
-native switch is a cut), and the replay-only HUD changes. Network play disables replay (`setReplayEnabled`),
-because lockstep needs every tick to advance the sim.
+Transition 0x40422C (callback 0x41B9CC / 0x41BA00, type 0) → 0x404588 → 0x4051B4: the last frame is captured
+in 128-pixel tiles (0x404C00) and redrawn (0x404F70) modulated by grey 0xFF − (k·0xFF/9) for k = 0..9, then three
+black presents, then the callback runs (13 presents). `MatchPlay::startWipe` draws it as a black overlay over
+the frozen frame for 13 rendered frames; unlike the exe, the loop keeps ticking underneath. Not reproduced: the
+replay-only HUD changes. Network play disables replay (`setReplayEnabled`), because lockstep needs every tick to
+advance the sim.
 
-## User replay and highlights (pause menu, not wired)
+## User replay and highlights (pause menu)
 
-* Pause screen `pmpausg` INST → `pmreplay` (0x426588), BUT2 → `pmsave` (0x42A240). Camera selection
-  `Replay_setCamera` 0x42A1C0 (0x57D880 = CAM1..8 or 8 = orbit `OrbitCam_update` 0x48D18C). Type 0 replays run
-  in tick mode 1 at the user speed (`ReplayDirector::startUser/setSpeed/stopUser`, tested in `test_replay`); the
-  `pmreplay` control logic is not traced, so the pause menu's Instant Replay entry is not wired.
-* Highlight save FUN_004369EC: 8-dword header from the caller, the ring's frames via 0x44DC3C, checksum
-  0x4994D0 at +0x20, written by 0x42EDD4 ("replaysave"). Load FUN_00436788: `user\replay%02.2d.sav`
-  (0x56DD3C, "%sreplay%02.2d.sav"), magic 'FIFA' 0x46494641 at +0x1C, checksum at +0x20, data at +0x24, plays
-  as type 3. Version string "$FIFAVER$REPLAYV14-2-2". Not implemented: there is no native `pmreplay`/`pmsave`
-  screen to reach it.
+* Pause screen `pmpausg` (handler 0x426588) INST → 0x43D5F8(3), screen `pmreplay` (handler 0x42A240: entry
+  msg 2 → 0x42A403, tick 9 → 0x42A456, button 0x12 → 0x42A517, keys 0x11 via table 0x42A218: Esc exits,
+  1..9 select CAM1..8 / orbit). The match loop plays the replay while the screen is `pmreplay` (0x41B764).
+  Buttons: BUT3 / BUT4 / BUT6 / BUT7 speed 0x30000 / 0x8000 / −0x8000 / −0x30000 while held, BUT5 toggles
+  play/stop 0x10000, LAR1 / RAR1 cycle the camera mod 9, BUT1 back to the pause menu, BUT2 save (`pmsave`).
+  Camera selection `Replay_setCamera` 0x42A1C0 (0x57D880 = CAM1..8 or 8 = orbit `OrbitCam_update` 0x48D18C).
+  Native: `PauseMenu::Choice::Replay` → `ReplayMenu` in `app/match_play.cpp`, driving
+  `MatchPlay::startUserReplay/setReplaySpeed/setReplayCamera/stopUserReplay`. Not reproduced: the 0x5B3758
+  gate on cameras 1/3/5, orbit mouse steering 0x42A6A0, the widget highlight updates, and `pmsave`'s name/slot
+  entry (BUT2 saves to the first free slot with an empty name).
+* Highlight save FUN_004369EC: 8-dword header (+0x10 option byte [0x633028] >> 24, +0x14/+0x16 profile words
+  0x66C646, +0x18/+0x1A team ids, +0x1C 'FIFA' 0x46494641), CRC-16 0x4994D0 (table 0x586888, CRC-16/ARC with
+  initial 0xFBEA) at +0x20 over [+0x24, +0x10AFC), the ring block 0x44DC3C / 0x44DEEC at +0x24 (u32 n, latest
+  0x2F4 record, n delta entries, ≤ 0x10000 bytes, zero-padded), the 0xAB8-byte match block at +0x10024. Load
+  FUN_00436788: `user\replay%02.2d.sav` (0x56DD3C), magic and checksum checked, plays as type 3 (0x44DAB0 with
+  a block, 0x44E1C8). Native: `presentation::highlight::{encode, decode, checksum}`,
+  `ReplayBuffer::exportBlock/startBlock`, `ReplayDirector::startLoaded`; `MatchPlay::saveHighlight(slot)`,
+  `loadHighlight(slot)`, `playHighlight(file)`, `highlightPath(slot)` (`<data dir>/user/replayNN.sav`).
+  `highlightMatchBlock` (app/replay_record.cpp) fills the match-block fields the port models (counts, pitch,
+  score, elapsed seconds); the team record / player / kit / stadium words stay zero.
+* LOADHIGH playback: `loadHighlight(slot)` → construct a `MatchPlay` for the teams in header +0x18/+0x1A,
+  `setReplayEnabled(true)`, `playHighlight(file)`, then `tick()` with `setReplaySpeed` / `setReplayCamera`.
+  Playback positions run 1..n, so the oldest exported frame is not shown (as in 0x44D744).
 
-## Cut-scenes (AISCRIPT.VIV, not implemented)
+## Cut-scenes (AISCRIPT.VIV, ported)
 
-`DATA/CMN/AI/AISCRIPT.VIV`: `sctable.sti` (u32 count + 139 × 0x30 records, `Script_copyTable` 0x462114) and
-`*.sci` scripts (`Script_register` 0x4625E0: id → category ((id & 0xFF0) >> 4) − 1, 0xBC-byte category slots at
-0x663B88, version u16 0x44 at +0xC, section pointers +0x1C..+0x34 from counts +0x10..+0x1A). Engine
-0x462000–0x4655C4: `Script_initEngine` 0x464344, `CutScene_playForEvent` 0x4643F0 (event 6 goal, 0xA booking,
-0xC kick-off → masks 0x10 / 0x60 / 0xB0, 0x14 / 0x15 half-time / full-time; needs ≥ 6 players per side),
-`Script_pickForCategory` 0x4628FC (random, win/lose filter header +4 flags 0x40/0x80), `Script_start`
-0x464CD4 (anchor/mirroring 0x6633CC..D4 per category), `Script_tick` 0x463DD4 (state 0x6633D8: 1 idle,
-2 start, 4 running, 8 playing; 60 Hz script clock 0x663308), per-frame event runner 0x463F58 (sound
-`Script_execSoundEvent` 0x463004, camera `Script_execCameraEvent` 0x46312C, actor `Script_execActorEvent`
-0x4637B0, ball 0x463D10), `CutScene_isReady` 0x46520C (polled by seqs 3/5/7/8/9/0xF). Actor events drive
-players through `Anim_playScriptSequence` 0x4CDB70; camera events drive camera mode 25 (ScriptCam 0x4E821C,
-docs/reverse/MATCH_CAMERAS.md). Everything is gated by rules bit 0x40 (options +0x2C Cinemas). Status: RE only.
-The port models the engine with no script loaded (DAT_006648BC == 0: `CutScene_isReady` /
-`CutScene_playerReady` in rules.cpp report ready unless 0x6633D8 & 2), so restarts proceed without the
-scripted scenes and camera even with Cinemas on.
-Sim_frame 0x4550C0 calls the per-frame runner 0x462824 (call at 0x455378, → 0x463F58 per scripted actor);
-`Script_tick` runs from the same frame loop.
+Format and opcodes: docs/formats/AISCRIPT.md. The engine 0x462000–0x4655C4 is ported in
+`simulation/src/aiscript.cpp` (`f99/sim/aiscript.hpp`): `Script_initEngine` 0x464344, `Script_loadAll` 0x40A240,
+`CutScene_playForEvent` 0x4643F0 (event 6 goal, 0xA booking, 0xC kick-off → masks 0x10 / 0x60 / 0xB0, 0x14 /
+0x15 half-time / full-time; needs ≥ 6 players per side), `Script_pickForCategory` 0x4628FC, `Script_start`
+0x464CD4, `Script_tick` 0x463DD4 (state 0x6633D8: 1 idle, 2 start, 4 running, 8 playing; 60 Hz clock 0x663308),
+the per-actor runner 0x463F58 called from Sim_frame through 0x462824 (instead of Players_animate while
+0x6633D8 & 8), event executors (sound 0x463004 → `EventType::ScriptSound`, camera 0x46312C →
+`World::scriptCam`, actor 0x4637B0 → `Anim_playScripted` with script anims id ≥ 0x1C4 registered by 0x4CC810,
+ball 0x463D10), `CutScene_isReady` 0x46520C, `CutScene_playerReady` 0x465294, `CutScene_pickEndScript` 0x46549C,
+and the exact `SeqTrigger_busy` 0x474A44. Ids 0xA, 0xD and 0x15 play even with Cinemas (rules 0x40) off, as in
+the exe. Camera events drive camera mode 25 (`presentation::ScriptCam`, update 0x4E821C, starters
+0x4E7EAC..0x4E81DC; trigger 0x2D begins, 0x2E / 0x25 end; shortcut: no 0x4E9954 smoothing).
 
 ## Tests
 
@@ -114,7 +126,12 @@ Sim_frame 0x4550C0 calls the per-frame runner 0x462824 (call at 0x455378, → 0x
   trigger handlers, auto replay length and the tick-mode switch.
 * `test_replay_match` (F99_GAME_DIR): two runs record identical streams; the ring rewound from the newest to the
   oldest record and played forward again decodes every record byte-identical; an auto replay after a goal
-  plays and leaves the sim state hash unchanged.
-* Screenshots: `fifa99 --scene match --match-ticks 8950 --match-shots 8640,8690,8696,8750,8820,8890,8920
-  --screenshot r.png` (sim of 2026-11-27: goal, auto replay of 219 records from tick 8691, back to the kick-off
-  by 8920; viewed). The tick moves whenever the simulation changes; the log line `replay: auto replay` gives it.
+  plays and leaves the sim state hash unchanged (seed 0x4242: goal before tick 900, replay from tick 1096).
+* `test_highlight` (no game data): CRC value, block export from a wrapped ring, file encode/decode, rejected
+  corrupt checksum / missing magic, type-3 playback reproducing every exported record.
+* `test_aiscript` (F99_GAME_DIR): all 139 scripts parse, every clip resolves in MOAI, two runs with Cinemas on
+  play the same scenes with the same state hash.
+* Screenshots: `fifa99 --scene match --seed 0x4242 --match-ticks 1400 --match-shots 1000,1060,1100,1335
+  --screenshot r.png` (goal celebration scene with the script camera at 1000/1060, auto replay at 1100,
+  kick-off at 1335; viewed); `--match-ticks 260 --match-shots 40,120,250` shows the walk-out intro scene.
+  The ticks move whenever the simulation changes; the log line `replay: auto replay` gives it.

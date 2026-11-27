@@ -12,6 +12,7 @@
 
 #include <array>
 #include <cstdint>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -119,6 +120,12 @@ public:
     [[nodiscard]] int frames() const { return count_ + 1; }       // 0x44D73C
     [[nodiscard]] int position() const { return pos_; }           // 0x57F5C8
     [[nodiscard]] std::size_t ringBytes() const;                  // bytes between oldest and write
+    // Highlight block 0x44DC3C (EAX = frames, EBX = max bytes): u32 n, the latest record (0x2F4), then the
+    // newest n delta entries in ring order (0x44DEEC); n shrinks until it fits. Empty when nothing is recorded.
+    [[nodiscard]] std::vector<std::uint8_t> exportBlock(int frames, std::size_t maxBytes = kBytes) const;
+    // 0x44DAB0 with EAX = a loaded block (highlight type 3): the block's entries replace the ring for
+    // playback (table 0x44E1C8). Returns frames available (n + 1) or 0. The block must outlive playback.
+    int startBlock(std::span<const std::uint8_t> block);
 
 private:
     std::size_t entrySize(std::size_t off) const { return std::size_t(ring_[off]) << 8 | ring_[off + 1]; }
@@ -138,7 +145,29 @@ private:
     std::int32_t alpha_ = 0;             // 0x57F5E4
     ReplayRecord play_{}, next_{};       // 0x632F6C / 0x632F68
     std::vector<std::size_t> table_;     // 0x632F40: delta k turns frame k into frame k + 1
+    const std::uint8_t* src_ = nullptr;  // bytes table_ indexes: the ring or a loaded block
 };
+
+// Highlight files user\replay%02.2d.sav: save FUN_004369EC (written by 0x42EDD4), load FUN_00436788.
+// Layout: +0x00 the caller's 8-dword header (+0x1C magic 'FIFA' 0x46494641, set by 0x43BA1C), +0x20
+// CRC-16 0x4994D0 of the next 0x10AD8 bytes, +0x24 the replay block (0x44DC3C, at most 0x10000
+// bytes, zero padded), +0x10024 the 0xAB8-byte match block 0x5A3328 (0x402FEC / restored by 0x403238).
+namespace highlight {
+inline constexpr std::uint32_t kMagic = 0x46494641;
+inline constexpr std::size_t kHeader = 0x20, kData = 0x10000, kExtra = 0xAB8, kFileSize = 0x24 + kData + kExtra;
+using Header = std::array<std::uint32_t, 8>;
+// 0x4994D0: CRC-16/ARC (table 0x586888 = poly 0xA001 reflected), initial value 0xFBEA.
+[[nodiscard]] std::uint32_t checksum(std::span<const std::uint8_t> bytes);
+[[nodiscard]] std::vector<std::uint8_t> encode(const Header& header, std::span<const std::uint8_t> block,
+                                               std::span<const std::uint8_t> extra);
+struct File {
+    Header header{};
+    std::vector<std::uint8_t> block; // kData bytes: u32 n, record, entries (then padding)
+    std::vector<std::uint8_t> extra; // kExtra bytes
+};
+// 0x436788: -1 unreadable (caller), magic != 'FIFA' -> nullopt, checksum mismatch (-2) -> nullopt.
+[[nodiscard]] std::optional<File> decode(std::span<const std::uint8_t> file);
+} // namespace highlight
 
 // Replay control (0x436490..0x436698 state 0x62C74E..0x62C768) and the auto-replay part of the match
 // tick-mode machine (MatchLoop_selectMode 0x41BA40 / MatchLoop_stepTick 0x41B8AC).
@@ -164,6 +193,9 @@ public:
     // tick, negative = rewind).
     void startUser();
     void stopUser();
+    // Loaded highlight (0x436788 sets type 3; 0x4365F8 plays the block through 0x44DAB0 at the user
+    // speed, tick mode 1). Returns false when the block has no frames.
+    bool startLoaded(std::vector<std::uint8_t> block);
     void setSpeed(std::int32_t speed16) { speed_ = speed16; }
     [[nodiscard]] std::int32_t speed() const { return speed_; }
     [[nodiscard]] int progressPercent() const; // 0x436540
@@ -193,6 +225,7 @@ private:
     int hold_ = 0; // ticks left in the tick-mode switch (modes 3 / change ticks): nothing runs
     struct Ticked { int id; std::int32_t fired; bool active; };
     std::vector<Ticked> ticked_;
+    std::vector<std::uint8_t> loaded_; // 0x62C76C: loaded highlight block (type 3)
 };
 
 } // namespace f99::presentation

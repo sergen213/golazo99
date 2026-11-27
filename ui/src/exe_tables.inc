@@ -393,3 +393,12 @@ constexpr std::pair<std::uint32_t, std::uint32_t> kTextColours[16] = {
     {0xffffffff, 0x00000000},
     {0xffffffff, 0xff000000},
 };
+// FE video object id -> file (VA 0x57ec90, 0x43e464; path as stored, '\' separators).
+constexpr const char* kVideoFiles[24] = {"DATA/VIDEO/EALOGO.MAD", "DATA/VIDEO/INTROPC.MAD", "DATA/VIDEO/EALOGO.MAD", "DATA/VIDEO/LIVERP.MAD", "DATA/VIDEO/MANCHEST.MAD", "DATA/VIDEO/TORINO.MAD", "DATA/VIDEO/MILAN.MAD", "DATA/VIDEO/MADRID.MAD", "DATA/VIDEO/BARCELO.MAD", "DATA/VIDEO/MUNICH.MAD", "DATA/VIDEO/DORT.MAD", "DATA/VIDEO/LONDON.MAD", "DATA/VIDEO/ROTTER.MAD", "DATA/VIDEO/LISBON.MAD", "DATA/VIDEO/PARIS.MAD", "DATA/VIDEO/MONACO.MAD", "DATA/VIDEO/GOTH.MAD", "DATA/VIDEO/GLASGOW.MAD", "DATA/VIDEO/EALOGO.MAD", "DATA/VIDEO/KIEV.MAD", "DATA/VIDEO/ISTANBUL.MAD", "DATA/VIDEO/TRON.MAD", "DATA/VIDEO/BRONDY.MAD", "DATA/VIDEO/CREDITS.MAD"};
+// Video scale mode by measured CPU clock (VA 0x57ecf0, 0x43d848): first row with clock < bound, else 0.
+constexpr std::array<std::array<std::uint32_t, 3>, 4> kVideoModes = {{
+    {0x5f5e100, 0x0, 0x0},
+    {0x9e4f580, 0x0, 0x1},
+    {0xbebc200, 0x0, 0x2},
+    {0x3b9ac9ff, 0x0, 0x3},
+}};

@@ -286,9 +286,10 @@ void Match_setupOptions(World& w) {
     MatchState fresh;             // memset 0x65F22C (0xC4), 0x6675D0 (0x154), 0x65F1C0 (0x6C), 0x667410
     fresh.periods[0] = w.match.periods[0];
     w.match = fresh;
-    // 0x4545E9.. Players_initArrays 0x4511D0, 0x4BB9E0, Script_initEngine 0x464344 (presentation)
+    // 0x4545E9.. Players_initArrays 0x4511D0, 0x4BB9E0, Script_initEngine 0x464344
     Players_initArrays_4511D0(w);
     Players_init_4BB9E0(w);
+    Script_initEngine(w);         // 0x464344 at 0x45464D
     Sim_initSplitList(w);         // FUN_004DFE80 at 0x454652
     Formation_init(w);            // Formation_loadTables 0x4CE374
     Anim_initTables_4CC6B0(w);    // 0x4CC6B0 (0x4CB2C4 is an empty function)
@@ -473,13 +474,7 @@ void Match_resetPhase(World& w) {
         const Vec3 centre{0, 0, 0}; // 0x65F38C centre spot
         Ball_placeAt(w, centre);
     }
-    // FUN_004BBB3C (AI timers; DAT_00673210 lives in FrameTime)
-    m.ai6731f4 = 0;
-    const std::int32_t r = static_cast<std::int32_t>(w.rng.next() & 3);
-    m.ai673218 = m.ai673214 = 0;
-    w.time.timer673210 = 0;
-    m.ai67320c = m.ai67321c = 0;
-    m.ai673208 = r;
+    Player_resetShotSetup(w); // 0x4BBB3C
 }
 
 void Match_setPhase(World& w, int phase, int team) {
@@ -581,9 +576,7 @@ void Match_handicap(World& w, int level) {
 
 void Match_updateRules(World& w) {
     MatchState& m = w.match;
-    // Script_tick 0x463DD4 (runs earlier in Sim_frame): a cut-scene request without a script
-    // (state 4) returns to idle on the next tick.
-    if (m.scriptState & 4) m.scriptState = 1;
+    // (The cut-scene engine Script_tick 0x463DD4 runs earlier in Sim_frame.)
     w.pl.current = -1; // DAT_0065F2A4 = 0
     if (m.rulesMode == 0) {
         MatchClock_update(w);
@@ -853,7 +846,7 @@ void Match_onEvent(World& w, int event, int team) {
     case 0: // kick-off
         m.status |= 2;
         m.restartType = 0;
-        CutScene_play(w, 0xc);
+        CutScene_playForEvent(w, 0xc);
         Match_setPhase(w, 0xc, m.phaseTeam);
         SeqTrigger_fire(w, 1); // 0x470FF3
         MatchSeq_push(w, 3);
@@ -1024,7 +1017,7 @@ void Match_onShootoutEvent(World& w, int event, int team) {
         const int other = team == 0 ? 1 : 0;
         const int k = findKeeper(w, other);
         if (w.teams[other].f1e4 >= 0 && k >= 0) Player_reset(w, k, nullptr, 6); // 0x4BBA2C(EDX 0, EBX 6)
-        CutScene_play(w, 0xc);
+        CutScene_playForEvent(w, 0xc);
         SeqTrigger_fire(w, 1); // 0x47178D
         Match_setPhase(w, 0xc, m.phaseTeam);
         MatchSeq_push(w, 3);
@@ -1169,7 +1162,7 @@ void Match_onPresentationEvent(World& w, int event, int team) {
     }
     m.restartType = 0xe;
     Match_setPhase(w, 0x15, team);
-    CutScene_play(w, 0x15);
+    CutScene_playForEvent(w, 0x15);
     MatchSeq_push(w, 0x10);
     MatchSeq_startNext(w, 1);
 }
@@ -1600,9 +1593,7 @@ void Referee_onPhase_470C80(World& w, int kind) {
 // and the 16 frame-driven handlers of table 0x581008, ported from the disassembly. Presentation
 // calls inside them are dropped: sounds (0x4A273C/0x4A3214), replay (0x4D9D14), commentary
 // (0x4D45A0), SeqTrigger fire (PTR 0x581BB0). Referee calls (0x470C80/0x4CB7FC/0x4CB904) are kept.
-// Cut-scene scripts are not modelled: CutScene_play only raises DAT_0066341C (as 0x4643F0 does
-// first) and the script engine stays idle (DAT_006633D8 = 1), so every "wait for script" step
-// completes at once, exactly like the exe when no script is selected.
+// Cut-scene requests go to the script engine (aiscript.cpp): CutScene_playForEvent 0x4643F0.
 
 namespace {
 
@@ -1641,8 +1632,6 @@ bool scriptDone(const World& w) {
 bool framesAbove(const World& w, int v) { return static_cast<u32>(w.match.seqFrames) > static_cast<u32>(v); }
 
 // Substitution queue 0x66E586 + t*0x2C: pending substitutions (squad.cpp).
-// 0x46549C: picks an end-of-game cut-scene (EG*/EM* scripts); scripts are not modelled.
-int untraced_CutScene_pickEndScript_46549C(World&) { return 0; }
 // 0x46CDE0: season/competition bookkeeping at full time outside friendlies (game modes != 0/6).
 void untraced_Competition_fullTime_46CDE0(World&) {}
 
@@ -1745,7 +1734,7 @@ void seq9PeriodEnd(World& w) { // 0x4723F8
         return;
     case 1:
         if (!framesAbove(w, 30)) return;
-        CutScene_play(w, m.nextPhase);
+        CutScene_playForEvent(w, m.nextPhase);
         m.flags278 &= ~0x20u;
         seqNext(m);
         return;
@@ -1769,7 +1758,7 @@ void seq9PeriodEnd(World& w) { // 0x4723F8
         if (w.opt.rules & 0x40) return; // cinemas option: the scene still runs
         [[fallthrough]];
     case 5:
-        if (m.phase != 0xe && untraced_CutScene_pickEndScript_46549C(w)) {
+        if (m.phase != 0xe && CutScene_pickEndScript(w)) {
             m.flags278 |= 0x20;
             seqNext(m);
         } else {
@@ -1780,7 +1769,7 @@ void seq9PeriodEnd(World& w) { // 0x4723F8
         ffOff(w, 3);
         return;
     case 6:
-        CutScene_play(w, 0x15);
+        CutScene_playForEvent(w, 0x15);
         m.flags278 &= ~0x20u;
         seqNext(m);
         return;
@@ -1823,7 +1812,7 @@ void seq8ShootoutMiss(World& w) { // 0x4727B4
     case 1:
         if (!framesAbove(w, 30)) return;
         m.flags278 &= ~0x20u;
-        CutScene_play(w, 6);
+        CutScene_playForEvent(w, 6);
         seqNext(m);
         [[fallthrough]];
     case 2:
@@ -1860,7 +1849,7 @@ void seq15NearMiss(World& w) { // 0x472A08
     switch (m.seqStep) {
     case 0:
         Match_setPhase(w, 0x14, m.phaseTeam);
-        CutScene_play(w, 0x14);
+        CutScene_playForEvent(w, 0x14);
         m.flags278 |= 0x20;
         seqNext(m);
         return;
@@ -1912,7 +1901,7 @@ void seq7GoalCelebration(World& w) { // 0x472C38
     case 1:
         if (SeqTrigger_busy(w, 2)) return;
         if (!framesAbove(w, 90)) return;
-        CutScene_play(w, (m.phase == 6 || m.periodType == 3) ? 6 : 0xd);
+        CutScene_playForEvent(w, (m.phase == 6 || m.periodType == 3) ? 6 : 0xd);
         m.flags278 &= ~0x20u;
         seqNext(m);
         return;
@@ -2060,7 +2049,7 @@ void seq5FoulAndBooking(World& w) { // 0x4732A8
             if (m.card == 2) m.flags278 |= 0x8000;
             w.emit(m.card == 2 ? EventType::RedCard : EventType::YellowCard, t, p, m.foulClass, second ? 1 : 0);
         }
-        CutScene_play(w, 0xa);
+        CutScene_playForEvent(w, 0xa);
         Team_setPlayersState(w, 0, 0x18f, 0xff, 0xff);
         Team_setPlayersState(w, 1, 0x18f, 0xff, 0xff);
         m.f294 = m.victim;
@@ -2337,23 +2326,6 @@ void MatchSeq_run(World& w, int id) { // table 0x581008
     }
 }
 
-int SeqTrigger_busy(const World&, int) { return 0; } // PTR 0x581BB4: presentation triggers never block
-void SeqTrigger_fire(World& w, int id) { w.emit(EventType::Trigger, -1, -1, id); } // PTR 0x581BB0: log only
-
-// 0x4643F0 with DAT_0065EF54 & 0x40 clear (the script path 0x46442B is not modelled): DAT_0066341C = 1,
-// then 0x4644BE.. state 4 (Script_tick 0x463DD4 returns it to idle on the next tick).
-void CutScene_play(World& w, int) {
-    w.match.cutScene = 1;
-    w.match.scriptState = 4; // 0x4644E5
-}
-
-int CutScene_isReady(const World& w) { return (w.match.scriptState & 2) ? 0 : -1; } // 0x46520C, no script
-// 0x465294 (EAX = player): with no script loaded (DAT_006648BC == 0, the CutScene_play path the port
-// models) it returns 0 while the engine is running (DAT_006633D8 & 2) and -1 (ready) otherwise.
-int CutScene_playerReady(const World& w, int) { return (w.match.scriptState & 2) ? 0 : -1; }
-// DAT_00663420: set to 1 only at 0x4646A9 right before CutScene_play selects a script (0x100/0x120)
-// and cleared by 0x462C69 / 0x463F4B; never set on the no-script path.
-int CutScene_active663420(const World&) { return 0; }
 // DAT_0066741C: written only by the training module (0x46D44F / 0x46D68A); zeroed with the
 // 0x667410 block by Match_setupOptions.
 int Training_ctrl66741C(const World& w) { return w.match.trainCtrl; }
