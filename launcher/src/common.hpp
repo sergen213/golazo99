@@ -20,6 +20,7 @@ Paths paths();
 
 struct GpuInfo {
     std::string name, type, apiVersion, driverName, driverInfo, driverVersion, uuid; // uuid: pipelineCacheUUID hex
+    bool rayQuery = false; // VK_KHR_acceleration_structure + VK_KHR_ray_query (RT shadows / GI)
 };
 struct VulkanInfo {
     bool loader = false;         // vkCreateInstance succeeded

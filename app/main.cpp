@@ -35,7 +35,9 @@ constexpr const char* kUsage =
     "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa] [--msaa 1|2|4|8] [--render-scale F] [--aa off|fxaa]\n"
     "              [--filter nearest|bilinear|trilinear|aniso] [--anisotropy N] [--shadows on|off] [--shadow-res N]\n"
     "              [--hud-scale PCT] [--hud-anchor on|off] [--ui-upscale on|off] [--output-filter nearest|integer|sharp|crt]\n"
-    "              [--vsync on|off] [--fps-limit N (0 = off)]\n"
+    "              [--vsync on|off] [--fps-limit N (0 = off)] [--gfx KEY=VALUE ...]\n"
+    "  --gfx sets one lit-pipeline [graphics] key of settings.ini (upscaler, sharpness, frame_generation, ao,\n"
+    "  contact_shadows, rt_shadows, gi, bloom, auto_exposure, tonemapper, hdr_output, hdr_peak_nits, ...; docs/RENDERER.md).\n"
     "              [--screenshot out.png --width W --height H] [--fullscreen] [--frames N] [--smoke]\n"
     "              [--pitch NM|CD|...] [--game-dir DIR] [--vk-validation] [--windowed]\n"
     "  Defaults come from settings.ini (fifa99-launcher; $F99_CONFIG overrides its path); the\n"
@@ -58,6 +60,24 @@ std::uint32_t parseUint(std::string_view s) {
     auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
     if (ec != std::errc{} || p != s.data() + s.size() || v == 0) throw std::invalid_argument("expected a positive integer, got '" + std::string(s) + "'");
     return v;
+}
+
+// Lit-pipeline keys of [graphics] -> RenderSettings (the enums share their order).
+void applyLit(const config::GraphicsSettings& g, render::RenderSettings& s) {
+    s.upscaler = render::Upscaler(int(g.upscaler));
+    s.sharpness = g.sharpness;
+    s.frameGeneration = g.frameGeneration;
+    s.ao = render::AmbientOcclusion(int(g.ao));
+    s.contactShadows = g.contactShadows;
+    s.rtShadows = g.rtShadows;
+    s.gi = render::GlobalIllumination(int(g.gi));
+    s.bloom = g.bloom;
+    s.autoExposure = g.autoExposure;
+    s.tonemapper = render::Tonemapper(int(g.tonemapper));
+    s.hdrOutput = g.hdrOutput;
+    s.hdrPeakNits = float(g.hdrPeakNits), s.hdrPaperWhiteNits = float(g.hdrPaperWhiteNits);
+    s.filmGrain = g.filmGrain, s.vignette = g.vignette, s.chromaticAberration = g.chromaticAberration;
+    s.depthOfField = g.depthOfField, s.motionBlur = g.motionBlur;
 }
 
 int run(int argc, char** argv) {
@@ -97,6 +117,8 @@ int run(int argc, char** argv) {
     settings.hudAnchor = gs.hudAnchor;
     settings.uiUpscale = gs.uiUpscale;
     settings.outputFilter = render::OutputFilter(int(gs.outputFilter));
+    applyLit(gs, settings);
+    std::string gfxOverrides; // --gfx lines, applied over settings.ini
     cfg.presentMode = gs.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
     cfg.frameLimit = gs.fpsLimit;
     cfg.validation = cfg.validation || gs.validation;
@@ -181,6 +203,13 @@ int run(int argc, char** argv) {
             else if (a == "--hud-anchor") settings.hudAnchor = on;
             else if (a == "--ui-upscale") settings.uiUpscale = on;
             else cfg.presentMode = on ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+        } else if (a == "--gfx") {
+            const std::string_view kv = next();
+            if (kv.find('=') == std::string_view::npos) throw std::invalid_argument("--gfx KEY=VALUE");
+            gfxOverrides += std::string(kv) + "\n";
+            auto r = config::parse(config::serialize(loaded.settings) + "\n[graphics]\n" + gfxOverrides);
+            if (!r.warnings.empty()) throw std::invalid_argument("--gfx " + std::string(kv) + ": " + r.warnings.front());
+            applyLit(r.settings.graphics, settings);
         } else if (a == "--aa") {
             auto v = next();
             if (v == "off") settings.postAA = render::PostAA::None;

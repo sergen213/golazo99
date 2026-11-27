@@ -85,6 +85,7 @@ VulkanInfo queryVulkan() {
     F99_VK(inst, vkEnumeratePhysicalDevices);
     F99_VK(inst, vkGetPhysicalDeviceProperties);
     F99_VK(inst, vkGetPhysicalDeviceProperties2);
+    F99_VK(inst, vkEnumerateDeviceExtensionProperties);
     F99_VK(inst, vkDestroyInstance);
 #undef F99_VK
     std::uint32_t n = 0;
@@ -111,6 +112,12 @@ VulkanInfo queryVulkan() {
                   ""};
         if (hasDriver) g.driverName = drv.driverName, g.driverInfo = drv.driverInfo;
         for (auto b : p.pipelineCacheUUID) g.uuid += std::format("{:02x}", b);
+        std::uint32_t ne = 0;
+        vkEnumerateDeviceExtensionProperties(d, nullptr, &ne, nullptr);
+        std::vector<VkExtensionProperties> exts(ne);
+        vkEnumerateDeviceExtensionProperties(d, nullptr, &ne, exts.data());
+        auto has = [&](std::string_view e) { return std::ranges::any_of(exts, [&](const VkExtensionProperties& x) { return e == x.extensionName; }); };
+        g.rayQuery = has(VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) && has(VK_KHR_RAY_QUERY_EXTENSION_NAME);
         r.gpus.push_back(std::move(g));
     }
     vkDestroyInstance(inst, nullptr);

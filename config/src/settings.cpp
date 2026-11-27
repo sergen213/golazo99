@@ -42,6 +42,24 @@ constexpr std::string_view kWindow[] = {"windowed", "borderless", "fullscreen"};
 constexpr std::string_view kFilter[] = {"nearest", "linear", "anisotropic", "bilinear"};
 constexpr std::string_view kOutputFilter[] = {"nearest", "integer", "sharp", "crt"};
 constexpr std::string_view kPostAA[] = {"off", "fxaa"};
+constexpr std::string_view kUpscaler[] = {"off", "taa", "fsr_native", "fsr_quality", "fsr_balanced", "fsr_performance"};
+constexpr std::string_view kAo[] = {"off", "ssao", "gtao"};
+constexpr std::string_view kGi[] = {"off", "ambient", "raytraced"};
+constexpr std::string_view kTonemapper[] = {"aces", "agx", "reinhard"};
+// [graphics] on/off keys of the enhanced lit pipeline, in file order.
+constexpr std::pair<std::string_view, bool GraphicsSettings::*> kLitBools[] = {
+    {"frame_generation", &GraphicsSettings::frameGeneration},
+    {"contact_shadows", &GraphicsSettings::contactShadows},
+    {"rt_shadows", &GraphicsSettings::rtShadows},
+    {"bloom", &GraphicsSettings::bloom},
+    {"auto_exposure", &GraphicsSettings::autoExposure},
+    {"hdr_output", &GraphicsSettings::hdrOutput},
+    {"film_grain", &GraphicsSettings::filmGrain},
+    {"vignette", &GraphicsSettings::vignette},
+    {"chromatic_aberration", &GraphicsSettings::chromaticAberration},
+    {"depth_of_field", &GraphicsSettings::depthOfField},
+    {"motion_blur", &GraphicsSettings::motionBlur},
+};
 
 struct ActionInfo {
     std::string_view key, label;
@@ -156,6 +174,10 @@ std::string_view name(WindowMode v) { return kWindow[std::size_t(v)]; }
 std::string_view name(TextureFilter v) { return kFilter[std::size_t(v)]; }
 std::string_view name(OutputFilter v) { return kOutputFilter[std::size_t(v)]; }
 std::string_view name(PostAA v) { return kPostAA[std::size_t(v)]; }
+std::string_view name(Upscaler v) { return kUpscaler[std::size_t(v)]; }
+std::string_view name(AmbientOcclusion v) { return kAo[std::size_t(v)]; }
+std::string_view name(GlobalIllumination v) { return kGi[std::size_t(v)]; }
+std::string_view name(Tonemapper v) { return kTonemapper[std::size_t(v)]; }
 
 std::string_view actionKey(Action a) { return kActions[std::size_t(a)].key; }
 std::string_view actionLabel(Action a) { return kActions[std::size_t(a)].label; }
@@ -340,7 +362,31 @@ struct Parser {
                 setBool(sec, k, v, g.hudAnchor);
             else if (k == "ui_upscale")
                 setBool(sec, k, v, g.uiUpscale);
-            else if (k == "fps_limit" || k == "anisotropy" || k == "hud_scale") {
+            else if (k == "upscaler")
+                setEnum(sec, k, v, kUpscaler, g.upscaler);
+            else if (k == "ao")
+                setEnum(sec, k, v, kAo, g.ao);
+            else if (k == "gi")
+                setEnum(sec, k, v, kGi, g.gi);
+            else if (k == "tonemapper")
+                setEnum(sec, k, v, kTonemapper, g.tonemapper);
+            else if (auto b = std::ranges::find(kLitBools, k, &std::pair<std::string_view, bool GraphicsSettings::*>::first); b != std::end(kLitBools))
+                setBool(sec, k, v, g.*(b->second));
+            else if (k == "sharpness") {
+                auto d = parseDouble(v);
+                if (d && *d >= 0.0 && *d <= 1.0)
+                    g.sharpness = float(*d);
+                else
+                    warn(sec, k, std::format("invalid value '{}' (expected 0..1), using {}", v, g.sharpness));
+            } else if (k == "hdr_peak_nits" || k == "hdr_paper_white_nits") {
+                auto& out = k == "hdr_peak_nits" ? g.hdrPeakNits : g.hdrPaperWhiteNits;
+                const long lo = k == "hdr_peak_nits" ? 400 : 80, hi = k == "hdr_peak_nits" ? 10000 : 500;
+                auto n = parseInt(v);
+                if (n && *n >= lo && *n <= hi)
+                    out = std::uint32_t(*n);
+                else
+                    warn(sec, k, std::format("invalid value '{}' (expected {}..{}), using {}", v, lo, hi, out));
+            } else if (k == "fps_limit" || k == "anisotropy" || k == "hud_scale") {
                 auto& out = k == "fps_limit" ? g.fpsLimit : k == "anisotropy" ? g.anisotropy : g.hudScale;
                 const long lo = k == "fps_limit" ? 0 : k == "anisotropy" ? 2 : 50, hi = k == "fps_limit" ? 1000 : k == "anisotropy" ? 16 : 200;
                 auto n = parseInt(v);
@@ -509,6 +555,14 @@ std::string serialize(const Settings& s) {
     kv("hud_scale", g.hudScale);
     kv("hud_anchor", g.hudAnchor);
     kv("ui_upscale", g.uiUpscale);
+    kv("upscaler", name(g.upscaler));
+    kv("sharpness", g.sharpness);
+    kv("ao", name(g.ao));
+    kv("gi", name(g.gi));
+    kv("tonemapper", name(g.tonemapper));
+    kv("hdr_peak_nits", g.hdrPeakNits);
+    kv("hdr_paper_white_nits", g.hdrPaperWhiteNits);
+    for (auto [k, m] : kLitBools) kv(k, g.*m);
     kv("output_filter", name(g.outputFilter));
     extras("graphics");
 

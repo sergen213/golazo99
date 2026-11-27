@@ -332,6 +332,13 @@ struct RenderStats {
     std::uint32_t textures = 0, meshes = 0;
 };
 
+// Optional device capabilities (UI greys out what is missing; the renderer falls back on its own).
+struct RenderCaps {
+    bool rayQuery = false;           // VK_KHR_acceleration_structure + ray_query: RenderSettings::rtShadows, gi = RayTraced
+    bool rayTracingPipeline = false; // VK_KHR_ray_tracing_pipeline as well
+    bool hdrOutput = false;          // the window surface offers HDR10 (ST.2084): RenderSettings::hdrOutput
+};
+
 class Renderer {
 public:
     virtual ~Renderer() = default;
@@ -351,6 +358,7 @@ public:
     [[nodiscard]] virtual std::uint32_t validationMessageCount() const = 0;
     [[nodiscard]] virtual std::string deviceName() const = 0;
     [[nodiscard]] virtual RenderStats stats() const { return {}; }
+    [[nodiscard]] virtual RenderCaps caps() const { return {}; }
 };
 
 } // namespace f99::render

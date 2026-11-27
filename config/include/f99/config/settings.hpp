@@ -35,12 +35,21 @@ enum class WindowMode { Windowed, Borderless, Fullscreen };
 enum class TextureFilter { Nearest, Linear, Anisotropic, Bilinear }; // linear = trilinear
 enum class OutputFilter { Nearest, Integer, Sharp, Crt };          // original presentation scaling (post only)
 enum class PostAA { Off, Fxaa };
+// Enhanced lit pipeline (render::RenderSettings counterparts).
+enum class Upscaler { Off, Taa, FsrNative, FsrQuality, FsrBalanced, FsrPerformance };
+enum class AmbientOcclusion { Off, Ssao, Gtao };
+enum class GlobalIllumination { Off, Ambient, RayTraced };
+enum class Tonemapper { Aces, Agx, Reinhard };
 std::string_view name(Presentation v);
 std::string_view name(Aspect v);
 std::string_view name(WindowMode v);
 std::string_view name(TextureFilter v);
 std::string_view name(OutputFilter v);
 std::string_view name(PostAA v);
+std::string_view name(Upscaler v);
+std::string_view name(AmbientOcclusion v);
+std::string_view name(GlobalIllumination v);
+std::string_view name(Tonemapper v);
 
 struct GameSettings {
     std::vector<std::filesystem::path> data; // game trees/ISOs, first usable one wins
@@ -68,6 +77,22 @@ struct GraphicsSettings {
     std::uint32_t hudScale = 100;          // percent, 50..200
     bool hudAnchor = true;                 // widescreen: corner HUD at the screen edges
     bool uiUpscale = true;                 // high-resolution front-end art and text
+    // enhanced lit pipeline (match scenes); defaults match render::RenderSettings
+    Upscaler upscaler = Upscaler::Taa;
+    float sharpness = 0.3f;                // 0..1
+    bool frameGeneration = false;
+    AmbientOcclusion ao = AmbientOcclusion::Gtao;
+    bool contactShadows = true;
+    bool rtShadows = true;                 // needs ray query (greyed out otherwise)
+    GlobalIllumination gi = GlobalIllumination::RayTraced;
+    bool bloom = true;
+    bool autoExposure = true;
+    Tonemapper tonemapper = Tonemapper::Agx;
+    bool hdrOutput = false;
+    std::uint32_t hdrPeakNits = 1000;      // 400..10000
+    std::uint32_t hdrPaperWhiteNits = 200; // 80..500
+    bool filmGrain = false, vignette = true, chromaticAberration = false;
+    bool depthOfField = true, motionBlur = false;
     // original presentation
     OutputFilter outputFilter = OutputFilter::Nearest;
 };

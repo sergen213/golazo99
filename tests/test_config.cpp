@@ -95,6 +95,29 @@ int main() {
     CHECK(hasWarning(r, "shadow_resolution") && hasWarning(r, "hud_scale") && hasWarning(r, "render_scale") && hasWarning(r, "output_filter"));
     CHECK(r.settings.graphics.shadowResolution == 2048 && r.settings.graphics.hudScale == 100 && r.settings.graphics.renderScale == 1.0f);
 
+    // Lit-pipeline options: defaults from render::RenderSettings, parsed, range-checked, round-tripped.
+    {
+        const auto& d = parse("").settings.graphics;
+        CHECK(d.upscaler == Upscaler::Taa && d.ao == AmbientOcclusion::Gtao && d.gi == GlobalIllumination::RayTraced && d.tonemapper == Tonemapper::Agx);
+        CHECK(d.rtShadows && d.bloom && !d.hdrOutput && d.hdrPeakNits == 1000 && d.sharpness == 0.3f && !d.motionBlur);
+    }
+    r = parse("[meta]\nversion = 1\n[graphics]\nupscaler = fsr_quality\nsharpness = 0.6\nframe_generation = on\nao = ssao\n"
+              "contact_shadows = off\nrt_shadows = off\ngi = ambient\nbloom = off\nauto_exposure = off\ntonemapper = reinhard\n"
+              "hdr_output = on\nhdr_peak_nits = 600\nhdr_paper_white_nits = 100\nfilm_grain = on\nvignette = off\n"
+              "chromatic_aberration = on\ndepth_of_field = off\nmotion_blur = on\n");
+    CHECK(r.warnings.empty());
+    {
+        const auto& e = r.settings.graphics;
+        CHECK(e.upscaler == Upscaler::FsrQuality && e.sharpness == 0.6f && e.frameGeneration && e.ao == AmbientOcclusion::Ssao);
+        CHECK(!e.contactShadows && !e.rtShadows && e.gi == GlobalIllumination::Ambient && !e.bloom && !e.autoExposure);
+        CHECK(e.tonemapper == Tonemapper::Reinhard && e.hdrOutput && e.hdrPeakNits == 600 && e.hdrPaperWhiteNits == 100);
+        CHECK(e.filmGrain && !e.vignette && e.chromaticAberration && !e.depthOfField && e.motionBlur);
+        CHECK(serialize(parse(serialize(r.settings)).settings) == serialize(r.settings));
+    }
+    r = parse("[meta]\nversion = 1\n[graphics]\nupscaler = dlss\nsharpness = 2\nhdr_peak_nits = 50\nbloom = maybe\n");
+    CHECK(hasWarning(r, "upscaler") && hasWarning(r, "sharpness") && hasWarning(r, "hdr_peak_nits") && hasWarning(r, "bloom"));
+    CHECK(r.settings.graphics.upscaler == Upscaler::Taa && r.settings.graphics.hdrPeakNits == 1000 && r.settings.graphics.bloom);
+
     // Migration: unversioned files with game_dir become version 1 with game.data.
     r = parse("[game]\ngame_dir = /old/fifa\n");
     CHECK(r.fileVersion == 0 && r.migrated && r.settings.game.data == std::vector<fs::path>{"/old/fifa"});

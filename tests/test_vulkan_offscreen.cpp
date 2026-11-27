@@ -3,6 +3,7 @@
 
 #include <glm/gtc/matrix_transform.hpp>
 
+#include <cmath>
 #include <vector>
 
 using namespace f99::render;
@@ -196,6 +197,64 @@ int main() {
         CHECK(near(at({2, 0, 0}), 255, 255, 255, 3)); // lit, and the caster itself is invisible
         f.shadowLights = {};
         CHECK(near(pixel(t.r->renderOffscreen(f, 640, 480), 320, 240), 255, 255, 255, 3)); // no lights: no shadow
+    }
+
+    // Lit pipeline (Frame::lighting): shading follows the normal, for rigid and skinned (per-influence normal) meshes,
+    // and Material::lit = false draws ignore the lights.
+    {
+        RenderSettings e{PresentMode::Enhanced, Aspect::Pillarbox4x3, true};
+        t.r->setSettings(e);
+        MeshData sphere;
+        constexpr int kLat = 24, kLon = 48;
+        for (int i = 0; i <= kLat; ++i)
+            for (int j = 0; j <= kLon; ++j) {
+                const float th = 3.14159265f * float(i) / kLat, ph = 6.2831853f * float(j) / kLon;
+                const glm::vec3 n{std::sin(th) * std::cos(ph), std::cos(th), -std::sin(th) * std::sin(ph)};
+                sphere.vertices.push_back({n * 1.5f, n, {}, 0xFFFFFFFFu});
+            }
+        for (int i = 0; i < kLat; ++i)
+            for (int j = 0; j < kLon; ++j) {
+                const std::uint32_t a = std::uint32_t(i * (kLon + 1) + j), b = a + kLon + 1;
+                sphere.indices.insert(sphere.indices.end(), {a, b, a + 1, a + 1, b, b + 1});
+            }
+        MeshData skinned = sphere;
+        for (const Vertex& v : sphere.vertices) {
+            SkinVertex sv;
+            sv.pos[0] = v.pos, sv.normal[0] = v.normal, sv.weight = {1, 0, 0};
+            skinned.skin.push_back(sv);
+        }
+        Scene ls;
+        ls.cam = s.cam;
+        ls.draws.push_back({t.r->createMesh(sphere), {}, glm::translate(glm::mat4(1), glm::vec3(-2.5f, 0, 0))});
+        ls.draws.push_back({t.r->createMesh(skinned), {}, glm::translate(glm::mat4(1), glm::vec3(2.5f, 0, 0))});
+        Material unlit;
+        unlit.lit = false;
+        ls.draws.push_back({t.r->createMesh(quad(-1, 2.2f, 1, 3.2f, 0, packRgba(200, 100, 50))), unlit, glm::mat4(1)});
+        // Joint palette: a half turn about y. Skinned normals turn with it, so the +x side stays the lit one.
+        const glm::mat4 joint = glm::rotate(glm::mat4(1), glm::radians(180.0f), glm::vec3(0, 1, 0));
+        LocalLight sun;
+        sun.direction = {-1, 0, 0}; // from +x
+        sun.color = {3, 3, 3};
+        Frame f = ls.frame();
+        f.joints = {&joint, 1};
+        f.lighting.enabled = true;
+        f.lighting.lights = {&sun, 1};
+        f.lighting.skyColor = f.lighting.groundColor = glm::vec3(0.05f);
+        auto lum = [](std::array<int, 4> c) { return c[0] + c[1] + c[2]; };
+        Image img = t.r->renderOffscreen(f, 640, 480);
+        auto at = [&](glm::vec3 p) { glm::ivec2 q = project(ls.cam, p, img.width, img.height); return pixel(img, q.x, q.y); };
+        for (float cx : {-2.5f, 2.5f}) {
+            // n.l = 0.73 on the lit side, 0 at the centre and on the dark side (ambient only).
+            const int lit = lum(at({cx + 1.1f, 0, 1.0f})), dark = lum(at({cx - 1.1f, 0, 1.0f})), mid = lum(at({cx, 0, 1.5f}));
+            std::fprintf(stderr, "lit sphere at x=%g: lit side %d, centre %d, dark side %d\n", cx, lit, mid, dark);
+            CHECK(lit > mid + 200 && std::abs(mid - dark) < 30);
+        }
+        const auto unlitPx = at({0, 2.7f, 0});
+        sun.direction = {1, 0, 0}; // from -x: the shading mirrors, the unlit quad does not change
+        img = t.r->renderOffscreen(f, 640, 480);
+        CHECK(lum(at({-2.5f + 1.1f, 0, 1.0f})) + 30 < lum(at({-2.5f - 1.1f, 0, 1.0f})));
+        CHECK(near(at({0, 2.7f, 0}), unlitPx[0], unlitPx[1], unlitPx[2], 1));
+        CHECK(unlitPx[0] > unlitPx[1] && unlitPx[1] > unlitPx[2]);
     }
 
     t.finish();

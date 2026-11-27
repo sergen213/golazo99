@@ -14,6 +14,17 @@
   `shaderDemoteToHelperInvocation`, which glslc emits for `discard`). Devices lacking them are
   listed with the reason in the error; no driver/device at all throws `NoVulkanDevice`
   (tests turn that into exit 77 = skip).
+* Optional features: every supported Vulkan 1.1/1.2/1.3 feature is enabled except robustness and
+  capture-replay; `VK_KHR_acceleration_structure` + `ray_query` + `deferred_host_operations` (and
+  `ray_tracing_pipeline` when present) are enabled when usable, and mesh buffers then also carry
+  `SHADER_DEVICE_ADDRESS` + AS-build-input usage. `Renderer::caps()` reports `rayQuery`,
+  `rayTracingPipeline` and `hdrOutput` (surface offers HDR10; `VK_EXT_swapchain_colorspace` is
+  enabled on the instance for window renderers). The launcher greys out RT options from its own
+  extension query.
+* Sources: `vk_renderer.cpp` (core: device, resources, forward frame, output, present),
+  `vk_lit_pipeline.cpp` (lit pipeline), pass files `vk_ao.cpp`, `vk_rt.cpp`, `vk_upscale.cpp`,
+  `vk_post.cpp`; internal headers `vk_backend.hpp`, `vk_passes.hpp` (hook contract), `vk_lit.hpp`.
+  CMake globs `src/*.cpp` and the shader stages in `shaders/`, so new pass/shader files need no build edits.
 * Device choice: discrete > integrated > virtual > CPU, one queue family with graphics (+present).
 * Validation: `--vk-validation` or `F99_VK_VALIDATION=1` enables `VK_LAYER_KHRONOS_validation` and a
   debug-utils messenger (warnings + errors, also during instance create/destroy). Every message is
@@ -107,6 +118,51 @@ separately, so overlaps darken twice). Players (skinned) and a shadow-only icosp
 The backend renders depth into a D32 2D array (one layer per light, `shadow_resolution`²) and
 `textured.frag` samples it with a hardware-compare sampler and 16-tap rotated Poisson PCF. Planar shadows
 and the `bsha` ball blob are skipped only when shadow maps are on.
+
+### Enhanced lit pipeline (`Frame::lighting.enabled`)
+Enhanced frames that enable `Frame::lighting` take the deferred path; everything else (original mode, front
+end, tests, unlit scenes) keeps the forward path above unchanged. Single-sample (MSAA is forward-only; AA is
+the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
+1. shadow maps (as above), then the **G-buffer** at the render extent: opaque draws and opaque world runs into
+   albedo `R8G8B8A8_SRGB` (linear albedo = sRGB-decoded texture × `mix(1, vertex colour/.lm prelight,
+   bakedLightMix)` × colour scale; a = emissive / 4), normal `RGBA16F` (octahedral world normal, roughness,
+   F0 or −1 = unlit), motion `RG16F` (previous − current UV, unjittered) and `D32_SFLOAT` depth. Rigid normals
+   use `mat3(model)` (normalised); skinned ones `Σ wᵢ·mat3(Jᵢ)·nᵢ` (`SkinVertex::normal`); double-sided
+   materials flip the normal to the viewer. Zero normals or `Material::lit = false` are unlit (albedo out).
+   `depthWrite = false` opaque draws (the 1998 pitch) do write G-buffer depth, slope-biased back so coplanar
+   lines and decals still win. Motion uses `DrawItem::prevModel`, `Frame::prevJoints` and the last frame's
+   view-projection (history reset on `Frame::cameraCut`, size or upscaler change).
+2. hooks **ao** then **rt**; 3. the **HDR pass** (`RGBA16F`): background (unlit), fullscreen **composite**
+   (GGX + Lambert per `LocalLight`: directional = colour; point/spot E = colour·(1000/d)²·saturate(1−(d/range)⁴)²,
+   spot cone smoothstep(outerCos, innerCos); visibility from the RT shadow mask or the PCF shadow map of
+   `shadowMap ≥ 0` lights; hemisphere ambient mix(ground, sky, N.y·½+½)·ambientIntensity × AO, + GI; emissive;
+   linear fog), then alpha draws / alpha world runs forward-lit (shadow maps, no screen-space terms);
+4. hooks **upscale** then **post** (interim post: 2^`exposureEv`, ACES fit, sRGB encode into the RGBA8 output);
+5. the UI into that output, then the usual output pass (blit or `post.frag`) and present / readback.
+
+Hook contract (`vk_passes.hpp`): each phase-2 file implements `LitPass::record(LitFrame&)` and owns its
+resources. `LitFrame` carries the frame, settings, command buffer, frame slot, render/display extents,
+jittered and unjittered matrices (Halton(2,3) jitter only when the upscale pass's `wantsJitter()`; it also picks
+`renderExtent()`), `historyValid`, and the named targets `depth, albedo, normal, motion, hdr` (core),
+`shadowMask, ao, gi` (+ `shadowMaskLight[4]`, `giReplacesAmbient`; defaults 1×1 white/white/black),
+`hdrDisplay` (upscale output) and `output` (post output). Every `Target` carries its layout; passes call
+`transition()` and publish their own images by assigning the target. Helpers on the backend:
+`createShader`, `createGraphicsPipeline(PipelineDesc)`, `createComputePipeline`, `createImage/Buffer`, `immediate`.
+
+| settings.ini `[graphics]` | launcher (Match lighting and effects) | values (default) |
+|---|---|---|
+| `upscaler` | Anti-aliasing / upscaling | off, taa, fsr_native, fsr_quality, fsr_balanced, fsr_performance (taa) |
+| `sharpness` | Sharpening | 0–1 (0.3) |
+| `frame_generation` | Frame generation | (off) |
+| `ao` | Ambient occlusion | off, ssao, gtao (gtao) |
+| `contact_shadows`, `rt_shadows` | Contact shadows, Ray-traced shadows (needs ray query) | (on, on) |
+| `gi` | Global illumination | off, ambient, raytraced (raytraced) |
+| `bloom`, `auto_exposure` | Bloom, Automatic exposure | (on, on) |
+| `tonemapper` | Tone mapping | aces, agx, reinhard (agx) |
+| `hdr_output`, `hdr_peak_nits`, `hdr_paper_white_nits` | HDR output, peak brightness, paper white | (off), 400–10000 (1000), 80–500 (200) |
+| `film_grain`, `vignette`, `chromatic_aberration`, `depth_of_field`, `motion_blur` | same names | (off, on, off, on, off) |
+
+The game also takes any of these as `--gfx KEY=VALUE` (repeatable, validated like the file).
 
 ### Frame pacing
 `fps_limit` sets `VulkanConfig::frameLimit`; `FramePacer` (`frame_pacer.hpp`) runs after `vkQueuePresentKHR`:
