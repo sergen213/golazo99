@@ -142,6 +142,19 @@ std::array<glm::mat4, PlayerRig::kJoints> exePalette(const ExePose& pose) {
     return out;
 }
 
+void scaleRefereeBody(std::array<glm::mat4, PlayerRig::kJoints>& palette) {
+    // Table 0x57BA70 (12-byte {x, y, z} floats per model node index, PCMD node order = rig joints).
+    static constexpr std::array<glm::vec3, PlayerRig::kJoints> kScale{{
+        {1.00f, 1.00f, 1.00f}, {1.00f, 1.24f, 1.15f}, {1.00f, 1.00f, 0.95f}, {1.00f, 1.00f, 1.10f}, {0.97f, 1.00f, 1.02f},
+        {1.00f, 1.00f, 1.00f}, {1.00f, 0.90f, 1.10f}, {1.00f, 1.00f, 1.00f}, {1.00f, 0.90f, 1.10f}, {1.00f, 1.00f, 1.10f},
+        {1.10f, 1.00f, 1.05f}, {1.05f, 1.00f, 1.10f}, {1.00f, 1.00f, 1.10f}, {1.10f, 1.00f, 1.05f}, {1.05f, 1.00f, 1.10f},
+    }};
+    // 0x410040 multiplies world-matrix row i (the node's local axis i, row-vector convention) by
+    // component i, after 0x417FF8 composed the hierarchy: a per-node scale, children do not inherit it.
+    for (std::size_t j = 0; j < PlayerRig::kJoints; ++j)
+        for (int i = 0; i < 3; ++i) palette[j][i] *= kScale[j][i];
+}
+
 sim::AnimPose basePose(const sim::AnimData& anim) {
     sim::AnimPose p{};
     for (const sim::AnimClip& c : anim.clips)

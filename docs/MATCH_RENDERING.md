@@ -76,9 +76,13 @@ first light, colour rparms +0x40.
   named in table 0x57C1C0 (slot 10 LThigh, 13 RThigh; slots 6 and 9 unused, LowerTorso identity), composed like
   0x5032AC (matrix build 0x40AD24). The placement yaw is in the pose (slot 0), so the model matrix is translation
   and the 0.25 scale only. Snapshots without a pose (match-demo) evaluate their clip like 0x460854.
-  `test_matchrender_pose` checks palette = exe FK, render pose = `Anim_evalSkeleton`, and replay pose = live pose.
-  The strongly bent heads/necks in celebrations (HXAAAA1/5, BXCCCA3) are the clips' own neck/head keys: head yaw and
-  pitch are 0 for scripted players (ctl flags lack 8, `Motion_updateHeadAim`).
+  `test_matchrender_pose` checks palette = exe FK, render pose = `Anim_evalSkeleton`, replay pose = live pose, and
+  that the skinned, textured model's face rows look where its jersey front faces and its torso runs.
+* Player UVs are v-up (as the SOFTIMAGE statics): the shoulder corners carry v≈1 while the jersey collar is texture
+  row 0, and the Head's chin side (+y of the Head frame) carries v≈1 while the face page (0x413F0C) has the face in
+  its top rows, so `buildSkinnedParts` samples 1−v. Unflipped, every face sat on the back of the head and the collar
+  at the waist (the user-reported "reversed heads"; shirt numbers were also upside down). The original kick-off
+  capture (`cam_1_tele`: partner's face and dark collar visible) now matches.
 * Linesmen: the exe draws none. The draw list 0x468370 holds the two team lists (counts 0x2EA), the referee
   (+0x2D8) and the ball; 0x468220 accepts objects 0..0x16 (0x16 = referee).
 

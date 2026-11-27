@@ -157,5 +157,14 @@ int main() {
             ++orient;
         }
     CHECK(orient == 4);
+    // 6. Referee body scale (0x410040, table 0x57BA70): per node on the composed matrices, so axis
+    //    lengths change by the table and no joint origin moves.
+    {
+        auto pal = pr::exePalette(pr::toExePose(base));
+        const auto ref = [&] { auto r = pal; pr::scaleRefereeBody(r); return r; }();
+        for (std::size_t j = 0; j < pal.size(); ++j) CHECK(glm::length(glm::vec3(ref[j][3] - pal[j][3])) < 1e-4f);
+        CHECK(std::abs(glm::length(glm::vec3(ref[1][1])) / glm::length(glm::vec3(pal[1][1])) - 1.24f) < 1e-4f);
+        CHECK(std::abs(glm::length(glm::vec3(ref[4][0])) / glm::length(glm::vec3(pal[4][0])) - 0.97f) < 1e-4f);
+    }
     return 0;
 }
