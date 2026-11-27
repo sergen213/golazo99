@@ -25,5 +25,11 @@ layout(push_constant) uniform PostPush {
 float luminance(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
 // Hardware depth -> eye distance; pc.e.xyz = (B, A, s) of the projection (dist = B / (d + s * A)).
 float linearDepth(float d) { return pc.e.x / (d + pc.e.z * pc.e.y); }
+// Depth of field signed circle of confusion (< 0 near, > 0 far): thin lens about the nearer / farther edge of the
+// sharp span b.x ± b.w, zero inside it (post_dof_prep / post_dof_combine push layout).
+float dofCoc(float z) {
+    float edge = pc.b.x + clamp(z - pc.b.x, -pc.b.w, pc.b.w);
+    return clamp(pc.b.y * (z - edge) / max(z, 1e-3), -pc.b.z, pc.b.z);
+}
 // Interleaved gradient noise (Jimenez 2014), per pixel and frame.
 float ign(vec2 p) { return fract(52.9829189 * fract(dot(p, vec2(0.06711056, 0.00583715)))); }

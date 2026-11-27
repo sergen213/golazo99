@@ -3,7 +3,7 @@
 // Depth of field 1/4: work-resolution (display / k, ~540 lines) colour + signed circle of confusion in work pixels
 // (< 0 near, > 0 far).
 //   in0 = scene (display), in1 = depth (render), a.xy = display size, a.z = k, c.xy = render size
-//   b.x = focus distance, b.y = CoC at infinity (work px), b.z = max |CoC|
+//   b.x = focus distance, b.y = CoC at infinity (work px), b.z = max |CoC|, b.w = half depth kept sharp around b.x
 #include "post_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
@@ -24,6 +24,6 @@ void main() {
         d = min(d, texelFetch(in1, clamp(ivec2((base + o) / pc.a.xy * pc.c.xy), ivec2(0), rmax), 0).r);
     }
     float z = linearDepth(d);
-    float coc = clamp(pc.b.y * (z - pc.b.x) / max(z, 1e-3), -pc.b.z, pc.b.z);
+    float coc = dofCoc(z);
     imageStore(dst, p, vec4(min(c, vec3(65000.0)), coc));
 }

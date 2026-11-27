@@ -218,7 +218,7 @@ public:
             const float cocInf = pp.dofAperture * 0.004f * float(wh) / std::max(tanHalf, 0.05f);
             push = depthPush;
             push.a = {float(W), float(H), float(k), 0};
-            push.b = {pp.dofFocus, cocInf, 0.03f * float(wh), 0};
+            push.b = {pp.dofFocus, cocInf, 0.03f * float(wh), pp.dofRange};
             push.c = {float(lf.renderExtent.width), float(lf.renderExtent.height), 0, 0};
             dispatch(DofPrep, set({src, lf.depth.view}, {srcLayout, RO}, dofPrep_.view), push, ww, wh);
             dispatch(DofTiles, set({dofPrep_.view}, {G}, dofTiles_.view), push, dofTiles_.extent.width, dofTiles_.extent.height);

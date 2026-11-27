@@ -299,6 +299,7 @@ struct PostParams {
     glm::vec3 tint{1, 1, 1};
     float vignette = 0.25f, filmGrain = 0.04f, chromaticAberration = 0.002f;
     float dofFocus = 0;                 // eye distance in focus; 0 = no depth of field this frame
+    float dofRange = 0;                 // half depth around dofFocus kept fully sharp (the featured group)
     float dofAperture = 0.5f;           // circle of confusion scale (0 = no depth of field)
     float motionBlur = 0.5f;            // shutter fraction
 };

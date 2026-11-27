@@ -254,8 +254,8 @@ struct MatchScene::Impl {
     bool cut = true;         // history invalid (first frame, MatchScene::markCut, camera jump)
     std::uint64_t frameNo = 0, lastLitFrame = 0;
     render::Camera lastCam;
-    int dofSubject = -1;     // replay / cut-scene depth of field: focused object (0..21 players, 22 ball), smoothed distance
-    float dofFocus = 0;
+    int dofSubject = -1;     // replay / cut-scene depth of field: focused object (0..21 players, 22 ball)
+    float dofNear = 0, dofFar = 0; // smoothed eye-depth span kept sharp (0 = none yet)
     std::array<std::array<glm::mat4, PlayerRig::kJoints>, 26> lastPal{};
     std::array<glm::vec3, 26> lastPos{};
     std::array<std::uint64_t, 26> lastSeen{}; // frameNo a slot was last drawn in
@@ -1766,35 +1766,49 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         L.ambientIntensity = R.ambientIntensity, L.bakedLightMix = R.bakedLightMix, L.giIntensity = R.giIntensity;
         m.frame.post = R.post;
         // Replays and cut-scenes focus on the subject nearest the view axis (the featured player / the ball), with
-        // hysteresis against focus hunting between players and a short glide; live play stays sharp.
-        m.frame.post.dofFocus = 0;
+        // hysteresis against focus hunting; everyone in frame around that subject stays sharp (a depth span, not a
+        // plane), so a duel partner or the ball a few metres behind is never blurred. Live play stays sharp.
+        m.frame.post.dofFocus = 0, m.frame.post.dofRange = 0;
         if (s.hud.replay || s.hud.cutScene) {
             const glm::vec3 fwd = glm::normalize(cam.target - cam.eye);
             const float tanHalf = std::tan(glm::radians(cam.verticalFovDeg) * 0.5f) * 1.2f;
+            auto point = [&](int i) { return i == 22 ? s.ball.pos + glm::vec3(0, 5, 0) : s.players[std::size_t(i)].pos + glm::vec3(0, 45, 0); }; // chest
             auto probe = [&](int i, float& depth) {
                 const bool ball = i == 22;
                 if (ball ? !s.ball.visible : !s.players[std::size_t(i)].visible) return 1e9f;
-                const glm::vec3 p = ball ? s.ball.pos + glm::vec3(0, 5, 0) : s.players[std::size_t(i)].pos + glm::vec3(0, 45, 0); // chest
-                const glm::vec3 v = p - cam.eye;
+                const glm::vec3 v = point(i) - cam.eye;
                 depth = glm::dot(v, fwd);
                 if (depth <= cam.nearZ) return 1e9f;
                 const float off = glm::length(v - fwd * depth) / depth; // tangent of the angle off the view axis
-                return off < tanHalf ? off : 1e9f;
+                if (off >= tanHalf) return 1e9f;
+                return std::max(off - (ball ? 5.0f : 40.0f) / depth, 0.0f); // nearest edge of the body, so close-ups count
             };
             int best = -1;
-            float bestOff = 1e9f, bestDepth = 0, d = 0;
+            float bestOff = 1e9f, d = 0;
             for (int i = 0; i <= 22; ++i)
-                if (const float off = probe(i, d); off < bestOff) best = i, bestOff = off, bestDepth = d;
+                if (const float off = probe(i, d); off < bestOff) best = i, bestOff = off;
             if (m.dofSubject >= 0 && !m.cut) {
                 const float off = probe(m.dofSubject, d);
-                if (off < 1e8f && off < bestOff * 1.3f + 0.02f) best = m.dofSubject, bestDepth = d;
+                if (off < 1e8f && off < bestOff * 1.3f + 0.02f) best = m.dofSubject;
             }
             if (best >= 0) {
-                m.dofFocus = m.cut || m.dofSubject < 0 || m.dofFocus <= 0 ? bestDepth : m.dofFocus + (bestDepth - m.dofFocus) * 0.2f;
-                m.frame.post.dofFocus = m.dofFocus;
+                // Sharp span: every visible subject in frame within ~7 m of the featured one, plus body depth.
+                const glm::vec3 c = point(best);
+                float nearZ = 1e9f, farZ = 0;
+                for (int i = 0; i <= 22; ++i) {
+                    const glm::vec3 p = point(i);
+                    if (probe(i, d) < 1e8f && glm::length(glm::vec2(p.x - c.x, p.z - c.z)) < 300.0f) nearZ = std::min(nearZ, d), farZ = std::max(farZ, d);
+                }
+                nearZ = std::max(nearZ - 30.0f, cam.nearZ), farZ += 30.0f;
+                // Glide on contraction only; widen at once so a subject is never blurred while the focus catches up.
+                if (m.cut || m.dofSubject < 0 || m.dofFar <= 0) m.dofNear = nearZ, m.dofFar = farZ;
+                else
+                    m.dofNear = std::min(nearZ, m.dofNear + (nearZ - m.dofNear) * 0.2f), m.dofFar = std::max(farZ, m.dofFar + (farZ - m.dofFar) * 0.2f);
+                m.frame.post.dofFocus = (m.dofNear + m.dofFar) * 0.5f;
+                m.frame.post.dofRange = (m.dofFar - m.dofNear) * 0.5f;
             }
             m.dofSubject = best;
-        } else m.dofSubject = -1, m.dofFocus = 0;
+        } else m.dofSubject = -1, m.dofNear = m.dofFar = 0;
         m.frame.prevJoints = m.prevJoints;
         m.frame.cameraCut = m.cut;
         m.cut = false;

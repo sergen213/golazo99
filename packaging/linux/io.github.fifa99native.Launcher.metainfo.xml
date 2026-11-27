@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.3" date="2026-11-27">
+      <description><p>Depth of field in replays and cut-scenes keeps every player around the action sharp; only the background (stands, distant players) is blurred.</p></description>
+    </release>
     <release version="0.4.2" date="2026-11-27">
       <description><p>Build fixes: the engine builds with Clang again, and the project's continuous integration now runs on its own server. No gameplay or graphics changes.</p></description>
     </release>

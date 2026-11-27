@@ -82,7 +82,7 @@ std::string f(bool v) { return v ? "true" : "false"; }
 bool postEqual(const render::PostParams& a, const render::PostParams& b) {
     for (const PostKey& k : kPost)
         if (a.*k.field != b.*k.field) return false;
-    return a.tint == b.tint && a.dofFocus == b.dofFocus;
+    return a.tint == b.tint && a.dofFocus == b.dofFocus && a.dofRange == b.dofRange;
 }
 
 } // namespace

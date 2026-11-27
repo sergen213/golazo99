@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.4.3 — 2026-11-27
+
+### Fixed
+- Depth of field in replays and cut-scenes blurred players standing a few metres in front of or behind the
+  featured one (it focused on a single plane). Everyone in frame within ~7 m of the featured player or the ball
+  now stays sharp; the in-focus span widens immediately on a subject change instead of gliding, so no subject is
+  blurred while focus catches up. Close-up players count by the edge of their body, not their chest.
+
 ## 0.4.2 — 2026-11-27
 
 ### Fixed
