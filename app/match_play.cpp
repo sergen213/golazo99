@@ -134,7 +134,12 @@ pr::DirectorView directorViewOf(const sim::World& w) {
     if (const int p = w.ball.possessor; p >= 0 && p < sim::kPlayers) {
         d.possessorValid = true;
         d.possessorPos = iv(w.players[std::size_t(p)].posI), d.possessorFacing = w.players[std::size_t(p)].facing;
+        d.possessorSide = w.teams[std::size_t(w.players[std::size_t(p)].team & 1)].side;
     }
+    if (const int p = w.ball.lastToucher; p >= 0 && p < sim::kPlayers) // 0x467A44: DAT_0066846C
+        d.lastToucherValid = true, d.lastToucherSide = w.teams[std::size_t(w.players[std::size_t(p)].team & 1)].side;
+    d.teamSide[0] = w.teams[0].side, d.teamSide[1] = w.teams[1].side;
+    d.goalState = (w.match.status & 0x18) && (w.match.flags278 & 0x800);
     if (const int p = w.match.setPiecePartner; p >= 0 && p < sim::kPlayers) d.partner = p + 1, d.partnerPos = iv(w.players[std::size_t(p)].posI);
     if (const int p = w.match.setPieceTaker; p >= 0 && p < sim::kPlayers) {
         const sim::PlayerState& P = w.players[std::size_t(p)];
@@ -164,6 +169,13 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
             v.team = std::uint8_t(t);
             v.role = P.slot == 0 ? pr::Role::Goalkeeper : pr::Role::Outfield;
             animOf(w, pid, clips, v);
+            // Indicator_drawGroundMarker 0x4130CF..0x4131A4: 100 - 0x478FF8(attr), at least 25; 25 when injured.
+            if (P.attr >= 0 && std::size_t(P.attr) < w.attrs.size()) {
+                const sim::PlayerAttr& A = w.attrs[std::size_t(P.attr)];
+                const int fatigue = A.at(0x3D) ? A.at(0x3E) * 100 / A.at(0x3D) : 0;
+                v.markerShade = std::uint8_t(100 - fatigue < 25 || (A.at(0x40) & 1) ? 25 : 100 - fatigue);
+            }
+            v.ring = (P.flags22c >> 21) & 1; // 0x412D73: player +0x22C << 10 < 0
             if (w.data && P.dbPlayer >= 0 && std::size_t(P.dbPlayer) < w.data->sheets[t].squad.size()) {
                 const pr::Look look = pr::lookOf(w.data->sheets[t].squad[std::size_t(P.dbPlayer)]);
                 v.shirtNumber = std::uint8_t(look.number);
@@ -202,6 +214,20 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
         const int c = humans[k].controller;
         if (c >= 0 && c < sim::kMaxControllers) s.hud.controlled[k] = w.controllers[std::size_t(c)].player - 1;
     }
+    // 0x412D86..0x412DC9: team 0's +0x1B8 player if set (only when human controlled, +0x34), else team 1's.
+    {
+        const int p0 = w.teams[0].f1b8, p = p0 >= 0 ? p0 : w.teams[1].f1b8;
+        if (p >= 0 && p < sim::kPlayers && w.players[std::size_t(p)].ctrl) s.hud.keyPlayer = p;
+    }
+    s.hud.highlight = w.match.offBallControl; // DAT_0065F29C (0x412DD2)
+    // Set-piece aim block 0x632F20.. (0x4021E8) and the aim-point crosshair (0x411FFB..0x41207F, 0x4133D4).
+    const sim::SetPieceAim& sp = w.pl.sp;
+    s.aim.on = sp.f20 != 0;
+    s.aim.angle = sp.arg, s.aim.spin = sp.spin, s.aim.loft = sp.loft, s.aim.power = sp.power;
+    s.aim.target = w.match.setPieceMode == 3;
+    s.aim.targetPos = iv(w.match.setPieceAim);
+    for (std::size_t k = 0; k < 2; ++k)
+        if (s.possessor >= 0 && s.hud.controlled[k] == s.possessor) s.aim.targetSprite = int(k);
     return s;
 }
 
@@ -331,7 +357,7 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
 
 MatchPlay::~MatchPlay() = default;
 
-void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers) {
+void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers, bool indicators) {
     gameData_ = std::make_unique<pr::GameData>(gameDir_);
     const pr::MatchSetup ps = presentationSetup(setup_);
     scene_ = std::make_unique<pr::MatchScene>(r, *gameData_, ps);
@@ -342,6 +368,7 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     base_.pitchSize = ps.pitchSize;
     base_.hud.teamNames = scene_->teamNames();
     base_.hud.radar = radar;     // options +0x2A
+    base_.hud.indicators = indicators; // options +0x29
     base_.hud.numbers = numbers; // options +0x2B
     base_.camera.mode = mode;
     camera.setMode(mode);
@@ -504,6 +531,8 @@ void MatchPlay::scriptCamTick() {
         if (e.type != sim::EventType::Trigger) continue;
         if (e.a == 0x2d) scriptCam_.begin(camera.yaw(), camera.pitch(), camera.eye(), camera.fovHalf16());
         else if (e.a == 0x2e && scriptCam_.active()) camera.restoreFov(scriptCam_.savedFov()); // 0x4E8860
+        if (e.a == 0x2d) cutScene_ = true;             // 0x4172CD
+        else if (e.a == 0x2e) cutScene_ = false, ++cutEnds_; // 0x4172D8: DAT_005B3400 = 2, DAT_005B3404 = 0
     }
     if (scriptCam_.active() && camera.exeMode() != 0x19) scriptCam_.end(); // director left mode 25 (0x25 -> 19)
     for (; scriptCamSeen_ < w.scriptCam.size(); ++scriptCamSeen_) {
@@ -632,6 +661,7 @@ void MatchPlay::replayTick() {
     cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_, &data_->anim);
     cur_.hud = liveHud_;
     cur_.hud.controlled = {-1, -1};
+    cur_.hud.markers = false, cur_.hud.keyPlayer = cur_.hud.highlight = -1; // DAT_0057BA64 = 0 while replaying (0x411F7C)
     cur_.possessor = -1;  // Cam_getPossessor 0x4C2E50: 0 while replaying
     cur_.phase = 9;
     if (replay_.holding()) return; // switch ticks: no camera update (0x41B943 with ECX = 0)
@@ -695,7 +725,10 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     // Black while a fade-in is pending: the scene is still drawn (not flipped, 0x403E0A); not at all in the
     // fade-cut's hidden ticks.
     if (black_) return overlaid(cur_, viewCamera(), scriptCam_.active() ? scriptCam_.yaw() : camera.yaw(), enhanced, 0xFF, cutHidden_ > 0);
-    const pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
+    pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
+    s.hud.timer100 = std::uint32_t(t / 10.0); // DAT_0065FAA4: the 100 Hz timer, 10 ms per count (game time as above)
+    s.hud.cutScene = cutScene_, s.hud.cutEnds = cutEnds_;
+    if (menuOpen) s.hud.markers = false; // 0x43D608
     const render::Frame& f = scene_->build(s, viewCamera(), enhanced, scriptCam_.active() ? scriptCam_.yaw() : camera.yaw());
     if (perf) {
         const double ms = perf::nowMs() - t0;
@@ -747,6 +780,28 @@ std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::Ro
     return out;
 }
 
+bool netBarrier(net::Session& s) {
+    s.enterBarrier();
+    while (!s.barrierPassed()) {
+        if (s.state() == net::State::Ended || s.state() == net::State::Desynced) return false;
+        s.poll(net::nowMs());
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    s.poll(net::nowMs()); // the host's release goes out now
+    return true;
+}
+
+SessionService::SessionService(net::Session* s) {
+    if (!s) return;
+    thread_ = std::jthread([s](std::stop_token st) {
+        while (!st.stop_requested()) {
+            s->poll(net::nowMs());
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+    });
+}
+SessionService::~SessionService() = default; // jthread: stop + join
+
 namespace {
 // --perf-report: wall time each local record was submitted (by tick, ring deeper than the lead).
 std::array<std::pair<std::uint32_t, double>, 64> gSubmitAt{};
@@ -787,6 +842,10 @@ std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay
     auto now = [] { return net::nowMs(); }; // the session clock (the lobby and the front end use it too)
     MatchPlay match(gameDir, setup, netBindings(setup.controllers));
     match.perf = perf;
+    if (!netBarrier(s)) { // Match_run 0x40A75F: every machine has loaded before the first tick
+        log::error("net: {} before kick-off", s.endReason());
+        return std::nullopt;
+    }
     double prevFrameStart = 0, cpu0 = perf::threadCpuMs();
     std::multimap<long, std::pair<std::size_t, std::uint32_t>> script; // "<tick> <slot> <bits hex>"
     if (!inputScript.empty()) {
@@ -1038,7 +1097,7 @@ static bool playHighlightReel(render::Renderer& r, platform::Window& window, con
     }
     MatchPlay match(gameDir, setup, {});
     match.setReplayEnabled(true);
-    match.attachRenderer(r, opt.camera, opt.radar, opt.numbers);
+    match.attachRenderer(r, opt.camera, opt.radar, opt.numbers, opt.indicators);
     if (!match.playHighlight(*f)) return false;
     TickClock clock;
     std::uint64_t last = SDL_GetTicks();
@@ -1095,7 +1154,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         match.reset();
         match = std::make_unique<MatchPlay>(gameDir, setup, humans, opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
         match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
-        match->attachRenderer(r, opt.camera, opt.radar, opt.numbers);
+        match->attachRenderer(r, opt.camera, opt.radar, opt.numbers, opt.indicators);
         if (opt.audio) {
             try {
                 if (!mixer) mixer = std::make_unique<audio::Mixer>();
@@ -1121,6 +1180,14 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     };
     render::TextureId pauseTex = 0;
     render::SpriteBatch overlay;
+    // Match_run 0x40A75F: net barrier 0x459B84(0x14) once the match is loaded, then the 30 Hz tick timer starts
+    // (0x41AED0 installs 0x41B704; its counters start at 0): every machine's clock starts together, so no machine
+    // carries the others' load time as a backlog of due ticks.
+    if (opt.net && !netBarrier(*opt.net)) {
+        log::error("net: {}", opt.net->endReason());
+        keepRand();
+        return std::nullopt;
+    }
     TickClock clock;
     std::uint64_t last = net::nowMs(); // the session clock: a network game's session was polled with it already
     std::uint32_t prevPad = 0;
@@ -1320,6 +1387,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             }
             if (match->finished() && !pause.open) break; // full time: after the pmfull / pmpostg screens
         }
+        match->menuOpen = pause.open; // 0x57EC80 != 0 (in-match menu)
         render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), opt.enhanced);
         if (pause.open || inReplay) {
             if (pauseTex) r.destroyTexture(pauseTex);
@@ -1370,7 +1438,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
         if (!f) throw std::runtime_error("highlight slot " + std::to_string(setup.highlightSlot) + " not loadable");
         MatchPlay hm(o.gameDir, setup, {});
         hm.setReplayEnabled(true);
-        hm.attachRenderer(r, o.camera, o.radar, o.numbers);
+        hm.attachRenderer(r, o.camera, o.radar, o.numbers, o.indicators);
         if (!hm.playHighlight(*f)) throw std::runtime_error("highlight slot " + std::to_string(setup.highlightSlot) + " cannot be played");
         std::vector<long> hs = o.shotTicks;
         std::sort(hs.begin(), hs.end());
@@ -1389,7 +1457,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     }
     MatchPlay match(o.gameDir, setup, humans);
     match.setReplayEnabled(true);
-    match.attachRenderer(r, o.camera, o.radar, o.numbers);
+    match.attachRenderer(r, o.camera, o.radar, o.numbers, o.indicators);
     if (!o.audioWav.empty()) match.attachAudio(nullptr); // samples for the offline render only
     match.perf = o.perf;
     std::vector<long> shots = o.shotTicks;
@@ -1615,6 +1683,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
         o.camera = run.camera;
         o.enhanced = settings.mode == render::PresentMode::Enhanced;
         o.radar = g.options[gameplay::opt::Radar] != 0, o.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
+        o.indicators = g.options[gameplay::opt::Indicators] != 0;
         o.perf = report ? &*report : nullptr;
         if (o.shotStem.empty()) o.shotStem = "match";
         if (o.shotTicks.empty()) o.shotTicks.push_back(o.maxTicks > 0 ? o.maxTicks : 1L << 30);
@@ -1637,6 +1706,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     mo.camera = run.camera;
     mo.enhanced = settings.mode == render::PresentMode::Enhanced;
     mo.radar = g.options[gameplay::opt::Radar] != 0, mo.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
+    mo.indicators = g.options[gameplay::opt::Indicators] != 0;
     mo.audio = run.audio;
     if (run.windowed) mo.maxTicks = run.offscreen.maxTicks;
     mo.perf = report ? &*report : nullptr;

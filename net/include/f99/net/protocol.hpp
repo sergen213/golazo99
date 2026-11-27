@@ -14,7 +14,7 @@
 namespace f99::net {
 
 inline constexpr std::uint16_t kDefaultPort = 0x452; // the original IPX socket number (Net_ipxBind 0x548330)
-inline constexpr std::uint8_t kVersion = 3; // 2: Hello carries the data identity, control Part; 3: control File
+inline constexpr std::uint8_t kVersion = 4; // 2: Hello carries the data identity, control Part; 3: control File; 4: Barrier
 inline constexpr int kMaxMachines = 8;     // 8 machine slots (FUN_00459814; frame = 8 records, 0x460D58)
 inline constexpr int kMaxPads = 4;         // devices per machine (machine block 0x6648CC + 0x38: 4 x 0xC)
 inline constexpr std::size_t kMaxPacket = 1200; // stays below common path MTUs
@@ -35,7 +35,9 @@ using Frame = std::vector<Record>;         // the records of all machines for on
 // control message (bulk data of net commands 0x1F / 0x21 such as the user tables, 0x439FB0), prefixed on receipt.
 // File: the server's copy of a file the front end loads during the game (0x1F after the server's read, 0x21 on
 // the clients: save list 0x43B67A, game save 0x43A279), u8 tag length + tag + bytes.
-enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5, Event = 6, Assign = 7, Part = 8, File = 9 };
+// Barrier: u32 counter (net command 0x14, 0x458D34): a client reports reaching it, the host releases it to every
+// client once all machines have reached it.
+enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5, Event = 6, Assign = 7, Part = 8, File = 9, Barrier = 10 };
 inline constexpr std::size_t kCtlChunk = 1000;        // control data bytes per message (fits kMaxPacket)
 inline constexpr std::size_t kMaxCtlData = 1u << 22;  // reassembled control message cap (untrusted input)
 struct CtlMsg {

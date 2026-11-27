@@ -38,6 +38,15 @@ void WorldBatch::quad(const Material& m, const std::array<glm::vec3, 4>& c, glm:
     else runs_.push_back({m, first, 6});
 }
 
+void WorldBatch::tri(const Material& m, const std::array<glm::vec3, 3>& c, const std::array<glm::vec2, 3>& uv, std::uint32_t rgba) {
+    glm::vec3 n = glm::cross(c[1] - c[0], c[2] - c[0]);
+    n = glm::dot(n, n) > 0 ? glm::normalize(n) : glm::vec3(0, 1, 0);
+    auto first = static_cast<std::uint32_t>(vertices_.size());
+    for (std::size_t i = 0; i < 3; ++i) vertices_.push_back({c[i], n, uv[i], rgba});
+    if (!runs_.empty() && runs_.back().material == m) runs_.back().vertexCount += 3;
+    else runs_.push_back({m, first, 3});
+}
+
 void WorldBatch::billboard(const Material& m, glm::vec3 c, glm::vec2 h, glm::vec3 right, glm::vec3 up, glm::vec4 uv, std::uint32_t rgba) {
     glm::vec3 r = right * h.x, u = up * h.y;
     quad(m, {c - r + u, c - r - u, c + r - u, c + r + u}, uv, rgba);

@@ -1,7 +1,8 @@
 # Performance (goal §21)
 
-Measured 2026-11-26 on the match scene (`fifa99 --scene match`), the only part of the game with a
-real per-frame load. Front-end screens are static 2D and were not profiled.
+Measured 2026-11-26 on the match scene (`fifa99 --scene match`). Full matches, network play, replays,
+commentary/audio and the front end were profiled on 2026-11-27: see "Full matches, network, replays,
+audio and front end" at the end.
 
 ## Machine
 
@@ -12,10 +13,14 @@ the medians are stable across repeats.
 
 ## Instrumentation
 
-`--perf-report FILE` writes a Markdown summary (n, mean, p50, p95, p99, max per metric, plus a
-frame-interval histogram) and logs it. Code: `tools/perf` (`f99_perf`: `perf::Report`, `perf::Scope`,
-`perf::AllocScope`, per-thread allocation counters), the hooks in `app/match_play.cpp`, and
-`Renderer::stats()` in the Vulkan backend.
+`--perf-report FILE` writes a Markdown summary (n, sum, mean, p50, p95, p99, max per metric, a
+frame-interval histogram, resident memory at every tenth of the run, the eight largest samples of the
+per-tick work, and a per-thread CPU table) and logs it. It works for `--scene match` (offscreen, windowed,
+`--net-host` / `--net-join`, headless or windowed) and for `--scene frontend --frames N` (windowed).
+Code: `tools/perf` (`f99_perf`: `perf::Report`, `perf::Scope`, `perf::AllocScope`, per-thread allocation
+counters, `rssMB`, `threadCpuTable`), the hooks in `app/match_play.cpp` and `app/frontend.cpp`, and
+`Renderer::stats()` in the Vulkan backend. The report's storage (2^18 frames per metric) is touched when
+it is created, so recording does not grow the resident memory it measures.
 
 | metric | how it is measured |
 |---|---|
@@ -31,6 +36,13 @@ frame-interval histogram) and logs it. Code: `tools/perf` (`f99_perf`: `perf::Re
 | streamed KB | host-visible per-frame uploads (UBO, sprite/world/background vertices, joint palettes) |
 | image / buffer memory | sum of the `VkDeviceMemory` allocation sizes alive (textures + render targets / meshes + streams) |
 | audio latency | OpenAL Soft `ALC_DEVICE_LATENCY_SOFT` (`ALC_SOFT_device_clock`), sampled once per frame |
+| commentary in sim tick | every `sim::CommentarySink` call the sim makes during the tick (the Director side of the detectors), timed by a forwarding sink; part of sim tick |
+| audio player | `audio::match::Player::advance` (cues to OpenAL voices, sample decode); part of audio |
+| replay record / replay step | trigger handling + the tick's replay record / one replay playback step + replay camera (ticks without a sim step) |
+| resident memory | `/proc/self/statm` resident pages, once per frame |
+| net latency | wall time from submitting this machine's record of tick T to running tick T (largest in the frame) |
+| net queued / stalled | records submitted but not run; windowed: ticks the 30 Hz clock asked for that have not run yet (waiting for frames); headless batch: 1 ms idle waits |
+| thread table | utime + stime and lifetime of every live thread (`/proc/self/task/*/stat`), written when the run ends (match: before its Mixer closes) |
 
 `perf` and `heaptrack` are not installed (no root on this machine), and ptrace of a running process
 is disallowed by Yama, so sampling profilers were not used. The load-time breakdown below comes from
@@ -167,10 +179,9 @@ Not changed, as measured:
 
 ## Not covered
 
-- Full matches (half time, extra time, penalties): matches reach full time (docs/MATCH_PLAY.md,
-  docs/GAMEPLAY_VALIDATION.md), but a whole match has not been profiled; the numbers above are per frame.
-- Replays and cut-scenes, network play, and the front end.
 - Startup and asset loading beyond the prewarm. `perf`/`heaptrack` call graphs (tools unavailable).
+- A whole 90-minute match windowed in real time (the half-time screen waits for a button; the windowed runs
+  below stop before it). The 90-minute match was measured offscreen; the live audio player in a 9000-tick window run.
 
 ## Enhanced presentation (shadow maps, post pass, frame limiter)
 
@@ -199,3 +210,154 @@ MSAA 4, anisotropic 16, shadows 2048, render scale 1), seed 1234, 600 ticks, no 
 - Hi-res front end: the composite (640·s × 480·s, s = 3 at 1080p, 4 at 2160p) is rebuilt only when the
   draw list or a bitmap changes (content hash), and the texture is kept otherwise; upscaled art and glyphs
   are cached by content.
+
+## Full matches, network, replays, audio and front end
+
+Measured 2026-11-27, same machine (desktop now at 60 Hz), RelWithDebInfo (`build-perf2`), `F99_CONFIG` = an
+empty file, Manchester Utd v AC Milan. Other agents were building at times; medians repeat, single maxima
+may not. Commands (F99_GAME_DIR set; `shoot.txt` presses shoot, pad bit 0x40, for 8 ticks every 60 ticks from
+tick 27000 so the human side takes its penalties; without it the shoot-out waits for that kick forever):
+
+```
+fifa99 --scene match --seed 387276917 --half 0 --tie-break 1 --match-ticks 0 --match-input shoot.txt --no-audio \
+       --mode original --width 640 --height 480 --screenshot o.png --perf-report off-etso-640.md   # (and 3840x2160 enhanced wide)
+fifa99 --scene match --seed 1234 --half 5 --match-ticks 0 --no-audio --mode original --width 640 --height 480 \
+       --screenshot o.png --perf-report off-90-640.md                                             # 45-minute halves
+fifa99 --scene match --seed 387276917 --half 0 --smoke --windowed --match-ticks 9000 --perf-report win.md ...   # live audio
+fifa99 --scene match --seed 7 --match-ticks 9000 --net-port 0 --net-host --perf-report h.md        # + --net-join 127.0.0.1:PORT
+SDL_VIDEO_DRIVER=offscreen fifa99 --scene frontend --fe-start CREDITS --mode enhanced --aspect wide --width 3840 \
+       --height 2160 --present immediate --fps-limit 0 --frames 1500 --perf-report fe.md
+```
+
+`--tie-break N` (new) sets `sim::Options::tieBreak` (0x65EEEC) for the `--scene match` friendly: a draw goes to
+extra time and a shoot-out. Seed 387276917 with 4-minute halves ends 0-0: half time at tick ~10000, full time
+~20000, extra time to ~27900, then the shoot-out to full time at tick 35946 (9 auto replays, all in the shoot-out).
+
+### Whole matches, offscreen (one rendered frame per tick, read back)
+
+All per-tick values in ms, p50 / p99 / max; sums over the whole run in brackets.
+
+| run | ticks | sim tick | commentary in sim | audio (director) | snapshot + camera | replay record | replay step | scene build | GPU | frame CPU |
+|---|---:|---|---|---|---|---|---|---|---|---|
+| ET + shoot-out, 640x480 original | 35946 | 0.010 / 0.023 / 0.17 (354) | 0.000 / 0.001 / 0.02 (16) | 0.000 / 0.001 / 0.31 (8) | 0.009 / 0.017 / 0.04 | 0.001 / 0.002 / 0.03 (35) | 0.006 / 0.015 / 0.03 (2820 steps, 20) | 0.032 / 0.038 / 0.08 | 0.185 | 0.164 / 0.208 / 1.0 |
+| ET + shoot-out, 3840x2160 enhanced | 35946 | 0.010 / 0.031 / 0.18 | 0.000 / 0.002 / 0.02 | 0.000 / 0.001 / 0.04 | 0.009 / 0.023 / 0.04 | 0.001 / 0.004 / 0.01 | 0.006 / 0.018 / 0.04 | 0.028 / 0.064 / 0.08 | 2.982 | 0.800 / 1.228 / 18.0 |
+| 90 minutes (45-min halves), 640x480 original | 217602 | 0.004 / 0.014 / 0.34 (1102) | 0.000 / 0.001 / 0.33 (40) | 0.000 / 0.000 / 0.85 (18) | 0.007 / 0.015 / 0.08 | 0.000 / 0.002 / 0.02 (131) | 0.009 / 0.014 / 0.04 (7991 steps, 70) | 0.026 / 0.034 / 0.09 | 0.172 | 0.123 / 0.181 / 3.3 |
+
+- The whole 90-minute match costs 1.1 s of simulation CPU, 0.04 s of commentary decisions and 0.13 s of replay
+  recording: about 5 µs per tick against a 33 ms budget. Rendering dominates everything (present 0.29 ms at
+  640x480, 3.9 ms at 4K offscreen including the 32 MB readback per frame, which only screenshots do).
+- Half time, extra time and the shoot-out add no per-tick cost: the slowest ticks (0.17–0.34 ms) are period
+  starts and restarts, still 100× under budget. Cut-scenes and replays are cheaper per tick than play
+  (replay step 0.006–0.009 ms, no sim).
+- 0-37 in the 90-minute run: the human home side has no input. It is a stress case for the director (65 682
+  audio cues), not a realistic score.
+
+**Memory over a whole match** (resident MB at 0 %, 10 %, .. 100 % of the run):
+
+| run | start → end | trajectory |
+|---|---|---|
+| 90 minutes, 640x480 | 146.2 → 160.4 | 146.2 148.4 150.2 152.5 152.5 153.4 155.4 155.4 156.0 157.1 160.4 |
+| 90 minutes, 64x48 (no large readback image) | 145.1 → 157.5 | 145.1 146.9 148.9 149.9 150.9 152.6 152.6 154.6 155.0 155.8 157.5 |
+| ET + shoot-out, 640x480 | 146.3 → 150.0 | 146.3 146.5 147.3 147.3 148.5 148.5 148.5 149.7 149.9 150.0 150.0 |
+| ET + shoot-out, 4K | 145.3 → 181.1 | 145.3 176.8 .. 181.1 (+31 MB in the first 10 %: 4K render targets and readback buffers) |
+| windowed 2560x1440 + audio, 9000 ticks | 276.7 → 288.1 | 276.7 281.4 284.8 285.4 285.4 287.6 288.2 288.2 288.3 288.0 288.1 |
+
+No leak: the growth is linear in match events, not time. It is the audio Director's timeline
+(`Director::timeline()`, 144-byte entries with their `why` strings, append-only; 65 682 entries at the end of
+the 90-minute run ≈ 9.5 MB plus vector slack) and the sim event list (5 032 events). The timeline is
+the match's audio record (offline mixdown, tests, chant log), bounded by the match length: ~0.06 KB per
+tick, ~12 MB for 90 minutes. Not changed. Device memory (image/buffer MB) is constant during every run.
+
+### Live audio (windowed, 9000 ticks, OpenAL Soft on PipeWire)
+
+| run | audio p50 / p99 / max | audio player p50 / p99 / max | commentary in sim p50 / max | OpenAL output latency mean / p99 | OpenAL mixer thread (ALSoftP0) | main + stream pump threads |
+|---|---|---|---|---|---|---|
+| Wayland desktop 2560x1440 enhanced FIFO 60 Hz | 0.006 / 0.046 / **38.3** | | 0.001 / 0.03 | 26.7 / 31.9 ms | 0.85 s CPU in 300 s = 0.28 % of a core | 5.74 s in 300 s (3 threads) |
+| SDL offscreen driver 2560x1440, `--fps-limit 120` | 0.004 / 0.039 / 2.24 | 0.004 / 0.038 / 2.24 | 0.001 / 0.03 | 26.6 / 31.9 ms | 0.40 % | (the SDL offscreen driver copies frames on the CPU: frame CPU 1.6 ms) |
+
+Event-to-sound latency is unchanged from above: up to one tick (the director runs once per tick) plus the
+~27 ms device latency. The audio thread load is negligible (0.3–0.4 % of one core for the OpenAL mixer;
+the stream pump wakes every 10 ms and refills 8192-frame blocks).
+
+**Fixed: first chant of a bank stalled the match thread (behaviour-neutral).** The 38 ms audio tick above is
+the Player loading a chant bank (`Player::chantBank`, `CHANTS/*.BNK`, 20–60 KB) from disk the first time
+that chant plays: decode takes 0.3–0.6 ms, but a cold read from the rotating data disk took 9–21 ms per
+file in a micro-benchmark (`posix_fadvise(DONTNEED)` on the files first). With all chant files evicted from the
+page cache, a 2500-tick windowed run measured:
+
+| | audio max | largest audio ticks | frame interval max |
+|---|---:|---|---:|
+| before | 449.1 ms | 449.11 54.12 2.22 1.67 0.91 | 449.9 ms |
+| after | 2.4 ms | 2.37 1.64 0.93 0.77 0.68 | 17.5 ms |
+
+`AudioData::loadSamples` now starts a detached thread that asks the kernel to read every chant bank ahead
+(`POSIX_FADV_WILLNEED`; nothing is kept in the process, the Player still reads and decodes the bank at the same
+cue). Same state hash before/after (`224205493814a204`); chant bytes and cue timing are unchanged.
+
+### Network lockstep on loopback (two processes, UDP 127.0.0.1)
+
+| run | machine | ticks/frames | net latency submit→run p50 / p95 / max | queued records p50 / max | stalled ticks | sim tick p50 | CPU |
+|---|---|---|---|---|---|---:|---|
+| headless batch, 9000 ticks | host | 6629 batches, 4.3 s | 0.79 / 2.89 / 28.7 ms | 3 / 4 | 2411 1-ms idle waits | 0.003 | 1.8 s main thread |
+| | client | 6627 batches, 4.3 s | 0.20 / 1.45 / 2.0 ms | 1 / 1 | 2374 1-ms idle waits | 0.003 | 1.8 s |
+| windowed real time (SDL offscreen driver, 120 fps cap), 3000 ticks | host | 12047 frames | 141.7 / 150.0 / 375 ms | 4 / 5 | 11–12 (constant) | 0.011 | 1.64 ms/frame |
+| | client | 12003 frames | 8.34 / 8.35 / 8.4 ms | 0 / 1 | 0–1 | 0.011 | 1.64 ms/frame |
+
+- Both machines end on the same state hash (`654afc627a9b0ff1` headless, `a4df70380911059c` windowed); the
+  headless pair also matches the build before these changes. Batch lockstep runs ~2 100 ticks/s (70× real time).
+- Loopback itself costs nothing measurable: the client runs each tick one frame (8.3 ms at 120 fps) after
+  submitting it. The **host** runs its ticks 142–150 ms after sampling them, permanently 11–12 ticks behind its
+  own clock with the full lead (5 records) queued. Cause: its clock started at the lobby start while the client was
+  still loading the match (375 ms on the first tick); after that both run at 30 Hz, nothing drains the backlog, and
+  the host's extra samples are dropped at the lead. That is the lockstep's design (records at most `lead` = 5
+  ticks ahead, docs/NETWORK_PROTOCOL.md) and does not desync anything, but the machine that starts first plays
+  with ~5 ticks more input delay. Not changed here (network semantics; resetting the host's tick clock at its
+  first frame would remove it).
+
+### Front end (windowed, SDL offscreen driver, 3840x2160 enhanced wide, uncapped, 1500 frames)
+
+"FE work" = `FrontEnd::tick` + jukebox + composite/texture build (`FrontEndScene::frame`), per frame in ms
+(p50 / p95 / max; the max is the first frame's composite).
+
+| screen | FE work before | FE work after | present p50 | GPU p50 | resident MB before → after |
+|---|---|---|---:|---:|---|
+| TITLE | 0.165 / 0.17 / 84 | 0.168 / 0.21 / 55 | 0.020 | 0.10 | 200 |
+| MATCHSEL | 0.254 / 0.26 / 97 | 0.256 / 0.27 / 43 | 0.021 | 0.14 | 216 |
+| FTEAM | 0.264 / 0.27 / 92 | | 0.021 | 0.15 | 214 |
+| TMFORMA | 0.275 / 0.28 / 97 | | 0.021 | 0.15 | 222 |
+| CREDITS (scrolling) | **22.6 / 43.5 / 65** | 8.1 / 16.4 / 28 | 0.04 | 0.20 | **1219 → 555** |
+| PLYREDIT (3D player preview) | 12.8 / 13.7 / 600 | 12.8 / 13.8 / 1966 (one frame, cause not traced) | 0.13 | 0.10 | 215 |
+
+Static screens cost 0.2–0.3 ms per frame: the 2560x1920 composite and its texture are reused while the draw
+list's content hash is unchanged. Animated screens rebuild both every frame.
+
+**Fixed: animated hi-res screens (behaviour-neutral, pixel-identical).** On CREDITS, 18.5 of 22.7 ms were
+`ui::HiResCompositor::compose`: per-pixel bounds checks and divisions for every pixel of four full-screen
+images, plus a Lanczos-3 upscale of each new bitmap (~16 ms at s = 4). Changes in `ui/src/composite.cpp`:
+- the blit hoists the row and bounds work out of the pixel loop and copies opaque straight-alpha pixels
+  (source-over with alpha 255 gives exactly the source);
+- `lanczosUpscale` computes the clamped tap columns/rows once and runs both passes over up to 8 threads by
+  rows (same arithmetic per pixel, so identical bytes);
+- the upscale cache (256 MB budget) also drops entries the current frame did not use when the budget is still
+  exceeded after the 300-frame rule; CREDITS made a new bitmap every few frames and grew it to 1.2 GB.
+  A dropped entry is rebuilt identically when it returns.
+
+CREDITS: 22.6 → 8.1 ms p50, 43.5 → 16.4 ms p95, resident 1219 → 555 MB. Offscreen screenshots of TITLE,
+MATCHSEL, FTEAM, TMFORMA, CREDITS (after 120 and 900 frames), PLYREDIT and LEGALSCR at 3840x2160 wide (s = 4)
+and 1920x1440 4:3 (s = 3) are byte-identical before/after (15/15).
+
+Not changed: PLYREDIT renders the 3D player with `renderOffscreen` at the full 2560x1920 composite size
+and reads it back every frame (6.7 ms CPU, the rest waiting for the GPU readback) to blend only the PLY1
+rectangle; rendering just that rectangle would cut it, but changes the projection setup.
+
+### Verification of this round
+
+- **Simulation unchanged:** with the current tree, a copy built with the old sink wiring (the only change the
+  sim can reach is the forwarding sink) and this build give the same state hash with and without `--perf-report`:
+  ET + shoot-out `142bae46f6c54729`, 90 minutes `41028eba3950454a`, seed 99 / 6000 ticks `b7c35a7750cb8d41`; the
+  90-minute run and the headless network pair also match the build before any of these changes.
+- Tests: test_matchplay, test_replay*, test_highlight, test_match_audio*, test_match_chants, test_audio_mixer,
+  test_net, test_net_match, net_two_process, net_frontend_two_process_{direct,lan}, test_ui, test_frontend_*,
+  test_pause_screens: 22/22 pass. visual_golden: the UI cases pass; match_sideline/end/stadium/shoulder/ball exceed
+  the 2.0 tolerance with or without these changes (the reference copy fails the same way): concurrent
+  camera/renderer edits in the tree, not this work.

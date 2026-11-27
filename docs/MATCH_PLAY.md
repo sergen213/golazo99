@@ -27,7 +27,9 @@ from a timer) and keeps the fraction of the next tick as the render alpha (the e
 used by `FUN_00468370` to interpolate two records). Pad words are sampled once per tick
 (`Input::sample`), so the sim state depends only on the tick count and the per-tick pad words, never
 on the frame rate (`test_matchplay` runs the same script at 7/16/33/50 ms frames and compares
-`stateHash`). Shortcut: a backlog above 15 ticks is dropped (the exe's catch-up rule is not traced).
+`stateHash`). Like the exe's 100 Hz timer (+30 per 10 ms callback, a tick per 100) and
+`MatchLoop_runPendingTicks` 0x41B764, every pending tick runs: after a stall the whole backlog is
+simulated before the next frame (no cap).
 
 ## World -> MatchSnapshot (what the exe's renderer reads)
 

@@ -17,7 +17,7 @@ skips). Details per area live in the linked docs.
 | Cut-scenes (AISCRIPT VM, 139 scripts, script camera), auto replay, instant replay screen, highlight save/load | test_aiscript, test_replay*, test_highlight | `docs/REPLAY_CUTSCENES.md` |
 | Front end: 148 screens; friendly, league/cup/custom/Dream League seasons, team management + tactics into matches, transfers, user tables, load/save, original `game%04d.sav` import/export (exe checksum + RefPack accept it under oracle), credits, FE video/music/SFX | test_frontend_* | `docs/FRONTEND.md` |
 | Local multiplayer (multiple controllers per side) and UDP lockstep network play from the MLTIPLYR lobby or `--net-host/--net-join` (original IPX/serial/modem protocol documented) | test_net, test_net_match, net_two_process, net_frontend_two_process_* | `docs/reverse/NETWORK.md`, `docs/NETWORK_PROTOCOL.md` |
-| Performance profiled on this machine (≈0.15 ms CPU / 0.2 ms GPU per frame) | `--perf-report` | `docs/PERFORMANCE.md` |
+| Performance profiled on this machine: match frame (≈0.15 ms CPU / 0.2 ms GPU), whole matches incl. extra time + shoot-out and 90 minutes (≈5 µs sim per tick, no leak), commentary/live audio, loopback lockstep, replays, front end at 4K | `--perf-report` | `docs/PERFORMANCE.md` |
 | Competition engine (all season types) byte-identical to exe under emulator oracle | test_frontend_gameplay | `docs/GAME_MODES.md` |
 | Input (keyboard/mouse/gamepad, hot-plug) → exe pad words | test_input | `docs/INPUT.md` |
 | Match audio director (traced commentary rules, name stitching, crowd, SFX) | test_match_audio* | `docs/MATCH_AUDIO.md` |
@@ -37,4 +37,5 @@ skips). Details per area live in the linked docs.
   (`docs/MATCH_RENDERING.md` "Grass tint").
 - Fade-cut 0x41BC50, weather particles 0x421F70/0x4221A4 and shadow levels 0/1 are ported; night floodlights
   have no extra flare code (`docs/REPLAY_CUTSCENES.md`, `docs/MATCH_RENDERING.md`).
-- Full-match/network/replay performance not profiled.
+- Network: the machine whose tick clock starts first (the host) keeps ~5 ticks more input delay for the whole
+  match (loopback: host 142 ms, client 8 ms; `docs/PERFORMANCE.md` "Network lockstep on loopback").

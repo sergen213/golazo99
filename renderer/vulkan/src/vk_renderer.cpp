@@ -130,11 +130,11 @@ struct FrameUbo {
 struct Push {
     glm::mat4 model;
     glm::vec4 params;     // x = alpha cutoff, y = colour scale, z = receives shadows; post: x = mode, yz = source size, w = scale
-    glm::uvec4 iparams{}; // x = first joint matrix, y = shadow layer
+    glm::uvec4 iparams{}; // x = first joint matrix, y = shadow layer, z = DrawItem::tint
     glm::vec4 light{};    // SkinVertex::light weights
 };
 
-enum class Kind { Opaque, Alpha, Ui, SkinOpaque, SkinAlpha, Background, ShadowRigid, ShadowSkin, Post };
+enum class Kind { Opaque, Alpha, Ui, SkinOpaque, SkinAlpha, Background, ShadowRigid, ShadowSkin, Post, OpaqueNoDepthWrite };
 constexpr VkFormat kShadowFormat = VK_FORMAT_D32_SFLOAT; // mandatory as sampled depth attachment
 
 VKAPI_ATTR VkBool32 VKAPI_CALL debugCallback(VkDebugUtilsMessageSeverityFlagBitsEXT severity, VkDebugUtilsMessageTypeFlagsEXT,
@@ -1024,7 +1024,7 @@ VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples, VkFor
     const bool skin = k == Kind::SkinOpaque || k == Kind::SkinAlpha;
     const bool shadowPass = k == Kind::ShadowRigid || k == Kind::ShadowSkin;
     const bool post = k == Kind::Post;
-    const bool opaque = k == Kind::Opaque || k == Kind::SkinOpaque || shadowPass || post;
+    const bool opaque = k == Kind::Opaque || k == Kind::OpaqueNoDepthWrite || k == Kind::SkinOpaque || shadowPass || post;
 
     std::array<VkPipelineShaderStageCreateInfo, 2> stages{};
     VkShaderModule vert = k == Kind::Ui ? uiVert_ : skin ? skinVert_ : k == Kind::ShadowRigid ? shadowMeshVert_ : k == Kind::ShadowSkin ? shadowSkinVert_
@@ -1070,7 +1070,7 @@ VkPipeline VulkanRenderer::pipeline(Kind k, VkSampleCountFlagBits samples, VkFor
     ms.rasterizationSamples = samples;
     VkPipelineDepthStencilStateCreateInfo ds{VK_STRUCTURE_TYPE_PIPELINE_DEPTH_STENCIL_STATE_CREATE_INFO};
     ds.depthTestEnable = k != Kind::Ui && k != Kind::Background && !post;
-    ds.depthWriteEnable = opaque && k != Kind::Background && !post;
+    ds.depthWriteEnable = opaque && k != Kind::Background && k != Kind::OpaqueNoDepthWrite && !post;
     ds.depthCompareOp = VK_COMPARE_OP_LESS_OR_EQUAL;
     VkPipelineColorBlendAttachmentState cb{};
     cb.colorWriteMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT | VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT;
@@ -1478,12 +1478,13 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
     for (const DrawItem* d : order) {
         const Mesh& m = meshes_[d->mesh];
         const bool skinned = m.sb.buf != VK_NULL_HANDLE, opaque = d->material.blend == Blend::Opaque;
-        VkPipeline p = pipeline(skinned ? (opaque ? Kind::SkinOpaque : Kind::SkinAlpha) : (opaque ? Kind::Opaque : Kind::Alpha), samples, sceneFmt, depthFormat_);
+        const Kind rigid = !opaque ? Kind::Alpha : d->material.depthWrite ? Kind::Opaque : Kind::OpaqueNoDepthWrite;
+        VkPipeline p = pipeline(skinned ? (opaque ? Kind::SkinOpaque : Kind::SkinAlpha) : rigid, samples, sceneFmt, depthFormat_);
         if (p != bound) vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, bound = p), ++stats_.pipelineBinds;
         vkCmdSetCullMode(cmd, d->material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 1, 1, &textures_[d->material.texture].sets[filter], 0, nullptr);
         ++stats_.descriptorBinds;
-        Push push{d->model, {d->material.alphaCutoff, d->material.colorScale, receive(d->material), 0}, {d->jointOffset, 0, 0, 0}, d->lightBlend};
+        Push push{d->model, {d->material.alphaCutoff, d->material.colorScale, receive(d->material), 0}, {d->jointOffset, 0, d->tint, 0}, d->lightBlend};
         vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
         std::array<VkBuffer, 2> vbs{m.vb.buf, m.sb.buf};
         std::array<VkDeviceSize, 2> offs{0, 0};
@@ -1497,8 +1498,8 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
         VkDeviceSize off = 0;
         vkCmdBindVertexBuffers(cmd, 0, 1, &pf.world.buf, &off);
         for (const WorldBatch::Run& r : f.world->runs()) {
-            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS,
-                              pipeline(r.material.blend == Blend::Opaque ? Kind::Opaque : Kind::Alpha, samples, sceneFmt, depthFormat_));
+            const Kind k = r.material.blend != Blend::Opaque ? Kind::Alpha : r.material.depthWrite ? Kind::Opaque : Kind::OpaqueNoDepthWrite;
+            vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeline(k, samples, sceneFmt, depthFormat_));
             ++stats_.pipelineBinds;
             vkCmdSetCullMode(cmd, r.material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 1, 1, &textures_[r.material.texture].sets[filter], 0, nullptr);

@@ -1,12 +1,14 @@
 // Port of the FIFA99.EXE v1.1 in-match cameras. Parameter values were read from the per-mode init
 // functions (rotation CamRot_init* 0x4C3BAC.., position CamPos_init* 0x544FAC..) and the FOV table
 // i16 0x57FAD8; see docs/MATCH_RENDERING.md and docs/reverse/MATCH_CAMERAS.md for every address.
-// ponytail: sin/cos/atan2 use libm instead of the exe's 0x582EB4 quarter-wave table; results can differ
-// from the original by a unit in the last place of the 16-bit angle. Extract the table if bit-exact
-// replays are ever compared.
+// Angles use the exe's own trig (sim: sine table 0x582EB4 via 0x44F300/0x44F370/0x460BD0, octant atan
+// 0x461A10, Math_length 0x479570) and its rounding fixed-point multiply; only the final view
+// (cameraForward / verticalFovDeg4x3) converts to float.
 #include "f99/presentation/camera.hpp"
 
 #include "exe_tables.inc"
+#include "f99/sim/ball.hpp"
+#include "f99/sim/fixed.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -112,9 +114,9 @@ constexpr ModeParams kModes[8] = {
 };
 
 double rad(int a16) { return double(a16) * 2.0 * std::numbers::pi / kTurn; }
-int sin16x(int len, int a16) { return int(double(len) * std::sin(rad(a16))); }
-int cos16x(int len, int a16) { return int(double(len) * std::cos(rad(a16))); }
-int hdist(int dx, int dz) { return int(std::sqrt(double(dx) * dx + double(dz) * dz)); }
+int sin16x(int len, int a16) { return sim::fx(len, sim::Math_sin16(a16)); }
+int cos16x(int len, int a16) { return sim::fx(len, sim::Math_cos16(a16)); }
+int hdist(int dx, int dz) { return sim::Math_length(dx, dz); }
 int wrap16(int a) { return a & 0xFFFF; }
 int signed16(int a) { return std::int16_t(std::uint16_t(a)); }
 int absDiff16(int a, int b) { return std::abs(signed16(a - b)); } // Angle16_absDiff 0x4C2F80
@@ -141,11 +143,7 @@ glm::ivec3 toInt(glm::vec3 v) { return {int(v.x), int(v.y), int(v.z)}; }
 
 } // namespace
 
-int atan2_16(int y, int x) {
-    if (x == 0 && y == 0) return 0;
-    int a = int(std::lround(std::atan2(double(y), double(x)) * kTurn / (2.0 * std::numbers::pi)));
-    return a == 0x8000 ? 0x8000 : signed16(a); // +-pi -> 0x8000 like the exe's octant code
-}
+int atan2_16(int y, int x) { return sim::Math_atan2_16(y, x); } // 0x461A10: +-0x8000 at -x
 
 int follow16(int cur, int target, int div, int& vel, int frames) {
     int diff = signed16(target - cur);
@@ -182,13 +180,77 @@ float verticalFovDeg4x3(int fovHalf16) {
 // User camera update (stub 0x4E9640 and siblings): FOV glide step, the follow camera on the work
 // values (reset when 0x589C50 & 2), then Cam_publish 0x4E8880 (eye and angles snap, cam+0x14 = 1).
 void MatchCamera::userUpdate(const MatchSnapshot& s, int frames) {
-    stepFov(dt_);
     // Modes 0..8 run their own update; mode 19 runs the user camera's (0x48C3D4 via table 0x583408).
-    follow(s, frames, exeMode_ <= 8 ? CameraMode(exeMode_) : mode_);
+    const CameraMode mode = exeMode_ <= 8 ? CameraMode(exeMode_) : mode_;
+    int how = 1;
+    if (mode == CameraMode::Ball) how = ballCam(s);
+    else stepFov(dt_), follow(s, frames, mode);
+    if (how == 0) return;
     cur_.eye = eye_, cur_.yaw = yaw_, cur_.pitch = pitch_;
     tgt_.eye = eye_, tgt_.yaw = yaw_, tgt_.pitch = pitch_;
-    active_[0] = active_[1] = 0;
+    if (how == 1) active_[0] = 0; // Cam_publish 0x4E8880; the orbit's 0x4EA144 keeps the position glide
+    active_[1] = 0;
     started_ = 1;
+}
+
+// BallCam_update 0x4E90B4: behind the ball facing the attacked goal; the side follows the last toucher
+// (dead ball) or, after 2.5 s (0x28000) of a slow focus, the possessor; when the possessor attacks the
+// other way for 4 s (timer > 0x40000) the camera swings round the ball at 90 deg/s (0x4E9FCC glide).
+int MatchCamera::ballCam(const MatchSnapshot& s) {
+    const glm::vec2 dims = pitchDimensions(s.pitchSize);
+    const int halfW = int(dims.x) / 2, halfL = int(dims.y) / 2;
+    smoothBall_ = reset_ ? toInt(s.ball.pos) : (smoothBall_ + toInt(s.ball.pos)) / 2; // 0x544574
+    reset_ = false;
+    // 0x4E8984: clamp to the pitch; beyond a goal line after a goal (0x46797C), outside replays (0x580DFC), the centre.
+    glm::ivec3 b{std::clamp(smoothBall_.x, -halfW, halfW), smoothBall_.y, smoothBall_.z};
+    if (b.z > halfL || b.z < -halfL) {
+        b.z = std::clamp(b.z, -halfL, halfL);
+        if (dv_.valid && dv_.goalState) b = {};
+    }
+    auto candidate = [&] { return dv_.possessorValid ? dv_.possessorSide : dv_.lastToucherValid ? dv_.lastToucherSide : ballSide_; };
+    auto orbitEye = [&](int gz) { // eye 960 behind the ball on the line from (0, gz) and its yaw
+        const int a = atan2_16(b.z - gz, b.x);
+        eye_ = {b.x + cos16x(960, a), 240, b.z + sin16x(960, a)};
+        return wrap16(atan2_16(eye_.z - gz, eye_.x) + 0x4000);
+    };
+    if (ballSide_ == -1) ballSide_ = dv_.teamSide[dv_.phaseTeam & 1];
+    else if (dv_.phase != 9) ballSide_ = dv_.lastToucherValid ? dv_.lastToucherSide : dv_.possessorValid ? dv_.possessorSide : ballSide_;
+    ballSide_ &= 1;
+    if (ballTimer_ <= 0x40000) { // steady
+        yaw_ = ballYaw_ = orbitEye(ballSide_ ? -0xC80 : 0xC80);
+        pitch_ = 0xFA00;
+        stepFov(dt_);
+        if (avg_.y < 0x80) ballTimer_ += dt_;
+        if (ballTimer_ >= 0x28000) {
+            if (candidate() == ballSide_) ballTimer_ = 0;
+            else ballOrbit_ = 0;
+        }
+        return 1;
+    }
+    if (!ballOrbit_) { // start the swing toward the possessor's (else the last toucher's) side
+        const int cand = candidate();
+        if (cand == ballSide_) return ballTimer_ = 0, 0;
+        ballSide_ = cand & 1;
+        ballDir_ = (b.x > 0) == (ballSide_ != 0) ? 1 : -1;
+        tgt_.eye = eye_, tgt_.yaw = yaw_, tgt_.pitch = pitch_; // 0x4E9FCC: target = work, 4 s, 1 turn
+        dur_[0] = 0x40000, elapsed_[0] = 0, inv_[0] = 0x4000, active_[0] |= 1; // inv = 0x10000 / 0x40000
+        ballOrbit_ = 1;
+        return 0;
+    }
+    const glm::ivec3 eyeSave = eye_;
+    const int tgtYaw = orbitEye(ballSide_ ? -halfL : halfL); // 0x67949C
+    eye_ = eyeSave;
+    if (!(active_[0] & 1) || dur_[0] - elapsed_[0] - dt_ < 0) return ballOrbit_ = 0, ballTimer_ = 0, 0;
+    elapsed_[0] += dt_; // 0x4EA0B4
+    const int prog = sim::fx(elapsed_[0], inv_[0]);
+    if (elapsed_[0] >= dur_[0]) finishPos();
+    const int polar = wrap16(wrap16(ballYaw_ - 0x4000) + ballDir_ * prog);
+    eye_ = {b.x + cos16x(960, polar), 240, b.z + sin16x(960, polar)};
+    yaw_ = wrap16(atan2_16(eye_.z - b.z, eye_.x - b.x) + 0x4000);
+    pitch_ = 0xFA00;
+    const int d = wrap16(ballDir_ == 1 ? tgtYaw - ballYaw_ : ballYaw_ - tgtYaw);
+    if (d <= prog) ballOrbit_ = 0, ballTimer_ = 0;
+    return 2;
 }
 
 void MatchCamera::follow(const MatchSnapshot& s, int frames, CameraMode mode) {
@@ -202,32 +264,21 @@ void MatchCamera::follow(const MatchSnapshot& s, int frames, CameraMode mode) {
     smoothBall_ = reset_ ? ball : (smoothBall_ + ball) / 2;
 
     if (mode == CameraMode::Replay) { // OrbitCam_update 0x48D18C
-        glm::ivec3 b{std::clamp(ball.x, -(halfW - 128), halfW - 128), ball.y, std::clamp(ball.z, -(halfL - 128), halfL - 128)};
-        glm::ivec3 off{sin16x(s.camera.orbitDist, s.camera.orbitYaw), 0, -cos16x(s.camera.orbitDist, s.camera.orbitYaw)};
-        int up = sin16x(s.camera.orbitDist, s.camera.orbitElev);
-        float fit = 1.0f;
-        if (std::abs(b.x + off.x) > halfW + 320 && off.x) fit = std::min(fit, float(halfW + 320 - std::abs(b.x)) / float(std::abs(off.x)));
-        if (std::abs(b.z + off.z) > halfL + 320 && off.z) fit = std::min(fit, float(halfL + 320 - std::abs(b.z)) / float(std::abs(off.z)));
-        fit = std::max(fit, 0.0f);
-        off = glm::ivec3(glm::vec3(off) * fit);
-        eye_ = {b.x + off.x, std::max(160, b.y + int(float(up) * fit)), b.z + off.z};
+        const glm::ivec3 b{std::clamp(ball.x, -(halfW - 0x80), halfW - 0x80), ball.y, std::clamp(ball.z, -(halfL - 0x80), halfL - 0x80)};
+        const int dist = s.camera.orbitDist, limW = halfW + 0x140, limL = halfL + 0x140;
+        const int up = sin16x(dist, s.camera.orbitElev);
+        int ox = sin16x(dist, s.camera.orbitYaw), oz = -cos16x(dist, s.camera.orbitYaw); // polar 0x48C028
+        auto fit = [](int& o, int& other, int b0, int lim) { // scale the offset back onto the limit line
+            const int e = b0 + o > lim ? lim : b0 + o < -lim ? -lim : 0;
+            if (e) other = int(std::int64_t(other) * (e - b0) / o), o = e - b0;
+        };
+        fit(ox, oz, b.x, limW);
+        fit(oz, ox, b.z, limL);
+        eye_ = {b.x + ox, 0, b.z + oz};
+        const int hd = hdist(b.x - eye_.x, b.z - eye_.z);
+        eye_.y = std::max(0xA0, dist ? int(std::int64_t(b.y + up) * hd / dist) : 0);
         yaw_ = wrap16(s.camera.orbitYaw);
-        pitch_ = wrap16(atan2_16(b.y - eye_.y, hdist(off.x, off.z)));
-        reset_ = false;
-        return;
-    }
-
-    if (mode == CameraMode::Ball) { // BallCam_update 0x4E90B4
-        glm::ivec3 b{std::clamp(smoothBall_.x, -halfW, halfW), smoothBall_.y, std::clamp(smoothBall_.z, -halfL, halfL)};
-        if (ballSide_ < 0 || reset_) ballSide_ = s.attackDir[0] > 0 ? 0 : 1;
-        if (holderDir) ballSide_ = holderDir > 0 ? 0 : 1;
-        // ponytail: the 2.5 s / 4 s confirmation timers and the 90 deg/s orbit swing (0x4E9FCC/0x4EA0B4)
-        // are not reproduced; the camera switches sides immediately when possession changes ends.
-        glm::ivec3 g{0, 240, ballSide_ == 0 ? 3200 : -3200};
-        int a = atan2_16(b.z - g.z, b.x - g.x);
-        eye_ = {b.x + cos16x(960, a), 240, b.z + sin16x(960, a)};
-        yaw_ = wrap16(atan2_16(eye_.z - g.z, eye_.x - g.x) + 0x4000);
-        pitch_ = 0xFA00;
+        pitch_ = wrap16(atan2_16(b.y - eye_.y, hd));
         reset_ = false;
         return;
     }
@@ -273,8 +324,10 @@ void MatchCamera::follow(const MatchSnapshot& s, int frames, CameraMode mode) {
         int lead = leads[std::size_t(std::min<int>(i, int(leads.size()) - 1))];
         if (holder->role == Role::Goalkeeper) look.z += holder->pos.z > 0 ? -lead : lead; // flag 0x1000
         else {
-            int h = int(holder->facing) << 6;
-            look.x += sin16x(lead, h), look.z += cos16x(lead, h);
+            // 0x4C33ED: Math_sinCos16, x -= fx(lead << 16, -s) >> 16, z += fx(lead << 16, c) >> 16.
+            sim::Fixed sn, cs;
+            sim::Math_sinCos16(int(holder->facing) << 6, &sn, &cs);
+            look.x -= sim::fx(lead << 16, -sn) >> 16, look.z += sim::fx(lead << 16, cs) >> 16;
         }
     }
     Angles S = anglesTo(eye_, look);

@@ -27,6 +27,8 @@ TABLES = [
     ("kCamHeightGoal", 0x59F7B8, "i32", 5, 3, "CamPos_initGoal 0x545214: both sides"),
     ("kCamFov", 0x57FAD8, "i16", 26, 1, "Cam_modeFov 0x45A0A8: horizontal half-angle per camera mode (65536/turn; <0 special)"),
     ("kControllerTint", 0x57BA4C, "u32", 5, 1, "Indicator_drawGroundMarker 0x412D34: ARGB marker tint per controller"),
+    ("kOffscreenShape", 0x57BC94, "i32", 3, 3, "Indicator_drawOffscreen 0x4131C8: [h][v] 0 = edge arrow al0<c>, 1 = corner arrow aul<c>"),
+    ("kOffscreenTurn", 0x57BCB8, "i32", 3, 3, "Indicator_drawOffscreen 0x4131C8: [h][v] clockwise quarter turns of the arrow (0x4218B0)"),
     ("kBallFrame", 0x581D34, "u8", 4, 8, "0x468370/0x4755E8: ball sprite frame (low nibble) per roll phase x camera octant"),
     ("kPopupTextColour", 0x57EBA8, "u32", 24, 1, "Popup_draw 0x42D2C4: ARGB text colour table, indexed colourId + 1"),
     ("kCamShotData", 0x58338C, "u8", 0x238, 1, "camera director shot data 0x58338C..0x5835C4: set-piece yaws, shot records (0x2C bytes, read by 0x45A734), 0x583598 rewritten by 0x48C58F"),

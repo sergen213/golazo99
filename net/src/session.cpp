@@ -178,6 +178,23 @@ void Session::shareFile(const std::string& tag, const std::vector<std::uint8_t>&
     sendCtl(Ctl::File, std::move(d));
 }
 
+void Session::enterBarrier() {
+    ++barrier_;
+    const std::uint32_t b = barrier_;
+    if (!host_) return sendCtl(Ctl::Barrier, {std::uint8_t(b), std::uint8_t(b >> 8), std::uint8_t(b >> 16), std::uint8_t(b >> 24)});
+    reached_[0] = b;
+    checkBarrier();
+}
+
+void Session::checkBarrier() { // host: release the lowest barrier every machine has reached
+    std::uint32_t low = reached_[0];
+    for (std::size_t m = 1; m < peers_.size() && m < reached_.size(); ++m)
+        if (peers_[m].used) low = std::min(low, reached_[m]);
+    if (low <= released_) return;
+    released_ = low;
+    sendCtl(Ctl::Barrier, {std::uint8_t(low), std::uint8_t(low >> 8), std::uint8_t(low >> 16), std::uint8_t(low >> 24)});
+}
+
 std::optional<std::vector<std::uint8_t>> Session::takeFile(const std::string& tag) {
     const auto it = files_.find(tag);
     if (it == files_.end()) return std::nullopt;
@@ -293,6 +310,13 @@ void Session::handleCtl(int m, const CtlMsg& c) {
     case Ctl::File:
         if (!host_ && !c.data.empty() && c.data.size() >= 1u + c.data[0])
             files_[std::string(c.data.begin() + 1, c.data.begin() + 1 + c.data[0])].assign(c.data.begin() + 1 + c.data[0], c.data.end());
+        break;
+    case Ctl::Barrier:
+        if (c.data.size() == 4) {
+            const std::uint32_t b = c.data[0] | c.data[1] << 8 | c.data[2] << 16 | std::uint32_t(c.data[3]) << 24;
+            if (!host_) released_ = std::max(released_, b);
+            else if (std::size_t(m) < reached_.size()) reached_[std::size_t(m)] = std::max(reached_[std::size_t(m)], b), checkBarrier();
+        }
         break;
     }
 }

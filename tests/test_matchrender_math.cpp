@@ -78,6 +78,26 @@ int main() {
     ballCam.setMode(CameraMode::Ball);
     ballCam.tick(s);
     CHECK(ballCam.eye() == glm::ivec3(0, 240, -960) && ballCam.yaw() == 0 && ballCam.pitch() == 0xFA00); // BallCam_update steady state
+    {
+        // BallCam_update 0x4E90B4: the possessor attacks the other end; the timer runs to 4 s (> 0x40000,
+        // 0x888 per two-frame tick), then the camera swings half a turn round the ball at 0x10000 per 4 s (2 s).
+        MatchCamera bc;
+        bc.setMode(CameraMode::Ball);
+        MatchSnapshot d;
+        d.dir.valid = true;
+        d.ball.pos = {100, 0, 0};
+        bc.tick(d);
+        CHECK(bc.eye().z < -900);
+        d.dir.possessorValid = true, d.dir.possessorSide = 1;
+        int t = 0;
+        for (; t < 120; ++t) bc.tick(d);
+        CHECK(bc.eye().z < -900); // still steady
+        for (; t < 151; ++t) bc.tick(d);
+        std::fprintf(stderr, "ball cam mid-swing: eye (%d %d %d) yaw %#x\n", bc.eye().x, bc.eye().y, bc.eye().z, bc.yaw());
+        CHECK(std::abs(bc.eye().x - 100) > 600); // swinging, not cut
+        for (; t < 300; ++t) bc.tick(d);
+        CHECK(bc.eye().z > 900 && std::abs(bc.yaw() - 0x8000) < 0x200 && bc.pitch() == 0xFA00);
+    }
     // A user camera change queues the mode with glide 0 (0x40A2EC: EDX = 0 -> Cam_queueMode 0x45A4C4), so
     // Cam_applyPendingMode 0x45A578 sets cam+0x14 = 0 and Cam_modeInitFov 0x45A52C snaps the FOV.
     ballCam.setMode(CameraMode::Tower);

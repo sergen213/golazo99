@@ -231,8 +231,8 @@ draws textured quads **on the pitch at the player's feet** (`pos` = 0x5B295C + i
 |---|---|---|
 | controlled (low 4 bits = controller 0..3; 0x20 ⇒ idx 4) | 3D card: `sb00` (or `sa00` if flag 0x40) tinted with controller colour; software: `sb0N`/`sa0N` | diamond, corners (x,z±160),(x±160,z) |
 | 0x80: highlighted player (`DAT_0065f29c`, option 0x633013) | `spt3` (white 4 triangles) | diamond ±200 |
-| 0x200: player bit 21 of +0x22C, blinks every 20 frames | `spb0` (white ring) | square ±120 |
-| 0x100: team key player (team+0x1B8) | main marker blinks every 20 frames | — |
+| 0x200: player bit 21 of +0x22C, blinks per player (> 20 counts of the 100 Hz timer 0x65FAA4, record +0x46C/+0x470) | `spb0` (white ring) | square ±120 |
+| 0x100: team key player (team 0 +0x1B8 if set, else team 1's; only when human controlled) | main marker blinks (> 20 timer counts, 0x5B2E14/0x5B2E18) | — |
 | 0x10 | hidden | — |
 
 Controller tint table 0x57BA4C: 0 `0xFFFFFF50` (yellow), 1 `0xFF50FF50` (green),
@@ -241,10 +241,12 @@ scaled by `max(25, 100 − fatigue)%` (fatigue from 0x478FF8(attr)), so tired pl
 darker marker. Marker sprites: `sa0N` = 3-blade "propeller", `sb0N` = 4 corner brackets
 (32×32, MISC16.FSH).
 
-Off-screen arrows `Indicator_drawOffscreen` 0x4131C8 (from HUD 0x403B68): if a controlled
-player's projected point is outside the clip rect (0x5B36FC..0x5B3708) the arrow sprite
-`table 0x57BCB8[h][v]` (h,v ∈ {0 inside,1 low,2 high}) built from `al00..al03` (side chevrons)
-/ `aul0..aul3` (corner) is drawn clamped to the edge (0x4218B0).
+Off-screen arrows `Indicator_drawOffscreen` 0x4131C8 (from HUD 0x403B68): for controlled players (controller
+≤ 3) the cull test skipped this frame (record +0x24 = 0: view z outside 44..65535, feet x or z ≥ 19200, or the
+±400 × ±500 ru box of 0x411EA8 outside the viewport), the feet are projected; behind the camera →
+X = (xmax−32)/2, Y = ymax−32, v = 2; else Y < ymin → ymin, v = 1; Y > ymax → ymax−32, v = 2; same for X with h.
+Sprite per controller `al0<c>` (shape table 0x57BC94[h][v] = 0) or `aul<c>` (= 1), turned clockwise by
+0x57BCB8[h][v] quarter turns (0x4218B0 / 0x57D40C), drawn 32×32 at (X, Y). Clip rect = viewport 0..640 × 0..480.
 
 Player name/number above the head (option `DAT_00633015 == 1`, 0x411B06..0x411E60): text
 `"%d"` (shirt number, player rec +4) for the ball holder, or `"%s (%d)"` (string from
@@ -257,7 +259,8 @@ in-match indicators. `3DARROW.PC` + `ARROSHAD.PC` (MODELS2.PAK file entries 11/1
 0x402070, scale 100.0, shadow colour 0x55000000) are the **set-piece aiming arrow**
 (`SetPiece_drawAimArrow` 0x4021E8, enabled by `DAT_00632f20`, written by 0x44C3E0 for restart
 phases; elevation 0x1C, 0x2B for goal kicks; 5 bend segments from curve `DAT_00632f30`).
-`tgt0..tgt4` = pass/aim target crosshairs (64×64), `arro` 16×32 unused here.
+`tgt0..tgt4` = set-piece target crosshair (0x4133D4: set-piece mode 3, ±192 ru at the aim point 0x65F2C4,
+index = the possessor's controller); `arro` = the texture of `3darrow.pc`.
 
 ### Port recipe (HUD)
 

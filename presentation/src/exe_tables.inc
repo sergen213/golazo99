@@ -47,6 +47,12 @@ inline constexpr std::int16_t kCamFov[26] = {3200, 3264, 3264, 2700, 3264, 2176,
 // Indicator_drawGroundMarker 0x412D34: ARGB marker tint per controller; VA 0x57ba4c
 inline constexpr std::uint32_t kControllerTint[5] = {0xffffff50, 0xff50ff50, 0xff50ffff, 0xffff5050, 0xffff50ff};
 
+// Indicator_drawOffscreen 0x4131C8: [h][v] 0 = edge arrow al0<c>, 1 = corner arrow aul<c>; VA 0x57bc94
+inline constexpr std::int32_t kOffscreenShape[3][3] = {{0, 0, 0}, {0, 1, 1}, {0, 1, 1}};
+
+// Indicator_drawOffscreen 0x4131C8: [h][v] clockwise quarter turns of the arrow (0x4218B0); VA 0x57bcb8
+inline constexpr std::int32_t kOffscreenTurn[3][3] = {{0, 1, 3}, {0, 0, 3}, {2, 1, 2}};
+
 // 0x468370/0x4755E8: ball sprite frame (low nibble) per roll phase x camera octant; VA 0x581d34
 inline constexpr std::uint8_t kBallFrame[4][8] = {{7, 139, 0, 8, 4, 136, 3, 11}, {6, 138, 1, 9, 5, 137, 2, 10}, {5, 137, 2, 10, 6, 138, 1, 9}, {4, 136, 3, 11, 7, 139, 0, 8}};
 

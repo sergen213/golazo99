@@ -202,21 +202,31 @@ Note the order differs from the angle filter: here `frames` multiplies before th
   - Gate: no lead while `DAT_00589ea0 > frameCounter` (init leaves it 0).
 - Types 3/4 (look at the goal, z = ±0xf0 from team goal z `0x65f3e4[...]`) exist but `0x4c344c` never selects them.
 
-### 1.6 Ball Cam (mode 6, `0x4e90b4`, confirmed for the steady state, strong for the swing)
+### 1.6 Ball Cam (mode 6, `0x4e90b4`, confirmed; state init `0x4e88a0` once from Cam_init 0x45a128)
 ```
-B = smoothedBall (0x544574), clamped to |x|<=halfW, |z|<=halfL (0x4e8984)
-side = attacking team & 1 (cam+0x1bc; from DAT_00666e24[DAT_00666ebc] on first use)
+B = smoothedBall (0x544574), clamped to |x|<=halfW, |z|<=halfL (0x4e8984); when z had to be clamped and
+    0x46797c (status 0x65f228 & 0x18 and 0x65f279 & 8) holds outside a replay (0x580dfc -> 0x44d734), B = 0
+side (word cam+0x1bc, -1 at init): -1 -> DAT_00666e24[DAT_00666ebc]; else when phase 0x666ec0 != 9:
+    last toucher's side (0x666f40/44) if set, else the possessor's (0x666ec4/d8), else unchanged; then & 1
 G = (0, 240, side==0 ? +3200 : -3200)          // look-from goal point, 3200 = 0xc80
 a = atan2_16(B.z-G.z, B.x-G.x)                 // polar angle from +x toward +z
-eye = (B.x + 960*cos a, 240, B.z + 960*sin a)  // 960 = 0x3c0 = 60 ft beyond the ball, 15 ft high
-yaw = (atan2_16(eye.z-G.z, eye.x-G.x) + 0x4000) & 0xffff   // looks at G, toward the goal
+eye = (B.x + 960*cos a, 240, B.z + 960*sin a)  // 960 = 0x3c0, fixmul with rounding
+yaw = (atan2_16(eye.z-G.z, eye.x-G.x) + 0x4000) & 0xffff   // stored in cam+0x1c4
 pitch = 0xfa00 (-8.44°)
 ```
-- No smoothing beyond the half-average ball.
-- Side switch:
-  1. Timer cam+0x1b8 += dt while ball y (`DAT_00666e84`) < 0x80.
-  2. After 0x28000 (2.5 s) the new side candidate is checked (`666ec4`→`666ed8`, else `666f40`→`666f44`). If it equals the current side the timer resets.
-  3. After 0x40000 (4 s) the camera **orbits around the ball**: radius 960, height 240, pitch 0xfa00, looking at the ball. Angular speed 0x10000/0x40000 = 16384 per second (90°/s), direction cam+0x1c0 = ±1 (sign from ball x and side). It stops when the yaw reaches the new side's yaw (`0x4e9fcc` setup, `0x4ea0b4` step).
+- No smoothing beyond the half-average ball; steady frames step the FOV glide and publish (0x4e8880).
+- Side switch (timer cam+0x1b8, orbit word cam+0x1be, direction cam+0x1c0):
+  1. Steady (timer <= 0x40000): timer += dt while the focus average y (`DAT_00666e84`) < 0x80. At >= 0x28000
+     (2.5 s) the candidate (`666ec4`→`666ed8`, else `666f40`→`666f44`, else the side) is compared: equal →
+     timer 0, else the orbit word is cleared.
+  2. Timer > 0x40000, not orbiting: the same candidate; equal → timer 0 (no publish). Else side = candidate & 1,
+     dir = (B.x > 0) == side ? +1 : -1, `0x4e9fcc` arms the position glide (target = work block, 0x40000 long,
+     inv 0x4000), orbit word = 1, no publish this frame.
+  3. Orbiting: target yaw from G' = (0, ±halfLength 0x67949c) as above; ends (orbit 0, timer 0) when the glide
+     is inactive or would overrun this frame. Else `0x4ea0b4` steps it (prog = elapsed·inv, 0x10000 per 4 s =
+     90°/s), polar = ((cam+0x1c4 − 0x4000) + dir·prog) & 0xffff, eye = B + 960·(cos, sin)(polar) at height 240,
+     yaw = atan2 toward B + 0x4000, published by `0x4ea144` (eye and angles snap, angle glide finished, the
+     position glide kept); ends when the yaw distance to the target (in dir) is <= prog.
 
 ### 1.7 Grid-table cams 9/10 (strong; usage hypothesis)
 - `0x4e89e8` with table `0x58dcbe` (mode 9) or `0x58de80` (mode 10). The grid is 5 (x) × 9 (z) entries of 10 bytes {i16 x, i16 y, i16 z, u16 yaw, u16 pitch}.

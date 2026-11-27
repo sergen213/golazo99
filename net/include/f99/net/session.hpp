@@ -14,6 +14,7 @@
 #include "f99/net/protocol.hpp"
 #include "f99/net/transport.hpp"
 
+#include <array>
 #include <deque>
 #include <map>
 #include <optional>
@@ -91,6 +92,11 @@ public:
     // `tag`; a client takes them (nullopt until they have arrived). Ordered with the other control messages.
     void shareFile(const std::string& tag, const std::vector<std::uint8_t>& bytes);
     std::optional<std::vector<std::uint8_t>> takeFile(const std::string& tag);
+    // Barrier (net command 0x14, 0x458D34: counter broadcast, wait until every machine reports the same one): enter
+    // the next one, then poll until barrierPassed(). Match_run 0x40A75F passes one after loading the match, before
+    // its 30 Hz tick timer starts (0x41AED0).
+    void enterBarrier();
+    [[nodiscard]] bool barrierPassed() const { return released_ >= barrier_; }
 
     // Every peer has acknowledged everything we sent (records, frames, control): safe to leave.
     [[nodiscard]] bool settled() const;
@@ -134,6 +140,9 @@ private:
     std::map<std::uint32_t, Record> mine_;     // client: own records not yet acknowledged
     std::map<std::uint32_t, Frame> frames_;    // ready frames (host: built, kept until all clients have them)
     std::map<std::string, std::vector<std::uint8_t>> files_; // client: received Ctl::File data by tag
+    std::uint32_t barrier_ = 0, released_ = 0; // barrier entered / released (host: reached by every machine)
+    void checkBarrier();
+    std::array<std::uint32_t, kMaxMachines> reached_{}; // host: last barrier each machine reported
     std::map<std::uint32_t, std::uint64_t> ownHashes_;
     std::deque<std::pair<std::uint32_t, std::uint64_t>> hashOut_; // client: recent hashes, repeated
     std::vector<ChatLine> chat_;

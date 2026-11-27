@@ -1,8 +1,10 @@
 #include "f99/ui/hires.hpp"
 #include "f99/ui/ui.hpp"
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstring>
+#include <thread>
 #include <numbers>
 #include <unordered_map>
 
@@ -108,33 +110,55 @@ std::vector<std::uint8_t> lanczosUpscale(const std::uint8_t* src, int w, int h, 
     }
     const int W = w * s, H = h * s;
     std::vector<float> tmp(std::size_t(W) * std::size_t(h) * 4); // horizontal pass
-    for (int y = 0; y < h; ++y)
+    // Clamped source column of each tap, computed once per output column instead of per row and tap.
+    std::vector<std::array<int, 6>> cols(static_cast<std::size_t>(W));
+    for (int X = 0; X < W; ++X)
+        for (int k = 0; k < 6; ++k) cols[std::size_t(X)][std::size_t(k)] = std::clamp(X / s + phases[std::size_t(X % s)].first + k, 0, w - 1);
+    // Rows are independent: split both passes over a few threads (the per-pixel arithmetic is unchanged).
+    auto rowsParallel = [](int n, const auto& fn) {
+        const int t = std::clamp(int(std::thread::hardware_concurrency()), 1, 8);
+        if (t == 1 || n < 64) return fn(0, n);
+        std::vector<std::jthread> pool;
+        for (int i = 1; i < t; ++i) pool.emplace_back([&, i] { fn(n * i / t, n * (i + 1) / t); });
+        fn(0, n / t);
+    };
+    rowsParallel(h, [&](int y0, int y1) {
+    for (int y = y0; y < y1; ++y) {
+        const std::uint8_t* row = &src[std::size_t(y) * std::size_t(w) * 4];
+        float* trow = &tmp[std::size_t(y) * std::size_t(W) * 4];
         for (int X = 0; X < W; ++X) {
             const Phase& ph = phases[std::size_t(X % s)];
-            const int base = X / s + ph.first;
+            const auto& cx = cols[std::size_t(X)];
             float acc[4] = {};
             for (int k = 0; k < 6; ++k) {
-                const std::uint8_t* q = &src[(std::size_t(y) * std::size_t(w) + std::size_t(std::clamp(base + k, 0, w - 1))) * 4];
+                const std::uint8_t* q = &row[std::size_t(cx[std::size_t(k)]) * 4];
                 for (int c = 0; c < 4; ++c) acc[c] += ph.w[k] * float(q[c]);
             }
-            std::memcpy(&tmp[(std::size_t(y) * std::size_t(W) + std::size_t(X)) * 4], acc, sizeof acc);
+            std::memcpy(&trow[std::size_t(X) * 4], acc, sizeof acc);
         }
+    }
+    });
     std::vector<std::uint8_t> out(std::size_t(W) * std::size_t(H) * 4);
-    for (int Y = 0; Y < H; ++Y) {
+    rowsParallel(H, [&](int Y0, int Y1) {
+    for (int Y = Y0; Y < Y1; ++Y) {
         const Phase& ph = phases[std::size_t(Y % s)];
         const int base = Y / s + ph.first;
+        const float* rows[6];
+        for (int k = 0; k < 6; ++k) rows[k] = &tmp[std::size_t(std::clamp(base + k, 0, h - 1)) * std::size_t(W) * 4];
+        std::uint8_t* orow = &out[std::size_t(Y) * std::size_t(W) * 4];
         for (int X = 0; X < W; ++X) {
             float acc[4] = {};
             for (int k = 0; k < 6; ++k) {
-                const float* q = &tmp[(std::size_t(std::clamp(base + k, 0, h - 1)) * std::size_t(W) + std::size_t(X)) * 4];
+                const float* q = rows[k] + std::size_t(X) * 4;
                 for (int c = 0; c < 4; ++c) acc[c] += ph.w[k] * q[c];
             }
-            std::uint8_t* d = &out[(std::size_t(Y) * std::size_t(W) + std::size_t(X)) * 4];
+            std::uint8_t* d = orow + std::size_t(X) * 4;
             const float a = std::clamp(acc[3], 0.0f, 255.0f);
             d[3] = std::uint8_t(a + 0.5f);
             for (int c = 0; c < 3; ++c) d[c] = std::uint8_t(std::clamp(acc[c], 0.0f, a) + 0.5f); // premultiplied: rgb <= a (ringing clamp)
         }
     }
+    });
     return out;
 }
 
@@ -216,12 +240,16 @@ struct HiResCompositor::Impl {
         return e;
     }
     void evict() {
-        // shortcut: drops entries unused for 300 frames once the caches pass 256 MB; an LRU list would bound it tighter.
-        if (bytes < (256u << 20)) return;
-        for (auto* m : {&images, &glyphs})
-            for (auto it = m->begin(); it != m->end();)
-                if (frame - it->second.used > 300) bytes -= it->second.px.size(), it = m->erase(it);
-                else ++it;
+        // Over 256 MB: drop entries unused for 300 frames, then (screens that make a new bitmap every few frames,
+        // e.g. CREDITS, grew it past 1.2 GB at 4K) everything the current frame did not use. A dropped entry is
+        // rebuilt identically if it comes back.
+        for (const std::uint64_t age : {std::uint64_t(300), std::uint64_t(0)}) {
+            if (bytes < (256u << 20)) return;
+            for (auto* m : {&images, &glyphs})
+                for (auto it = m->begin(); it != m->end();)
+                    if (frame - it->second.used > age) bytes -= it->second.px.size(), it = m->erase(it);
+                    else ++it;
+        }
     }
 };
 
@@ -272,21 +300,32 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
             const bool premul = b.type == 0x7B && b.paletteType == 0x2A;
             const Scaled& up = m.image(b, premul, s, keys[i]);
             const int dw = im->dst.w * s, dh = im->dst.h * s, sw = im->src.w * s, sh = im->src.h * s;
-            for (int y = 0; y < dh; ++y)
+            const int sx0 = im->src.x * s, sy0 = im->src.y * s, ox0 = im->dst.x * s, oy0 = im->dst.y * s;
+            // Row/bounds work hoisted out of the pixel loop; per pixel the same arithmetic as before
+            // (an opaque straight-alpha pixel blends to exactly itself, so it is copied).
+            for (int y = 0; y < dh; ++y) {
+                const int sy = sy0 + (dh == sh ? y : y * sh / dh), oy = oy0 + y;
+                if (sy < 0 || sy >= up.h || oy < 0 || oy >= H) continue; // every pixel of the row would be skipped
+                const std::uint8_t* srow = &up.px[std::size_t(sy) * std::size_t(up.w) * 4];
+                std::uint8_t* drow = &c.px[std::size_t(oy) * std::size_t(W) * 4];
                 for (int x = 0; x < dw; ++x) {
-                    const int sx = im->src.x * s + (dw == sw ? x : x * sw / dw), sy = im->src.y * s + (dh == sh ? y : y * sh / dh);
-                    if (sx < 0 || sy < 0 || sx >= up.w || sy >= up.h) continue;
-                    const std::uint8_t* p = &up.px[(std::size_t(sy) * std::size_t(up.w) + std::size_t(sx)) * 4];
-                    const int ox = im->dst.x * s + x, oy = im->dst.y * s + y;
-                    if (premul) { // the exe's 0x4B5580 rule, as in composite()
-                        if (p[3] >= 0x10) c.addPremultiplied(ox, oy, p);
-                    } else if (p[3] && ox >= 0 && oy >= 0 && ox < W && oy < H) { // premultiplied source-over
-                        std::uint8_t* d = &c.px[(std::size_t(oy) * std::size_t(W) + std::size_t(ox)) * 4];
+                    const int sx = sx0 + (dw == sw ? x : x * sw / dw), ox = ox0 + x;
+                    if (sx < 0 || sx >= up.w || ox < 0 || ox >= W) continue;
+                    const std::uint8_t* p = srow + std::size_t(sx) * 4;
+                    std::uint8_t* d = drow + std::size_t(ox) * 4;
+                    if (premul) { // the exe's 0x4B5580 rule, as in composite() (Canvas::addPremultiplied)
+                        if (p[3] < 0x10) continue;
+                        const unsigned k = p[3] >= 0xFC ? 0 : 255u - p[3];
+                        for (int ch = 0; ch < 3; ++ch) d[ch] = std::uint8_t(std::min(255u, (d[ch] * k >> 8) + p[ch]));
+                    } else if (p[3] == 255) { // premultiplied source-over with k = 0
+                        std::memcpy(d, p, 4);
+                    } else if (p[3]) { // premultiplied source-over
                         const unsigned k = 255u - p[3];
                         for (int ch = 0; ch < 3; ++ch) d[ch] = std::uint8_t(std::min(255u, p[ch] + (d[ch] * k + 127) / 255));
                         d[3] = std::uint8_t(p[3] + d[3] * k / 255);
                     }
                 }
+            }
         } else if (const auto* r = std::get_if<DrawRect>(&dc.cmd)) {
             const Rect q{r->rect.x * s, r->rect.y * s, r->rect.w * s, r->rect.h * s};
             for (int y = q.y; y < q.y + q.h; ++y)

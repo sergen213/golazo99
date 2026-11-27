@@ -69,6 +69,9 @@ struct Material {
     bool doubleSided = false;
     float colorScale = 1.0f; // output = texture * vertex colour * colorScale (2 = D3D MODULATE2X)
     bool receiveShadow = false; // darkened by Frame::shadowLights (enhanced shadow maps)
+    // false: opaque draws leave the depth buffer untouched (the 1998 pitch is drawn with the z buffer
+    // off, FUN_004039B0, so later ground decals below y = 0 still show). Rigid meshes and world runs.
+    bool depthWrite = true;
     bool operator==(const Material&) const = default;
 };
 
@@ -82,6 +85,9 @@ struct DrawItem {
     // it in the main pass (invisible casters, e.g. a sphere for the ball sprite).
     static constexpr std::uint8_t kCastShadow = 1, kShadowOnly = 2;
     std::uint8_t shadow = 0;
+    // Skinned meshes with lightBlend: RGB (packRgba) the blended lights are scaled by, channel * c / 256
+    // (Model_setTint 0x40E04C / 0x40E0C8); 0 = none.
+    std::uint32_t tint = 0;
 };
 
 // Perspective camera. The vertical FOV is fixed; a wider viewport widens the horizontal
@@ -149,6 +155,7 @@ public:
     // c = corners top-left, bottom-left, bottom-right, top-right; uv = {u0, v0, u1, v1}.
     void quad(const Material& m, const std::array<glm::vec3, 4>& c, glm::vec4 uv = {0, 0, 1, 1}, std::uint32_t rgba = 0xFFFFFFFFu);
     void quad(const Material& m, const std::array<glm::vec3, 4>& c, glm::vec4 uv, const std::array<std::uint32_t, 4>& rgba); // per corner
+    void tri(const Material& m, const std::array<glm::vec3, 3>& c, const std::array<glm::vec2, 3>& uv, std::uint32_t rgba = 0xFFFFFFFFu);
     // Camera-facing quad; `right`/`up` from Camera::axes().
     void billboard(const Material& m, glm::vec3 centre, glm::vec2 halfSize, glm::vec3 right, glm::vec3 up, glm::vec4 uv = {0, 0, 1, 1},
                    std::uint32_t rgba = 0xFFFFFFFFu);
@@ -156,7 +163,7 @@ public:
     [[nodiscard]] std::span<const Run> runs() const { return runs_; }
 
 private:
-    std::vector<Vertex> vertices_; // 6 per quad
+    std::vector<Vertex> vertices_; // 6 per quad, 3 per triangle
     std::vector<Run> runs_;
 };
 

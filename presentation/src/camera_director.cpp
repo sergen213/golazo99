@@ -240,7 +240,8 @@ void MatchCamera::tick(const MatchSnapshot& s, int frames) { // Cam_tickAll 0x45
 void MatchCamera::snapshot(const DirectorView& v) { // 0x467A44 (+ 0x4679CC constants)
     const DirectorView old = dv_;
     dv_ = v;
-    if (!v.possessorValid) dv_.possessorPos = old.possessorPos, dv_.possessorFacing = old.possessorFacing;
+    if (!v.possessorValid) dv_.possessorPos = old.possessorPos, dv_.possessorFacing = old.possessorFacing, dv_.possessorSide = old.possessorSide;
+    if (!v.lastToucherValid) dv_.lastToucherSide = old.lastToucherSide;
     if (!v.partner) dv_.partnerPos = old.partnerPos;
     if (!v.takerValid) dv_.takerPos = old.takerPos, dv_.takerFacing = old.takerFacing, dv_.takerSlot = old.takerSlot;
     if (!v.takerValid || v.takerSlot != 0) dv_.takerSide = old.takerSide; // 0x666F14 only for slot 0

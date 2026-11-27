@@ -102,6 +102,7 @@ struct DirectorView {
     int possessorSide = 0;            // 0x666ED8: possessor's team side (stale like possessorPos)
     bool lastToucherValid = false;    // 0x666F40: DAT_0066846C != 0
     int lastToucherSide = 0;          // 0x666F44: last toucher's team side
+    bool goalState = false;           // 0x46797C: status 0x65F228 & 0x18 and 0x65F279 & 8 (Ball Cam centre reset)
 };
 
 struct HudView {
@@ -114,8 +115,14 @@ struct HudView {
     bool radar = false, scoreboard = true, numbers = false;
     // Visual Indicators option (+0x29, 0x633013, default on, 0x44E294): enables the off-ball runner marker.
     bool indicators = true;
-    // DAT_0057BA64: ground markers and off-screen arrows are drawn (0 in replays and cut-scenes, 0x411FA1).
+    // DAT_0057BA64 (0x411F7C..0x411FA1 / 0x412B1D): ground markers and off-screen arrows are drawn. Cleared by the
+    // app while an in-match menu is up (0x43D608: 0x62D4E4 / 0x57EC88 / 0x57EC80) and in replays (0x44D734);
+    // the scene also clears it while 0x4172F0(1) holds (cutScene, or the 2-frame tail after cutEnds changes).
     bool markers = true;
+    // Trigger handler 0x4172C0: 0x2D (cut-scene start) sets DAT_005B3404 = 1; 0x2E clears it and sets the
+    // 2-frame countdown DAT_005B3400 = 2, which Radar_draw 0x417720 runs down once per rendered frame.
+    bool cutScene = false;     // DAT_005B3404
+    std::uint32_t cutEnds = 0; // number of 0x2E triggers seen (each restarts the countdown)
     // Blinking main marker (0x412D9F): team+0x1B8 (team 0, else team 1) when that player is human controlled.
     int keyPlayer = -1;
     // spt3 highlight (render flag 0x80): DAT_0065F29C, the IGT off-ball runner (Indicators option only).

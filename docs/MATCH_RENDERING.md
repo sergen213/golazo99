@@ -33,9 +33,13 @@ corner flag) are used as stored.
   stadiums' `__HF.FSH` as a shared pool, `PITCH_<chrsw><dn>.FSH` (patch `pitchm*` was Voodoo2-only), `ADBOARDH.FSH`.
   `*drawl*` floodlight-glow nodes are alpha-blended and drawn last.
 * Everything is prelit vertex colour × texture, 1× modulate, alpha test > 0 (D3DA defaults); no dynamic lighting.
+  The pitch is drawn first with the z buffer off (`FUN_004039B0` step 3, setstate(4,0)): the port gives its
+  statics `Material::depthWrite = false`, so ground decals at y = 0 and the aim-arrow shadow below it show.
 * Lines are runtime geometry (`FUN_0040803C`, 105 points: circle/arcs R 384, arc centre L/2−572, corner arcs 48,
-  boxes, halfway line, corner marks), ~2 game units wide with a 0.6 px minimum half-width (alpha halved), colour
-  rparms +0x6C. Built as ground quads 1 unit above the pitch (the exe draws screen-space quads with z off).
+  boxes, halfway line, corner marks; integer points `fx(r, Math_sin16/cos16)` from the sine table 0x582EB4),
+  drawn as screen-space quads like `0x409ACC`: half-width `focal·(c + (1−c)|sin θ|)/z` px with c = camY(render)/z,
+  at least 0.6 px (both ends at the minimum: alpha halved), widened in x or y by the on-screen slope, colour
+  rparms +0x6C; built in view space at y = 0 (`docs/reverse/MATCH_STADIUM.md`).
 * Goals `net.pc` scaled to 152 high at ±L/2 (far end turned 180°), net shadows `netshado.pc` + `NETSHADO.FSH`,
   corner flags `cflag.pc` 96 high at (±W/2, ±L/2), all coloured from the 33×65 pitch-brightness grid through
   rparms lerp records (+0x9C goals, +0xC0 flags, +0x24 ball).
@@ -101,18 +105,45 @@ with possession lead, yaw/pitch windows by ball zone, loose-ball overrides, velo
 No lead at a kick-off: the director's camera mode 19 (0x4672C4, init 0x48C334) sets the gate 0x589EA0 =
 frame + 60, cleared only once the frame passes it and the phase (`MatchSnapshot::phase`) is not 0, so the
 ball stays centred while the kick-off waits.
-Ball cam 960 behind the ball toward a goal point (0,240,±3200), pitch −8.4°. FOV = horizontal half-angle
+Ball cam (`BallCam_update` 0x4E90B4): 960 behind the ball toward (0, ±0xC80), pitch 0xFA00. The side starts
+from the phase team's side, follows the last toucher (else the possessor) whenever the phase is not 9; while the
+focus average is low (y < 0x80) a timer runs, at 2.5 s the possessor's side is checked, past 4 s (> 0x40000)
+a different side starts the swing (0x4E9FCC: 0x10000 per 4 s, direction from the ball's x side) round the ball
+toward ±halfLength until the target yaw is passed. Replay orbit `OrbitCam_update` 0x48D18C is integer exact
+(offset fitted onto ±(half + 0x140), height scaled by the horizontal distance, min 0xA0). All camera trig
+is the exe's (sine table, octant atan 0x461A10, `Math_length` 0x479570, rounding fixmul); only the final view
+converts to float. FOV = horizontal half-angle
 (e.g. 3200/65536 turn → 26.7° vertical at 4:3); a camera key snaps the FOV; director modes glide it (1.5 s Hermite, `docs/reverse/MATCH_CAMERAS.md` §3b:
 automatic set-piece, penalty, kick-off and stadium shots 12..24). Original 4:3
 framing; widescreen keeps the vertical FOV (Hor+). Not interpolated between ticks (as the exe).
-Provisional: Ball cam side-switch orbit/timers not reproduced; replay orbit parameters fixed at the exe defaults.
 
 ## HUD (C)
 PUCONSCR layout rectangles/colours with TRIP8B.FFN (period "%d" / ET (1)(2), mm:ss, names, scores), every text
 left-aligned at its layout x/y (the popup loader 0x42DF60 discards `align`); radar
-`rpit` at (447,11) 180×120 with kit-ramp recoloured `rpl0/1` dots and `rsp` controller dots; controlled-player
-`sb00` ground diamond (half-diagonal 40) tinted per controller; shirt number above the ball holder. Radar and
-shirt number are options (0x633014/0x633015), off by default (`HudView::radar/numbers`).
+`rpit` at (447,11) 180×120 with kit-ramp recoloured `rpl0/1` dots and `rsp` controller dots; shirt number above
+the ball holder. Radar and shirt number are options (0x633014/0x633015), off by default (`HudView::radar/numbers`).
+
+Indicators (`Indicator_drawGroundMarker` 0x412D34, 3D path; none in replays, DAT_0057BA64), ground quads at
+y = 0, corners v0..v3 → texture BR, BL, TL, TR (0x42132C):
+* controlled player: `sa00` under the ball holder, else `sb00`, diamond ±160 render units, tint 0x57BA4C[ctrl]
+  with each channel × (100 − fatigue)/100 (fatigue 0x478FF8 = attr[0x3E]·100/attr[0x3D], at least 25; 25 when
+  injured); the key player (team +0x1B8, team 0 first, when human controlled) blinks every > 20 counts of the
+  100 Hz timer 0x65FAA4;
+* `spt3` diamond ±200 under the off-ball runner DAT_0065F29C (Visual Indicators option +0x29);
+* `spb0` square ±120 blinking per player while player +0x22C bit 21 is set;
+* set-piece crosshair `tgt<controller>` ±192 at the aim point 0x65F2C4 in set-piece mode 3 (0x4133D4);
+* off-screen arrows (`Indicator_drawOffscreen` 0x4131C8): controlled players the cull test dropped get
+  `al0<c>` / `aul<c>` (32×32) clamped to the 640×480 edge, shape/turn tables 0x57BC94 / 0x57BCB8; behind the
+  camera: bottom centre pointing down.
+
+Set-piece aiming arrow (`SetPiece_drawAimArrow` 0x4021E8 / 0x402348, loader 0x402070): `3darrow.pc` (texture
+`arro`) and `arroshad.pc` (flat 0x55000000) from MODELS2.PAK × 100, rooted at the ball (y 10, Rx −0x4000, yaw
+`(angle − spin/2)·64 − 0x4000`), joints bent by `(spin·64)/5`, joints 2..5 spaced `(power/15)/5`, the 3D arrow
+lofted by `−loft·64`; skinned on the CPU with the exe's 16.16 node matrices. Shown while DAT_00632F20 is set.
+
+Players: the four `.lm` prelights are blended with the sine-table weights `>> 8` (0x411918) and scaled per
+channel by `rparms lerp(+0x00, brightness under the player)` (`Model_setTint` 0x40E04C / 0x40E0C8,
+`DrawItem::tint`).
 
 ## match-demo and verification
 Kick-off line-up = the ported simulation's settled kick-off (SimRunner seed 1, tick 600, Manchester Utd 4-4-2
@@ -187,7 +218,7 @@ the grass mean (not seen); the fog colour is bluish. Nothing in the driver layer
 no exe-backed fix; the remaining suspect is the Wine/llvmpipe capture path.
 
 ## Not done / open
-Player tint from the brightness grid, set-piece aiming arrow, off-screen indicator arrows, linesmen.
+Linesmen.
 (Automatic cameras 12–24, the cut-scene camera, the replay wipes and the fade-cut are ported.)
 Animated crowd textures (`FUN_0041E954`, set up by 0x41E4EC from FSH shape comments `TANIM`, 0x56CC38): none of
 the 416 shipped FSH files carries a `TANIM` comment, so nothing animates with the original data either.

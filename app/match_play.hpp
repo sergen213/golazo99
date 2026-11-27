@@ -22,6 +22,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace f99::audio {
@@ -60,19 +61,21 @@ using ClipMap = std::vector<std::uint16_t>;
 // FCDB player ids (what gameplay::ingestResult expects).
 [[nodiscard]] gameplay::MatchResult resultOf(const sim::World& w);
 
-// Wall clock -> 30 Hz game ticks (MatchLoop_tickTimerCallback 0x41B704 feeds the loop from a timer);
-// alpha() = fraction of the next tick elapsed (render interpolation, DAT_0057F5E4 in 16.16).
+// Wall clock -> 30 Hz game ticks like MatchLoop_tickTimerCallback 0x41B704: the 100 Hz timer adds 30 per
+// 10 ms callback and queues a tick per 100. MatchLoop_runPendingTicks 0x41B764 then runs every pending tick
+// (no cap: after a stall the whole backlog runs before the next frame). alpha() = fraction of the next tick
+// elapsed (render interpolation, DAT_0057F5E4 in 16.16).
 struct TickClock {
-    std::uint64_t acc = 0; // ms * 30, remainder below one tick
-    int advance(std::uint64_t ms) {
-        acc += ms * 30;
-        // shortcut: drops backlog beyond 15 ticks (0.5 s, e.g. a stalled window); upgrade if the exe's catch-up rule gets traced.
-        if (acc > 15'000) acc = 15'000 + acc % 1000;
-        const int n = int(acc / 1000);
-        acc %= 1000;
-        return n;
+    std::uint64_t ms = 0; // below one 10 ms timer callback
+    int acc = 0;          // DAT_0057C610, 0..99
+    int advance(std::uint64_t dms) {
+        ms += dms;
+        const std::uint64_t total = std::uint64_t(acc) + ms / 10 * 30; // DAT_0057C5FC = 30 per callback
+        ms %= 10;
+        acc = int(total % 100);
+        return int(total / 100);
     }
-    [[nodiscard]] float alpha() const { return float(acc) / 1000.0f; }
+    [[nodiscard]] float alpha() const { return (float(acc) + float(ms) * 3.0f) / 100.0f; }
 };
 
 class MatchPlay {
@@ -87,9 +90,10 @@ public:
     MatchPlay(const MatchPlay&) = delete;
     MatchPlay& operator=(const MatchPlay&) = delete;
 
-    // Rendering: loads the stadium/players/HUD art. Without it tick() only simulates. `radar` / `numbers`:
-    // options block +0x2A Radar / +0x2B PlayerNumbers (HUD radar, shirt number above the ball holder).
-    void attachRenderer(render::Renderer& r, presentation::CameraMode mode, bool radar = false, bool numbers = false);
+    // Rendering: loads the stadium/players/HUD art. Without it tick() only simulates. `radar` / `numbers` /
+    // `indicators`: options block +0x2A Radar / +0x2B PlayerNumbers / +0x29 Indicators (HUD radar, shirt number
+    // above the ball holder, spt3 marker under the off-ball runner).
+    void attachRenderer(render::Renderer& r, presentation::CameraMode mode, bool radar = false, bool numbers = false, bool indicators = true);
     // Audio output: voices for the director's cue timeline on `mixer`.
     void attachAudio(audio::Mixer* mixer);
     // The exe's commentary statics 0x582E44..0x582E50 live for the whole process: every match uses
@@ -144,6 +148,7 @@ public:
     [[nodiscard]] const presentation::ScriptCam& scriptCam() const { return scriptCam_; }
     [[nodiscard]] render::Camera viewCamera() const;
     perf::Report* perf = nullptr; // per-frame profiling (--perf-report): sim / audio / snapshot / scene times
+    bool menuOpen = false;        // an in-match menu is up (0x43D608): frame() hides the ground markers
 
 private:
     std::filesystem::path gameDir_;
@@ -168,6 +173,8 @@ private:
     bool skipRequest_ = false;
     presentation::ScriptCam scriptCam_;
     std::size_t scriptCamSeen_ = 0, scriptTrigSeen_ = 0;
+    bool cutScene_ = false;     // DAT_005B3404 (trigger 0x2D sets, 0x2E clears; handler 0x4172C0)
+    std::uint32_t cutEnds_ = 0; // 0x2E triggers seen (each sets the 2-frame countdown DAT_005B3400)
     void scriptCamTick();
     int replayCam_ = 0; // 0x57D880
     void replayTick();
@@ -213,7 +220,7 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const game
 struct MatchPlayOptions {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
-    bool radar = false, numbers = false; // options +0x2A / +0x2B
+    bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     bool audio = true;
     long maxTicks = 0; // > 0: stop after this many ticks (window smoke runs; returns the result so far)
     // Network game (docs/NETWORK_PROTOCOL.md): pad words go through the lockstep session; `in`'s devices
@@ -245,7 +252,7 @@ struct MatchOffscreen {
     std::string audioWav;            // non-empty: offline mixdown of the audio timeline
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
-    bool radar = false, numbers = false; // options +0x2A / +0x2B
+    bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     perf::Report* perf = nullptr; // --perf-report: render every tick (renderOffscreen) and profile it
 };
 // Returns the result (also when stopped at maxTicks before full time).
@@ -280,6 +287,21 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
 std::vector<sim::HumanBinding> netBindings(std::span<const gameplay::ControllerRef> controllers); // controller c = c-th entry
 // Roster devices with a side as controllers (machine-major, slot = device index, key = registry key; 0x466600 order).
 std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::RosterEntry>& roster);
+// Net barrier 0x459B84(0x14) (Match_run 0x40A75F, after the match is loaded): enters the session's next barrier and
+// polls until every machine has reached it. False when the session ended meanwhile.
+bool netBarrier(net::Session& s);
+// Keeps a session serviced (poll: acknowledgements, keep-alive repeats, time-outs) on its own thread while this
+// thread loads a match. The exe's link runs outside the game loop (the transport's own receive and repeat service),
+// so a long load never silences a machine. The owner must not touch the session while one is alive.
+class SessionService {
+public:
+    explicit SessionService(net::Session* s);
+    ~SessionService();
+    SessionService(const SessionService&) = delete;
+    SessionService& operator=(const SessionService&) = delete;
+private:
+    std::jthread thread_;
+};
 // Lockstep step: submit `local` (if non-null and the lead allows), poll, then run every complete frame
 // (pad of controller c from frame[machine][kPadWord + slot], Input_readPadBits 0x4664F8) and report state hashes.
 // `before` (optional) sees each frame first and returns false to hold the sim for it (an in-match screen is up);

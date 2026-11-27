@@ -33,7 +33,9 @@ void main() {
     outWorld = world.xyz;
     outUv = inUv;
     vec4 l = pc.light;
+    // 0x40E0C8: each light colour channel * tint >> 8 before the blend (tint 0 = none).
+    vec3 tint = pc.iparams.z != 0u ? unpackUnorm4x8(pc.iparams.z).rgb * (255.0 / 256.0) : vec3(1.0);
     outColor = dot(l, vec4(1.0)) > 0.0
-        ? vec4(min(l.x * inLight0.rgb + l.y * inLight1.rgb + l.z * inLight2.rgb + l.w * inLight3.rgb, vec3(1.0)), inColor.a)
+        ? vec4(min(tint * (l.x * inLight0.rgb + l.y * inLight1.rgb + l.z * inLight2.rgb + l.w * inLight3.rgb), vec3(1.0)), inColor.a)
         : inColor;
 }

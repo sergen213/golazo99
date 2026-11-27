@@ -97,13 +97,17 @@ void mapping() {
     CHECK(r.scorers[1].ownGoal && r.scorers[1].playerId == 1102 && r.scorers[1].side == 1);
     CHECK(r.cards.size() == 2 && r.cards[0].playerId == 1104 && !r.cards[0].red && r.cards[1].red);
 
-    // TickClock: 30 ticks per second whatever the frame period.
+    // TickClock: 30 ticks per second whatever the frame period (100 Hz timer quantisation of 0x41B704).
     for (int ms : {7, 16, 33, 50, 500}) {
         TickClock c;
         int n = 0;
         for (int t = 0; t < 3000; t += ms) n += c.advance(std::uint64_t(ms));
-        const int expect = (3000 / ms + (3000 % ms ? 1 : 0)) * ms * 30 / 1000;
-        CHECK(n == expect);
+        const int elapsed = (3000 / ms + (3000 % ms ? 1 : 0)) * ms;
+        CHECK(n == elapsed / 10 * 30 / 100);
+    }
+    {
+        TickClock c; // 0x41B764 runs the whole backlog after a stall: 10 s = 300 ticks at once
+        CHECK(c.advance(10'000) == 300 && c.advance(33) == 0 && c.advance(6) == 0 && c.advance(1) == 1);
     }
 }
 

@@ -126,7 +126,10 @@ private:
     int yaw_ = 0, pitch_ = 0, velYaw_ = 0, velPitch_ = 0, velX_ = 0, velZ_ = 0;
     int side_ = 0;           // height-table side (possessing team's attack direction)
     unsigned overrides_ = 0; // loose-ball override flags 0x100000 / 0x200000
-    int ballSide_ = -1;      // Ball Cam attacking side
+    // Ball Cam state cam+0x1B8..+0x1C4 (BallCam_init 0x4E88A0, run once by Cam_init 0x45A128): side-change
+    // timer (16.16 s), attacking side word (-1 = unset), orbiting word, swing direction, last steady yaw.
+    int ballTimer_ = 0, ballSide_ = -1, ballOrbit_ = 0, ballDir_ = 1, ballYaw_ = -1;
+    int ballCam(const MatchSnapshot& s); // BallCam_update 0x4E90B4: 0 no publish, 1 Cam_publish, 2 0x4EA144
     // Possession-lead gate DAT_00589EA0: set to frame + 60 by the kick-off mode 19 init 0x48C334;
     // FollowCam_computeLookat 0x4C30D8 applies no lead until frame >= gate and the phase is not 0.
     int frame_ = 0, leadGate_ = 0;

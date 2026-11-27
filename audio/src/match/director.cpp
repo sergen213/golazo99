@@ -11,6 +11,11 @@
 #include <cstring>
 #include <cstdio>
 #include <fstream>
+#include <thread>
+#if defined(__unix__)
+#include <fcntl.h>
+#include <unistd.h>
+#endif
 
 namespace f99::audio::match {
 
@@ -141,6 +146,20 @@ void AudioData::loadSamples() {
     crowdBank = tryParse(crowdBnk, formats::Bnk::parse);
     crowdCrd = tryParse(readFile(a / "CRWD" / "CROWD.CRD"), formats::Crd::parse);
     if (!chantBanks.empty()) chantEam = readFile(chantDir / "CHANT.EAM");
+#if defined(__unix__)
+    // The Player reads a chant bank when the chant starts, on the match thread: from a cold rotating disk that took
+    // 10-40 ms per bank (a visible hitch, docs/PERFORMANCE.md). Have the kernel read them ahead, off this thread;
+    // the bytes and the moment they are used do not change.
+    std::thread([dir = chantDir, banks = chantBanks] {
+        for (std::string n : banks) {
+            std::ranges::transform(n, n.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+            if (const int fd = ::open((dir / (n + ".BNK")).c_str(), O_RDONLY | O_CLOEXEC); fd >= 0) {
+                ::posix_fadvise(fd, 0, 0, POSIX_FADV_WILLNEED);
+                ::close(fd);
+            }
+        }
+    }).detach();
+#endif
     cmidi = readFile(a / "CRWD" / "CMIDI.BNK");
     cmidiBnk = tryParse(cmidi, formats::Bnk::parse);
 }

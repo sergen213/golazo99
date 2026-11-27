@@ -8,6 +8,8 @@
 #include "f99/log.hpp"
 #include "f99/presentation/kits.hpp"
 #include "f99/presentation/model.hpp"
+#include "f99/sim/ball.hpp"
+#include "f99/sim/fixed.hpp"
 #include "f99/sim/skeleton.hpp"
 #include "f99/presentation/weather.hpp"
 
@@ -186,6 +188,23 @@ struct MatchScene::Impl {
     std::string halfLabel[2];
     std::array<TextureId, 2> radarDot{};
 
+    // Set-piece aiming arrow (SetPiece_loadAimArrow 0x402070): 3darrow.pc / arroshad.pc from MODELS2.PAK
+    // scaled 100x; node = the skeleton root (model+0xC) and its 5 chained joints (+0x1C).
+    struct AimModel {
+        PcmdModel m;
+        int root = -1;
+        std::array<int, 5> chain{};
+    };
+    std::array<AimModel, 2> aim; // 0 = 3darrow (0x5A30AC), 1 = arroshad (0x5A30B0)
+    void loadAim();
+    void drawAim(const AimView& a, glm::vec2 ball, int which);
+    // Marker blinks (0x413071 / 0x412E87): 100 Hz time of the last flip and on state.
+    std::uint32_t keyBlinkTime = 0; // DAT_005B2E14
+    bool keyBlinkOn = false;        // DAT_005B2E18
+    std::array<std::uint32_t, 22> ringBlinkTime{}; // render record +0x46C
+    std::array<bool, 22> ringBlinkOn{};            // +0x470
+    std::uint32_t cutEndsSeen = 0; // HudView::cutEnds last seen
+    int cutDelay = 0;              // DAT_005B3400: frames left in the post-cut-scene marker blackout
     // weather particles (0x421F70 / 0x4221A4), drawn after the players and foreground goals, before the HUD
     Weather weatherFx;
     bool weatherStarted = false;
@@ -350,7 +369,10 @@ void MatchScene::Impl::loadStadium() {
         std::string tex = pitchFsh;
         const std::size_t pitchFirst = statics.size();
         PcmdModel pm = addModel(std::format("DATA/STADIUM/PITCH__{}.PC", t), nullptr);
-        for (std::size_t i = pitchFirst; i < statics.size(); ++i) statics[i].material.receiveShadow = true; // enhanced shadow maps
+        for (std::size_t i = pitchFirst; i < statics.size(); ++i) {
+            statics[i].material.receiveShadow = true; // enhanced shadow maps
+            statics[i].material.depthWrite = false;   // FUN_004039B0 step 3: setstate(4, 0), z buffer off
+        }
         // Brightness grid: 33 x 65 samples, each the colour of the nearest pitch-mesh vertex (FUN_004060C0).
         const auto& node = *std::ranges::find_if(pm.nodes, [](const PcmdNode& n) { return !n.polygons.empty(); });
         std::vector<std::uint32_t> vcol(node.vertices.size(), 0xFFFFFFFFu);
@@ -470,23 +492,112 @@ void MatchScene::Impl::loadProps() {
     }
 }
 
+void MatchScene::Impl::loadAim() {
+    constexpr std::string_view pak = "DATA/BE/MODELS2.PAK";
+    constexpr std::array<const char*, 2> files = {"3darrow.pc", "arroshad.pc"}; // model file entries 11 / 12 (0x40A16C)
+    for (std::size_t i = 0; i < 2; ++i) {
+        AimModel& a = aim[i];
+        a.m = PcmdModel::parse(data.member(pak, files[i]));
+        // model+0xC: the skeleton root (chain node chn*), the parent of the first joint.
+        const auto j = std::ranges::find_if(a.m.nodes, [](const PcmdNode& n) { return n.type == PcmdNodeType::Joint; });
+        if (j == a.m.nodes.end() || j->parent < 0) throw std::runtime_error(std::string(files[i]) + ": no joint chain");
+        a.root = j->parent;
+        int n = a.m.nodes[std::size_t(a.root)].child;
+        for (int& c : a.chain) {
+            if (n < 0) throw std::runtime_error(std::string(files[i]) + ": joint chain shorter than 5");
+            c = n, n = a.m.nodes[std::size_t(n)].child;
+        }
+    }
+}
+
+// SetPiece_drawAimArrow 0x4021E8 poses both models from the aim block, then draws arroshad (which 1,
+// ball pass 0x412A6D); 0x402348 draws 3darrow (which 0, after the players 0x412CCC). Node matrices are
+// 0x40ACA4's 16.16 products (Rz * (Ry * Rx), Rz only when its angle is set) for row vectors, composed
+// child * parent (0x40AC1C); a skinned vertex is sum(percent / 100 * (pos * R + t)) over its joints.
+void MatchScene::Impl::drawAim(const AimView& av, glm::vec2 ball, int which) {
+    using M3 = std::array<std::array<sim::Fixed, 3>, 3>;
+    auto mul = [](const M3& A, const M3& B) {
+        M3 r{};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) r[i][j] = sim::fx(A[i][0], B[0][j]) + sim::fx(A[i][1], B[1][j]) + sim::fx(A[i][2], B[2][j]);
+        return r;
+    };
+    struct Xf {
+        glm::mat3 R; // R[i][j] = exe m[i][j], so R * v = v * m (row vector)
+        glm::vec3 t;
+    };
+    auto local = [&](int ax, int ay, int az, glm::vec3 t) {
+        sim::Fixed sx, cx, sy, cy, sz, cz;
+        sim::Math_sinCos16(ax, &sx, &cx), sim::Math_sinCos16(ay, &sy, &cy), sim::Math_sinCos16(az, &sz, &cz);
+        const M3 Rx{{{0x10000, 0, 0}, {0, cx, sx}, {0, -sx, cx}}};
+        const M3 Ry{{{cy, 0, -sy}, {0, 0x10000, 0}, {sy, 0, cy}}};
+        const M3 Rz{{{cz, sz, 0}, {-sz, cz, 0}, {0, 0, 0x10000}}};
+        const M3 m = az ? mul(Rz, mul(Ry, Rx)) : mul(Ry, Rx);
+        Xf x{glm::mat3(1.0f), t};
+        for (int i = 0; i < 3; ++i)
+            for (int j = 0; j < 3; ++j) x.R[i][j] = float(m[i][j]) / 65536.0f;
+        return x;
+    };
+    auto apply = [](glm::vec3 v, const Xf& x) { return x.R * v + x.t; };
+    auto compose = [&](const Xf& l, const Xf& p) { return Xf{p.R * l.R, apply(l.t, p)}; }; // v * Rl * Rp
+
+    const AimModel& A = aim[std::size_t(which)];
+    const auto& nodes = A.m.nodes;
+    auto fileT = [&](int n) { const auto& t = nodes[std::size_t(n)].translation; return glm::vec3(t[0], t[1], t[2]) * 100.0f; };
+    // Root: ball render position, y 10.0 (0x402113), Rx -0x4000 (0x402128), yaw from the aim angle and spin.
+    Xf w = local(-0x4000, 0, ((av.angle - (av.spin >> 1)) << 6) - 0x4000, {ball.x * 4.0f, 10.0f, ball.y * 4.0f});
+    const int bend = (av.spin << 6) / 5, len = (av.power / 15) / 5;
+    std::array<Xf, 5> jw;
+    for (std::size_t k = 0; k < 5; ++k) {
+        glm::vec3 t = fileT(A.chain[k]);
+        if (k) t.x = float(len); // joints 2..5 (0x402292)
+        w = compose(local(0, which == 0 && k == 0 ? -(av.loft << 6) : 0, bend, t), w);
+        jw[k] = w;
+    }
+    // Skin the mesh node's vertices from the chain joints' weights.
+    const auto meshIt = std::ranges::find_if(nodes, [](const PcmdNode& n) { return !n.polygons.empty(); });
+    if (meshIt == nodes.end()) return;
+    std::vector<glm::vec3> pos(A.m.vertexCount(std::size_t(meshIt - nodes.begin())), glm::vec3(0));
+    for (std::size_t k = 0; k < 5; ++k)
+        for (const PcmdWeight& wt : nodes[std::size_t(A.chain[k])].weights)
+            if (wt.vertex < pos.size())
+                pos[wt.vertex] += wt.percent / 100.0f * apply(glm::vec3(wt.position[0], wt.position[1], wt.position[2]) * 100.0f, jw[k]);
+    Material m{white, render::Blend::Alpha};
+    m.doubleSided = true;
+    m.alphaCutoff = kAlphaTest;
+    std::uint32_t rgba = 0xFFFFFFFFu; // 3darrow: white material (0x420560) x texture arro
+    if (which == 1) rgba = argbToRgba(0x55000000u); // arroshad: material / tint 0x55000000 (0x402158)
+    for (const PcmdPolygon& p : meshIt->polygons) {
+        if (which == 0 && p.textured) {
+            const std::string tag = trimTag(A.m.materials[p.material].texture);
+            m.texture = misc.contains(tag) ? misc.at(tag) : white;
+        }
+        auto corner = [&](std::size_t i) { return pos[std::min<std::size_t>(p.corners[i].vertex, pos.size() - 1)] / 4.0f; };
+        auto uv = [&](std::size_t i) { return glm::vec2(p.corners[i].u, 1.0f - p.corners[i].v); };
+        for (std::size_t i = 2; i < p.corners.size(); ++i) world.tri(m, {corner(0), corner(i - 1), corner(i)}, {uv(0), uv(i - 1), uv(i)}, rgba);
+    }
+}
+
 void MatchScene::Impl::buildLines() {
-    // FUN_0040803C point list (game units, y = 0); R = 384 (0x5A3DAC), arc centre L/2 - 572.
-    const float W = dims.x / 2, L = dims.y / 2, R = 384.0f;
-    auto ang = [](int a16) { return double(a16) * 2 * std::numbers::pi / 65536.0; };
-    auto pt = [](double x, double z) { return glm::vec3(float(x), 0, float(z)); };
+    // FUN_0040803C point list (game units, y = 0); R = 384 (0x5A3DAC), arc centre L/2 - 572. Points are
+    // integers: fx(r, Math_sin16(a)) / fx(r, Math_cos16(a)) (sine table 0x582EB4).
+    const float W = dims.x / 2, L = dims.y / 2;
+    const int R = 384;
+    auto sn = [](int r, int a16) { return float(sim::fx(r, sim::Math_sin16(a16))); };
+    auto cs = [](int r, int a16) { return float(sim::fx(r, sim::Math_cos16(a16))); };
+    auto pt = [](float x, float z) { return glm::vec3(x, 0, z); };
     auto& p = linePts;
-    for (int k = 0; k <= 32; ++k) p.push_back(pt(R * std::sin(ang((k % 32) * 0x800)), R * std::cos(ang((k % 32) * 0x800))));
+    for (int k = 0; k <= 32; ++k) p.push_back(pt(sn(R, (k % 32) * 0x800), cs(R, (k % 32) * 0x800)));
     for (int k = 0; k <= 10; ++k) {
-        double a = ang(0x63B0 + k * 0x5AA);
-        p.push_back(pt(R * std::sin(a), L - 572 + R * std::cos(a)));
+        const int a = 0x63B0 + k * 0x5AA;
+        p.push_back(pt(sn(R, a), L - 572 + cs(R, a)));
     }
     for (int k = 0; k <= 10; ++k) p.push_back(-p[std::size_t(33 + k)]);
     const glm::vec2 corners[4] = {{-W, -L}, {-W, L}, {W, L}, {W, -L}};
     for (int c = 0; c < 4; ++c)
         for (int k = 0; k < 4; ++k) {
-            double a = ang(c * 0x4000 + k * 0x1555);
-            p.push_back(pt(corners[c].x + 48 * std::sin(a), corners[c].y + 48 * std::cos(a)));
+            const int a = c * 0x4000 + k * 0x1555;
+            p.push_back(pt(corners[c].x + sn(48, a), corners[c].y + cs(48, a)));
         }
     for (glm::vec2 q : {glm::vec2{W, L}, {W, 0}, {W, -L}, {-W, -L}, {-W, 0}, {-W, L}, {W, L}}) p.push_back(pt(q.x, q.y));
     for (float s : {1.0f, -1.0f}) { // boxes, +z then -z
@@ -736,14 +847,18 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
 
     PlayerLod& L3 = lods[std::size_t(lod)];
     const std::vector<std::size_t>& nodes = partsFor(lod, hairGroup(look.hairStyle), gk);
-    // .lm blend by heading (0x411918): two of the four light directions weighted by sin/cos.
+    // .lm blend by heading (0x411918): two of the four light directions weighted by the sine table
+    // (0x46DDB0 on the 1024-per-turn index, each weight >> 8 before Model_blendLights 0x40E0C8).
     float h = std::fmod(p.facing / 1024.0f + 1.0f, 1.0f);
     int a16 = int(std::lround((h - 0.25f) * 65536.0f + 0.5f));
     int a = ((a16 >> 6) + 0x22A) & 0x3FF, q = a >> 8, f = a & 0xFF;
-    float wSin = std::sin(float(f) * std::numbers::pi_v<float> / 512.0f), wCos = std::sin(float(256 - f) * std::numbers::pi_v<float> / 512.0f);
+    const sim::SinCos sc16 = sim::sinCos(f);
+    const float wSin = float(sc16.s >> 8) / 256.0f, wCos = float(sc16.c >> 8) / 256.0f;
     glm::vec4 blend(0.0f);
     blend[3 - q] += wCos;
     blend[3 - ((q + 1) & 3)] += wSin;
+    // Model_setTint 0x40E04C (0x411940..0x411983): RPARMS colour lerp at +0 by the pitch brightness under the player.
+    const std::uint32_t tint = argbToRgba(rp.lerp(0x00, brightness(glm::vec2(p.pos.x, p.pos.z))));
     for (std::size_t n : nodes)
         for (auto [mat, mesh] : lodNode(lod, look.skin, n)) {
             const PcmdMaterial& pm = L3.model.materials[mat];
@@ -753,6 +868,7 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
             m.alphaCutoff = kAlphaTest;
             render::DrawItem d{mesh, m, model, jointBase};
             d.lightBlend = blend;
+            d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
             d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
             draws.push_back(d);
         }
@@ -877,28 +993,41 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
 }
 
 void MatchScene::Impl::drawLines(const render::Camera& cam, float focal) {
-    // Lines (FUN_004097E0, 0x409ACC): ~2 game units wide, at least 0.6 px half-width; colour rparms +0x6C,
-    // alpha halved when the whole segment is at the minimum width. Built as ground quads.
+    // Lines (FUN_004097E0, PitchLines_drawSegment3D 0x409ACC): screen-space quads per segment, half-width
+    // hw = focal * f / z px with f = c + (1 - c) |sin theta|, c = camY(render) / z(game) (the exe's unit mix),
+    // theta the on-screen angle; both below 0.6 px -> 0.6 and colour rparms +0x6C with alpha halved, else each
+    // at least 0.6 px in the full colour. Widened in x when the segment runs more up the screen than across,
+    // else in y. Built here in view space (a pixel at depth z is z / focal units) at y = 0 over the depth-less pitch.
     const std::uint32_t c = rp.u32(0x6C);
     const std::uint32_t full = argbToRgba(c), thin = argbToRgba((c & 0x00FFFFFFu) | ((c >> 25) << 24));
     Material m{white, render::Blend::Alpha};
     m.doubleSided = true;
     m.receiveShadow = true;
-    glm::mat4 view = cam.view();
-    for (auto [a, z] : lineRuns)
+    const glm::mat4 view = cam.view(), inv = glm::inverse(view);
+    const float camY = cam.eye.y * 4.0f, nearZ = 0.25f; // near plane 1 render unit
+    for (std::size_t run = 0; run < lineRuns.size(); ++run) {
+        const auto [a, z] = lineRuns[run];
         for (int i = a; i < z; ++i) {
-            glm::vec3 p0 = linePts[std::size_t(i)], p1 = linePts[std::size_t(i + 1)];
-            glm::vec3 d = p1 - p0;
-            if (glm::dot(d, d) == 0) continue;
-            glm::vec3 n = glm::normalize(glm::vec3(-d.z, 0, d.x));
-            float z0 = (view * glm::vec4(p0, 1)).z, z1 = (view * glm::vec4(p1, 1)).z;
-            if (z0 <= 1 && z1 <= 1) continue;
-            float w0 = 0.6f * std::max(z0, 1.0f) / focal, w1 = 0.6f * std::max(z1, 1.0f) / focal; // min half-width in world units
-            bool minimal = w0 >= 1.0f && w1 >= 1.0f;
-            w0 = std::max(w0, 1.0f), w1 = std::max(w1, 1.0f);
-            glm::vec3 lift(0, 1.0f, 0);
-            world.quad(m, {p0 + n * w0 + lift, p0 - n * w0 + lift, p1 - n * w1 + lift, p1 + n * w1 + lift}, {0, 0, 1, 1}, minimal ? thin : full);
+            glm::vec3 A = glm::vec3(view * glm::vec4(linePts[std::size_t(i)], 1)), B = glm::vec3(view * glm::vec4(linePts[std::size_t(i + 1)], 1));
+            if (A.z <= nearZ && B.z <= nearZ) continue;
+            if (run >= 7 && std::max(A.z, B.z) <= 100.0f) continue; // straights (FUN_004093B8): one end beyond z 100
+            if (A.z < nearZ) A += (B - A) * ((nearZ - A.z) / (B.z - A.z)); // near clip (0x409548 / 0x4093B8)
+            if (B.z < nearZ) B += (A - B) * ((nearZ - B.z) / (A.z - B.z));
+            const glm::vec2 sa = glm::vec2(A) * (focal / A.z), sb = glm::vec2(B) * (focal / B.z);
+            if (std::max({std::abs(sa.x), std::abs(sa.y), std::abs(sb.x), std::abs(sb.y)}) > 3000.0f) continue; // 0xBB80000
+            const glm::vec2 d = sb - sa;
+            if (d.x == 0 && d.y == 0) continue;
+            const float sinT = std::abs(d.y) / glm::length(d);
+            auto halfWidth = [&](float zz) { const float cc = camY / zz; return focal * (cc + (1 - cc) * sinT) / zz; };
+            float h0 = halfWidth(A.z), h1 = halfWidth(B.z);
+            const bool minimal = h0 < 0.6f && h1 < 0.6f;
+            h0 = std::max(h0, 0.6f), h1 = std::max(h1, 0.6f);
+            const glm::vec3 axis = std::abs(d.y) > std::abs(d.x) ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0);
+            const glm::vec3 o0 = axis * (h0 * A.z / focal), o1 = axis * (h1 * B.z / focal);
+            auto w = [&](glm::vec3 v) { return glm::vec3(inv * glm::vec4(v, 1)); };
+            world.quad(m, {w(A - o0), w(A + o0), w(B + o1), w(B - o1)}, {0, 0, 1, 1}, minimal ? thin : full);
         }
+    }
 }
 
 void MatchScene::Impl::drawText(const std::string& text, float x, float y, std::uint32_t rgba, float boxW) {
@@ -948,7 +1077,11 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         drawText(std::to_string(hud.score[1]), 282, 6, kWhite);
     }
     ui.setAnchor(render::SpriteBatch::Anchor::Right, {640, 0}, true);
-    if (hud.radar) { // Radar_draw 0x417720
+    // 0x4172F0(1) for this frame's player pass (markers), read before Radar_draw runs the countdown down.
+    if (hud.cutEnds != cutEndsSeen) cutEndsSeen = hud.cutEnds, cutDelay = 2; // 0x4172D8
+    const bool markersOn = hud.markers && !hud.cutScene && cutDelay == 0;
+    if (cutDelay) --cutDelay;                              // Radar_draw 0x4177B4: count down, no radar this frame
+    else if (hud.radar && !hud.cutScene) { // Radar_draw 0x417720 (0x417744: not during a cut-scene)
         const float W = 640, sx = 180.0f / dims.y, sy = 120.0f / dims.x;
         ui.draw(misc.at("rpit"), {W - 193, 11, 180, 120});
         for (std::size_t i = 0; i < s.players.size(); ++i) {
@@ -962,17 +1095,91 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         if (s.ball.visible) ui.draw(misc.at("rbal"), {W - 107 + s.ball.pos.z * sx - 4, 67 + s.ball.pos.x * sy - 4, 8, 8});
     }
     ui.setAnchor(render::SpriteBatch::Anchor::Center);
-    // Controlled-player ground markers (Indicator_drawGroundMarker 0x412D34): diamond, half-diagonal 40 gu.
-    for (int c = 0; c < 2; ++c) {
-        int i = hud.controlled[std::size_t(c)];
-        if (i < 0 || i >= int(s.players.size())) continue;
-        glm::vec3 p = s.players[std::size_t(i)].pos;
-        p.y = 0.6f;
-        Material m{misc.at("sb00"), render::Blend::Alpha};
+    // Ground sprites of Indicator_drawGroundMarker 0x412D34 (3D path) and the aim crosshair 0x4133D4: y = 0
+    // over the depth-less pitch; corners v0..v3 take the texture's bottom-right, bottom-left, top-left and
+    // top-right (0x42132C), given here as offsets (gu) of the quad's top-left, bottom-left, bottom-right,
+    // top-right corners; uvs from the shape record (texel centres, 0x41F4A0).
+    auto ground = [&](const std::string& tag, glm::vec3 p, const std::array<glm::vec2, 4>& o, std::uint32_t argb) {
+        Material m{misc.at(tag), render::Blend::Alpha};
         m.doubleSided = true;
         m.receiveShadow = true;
-        world.quad(m, {p + glm::vec3(0, 0, 40), p + glm::vec3(-40, 0, 0), p + glm::vec3(0, 0, -40), p + glm::vec3(40, 0, 0)}, {0, 0, 1, 1},
-                   argbToRgba(exe::kControllerTint[c]));
+        const glm::vec2 sz = miscSize.at(tag);
+        auto at = [&](glm::vec2 d) { return glm::vec3(p.x + d.x, 0, p.z + d.y); };
+        world.quad(m, {at(o[0]), at(o[1]), at(o[2]), at(o[3])}, {0.5f / sz.x, 0.5f / sz.y, (sz.x - 0.5f) / sz.x, (sz.y - 0.5f) / sz.y}, argbToRgba(argb));
+    };
+    // Blink: flips when more than 20 counts of the 100 Hz timer passed since the last flip (signed, 0x41307B).
+    auto blink = [&](std::uint32_t& last, bool& on) {
+        if (std::int32_t(hud.timer100 - last) > 20) last = hud.timer100, on = !on;
+        return on;
+    };
+    if (hud.markers) // DAT_0057BA64
+        for (std::size_t i = 0; i < s.players.size(); ++i) {
+            const PlayerView& P = s.players[i];
+            if (!P.visible) continue;
+            const int id = int(i);
+            if (hud.indicators && id == hud.highlight) ground("spt3", P.pos, {{{0, 50}, {50, 0}, {0, -50}, {-50, 0}}}, 0xFFFFFFFFu); // flag 0x80
+            if (P.ring && blink(ringBlinkTime[i], ringBlinkOn[i])) // flag 0x200
+                ground("spb0", P.pos, {{{30, 30}, {30, -30}, {-30, -30}, {-30, 30}}}, 0xFFFFFFFFu);
+            int ctrl = -1; // render flag low nibble (0x10 = none)
+            for (int c = 0; c < 2; ++c)
+                if (hud.controlled[std::size_t(c)] == id) ctrl = c;
+            if (ctrl < 0 || (id == hud.keyPlayer && !blink(keyBlinkTime, keyBlinkOn))) continue; // flag 0x100 blinks
+            // Tint 0x57BA4C[controller], each channel * shade / 100 (0x4130CF..0x41315F); sa00 under the ball holder.
+            const std::uint32_t t = exe::kControllerTint[ctrl];
+            auto ch = [&](int sh) { return (((t >> sh) & 255u) * P.markerShade / 100u) << sh; };
+            ground(id == s.possessor ? "sa00" : "sb00", P.pos, {{{0, 40}, {40, 0}, {0, -40}, {-40, 0}}}, 0xFF000000u | ch(16) | ch(8) | ch(0));
+        }
+    // Set-piece target crosshair (0x4133D4, set-piece mode 3): tgt<controller of the taker>, skipped when a
+    // corner is behind the near plane (view z < 1 render unit).
+    if (s.aim.target && hud.markers) {
+        const glm::vec3 p(float(s.aim.targetPos.x), 0, float(s.aim.targetPos.z));
+        const std::array<glm::vec2, 4> o{{{-48, -48}, {48, -48}, {48, 48}, {-48, 48}}};
+        if (std::ranges::all_of(o, [&](glm::vec2 d) { return (cam.view() * glm::vec4(p.x + d.x, 0, p.z + d.y, 1)).z >= 0.25f; }))
+            ground(std::format("tgt{}", s.aim.targetSprite), p, o, 0xFFFFFFFFu);
+    }
+    // Off-screen arrows (Indicator_drawOffscreen 0x4131C8 from the HUD 0x403B68) for controlled players the cull test
+    // 0x4124A3..0x412526 dropped (view z outside 44..65535 render units, feet at x or z >= 19200, or the
+    // 400 x 500 render-unit box 0x411EA8 outside the viewport 0..640 x 0..480 of 0x41A854).
+    if (hud.markers) {
+        const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f);
+        const glm::mat4 view = cam.view(), proj = cam.projection(4.0f / 3.0f);
+        auto screen = [&](glm::vec4 v) {
+            const glm::vec4 c = proj * v;
+            return glm::vec2((c.x / c.w * 0.5f + 0.5f) * 640, (0.5f - c.y / c.w * 0.5f) * 480);
+        };
+        for (int c = 0; c < 2; ++c) {
+            const int i = hud.controlled[std::size_t(c)];
+            if (i < 0 || i >= int(s.players.size()) || !s.players[std::size_t(i)].visible) continue;
+            const glm::vec3 p = s.players[std::size_t(i)].pos;
+            const glm::vec4 v = view * glm::vec4(p.x, 0, p.z, 1);
+            bool drawn = v.z >= 11.0f && v.z <= 65535.0f / 4 && p.x < 4800 && p.z < 4800;
+            if (drawn) {
+                const glm::vec2 q = screen(v);
+                const float rx = focal * 100 / v.z, ry = focal * 125 / v.z;
+                drawn = q.x + rx >= 0 && q.x - rx <= 640 && q.y + ry >= 0 && q.y - ry <= 480;
+            }
+            if (drawn) continue;
+            int h = 0, vt = 0, X = (640 - 32) >> 1, Y = 480 - 32;
+            if (v.z <= 0) vt = 2; // behind the camera: bottom centre, pointing down
+            else {
+                const glm::vec2 q = screen(v);
+                X = int(q.x), Y = int(q.y);
+                if (Y < 0) Y = 0, vt = 1;
+                else if (Y > 480) Y = 480 - 32, vt = 2;
+                if (X < 0) X = 0, h = 1;
+                else if (X > 640) X = 640 - 32, h = 2;
+                if (!h && !vt) continue;
+            }
+            const std::string tag = exe::kOffscreenShape[h][vt] ? std::format("aul{}", c) : std::format("al0{}", c);
+            const int turn = exe::kOffscreenTurn[h][vt]; // clockwise quarter turns: screen corner k takes uv corner k - turn
+            const glm::vec2 sz = miscSize.at(tag);
+            const float u0 = 0.5f / sz.x, v0 = 0.5f / sz.y, u1 = (sz.x - 0.5f) / sz.x, v1 = (sz.y - 0.5f) / sz.y;
+            const std::array<glm::vec2, 4> uv{{{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}}}; // TL, TR, BR, BL
+            auto at = [&](int k) { return uv[std::size_t((k - turn) & 3)]; };
+            const float x = float(X), y = float(Y);
+            ui.quad(misc.at(tag), {glm::vec2(x, y), {x + sz.x, y}, {x + sz.x, y + sz.y}, {x, y + sz.y}}, {at(0), at(1), at(2), at(3)},
+                    {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu});
+        }
     }
     // Shirt number above the ball holder (0x411B06, option Player Numbers 0x633015): shadow at +1,+1 in colour 5, then white.
     if (hud.numbers && s.possessor >= 0 && s.possessor < int(s.players.size())) {
@@ -1051,6 +1258,7 @@ MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSet
     m.loadRparms();
     m.loadStadium();
     m.loadProps();
+    m.loadAim();
     m.buildLines();
     m.loadPlayers();
     m.loadHud();
@@ -1112,6 +1320,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         m.background.quad(sky, {base - side * wide + up, base - side * wide, base + side * wide, base + side * wide + up}, {0, 0, 1, 1}, {top, hor, hor, top});
     }
     m.drawLines(cam, focal);
+    if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 1); // arroshad in the ball pass (0x412A6D), before the players
 
     // Players: 22 + officials, LOD levels with the detail-3 budgets (<= 4 shi, <= 8 med; Lod_init 0x4256D0).
     std::vector<Impl::Item>& items = m.items;
@@ -1135,6 +1344,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
         m.drawPlayer(*it.p, it.slot, lod, it.metric);
     }
+    if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 0); // 3darrow after the players (0x412CCC)
     m.drawBall(s.ball, cam, camYaw16);
     m.drawWeather(cam, camYaw16, redraw); // 0x403ABF / 0x403B5F after Goal_drawForeground 0x41D9E0
     m.drawHud(s, cam);

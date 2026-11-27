@@ -12,5 +12,5 @@ layout(set = 0, binding = 0) uniform FrameUbo {
     vec4 shadowParams;      // x = light count, y = 1 / map size, z = PCF radius in texels
 } frame;
 // params: x = alpha cutoff, y = colour scale, z = 1: receives shadows; iparams.x = first joint matrix
-// (skinned meshes), iparams.y = shadow layer (shadow pass)
+// (skinned meshes), iparams.y = shadow layer (shadow pass), iparams.z = light tint RGBA8 (skinned, 0 = none)
 layout(push_constant) uniform Push { mat4 model; vec4 params; uvec4 iparams; vec4 light; } pc;

@@ -11,6 +11,15 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
 - `f99-anim-inspect render` draws stick-figure previews of animation clips, as an animated GIF or a PNG
   contact sheet, optionally overlaying a second clip. `f99-anim-inspect compare` reports joint and
   channel differences between two clips.
+- `--perf-report` now also profiles network matches (lockstep latency, queue, stalls), the front end
+  (`--scene frontend --perf-report FILE --frames N`), resident memory, per-thread CPU, commentary and replay
+  cost; `--tie-break N` sends a `--scene match` draw to extra time and a shoot-out ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
+
+### Fixed
+- The first time a chant played, its bank was read from disk on the match thread: up to 450 ms frozen
+  from a cold rotating disk. The chant banks are now read ahead in the background at match load.
+- Animated front-end screens at 4K (credits) took 23 ms per frame and grew the upscale cache to 1.2 GB:
+  now 8 ms and about 0.55 GB, pixel-identical.
 
 ### Documentation
 - Status and known-limitation lists updated to match the ported fade cut, weather, shadows, chants,

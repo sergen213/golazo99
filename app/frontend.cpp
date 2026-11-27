@@ -207,6 +207,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 o.shotTicks = {run.matchTicks > 0 ? run.matchTicks : 1L << 30};
                 const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
                 o.radar = ob[gameplay::opt::Radar] != 0, o.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
+                o.indicators = ob[gameplay::opt::Indicators] != 0;
                 const gameplay::MatchResult r = runMatchOffscreen(*renderer, *m, o);
                 gameplay::ingestResult(scene.game(), *m, r);
                 scene.fe().matchFinished(true);
@@ -301,6 +302,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             mo.game = &scene.game(), mo.exitRequested = &exitRequested;
             const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
             mo.radar = ob[gameplay::opt::Radar] != 0, mo.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
+            mo.indicators = ob[gameplay::opt::Indicators] != 0;
             if (feAudio) feAudio->attach(nullptr), mixer.reset(); // the match opens its own Mixer
             net::Session* ns = scene.fe().netGame && scene.fe().netGame->session && scene.fe().netGame->session->state() == net::State::Running
                                    ? scene.fe().netGame->session.get() : nullptr;
