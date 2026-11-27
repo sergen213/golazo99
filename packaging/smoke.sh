@@ -21,7 +21,7 @@ unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME F99_CONFIG F99
 mkdir -p "$HOME" "$T/portable"
 cd "$T"
 tar -C "$T/portable" -xzf "$tarball"
-P="$(echo "$T"/portable/fifa99-native-*)"
+P="$(echo "$T"/portable/golazo99-*)"
 
 echo "== bundled libraries"
 if ldd "$P/usr/bin/fifa99" "$P/usr/bin/fifa99-launcher" | grep -E 'not found'; then exit 1; fi

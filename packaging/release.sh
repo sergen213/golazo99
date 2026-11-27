@@ -21,5 +21,5 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -j"$
 SKIP_BUILD=1 "$ROOT/packaging/appimage/build-appimage.sh"
 SKIP_BUILD=1 "$ROOT/packaging/portable/build-portable.sh"
 cd "$OUT_DIR"
-sha256sum "fifa99-native-$VER-x86_64.AppImage" "fifa99-native-$VER-x86_64.tar.gz" > SHA256SUMS
+sha256sum "golazo99-$VER-x86_64.AppImage" "golazo99-$VER-x86_64.tar.gz" > SHA256SUMS
 cat SHA256SUMS

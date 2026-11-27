@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Builds dist/fifa99-native-<version>-x86_64.AppImage (launcher + game, bundled SDL3/OpenAL/
+# Builds dist/golazo99-<version>-x86_64.AppImage (launcher + game, bundled SDL3/OpenAL/
 # libarchive/Qt 6; the host Vulkan loader and drivers are used).
 #   BUILD_DIR   build directory (default build-release)    OUT_DIR  output (default dist)
 #   SKIP_BUILD=1  reuse an existing BUILD_DIR               VERSION  override the CMake version
@@ -18,7 +18,7 @@ export PATH="$PATH:$HOME/.local/bin"
 f99_deploy "$BUILD_DIR" "$APPDIR" --custom-apprun "$ROOT/packaging/appimage/AppRun"
 
 mkdir -p "$OUT_DIR"
-OUT="$OUT_DIR/fifa99-native-$VER-x86_64.AppImage"
+OUT="$OUT_DIR/golazo99-$VER-x86_64.AppImage"
 rm -f "$OUT"
 # The output plugin alone: `linuxdeploy --output appimage` would redeploy without the excludes.
 PLUGIN="$(command -v linuxdeploy-plugin-appimage || command -v linuxdeploy-plugin-appimage-x86_64.AppImage)"
