@@ -25,11 +25,14 @@ std::uint32_t actionBit(config::Action a) {
     case A::Skill2: return 0x800;
     case A::Igm: return 0x1000;
     case A::Pause: return 0x2000;
-    // in-game tactics keys, table 0x57E1A8 (record +4) << 16: Z 0x40000, X 0x80000, C 0x100000, V 0x200000
+    // in-game keys, table 0x57E1A8 (record +4) << 16: Z 0x40000, X 0x80000, C 0x100000, V 0x200000,
+    // F 0x400000 (1-2 pass back, action 0x2A), R 0x800000 (1-2 off-ball run, action 0x2B) via 0x4E0E24
     case A::TacticWingBack: return 0x40000;
     case A::TacticThroughRun: return 0x80000;
     case A::TacticOffside: return 0x100000;
     case A::TacticPress: return 0x200000;
+    case A::OneTwoPassBack: return 0x400000;
+    case A::OneTwoOffBall: return 0x800000;
     default: return 0;
     }
 }
@@ -197,7 +200,8 @@ std::uint32_t Input::sample(std::uint32_t id) {
 
 void Input::fill(std::uint32_t id, sim::ControllerState& c) {
     c.padBits = sample(id);
-    c.devType = 0;
+    const Device* d = find(id);
+    c.devType = d && d->kind == config::DeviceKind::Keyboard ? 1 : 0; // see the devType note in docs/INPUT.md
 }
 
 } // namespace f99::input

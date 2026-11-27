@@ -64,6 +64,8 @@ constexpr ActionInfo kActions[kActionCount] = {
     {"tactic_press", "Tactic: attacking press"},
     {"tactic_through_run", "Tactic: through-ball run"},
     {"tactic_wing_back", "Tactic: wing-back run"},
+    {"one_two_pass_back", "1-2: pass back"},
+    {"one_two_off_ball", "1-2: off-ball run"},
     {"pause", "Pause"},
 };
 
@@ -163,7 +165,7 @@ DeviceKind DeviceBindings::kind() const {
 }
 
 // Manual control table (docs/RESEARCH.md): arrows, S D W A Q E, Ctrl/Alt skill modes, Space IGM,
-// C/V/X/Z tactics, Esc pause. Names are SDL scancode names.
+// C/V/X/Z tactics, F/R 1-2 pass back / off-ball run, Esc pause. Names are SDL scancode names.
 DeviceBindings defaultKeyboard() {
     using A = Action;
     return makeBindings("keyboard", {
@@ -184,6 +186,8 @@ DeviceBindings defaultKeyboard() {
                                         {A::TacticPress, {"V"}},
                                         {A::TacticThroughRun, {"X"}},
                                         {A::TacticWingBack, {"Z"}},
+                                        {A::OneTwoPassBack, {"F"}},
+                                        {A::OneTwoOffBall, {"R"}},
                                         {A::Pause, {"Escape"}},
                                     });
 }

@@ -230,23 +230,36 @@ void Sim_advance(World& w, Fixed simDt, Fixed clockDt) {
     if (w.opt.gameSpeed != 0) simDt += simDt >> ((4 - w.opt.gameSpeed) * 2); // 0x454FBF
     simDt &= ~0xff; // 0x454F15: `mov [esp], bl` clears the low byte of the scaled dt
     // DAT_0065f278 bits 0x40/0x80: fast-forward through cut-scene waits (set by the restart
-    // sequences via 0x454E3C). The SeqTrigger fires/queries 0x21/0x24/0x28/0x22/0x25 around it
-    // are presentation (queries never busy), so bit 0x100 handling reduces to clearing it.
+    // sequences via 0x454E3C). Around it the presentation triggers: 0x24 (skip, 0x80) with its busy
+    // query (bit 0x100 = waiting), 0x21 at the start (both: immediate handler 0x41BC50, the fade-cut
+    // that hides the jump), 0x28 per slice, 0x22 at the end and 0x25 when skipping (camera director).
     if (m.flags278 & 0xc0) {
+        const bool skip = (m.flags278 & 0x80) != 0; // ECX from 0x454F26 (0x474D40 preserves it)
         if (m.flags278 & 0x100) { // 0x454FDE
             accumulateTotalFrames(w, simDt);
+            if (SeqTrigger_busy(w, 0x24)) return;
             m.flags278 &= ~0x100u;
+        } else if (skip) { // 0x455001
+            SeqTrigger_fire(w, 0x24);
+            if (SeqTrigger_busy(w, 0x24)) {
+                m.flags278 |= 0x100;
+                return;
+            }
         }
+        SeqTrigger_fire(w, 0x21); // 0x454F3E
         while (m.flags278 & 0xc0) {
             if (m.phase == 9) { // 0x45502E: one last slice runs with the bits cleared
                 m.f280 = 0;
                 m.flags278 &= ~0xc0u;
             }
-            if (m.status & 0x20) return;
+            if (m.status & 0x20) break; // 0x455049
             Formation_drainQueue(w);
             Sim_dispatchTimeSlice(w, 0x1e0000, (m.flags278 & 0x40) ? kTickDt : 0x1e0000, 0x1e0000);
             ++m.f280;
+            SeqTrigger_fire(w, 0x28); // 0x454FB7
         }
+        SeqTrigger_fire(w, 0x22); // 0x455072 / 0x45504E
+        if (skip) SeqTrigger_fire(w, 0x25);
         return;
     }
     if (m.status & 0x20) return;

@@ -36,6 +36,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.1" date="2026-11-27">
+      <description><p>Arrow keys follow the camera like the original; R/F one-two keys and Z/X/C/V tactics work; no player stutter above 30 Hz; restart fade-cuts as in the original.</p></description>
+    </release>
     <release version="0.3.0" date="2026-11-27">
       <description><p>Exact commentary, crowd chants and crowd mixer; fade cuts, weather and all shadow levels; set-piece aim arrow, player markers and radar; exact front-end handlers; more robust network play; asset explorer and animation inspector tools.</p></description>
     </release>

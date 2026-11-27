@@ -102,6 +102,9 @@ public:
     void setAudioSession(audio::match::SessionStatics& s) { director_->setSession(s); }
 
     void setPad(int controller, std::uint32_t bits) { runner_->setPadBits(controller, bits); }
+    // Bits 14-15 the frame builder 0x460CC0 adds to this machine's local pads: the presented camera's d-pad
+    // orientation (0x42E660 -> 0x45A448), so the arrows move players in screen directions.
+    [[nodiscard]] std::uint32_t padOrientation() const;
     // Instant replay (docs/REPLAY_CUTSCENES.md): recording + auto replay after goals (options +0x25).
     // Off by default; a replay tick does not step the sim, so lockstep network matches keep it off.
     void setReplayEnabled(bool on) { replayEnabled_ = on; }
@@ -125,7 +128,8 @@ public:
     [[nodiscard]] static std::optional<presentation::highlight::File> loadHighlight(int slot);
     bool playHighlight(const presentation::highlight::File& f);
     // One 30 Hz game tick: sim step, record, snapshot, camera, audio — or, while a replay plays, one
-    // replay step (MatchLoop_stepTick modes 1/2). False once the match is over.
+    // replay step (MatchLoop_stepTick modes 1/2). During a screen fade (0x4051B4) the tick is held and runs
+    // with the next tick after the fade, like the exe's queued ticks. False once the match is over.
     bool tick();
     // Frame interpolated `alpha` (0..1) from the previous to the current tick (attachRenderer first).
     const render::Frame& frame(float alpha, bool enhanced);
@@ -163,6 +167,8 @@ private:
     std::unique_ptr<presentation::MatchScene> scene_;
     ClipMap clips_;
     presentation::MatchSnapshot base_, prev_, cur_;
+    render::Camera prevCam_; // viewCamera() at prev_ (frame() interpolates toward the current one)
+    void cameraTicked();     // after a tick's camera step: no interpolation across a snap
     // replay
     bool replayEnabled_ = false;
     presentation::ReplayDirector replay_;
@@ -183,9 +189,13 @@ private:
     void leaveReplay();
     // Screen transitions 0x4040D8 (per present): state 1 fade-out 0x404588 then callback, state 3 fade-in
     // 0x404550 once the tick counter 0x5B3738 reaches 0x5A3E14 (0x404274), without flipping meanwhile.
-    // Both run 0x4051B4 (13 presents, blocking the loop).
+    // Both run 0x4051B4 (13 presents at the display rate, assumed 60 Hz: two per tick, blocking the loop).
     void startWipe(bool fadeIn);
     int wipe_ = 0, wipeYaw_ = 0;
+    int wipeTicks_ = 0;       // ticks since the fade started: present k = 2 * wipeTicks_ (+1 in the tick's second half)
+    int owed_ = 0;            // ticks queued while a fade blocked the loop (DAT_0057C608 backlog)
+    float presentAlpha_ = 0;  // frame() alpha: which of the tick's two presents is drawn
+    bool step();
     bool wipeIn_ = false;   // 0x404D48(type): 6/7/8 brighten
     bool black_ = false;    // last presents black, nothing flipped until the fade-in
     long steps_ = 0;        // 0x5B3738: MatchLoop_stepTick calls with an unchanged tick mode

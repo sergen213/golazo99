@@ -1,9 +1,10 @@
 #pragma once
 // The original in-match cameras (docs/MATCH_RENDERING.md, "Cameras"). Like the exe, the camera is
 // stepped once per 30 Hz game tick with the tick's 60 Hz frame count (normally 2) in integer game
-// units and 16-bit angles (65536 per turn); the render camera is not interpolated between ticks.
+// units and 16-bit angles (65536 per turn); the app interpolates the render camera between ticks (as the players).
 #include <array>
 #include <cstdint>
+#include <utility>
 
 #include "f99/presentation/snapshot.hpp"
 #include "f99/renderer/renderer.hpp"
@@ -19,6 +20,10 @@ namespace f99::presentation {
 [[nodiscard]] glm::vec3 cameraForward(int yaw16, int pitch16);
 // Horizontal half-angle (65536/turn) -> vertical FOV in degrees of the 4:3 picture (Proj_setFocal 0x47F8B0).
 [[nodiscard]] float verticalFovDeg4x3(int fovHalf16);
+// D-pad orientation 0..3 (pad word bits 14-15) of a camera in active mode `exeMode` (cam+8) with yaw
+// `yaw16` (cam+0x94): callback 0x42E660 -> 0x45A448, stored in the pad record byte +2 when the frame is
+// built (0x460CC0). The sim's remap 0x580D8E turns it into "up = camera forward, right = screen right".
+[[nodiscard]] int padOrientation(int exeMode, int yaw16);
 
 // The exe camera object (0x1D0 bytes, Cam_init 0x45A128) and the camera director 0x467268. User
 // cameras 0..8 run the follow/ball/orbit code below; the automatic modes 12..25 (set-piece, penalty,
@@ -43,7 +48,10 @@ public:
     [[nodiscard]] CameraMode mode() const { return mode_; } // user camera cam+0xC
     [[nodiscard]] int exeMode() const { return exeMode_; }  // active camera mode cam+8 (0..25)
     // Forces a snap on the next tick (0x589C50 |= 0x400002: kick-off, end of a cut-scene, replay jump).
-    void reset() { reset_ = true; }
+    void reset() { reset_ = cut_ = true; }
+    // True once after a snap (reset or mode change) since the last call: the app does not interpolate
+    // the render camera across it (native, the exe draws one picture per tick).
+    bool takeCut() { return std::exchange(cut_, false); }
     // One 30 Hz game tick (Cam_tickAll 0x45A64C); `frames` = 60 Hz frames simulated in it (DAT_0065F1E0).
     void tick(const MatchSnapshot& s, int frames = 2);
     // Camera director trigger handler 0x467268 (ids 0, 0x14..0x20, 0x25, 0x26, 0x2D, 0x2E), called the
@@ -109,6 +117,7 @@ private:
     Herm herm_[6] = {};                  // cam+0x124 pos xyz, +0x154 yaw/pitch, +0x174 fov
     int dur_[3] = {}, elapsed_[3] = {}, inv_[3] = {}, active_[3] = {}; // pos, ang, fov (+0x184..+0x1B0)
     bool reset_ = true;                  // 0x589C50 & 0x400002
+    bool cut_ = true;                    // native: a reset was raised since takeCut()
     // director (0x580DE8.., 0x666D2C..)
     int retGlide_ = 1, retDelay_ = 0, retPending_ = 1, rememberedPhase_ = 0, ringReset_ = 0; // 0x580DE8..0x580DF8
     DirectorView dv_;                    // 0x666E24.. snapshot

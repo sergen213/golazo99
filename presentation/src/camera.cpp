@@ -177,6 +177,14 @@ float verticalFovDeg4x3(int fovHalf16) {
     return float(2.0 * std::atan(std::tan(rad(fovHalf16)) * 3.0 / 4.0) * 180.0 / std::numbers::pi);
 }
 
+int padOrientation(int exeMode, int yaw16) { // 0x45A448
+    const int y = yaw16 & 0xFFFF;
+    if (exeMode == 0 || exeMode == 1 || exeMode == 0x18) return 1; // tele, sideline, throw-in
+    if (exeMode == 6) return y > 0x4000 && y <= 0xC000 ? 2 : 0;    // ball cam: one axis only
+    if (exeMode == 4 || exeMode == 5) return 0;
+    return y <= 0x2000 ? 0 : y <= 0x6000 ? 1 : y <= 0xA000 ? 2 : y <= 0xE000 ? 3 : 0;
+}
+
 // User camera update (stub 0x4E9640 and siblings): FOV glide step, the follow camera on the work
 // values (reset when 0x589C50 & 2), then Cam_publish 0x4E8880 (eye and angles snap, cam+0x14 = 1).
 void MatchCamera::userUpdate(const MatchSnapshot& s, int frames) {

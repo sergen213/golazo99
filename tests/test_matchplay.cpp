@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
+#include <numbers>
 
 using namespace f99;
 using namespace f99::app;
@@ -187,6 +188,104 @@ void determinism(const std::filesystem::path& root) {
     for (auto h : hashes) CHECK(h == hashes[0]);
 }
 
+// Arrow keys move the controlled player in screen directions (pad orientation 0x42E660 -> 0x45A448, remap
+// 0x580D8E): up = camera forward, right = screen right, for a human on either side. The Tele camera's
+// hard-wired orientation 1 agrees with the yaw the port's Tele camera really has.
+void screenDirections(const std::filesystem::path& root) {
+    gameplay::Game g = gameplay::Game::load(root);
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
+    g.seed = 0x1234;
+    const auto setup = gameplay::makeMatchSetup(g);
+    constexpr std::uint32_t kArrow[4] = {1, 2, 4, 8}; // up, down, right, left (key table 0x57E188)
+    for (int side : {0, 1}) {
+        MatchPlay m(root, setup, {{0, side, 1}});
+        audio::match::SessionStatics session;
+        m.setAudioSession(session);
+        presentation::MatchCamera cam;
+        cam.setMode(presentation::CameraMode::Tele);
+        presentation::MatchSnapshot base;
+        const ClipMap clips;
+        cam.tick(snapshotOf(m.world(), clips, base, m.humans()), 0);
+        auto step = [&](std::uint32_t pad) {
+            m.setPad(0, pad);
+            m.tick();
+            cam.tick(snapshotOf(m.world(), clips, base, m.humans()), 2);
+        };
+        for (int t = 0; t < 200; ++t) step(0); // kick-off sequence
+        CHECK(cam.exeMode() == 0 && presentation::padOrientation(3, cam.yaw()) == presentation::padOrientation(0, cam.yaw()));
+        // Every orientation the generic branch yields, every arrow: the sim's direction is the screen direction.
+        for (int yaw : {0, 0x3000, 0x4000, 0x7000, 0x8000, 0xC000, 0xF000}) {
+            const double a = yaw * std::numbers::pi / 0x8000;
+            const double fx = -std::sin(a), fz = std::cos(a); // presentation::cameraForward, pitch 0
+            const double ex[4] = {fx, -fx, fz, -fz}, ez[4] = {fz, -fz, -fx, fx};
+            for (int i = 0; i < 4; ++i) {
+                step(kArrow[i] | std::uint32_t(presentation::padOrientation(3, yaw)) << 14);
+                const sim::ControllerState& c = m.world().controllers[0];
+                CHECK(c.dirX * ex[i] + c.dirZ * ez[i] > 0.7);
+            }
+        }
+        // In open play (phase 9) of each half, holding "up" with the live orientation moves the controlled
+        // player into the screen (the teams change ends, the Tele camera does not).
+        for (int half : {0, 1}) {
+            for (long t = 0; t < 30 * 60 * 30 && (m.world().match.phase != 9 || m.world().match.periodIndex != half) && !m.finished(); ++t)
+                step(t % 60 < 2 ? 0x20 : 0);
+            CHECK(m.world().match.phase == 9 && m.world().match.periodIndex == half);
+            const double a = cam.yaw() * std::numbers::pi / 0x8000;
+            double dx = 0, dz = 0;
+            int pid = m.world().controllers[0].player - 1;
+            sim::Vec3 last = m.world().players[std::size_t(pid)].posI;
+            for (int t = 0; t < 90; ++t) {
+                step(1 | m.padOrientation());
+                const int now = m.world().controllers[0].player - 1;
+                const sim::Vec3 p = m.world().players[std::size_t(now)].posI;
+                if (now == pid) dx += p.x - last.x, dz += p.z - last.z;
+                pid = now, last = p;
+            }
+            const double len = std::hypot(dx, dz);
+            std::printf("side %d half %d: tele yaw %#x, up moved (%.0f, %.0f)\n", side, half, cam.yaw(), dx, dz);
+            CHECK(len > 100 && (-std::sin(a) * dx + std::cos(a) * dz) > 0.7 * len);
+        }
+    }
+}
+
+// Keyboard R / F (pad bits 0x800000 / 0x400000, read by 0x4E0E24 for device type 1 only): on the ball, R starts
+// the 1-2 off-ball run (action 0x2B 0x4E2488: control moves to the runner, team +0x1B8 = runner) and F the 1-2
+// pass back (action 0x2A 0x4E2684: team +0x1B8 = the passer, pass kick).
+void oneTwoKeys(const std::filesystem::path& root) {
+    gameplay::Game g = gameplay::Game::load(root);
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
+    g.seed = 0x1234;
+    const auto setup = gameplay::makeMatchSetup(g);
+    for (std::uint32_t key : {0x800000u, 0x400000u}) {
+        MatchPlay m(root, setup, {{0, 0, 1}});
+        audio::match::SessionStatics session;
+        m.setAudioSession(session);
+        const sim::World& w = m.world();
+        auto onBall = [&] { return w.match.phase == 9 && w.ball.possessor >= 0 && w.ball.possessor == w.controllers[0].player - 1; };
+        for (long t = 0; t < 30 * 60 * 10 && !onBall(); ++t) m.setPad(0, t % 60 < 2 ? 0x20 : 0), m.tick();
+        CHECK(onBall());
+        const int pid = w.controllers[0].player - 1;
+        // Hold the arrow (orientation 1: up -x, down +x, right +z, left -z) pointing at the nearest team-mate,
+        // the direction the receiver search 0x4BD4B8 looks in.
+        const sim::Vec3 o = w.players[std::size_t(pid)].posI;
+        int best = -1;
+        for (int i = 1; i < 11; ++i)
+            if (i != pid && (best < 0 || std::hypot(w.players[i].posI.x - o.x, w.players[i].posI.z - o.z) <
+                                             std::hypot(w.players[best].posI.x - o.x, w.players[best].posI.z - o.z)))
+                best = i;
+        const int dx = w.players[std::size_t(best)].posI.x - o.x, dz = w.players[std::size_t(best)].posI.z - o.z;
+        const std::uint32_t arrow = std::abs(dx) > std::abs(dz) ? (dx < 0 ? 1 : 2) : (dz > 0 ? 4 : 8);
+        m.setPad(0, key | arrow | m.padOrientation());
+        for (int t = 0; t < 15 && w.teams[0].f1b8 < 0; ++t) m.tick(), m.setPad(0, arrow | m.padOrientation()); // a busy player queues it (0x4E3288)
+        const int now = w.controllers[0].player - 1;
+        std::printf("key %#x: player %d -> %d, team +0x1B8 %d\n", key, pid, now, w.teams[0].f1b8);
+        if (key == 0x800000u) CHECK(now != pid && w.teams[0].f1b8 == now);
+        else CHECK(w.teams[0].f1b8 == pid);
+    }
+}
+
 // A real 4-minute-half match with a bound human runs to full time; its result (score, FCDB scorer
 // ids) is folded into a competition fixture by gameplay::ingestResult.
 void fullMatch(const std::filesystem::path& root) {
@@ -325,6 +424,8 @@ int main() {
     const auto root = gameDirOrSkip();
     ingestion(root);
     determinism(root);
+    screenDirections(root);
+    oneTwoKeys(root);
     audioIndependence(root);
     fullMatch(root);
     trophyMatch(root);

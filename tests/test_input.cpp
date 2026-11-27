@@ -43,7 +43,7 @@ int main() {
     CHECK(in.devices().size() == 1 && in.devices()[0].id == 1);
     const std::uint32_t kb = 1;
 
-    // Keyboard: S pass 0x20, Up 1, W sprint 0x100, Space 0x1000, Esc pause 0x2000, Z/C tactics.
+    // Keyboard: S pass 0x20, Up 1, W sprint 0x100, Space 0x1000, Esc pause 0x2000, Z/C tactics, F/R 1-2 keys.
     key(in, SDL_SCANCODE_S, true);
     key(in, SDL_SCANCODE_UP, true);
     CHECK(in.sample(kb) == (0x20 | kUp));
@@ -55,8 +55,13 @@ int main() {
     key(in, SDL_SCANCODE_ESCAPE, true);
     key(in, SDL_SCANCODE_Z, true);
     key(in, SDL_SCANCODE_C, true);
-    CHECK(in.sample(kb) == (0x100 | 0x1000 | 0x2000 | 0x40000 | 0x100000));
-    for (auto sc : {SDL_SCANCODE_W, SDL_SCANCODE_SPACE, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_Z, SDL_SCANCODE_C}) key(in, sc, false);
+    key(in, SDL_SCANCODE_F, true);
+    key(in, SDL_SCANCODE_R, true);
+    CHECK(in.sample(kb) == (0x100 | 0x1000 | 0x2000 | 0x40000 | 0x100000 | 0x400000 | 0x800000));
+    f99::sim::ControllerState kcs{};
+    in.fill(kb, kcs); // the keyboard is exe device type 1 (0x4E0E24 gates Z X C V F R on it)
+    CHECK(kcs.devType == 1);
+    for (auto sc : {SDL_SCANCODE_W, SDL_SCANCODE_SPACE, SDL_SCANCODE_ESCAPE, SDL_SCANCODE_Z, SDL_SCANCODE_C, SDL_SCANCODE_F, SDL_SCANCODE_R}) key(in, sc, false);
     CHECK(in.sample(kb) == 0);
     // Both Ctrl keys map to Skill1 0x400; releasing one keeps it held.
     key(in, SDL_SCANCODE_LCTRL, true);

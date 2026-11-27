@@ -1,4 +1,6 @@
-# FIFA 99 Native
+# Golazo99 — FIFA 99 Native
+
+Source: <https://github.com/sergen213/golazo99>
 
 Preservation project: reverse engineering of **EA Sports FIFA 99 (1998, Windows)** and a native
 Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data supplied by the user.
@@ -10,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.3.0)
+## Features (0.3.1)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,

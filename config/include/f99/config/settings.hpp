@@ -96,6 +96,8 @@ enum class Action {
     TacticPress,
     TacticThroughRun,
     TacticWingBack,
+    OneTwoPassBack,
+    OneTwoOffBall,
     Pause,
     Count
 };

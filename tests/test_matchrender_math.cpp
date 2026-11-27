@@ -103,6 +103,12 @@ int main() {
     ballCam.setMode(CameraMode::Tower);
     ballCam.tick(s);
     CHECK(ballCam.fovHalf16() == 3900);
+    // The app interpolates the render camera except across a snap: a mode change raises the cut once.
+    CHECK(ballCam.takeCut() && !ballCam.takeCut());
+    ballCam.tick(s);
+    CHECK(!ballCam.takeCut());
+    ballCam.reset();
+    CHECK(ballCam.takeCut());
     // The Hermite glide (Cam_startFovGlide 0x4E9CEC, 1.5 s) runs when a mode is queued with glide, e.g.
     // the director's return from a set piece; see the kick-off FOV glide below.
 

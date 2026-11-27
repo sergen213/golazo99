@@ -384,6 +384,7 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     camera.setMode(mode);
     cur_ = prev_ = snapshotOf(world(), clips_, base_, humans_);
     camera.tick(cur_, 0); // kick-off snap before the first tick (reset flags of Cam_applyPendingMode 0x45A578)
+    prevCam_ = viewCamera();
     scene_->prewarm(cur_); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
 }
 
@@ -398,15 +399,38 @@ void MatchPlay::attachAudio(audio::Mixer* mixer) {
     if (mixer) audioPlayer_ = std::make_unique<audio::match::Player>(*mixer, *audioData_);
 }
 
-// One present of the loop. The 13 presents of 0x4051B4 block it (no sim or replay tick); then the
-// fade-cut's hidden ticks, the tick mode 5 dead ticks, or one MatchLoop_stepTick 0x41B8AC.
+// One 30 Hz game tick of the wall clock (MatchLoop_tickTimerCallback 0x41B704 queues one per 1/30 s). The
+// 13 presents of 0x4051B4 are flips (0x6300B0) at the display rate, not ticks: at 60 Hz two per tick, so a
+// fade lasts 6.5 ticks. They block the loop while the timer keeps queueing ticks, which run afterwards in
+// one MatchLoop_runPendingTicks 0x41B764 pass (owed_); the fade-cut's hidden ticks 0x41BCB4 consume that
+// queue, so they run under its fade-out. Then the state 3 fade-in check of the render (0x404135).
 bool MatchPlay::tick() {
     if (runner_->finished()) return false;
     ++ticks_;
-    if (wipe_ > 0) { // presents k = 0..12: k = 0 follows the tick that started it, so 12 ticks are blocked
-        if (--wipe_ > 0) return true;
-        if (wipeIn_) black_ = false;
+    if (wipe_ > 0) {
+        if (2 * ++wipeTicks_ >= 13) { // present 13 falls in this tick: the fade is over
+            wipe_ = 0;
+            if (wipeIn_) black_ = false;
+        } else if (cutHidden_ == 0) {
+            ++owed_;
+            return true;
+        }
     }
+    bool more = true;
+    for (int n = 1 + std::exchange(owed_, 0); n > 0 && more; --n) {
+        more = step();
+        if (wipe_ > 0 && cutHidden_ == 0) { // a blocking fade started: the rest stays queued
+            owed_ = n - 1;
+            break;
+        }
+    }
+    if (wipe_ == 0 && fadeInAt_ >= 0 && steps_ >= fadeInAt_) startWipe(true); // state 3: 0x404135 -> 0x404550(7)
+    return more;
+}
+
+// One pending tick of MatchLoop_runPendingTicks: the fade-cut's hidden ticks, the tick mode 5 dead ticks,
+// or one MatchLoop_stepTick 0x41B8AC followed by 0x41BC5C.
+bool MatchPlay::step() {
     bool more = true;
     if (cutHidden_ > 0) {
         // 0x41BCB4: MatchLoop_stepTick until 0x42E658 passes start + 30 (0x42E618 adds 3 per tick) =
@@ -430,7 +454,6 @@ bool MatchPlay::tick() {
             } else cutFlag_ = false;
         }
     }
-    if (fadeInAt_ >= 0 && steps_ >= fadeInAt_) startWipe(true); // state 3: 0x404135 -> 0x404550(7)
     return more;
 }
 
@@ -517,7 +540,7 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
     } else triggersSeen_ = w.events.size();
     if (scene_) {
         perf::Scope t(perf, perf::M::Snapshot);
-        prev_ = cur_;
+        prev_ = cur_, prevCam_ = viewCamera();
         base_.camera.mode = camera.mode();
         cur_ = snapshotOf(w, clips_, base_, humans_);
         liveHud_ = cur_.hud;
@@ -527,6 +550,7 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
         if (camera.exeMode() != before) log::info("camera: mode {} -> {} at tick {}", before, camera.exeMode(), ticks_);
     }
     scriptCamTick();
+    if (scene_) cameraTicked();
     return {more, true};
 }
 
@@ -569,6 +593,12 @@ render::Camera MatchPlay::viewCamera() const {
     return c;
 }
 
+std::uint32_t MatchPlay::padOrientation() const {
+    // In mode 0x19 the exe camera object shows the script shot; the port keeps that shot in scriptCam_.
+    const int yaw = scriptCam_.active() ? scriptCam_.yaw() : camera.yaw();
+    return std::uint32_t(pr::padOrientation(camera.exeMode(), yaw)) << 14;
+}
+
 // 0x41B9CC: save the gameplay camera and restore the replay camera (0x436D00), camera mode 0
 // (0x436B38(0) -> Cam_queueMode; a mode change snaps). `wipe` = reached through the transition (state 1
 // fade-out first); the fade-cut calls it directly on a black screen. Tick mode 3 then sets 0x404274(5, 7)
@@ -583,7 +613,7 @@ void MatchPlay::enterReplay(bool wipe) {
     replayCameraSaved_ = true;
     camera.setMode(pr::CameraMode::Tele);
     camera.reset(); // 0x44DAB0: 0x589C50 |= 0x400040
-    prev_ = cur_;
+    prev_ = cur_, prevCam_ = viewCamera();
     log::info("replay: auto replay of {} records at tick {}", replay_.buffer.frames(), ticks_);
 }
 
@@ -599,7 +629,7 @@ void MatchPlay::leaveReplay() {
         cur_ = snapshotOf(world(), clips_, base_, humans_);
         camera.tick(cur_, 0);
     }
-    prev_ = cur_;
+    prev_ = cur_, prevCam_ = viewCamera();
 }
 
 void MatchPlay::setReplayCamera(int cam) { // Replay_setCamera 0x42A1C0
@@ -613,7 +643,7 @@ void MatchPlay::startUserReplay() { // pmreplay entry 0x42A403
     if (!replaying()) return;
     gameCamera_ = camera;
     setReplayCamera(int(camera.mode())); // 0x57B8E8: the match camera
-    prev_ = cur_;
+    prev_ = cur_, prevCam_ = viewCamera();
 }
 
 void MatchPlay::stopUserReplay() { // BUT1 / Esc 0x42A8A0
@@ -625,7 +655,7 @@ void MatchPlay::stopUserReplay() { // BUT1 / Esc 0x42A8A0
         cur_ = snapshotOf(world(), clips_, base_, humans_);
         camera.tick(cur_, 0);
     }
-    prev_ = cur_;
+    prev_ = cur_, prevCam_ = viewCamera();
 }
 
 std::filesystem::path MatchPlay::highlightPath(int slot) { // "%sreplay%02.2d.sav" 0x56DD3C
@@ -657,7 +687,7 @@ bool MatchPlay::playHighlight(const pr::highlight::File& f) { // type 3, played 
     if (!replay_.startLoaded(f.block)) return false;
     gameCamera_ = camera;
     setReplayCamera(int(camera.mode()));
-    prev_ = cur_;
+    prev_ = cur_, prevCam_ = viewCamera();
     return true;
 }
 
@@ -666,7 +696,7 @@ void MatchPlay::replayTick() {
     replay_.stepReplay();
     if (!scene_) return;
     const pr::ReplayBuffer& b = replay_.buffer;
-    prev_ = cur_;
+    prev_ = cur_, prevCam_ = viewCamera();
     base_.camera.mode = camera.mode();
     cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_, &data_->anim);
     cur_.hud = liveHud_;
@@ -677,17 +707,28 @@ void MatchPlay::replayTick() {
     if (replay_.holding()) return; // switch ticks: no camera update (0x41B943 with ECX = 0)
     if (b.jumped()) camera.reset(); // FollowCam_update 0x4C37B2: 0x57F5E8 & 2 -> 0x400040
     camera.tick(cur_, replay_.cameraFrames() >> 16);
+    cameraTicked();
+}
+
+// Native: the exe draws one picture per tick, the port interpolates the players per frame (pr::interpolate),
+// so the render camera is interpolated too; a camera stepped at 30 Hz under them shifts every moving player
+// back on screen at each tick (the "stutter"). Not across a snap (reset / mode change) or a cut-scene's
+// script camera, whose shots may cut.
+void MatchPlay::cameraTicked() {
+    if (camera.takeCut() || scriptCam_.active()) prevCam_ = viewCamera();
 }
 
 // Transition 0x4051B4 (13 presents): the frame just drawn is captured (0x404C00, 128-pixel tiles) and
 // redrawn (0x404F70) modulated by grey g = k * 0xFF / 9 for k = 0..9 — 0xFF - g for the fade-out types,
 // g for the fade-in types 6/7/8 (0x404D48) — then three presents black (fade-out) or at full brightness
-// (fade-in, 0x40530E). Drawn as a black overlay of alpha 0xFF - grey over the frozen frame. The exe blocks
-// its loop during the 13 presents: tick() counts them down (one present per tick) without stepping the
-// sim or the replay, headless runs too. Between a fade-out and its fade-in nothing is flipped (0x403E0A:
-// state 3 -> 0x41A968), so the screen stays black.
+// (fade-in, 0x40530E). Drawn as a black overlay of alpha 0xFF - grey over the frozen frame. Each step is
+// one flip (0x6300B0) with no timer wait, so present k shows 1/60 s * k after the start at 60 Hz: two per
+// tick, k = 2 * wipeTicks_ at alpha < 0.5 (headless runs read that one). tick() holds the sim and the replay
+// meanwhile and runs the queued ticks after it. Between a fade-out and its fade-in nothing is flipped
+// (0x403E0A: state 3 -> 0x41A968), so the screen stays black.
 void MatchPlay::startWipe(bool fadeIn) {
-    wipe_ = 13;
+    wipe_ = 1;
+    wipeTicks_ = 0;
     wipeIn_ = fadeIn;
     fadeInAt_ = -1;
     if (!fadeIn) black_ = true;
@@ -708,7 +749,7 @@ const render::Frame& MatchPlay::overlaid(const pr::MatchSnapshot& s, const rende
 
 int MatchPlay::screenGrey() const {
     if (wipe_ > 0) {
-        const int k = 13 - wipe_; // present k of 0..12 (tick() advances it)
+        const int k = std::min(12, 2 * wipeTicks_ + (presentAlpha_ >= 0.5f)); // present k of 0..12
         const int g = k < 10 ? (k * 0xFF / 9) & 0xFF : 0xFF;
         return wipeIn_ ? g : 0xFF - g;
     }
@@ -722,7 +763,8 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     // Frame milliseconds 0x57D4E0 (MatchLoop 0x41B791..0x41B854): the interval since the previous frame when
     // below 200 ms (game time here: ticks + alpha at 30 Hz); on the instant replay screen speed >> 11, 0 at a
     // clip end it would run past.
-    const double t = (double(ticks_) + std::clamp(alpha, 0.0f, 1.0f)) * 1000.0 / 30.0;
+    presentAlpha_ = std::clamp(alpha, 0.0f, 1.0f);
+    const double t = (double(ticks_) + presentAlpha_) * 1000.0 / 30.0;
     int ms = int(t - lastFrameT_);
     lastFrameT_ = t;
     if (replay_.mode() == pr::ReplayDirector::Mode::User) {
@@ -740,7 +782,12 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     s.hud.cutScene = cutScene_, s.hud.cutEnds = cutEnds_;
     if (menuOpen) s.hud.markers = false; // 0x43D608
     scene_->setViewAspect(viewAspect);
-    const render::Frame& f = scene_->build(s, viewCamera(), enhanced, scriptCam_.active() ? scriptCam_.yaw() : camera.yaw());
+    const render::Camera cur = viewCamera();
+    render::Camera cam = cur;
+    const float u = std::clamp(alpha, 0.0f, 1.0f);
+    cam.eye = glm::mix(prevCam_.eye, cur.eye, u), cam.target = glm::mix(prevCam_.target, cur.target, u);
+    cam.verticalFovDeg = glm::mix(prevCam_.verticalFovDeg, cur.verticalFovDeg, u);
+    const render::Frame& f = scene_->build(s, cam, enhanced, scriptCam_.active() ? scriptCam_.yaw() : camera.yaw());
     if (perf) {
         const double ms = perf::nowMs() - t0;
         perf->add(perf::M::Scene, ms);
@@ -758,6 +805,11 @@ static int deviceOfKey(const input::Input& in, int key) {
     return key == 1 || key < 0 || i >= int(in.devices().size()) ? -1 : i;
 }
 
+// Controller +0xC for the sim: the keyboard keeps the exe's type 1 (button-mask / context rows 1 = rows 0, and
+// 0x4E0E24 reads the keyboard-only keys Z X C V F R only for it); a gamepad's bindings already report in the
+// keyboard layout, so it uses row 0 instead of its device row (6 swaps the 0x80 / 0x100 gesture buttons).
+static int simDevType(const gameplay::ControllerRef& c) { return c.devType == 1 ? 1 : 0; }
+
 std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const gameplay::ControllerRef> controllers, std::vector<std::uint32_t>& deviceIds) {
     const auto& devs = in.devices();
     for (const input::Device& d : devs) in.assign(d.id, input::Side::None);
@@ -768,7 +820,7 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const game
         const int di = deviceOfKey(in, c.key);
         if (c.machine != 0 || di < 0 || !devs[std::size_t(di)].connected) continue;
         in.assign(devs[std::size_t(di)].id, c.side ? input::Side::Away : input::Side::Home);
-        out.push_back({int(out.size()), c.side, 0});
+        out.push_back({int(out.size()), c.side, simDevType(c)});
         deviceIds.push_back(devs[std::size_t(di)].id);
     }
     return out;
@@ -779,7 +831,7 @@ std::vector<sim::HumanBinding> netBindings(std::span<const gameplay::ControllerR
     std::vector<sim::HumanBinding> out;
     for (const gameplay::ControllerRef& c : controllers) {
         if (int(out.size()) >= sim::kMaxControllers) break; // 20 controller slots, as the exe's 0x664C5C
-        out.push_back({int(out.size()), c.side, 0});
+        out.push_back({int(out.size()), c.side, simDevType(c)});
     }
     return out;
 }
@@ -1352,7 +1404,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 net::Record rec = pause.open ? pause.fe().frameRecord() : net::Record(net::kRecordWords);
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
-                    rec[std::size_t(net::kPadWord + netSlots[c])] = pause.open ? 0 : bits;
+                    rec[std::size_t(net::kPadWord + netSlots[c])] = pause.open ? 0 : bits | match->padOrientation();
                 }
                 if (!pause.open) rec[3] = std::exchange(netKey, 0u);
                 netAdvance(*match, *opt.net, setup.controllers, &rec, now, before, after);
@@ -1379,7 +1431,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                         }
                         prevPad = bits;
                     }
-                    match->setPad(int(c), bits);
+                    match->setPad(int(c), bits | match->padOrientation());
                 }
                 if (pause.open) break;
                 match->tick();

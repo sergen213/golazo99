@@ -169,7 +169,7 @@ void MatchCamera::applyPending() { // 0x45A578
         ringFill(focus_);
         exeMode_ = pendMode_;
         started_ = pendGlide_;
-        reset_ = true; // 0x589C50 |= 0x400002
+        reset_ = cut_ = true; // 0x589C50 |= 0x400002
     }
     // 0x45A048: aim marker flag 0x40 (its hook 0x580E08 is the no-op 0x4670F8)
     const bool aim = (exeMode_ == 0x14 || (exeMode_ == 0x16 && (flags_ & 0x20))) && !(flags_ & 0x10);
@@ -369,7 +369,7 @@ void MatchCamera::onTrigger(int id, const DirectorView& v) { // 0x467268
         focus_ = avg_;
         q = true, mode = 0x19;
         break;
-    case 0x2E: reset_ = true; break; // 0x4E8860 (FOV restore by the app) + 0x589C52 |= 0x40
+    case 0x2E: reset_ = cut_ = true; break; // 0x4E8860 (FOV restore by the app) + 0x589C52 |= 0x40
     default: break;
     }
     if (q) queue(mode, glide, delay);
@@ -611,7 +611,7 @@ void MatchCamera::kickOffInit() { // 0x48C334
         glideFov(work_, 0x28000);
     }
     leadGate_ = frame_ + 0x3C;
-    reset_ = true;
+    reset_ = cut_ = true;
 }
 
 // --------------------------------------------------------------------------------- mode 20

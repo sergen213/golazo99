@@ -2,6 +2,24 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.3.1 — 2026-11-27
+
+### Fixed
+- **Input**: the arrow keys (and d-pad) now move the player in the on-screen direction. The pad word
+  carries the camera's d-pad orientation in bits 14-15 like the exe (0x42E660 -> 0x45A448); the port
+  always sent 0, which turned every direction by 90 degrees on the Tele camera. The keyboard is the
+  exe's device type 1 again, so Z/X/C/V tactics and the new R (1-2 off-ball run) / F (1-2 pass back)
+  bindings (`one_two_off_ball`, `one_two_pass_back`) work.
+- **Match rendering**: moving players no longer stutter at frame rates above 30 Hz. The render camera
+  is now interpolated between ticks like the players; it used to step at 30 Hz, so every tick it pulled
+  the interpolated players back on screen. Snaps (reset, mode change) and cut-scene script cameras are
+  not interpolated.
+- **Match restarts**: corners, goal kicks, throw-ins, free kicks and kick-offs now fade out and back in
+  over the players' jump to their places, as in the original. The restart fast-forward (Sim_advance
+  0x454ED8) never fired its triggers 0x21 / 0x24, so the fade-cut 0x41BC5C did not run and the players
+  jumped on screen. Fades now take 13 presents at 60 Hz (0.22 s), not 13 game ticks (0.43 s), and the sim
+  ticks queued during a fade run afterwards, as in the exe. The original has auto replays only after goals.
+
 ## 0.3.0 — 2026-11-27
 
 All changes since 0.2.0 (commits 73758b4..f44dfd7).

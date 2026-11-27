@@ -115,7 +115,12 @@ is the exe's (sine table, octant atan 0x461A10, `Math_length` 0x479570, rounding
 converts to float. FOV = horizontal half-angle
 (e.g. 3200/65536 turn → 26.7° vertical at 4:3); a camera key snaps the FOV; director modes glide it (1.5 s Hermite, `docs/reverse/MATCH_CAMERAS.md` §3b:
 automatic set-piece, penalty, kick-off and stadium shots 12..24). Original 4:3
-framing; widescreen keeps the vertical FOV (Hor+). Not interpolated between ticks (as the exe).
+framing; widescreen keeps the vertical FOV (Hor+). The camera steps once per tick as in the exe. The exe
+draws one picture per tick, but `MatchPlay::frame` interpolates the players, so it also lerps the render
+camera (eye, target, FOV) from the previous tick's view. A camera stepped at 30 Hz pulled the moving
+players back on screen every tick, which showed as stutter. Snaps are not interpolated:
+`MatchCamera::takeCut()` reports a reset or mode change (0x589C50 |= 0x400002). The script camera of
+a cut-scene is not interpolated either, since its shots may cut.
 
 ## HUD (C)
 PUCONSCR layout rectangles/colours with TRIP8B.FFN (period "%d" / ET (1)(2), mm:ss, names, scores), every text

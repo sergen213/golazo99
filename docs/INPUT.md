@@ -22,12 +22,31 @@ simulation; `f99_input` uses only the header-only `ControllerState` definition.
 | 0x800 skill 2 (R2) | `LAlt`/`Ins` -> 0x80 | Alt | right trigger |
 | 0x1000 IGM (Space; the sim moves it to 0x20000) | `Space` -> 0x100 | Space | back |
 | 0x2000 pause | pad word layout (`Input_readPadBits` 0x4664F8) | Escape | start |
-| 0x40000 / 0x80000 / 0x100000 / 0x200000 | tactics keys table 0x57E1A8 (record +4, read only in match mode 2): Z X C V (F 0x400000, R 0x800000 have no action in the settings) | Z wing back, X through run, C offside, V press | — |
+| 0x4000 / 0x8000 (orientation 0..3) | pad record byte +2 (`Input_readPadBits` 0x4664F8), see below | added by the match loop | added by the match loop |
+| 0x40000 / 0x80000 / 0x100000 / 0x200000 | tactics keys table 0x57E1A8 (record +4, read only in match mode 2): Z X C V | Z wing back, X through run, C offside, V press | — |
+| 0x400000 / 0x800000 | same table: F, R; on the ball `Input_selectContext` 0x4E0E24 runs action 0x2A (1-2 pass back, 0x4E2684) / 0x2B (1-2 off-ball run, 0x4E2488); for the 1-2 runner (context 9) either key cancels it (0x2C) | F pass back, R off-ball run | — (pad: L2+R2 with L1/R1, context 3) |
 
 The action -> key/button assignment comes from `f99::config` (`[controls.keyboard]`,
 `[controls.gamepad]`, `[controls.gamepad.<GUID>]`); any number of inputs may be bound to one
-action, the bit is set while any of them is active. Every device reports in the keyboard layout and
-`devType` is 0, so the sim uses button-mask row 0 of table 0x58BAE8 for all of them.
+action, the bit is set while any of them is active. Every device reports in the keyboard layout.
+`devType` (controller +0xC) is 1 for the keyboard, as in the exe's controller table, and 0 for
+gamepads: rows 0 and 1 of the button masks 0x58BAE8 and contexts 0x58C648 are identical, and
+0x4E0E24 reads the keyboard-only keys Z X C V F R only for device type 1; a gamepad's own row (6)
+would swap the 0x80 / 0x100 gesture buttons its bindings already place.
+
+## D-pad orientation (screen-relative directions)
+
+The sim turns the d-pad into a world direction through the remap table 0x580D8E indexed by the
+orientation in pad bits 14-15 (`Input_processController` 0x4668AC). The exe fills it when the
+match frame is built (0x460CC0, match mode only): callback 0x6605F0 = 0x42E660 reads the camera
+[0x5A3E4C] and 0x45A448 returns, from its active mode (cam+8) and yaw (cam+0x94, 65536/turn):
+modes 0, 1, 0x18 (tele, sideline, throw-in) -> 1; mode 6 (ball) -> 2 for yaw in (0x4000, 0xC000],
+else 0; modes 4, 5 -> 0; any other mode by yaw quadrant: <= 0x2000 0, <= 0x6000 1, <= 0xA000 2,
+<= 0xE000 3, else 0. With that remap up is the camera's forward direction and right the screen's
+right, whatever the half or the human's team (no attacking-side or half-time flip exists). The
+port computes it with `presentation::padOrientation` and `MatchPlay::padOrientation()` ORs it into
+every locally sampled pad (also into the network record, like the exe's per-machine byte);
+scripted pad words are passed through unchanged.
 
 ## Joystick / analog stick
 
@@ -78,3 +97,8 @@ unnecessary.
 `SDL_PushEvent`, tap/double-tap/hold latching, an `SDL_AttachVirtualJoystick` gamepad (buttons,
 stick thresholds at exactly 0x4000/0x4001, trigger), controller select, `ControllerState` output,
 unplug while held and re-plug with the same id and side. Runs headless (`SDL_VIDEO_DRIVER=dummy`).
+`tests/test_matchplay.cpp` (game data) drives a human with pad words end to end: `screenDirections`
+checks every arrow under each orientation against the camera's forward/right, that the Tele
+camera's real yaw gives the hard-wired orientation 1, and that holding up moves the controlled
+player into the screen in both halves for a home and an away human; `oneTwoKeys` checks R / F on
+the ball (control passes to the 1-2 runner / team +0x1B8 = the passer).

@@ -100,6 +100,13 @@ int main() {
     while (on.world().time.totalFrames < endFrame && on.tick()) {
         replayTicks += on.replaying();
         trace.push_back({on.screenGrey(), on.world().time.totalFrames, on.replaying(), cutTriggers(on.world())});
+        if (trace.size() > 1 && trace.back().cutTriggers > trace[trace.size() - 2].cutTriggers) { // which trigger cut, at which restart
+            int id = -1;
+            for (const auto& e : on.world().events)
+                if (e.type == sim::EventType::Trigger && (e.a == 0xc || e.a == 0x21 || e.a == 0x24 || e.a == 0x30)) id = e.a;
+            std::printf("cut trigger 0x%x at tick %zu (frame %d, restart type %d, replaying %d)\n", id, trace.size(), trace.back().frames,
+                        int(on.world().match.restartType), int(on.replaying()));
+        }
         if (replayTicks && !on.replaying() && endFrame == 2 * 60000) endFrame = on.world().time.totalFrames + 300;
     }
     while (off.world().time.totalFrames < on.world().time.totalFrames && off.tick()) {
@@ -117,21 +124,23 @@ int main() {
     CHECK(off.world().time.totalFrames == on.world().time.totalFrames && playHash(off.world()) == playHash(on.world()));
     CHECK(on2.ticks() == on.ticks() && sim::stateHash(on2.world()) == sim::stateHash(on.world()));
 
-    // Fade-cut 0x41BC5C: the first cut trigger (kick-off cut-scene 0x30) -> 13 frozen presents fading out,
-    // 10 hidden sim ticks on a black screen, a tick mode 5 tick, 13 frozen presents fading in, the second
-    // mode 5 tick and the change tick, then play.
+    // Fade-cut 0x41BC5C: the first cut trigger (kick-off cut-scene 0x30). 0x4051B4 flips each step without a
+    // timer wait (60 Hz: two presents per 30 Hz tick, read at alpha 0 = even k) while the timer queues ticks;
+    // the 10 hidden ticks 0x41BCB4 consume that queue, so they run under the fade-out. Then a tick mode 5
+    // tick, the fade-in (13 presents, 6.5 ticks, the sim held), and the queued ticks in one pass: the second
+    // mode 5 tick, the change tick and 5 sim ticks.
     std::size_t c = 1;
-    while (c < trace.size() && trace[c].grey != 227) ++c;
-    CHECK(c + 45 < trace.size());
+    while (c < trace.size() && trace[c].grey != 199) ++c;
+    CHECK(c + 20 < trace.size());
     const std::size_t s0 = c - 1;
     std::printf("fade-cut at tick %zu (sim frame %d)\n", s0 + 1, trace[s0].frames);
     CHECK(trace[s0].cutTriggers > trace[s0 - 1].cutTriggers); // fired by the tick that started the cut
     int out[13]; // 0x4051B4 fade-out: 0xFF - k * 0xFF / 9 for k = 0..9, then three black presents
     for (int k = 0; k < 13; ++k) out[k] = k < 10 ? 0xFF - k * 0xFF / 9 : 0;
-    for (std::size_t k = 0; k < 13; ++k) CHECK(trace[s0 + k].grey == out[k] && trace[s0 + k].frames == trace[s0].frames);
-    for (std::size_t k = 13; k < 23; ++k) CHECK(trace[s0 + k].grey == 0 && trace[s0 + k].frames > trace[s0 + k - 1].frames);
-    const std::int32_t f = trace[s0 + 22].frames;
-    for (std::size_t k = 0; k < 13; ++k) CHECK(!trace[s0 + 23 + k].replaying && trace[s0 + 23 + k].grey == 255 - out[k] && trace[s0 + 23 + k].frames == f);
-    CHECK(trace[s0 + 36].grey == 255 && trace[s0 + 36].frames == f && trace[s0 + 37].frames == f && trace[s0 + 38].frames > f);
+    for (std::size_t j = 0; j < 11; ++j) CHECK(trace[s0 + j].grey == out[std::min<std::size_t>(12, 2 * j)]);
+    for (std::size_t j = 1; j < 11; ++j) CHECK(trace[s0 + j].frames > trace[s0 + j - 1].frames); // hidden ticks
+    const std::int32_t f = trace[s0 + 10].frames;
+    for (std::size_t j = 0; j < 7; ++j) CHECK(!trace[s0 + 11 + j].replaying && trace[s0 + 11 + j].grey == 255 - out[2 * j] && trace[s0 + 11 + j].frames == f);
+    CHECK(trace[s0 + 18].grey == 255 && trace[s0 + 18].frames == f + 10 && trace[s0 + 19].frames == f + 12);
     return 0;
 }
