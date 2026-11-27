@@ -414,26 +414,6 @@ void VulkanRenderer::createObjects() {
     createTexture(Image{1, 1, {255, 255, 255, 255}}, Wrap::Repeat, {}); // TextureId 0 = white
 }
 
-VulkanRenderer::VulkanRenderer(const VulkanConfig& cfg, const RenderSettings& s)
-    : settings_(s), drawableSize_(cfg.drawableSize), presentMode_(cfg.presentMode), pacer_(cfg.frameLimit),
-      validationCount_(cfg.validationCounter ? cfg.validationCounter : std::make_shared<std::atomic<std::uint32_t>>(0)) {
-    try {
-        createInstance(cfg);
-        if (cfg.createSurface) {
-            surface_ = cfg.createSurface(instance_);
-            if (!surface_) throw std::runtime_error("window surface creation failed");
-        }
-        pickDevice();
-        createDevice();
-        createObjects();
-    } catch (...) {
-        destroy();
-        throw;
-    }
-}
-
-VulkanRenderer::~VulkanRenderer() { destroy(); }
-
 void VulkanRenderer::destroy() {
     if (device_) {
         stopPresenter();
@@ -1758,6 +1738,28 @@ struct VulkanRenderer::Presenter {
         }
     }
 };
+
+// After Presenter's definition: the constructor destroys `presenter_` when it throws, which needs the complete type
+// (clang rejects ~unique_ptr<Presenter> on an incomplete type).
+VulkanRenderer::VulkanRenderer(const VulkanConfig& cfg, const RenderSettings& s)
+    : settings_(s), drawableSize_(cfg.drawableSize), presentMode_(cfg.presentMode), pacer_(cfg.frameLimit),
+      validationCount_(cfg.validationCounter ? cfg.validationCounter : std::make_shared<std::atomic<std::uint32_t>>(0)) {
+    try {
+        createInstance(cfg);
+        if (cfg.createSurface) {
+            surface_ = cfg.createSurface(instance_);
+            if (!surface_) throw std::runtime_error("window surface creation failed");
+        }
+        pickDevice();
+        createDevice();
+        createObjects();
+    } catch (...) {
+        destroy();
+        throw;
+    }
+}
+
+VulkanRenderer::~VulkanRenderer() { destroy(); }
 
 void VulkanRenderer::stopPresenter() {
     if (!presenter_) return;
