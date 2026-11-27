@@ -194,7 +194,7 @@ enum class PostAA { None, Fxaa };                               // enhanced (unl
 enum class Upscaler { Off, Taa, FsrNative, FsrQuality, FsrBalanced, FsrPerformance }; // lit path
 enum class AmbientOcclusion { Off, Ssao, Gtao };
 enum class GlobalIllumination { Off, Ambient, RayTraced }; // Ambient = sky/ground hemisphere only
-enum class Tonemapper { Aces, Agx, Reinhard };
+enum class Tonemapper { Aces, Agx, Reinhard, Off }; // Off: exposed linear colour, clipped at white (HDR10: at peak)
 
 struct RenderSettings {
     PresentMode mode = PresentMode::Original;

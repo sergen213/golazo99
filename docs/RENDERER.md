@@ -161,7 +161,8 @@ the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
   is moved into the blur rather than added.
 * output (`post_final.frag`): chromatic aberration, exposure, bloom, tint, contrast (log, around 0.18),
   saturation, vignette, tonemap (`tonemapper`: AgX with a slightly punchy look, Narkowicz ACES fit, luminance
-  Reinhard), film grain (per-frame value noise, weaker in highlights), 1-step triangular dither, sRGB encode.
+  Reinhard, or off: the exposed colour clipped at white), film grain (per-frame value noise, weaker in highlights),
+  1-step triangular dither, sRGB encode.
 * HDR10 (`hdr_output`, `caps().hdrOutput`, present() only): `A2B10G10R10` + `VK_COLOR_SPACE_HDR10_ST2084_EXT`
   swapchain and `vkSetHdrMetadataEXT` (BT.2020, max = `hdr_peak_nits`); the tonemapper runs as
   P·T(x / s) with P = peak / paper white and s chosen so midtones match SDR, then BT.2020 PQ into the post pass's
@@ -225,7 +226,7 @@ testing).
 | `contact_shadows`, `rt_shadows` | Contact shadows, Ray-traced shadows (needs ray query) | (on, on) |
 | `gi` | Global illumination | off, ambient, raytraced (raytraced) |
 | `bloom`, `auto_exposure` | Bloom, Automatic exposure | (on, on) |
-| `tonemapper` | Tone mapping | aces, agx, reinhard (agx) |
+| `tonemapper` | Tone mapping | aces, agx, reinhard, off (agx) |
 | `hdr_output`, `hdr_peak_nits`, `hdr_paper_white_nits` | HDR output, peak brightness, paper white | (off), 400–10000 (1000), 80–500 (200) |
 | `film_grain`, `vignette`, `chromatic_aberration`, `depth_of_field`, `motion_blur` | same names | (off, on, off, on, off) |
 

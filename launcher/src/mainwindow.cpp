@@ -45,7 +45,10 @@ MainWindow::MainWindow() {
     auto* bar = new QHBoxLayout;
     status_ = new QLabel;
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
-    ctx_.status = [this](const QString& s) { status_->setText(s); };
+    // Long messages (command lines, log paths) must not widen the window: the label takes the width it is given.
+    status_->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    ctx_.status = [this](const QString& s) { status_->setText(s), status_->setToolTip(s); };
+    ctx_.playNetwork = [this] { play(true); };
     ctx_.gameRunning = [this] { return game_ && game_->state() != QProcess::NotRunning; };
     auto* save = new QPushButton("Save settings");
     auto* playBtn = new QPushButton(QIcon::fromTheme("media-playback-start"), "Play");
@@ -76,7 +79,7 @@ MainWindow::MainWindow() {
     connect(nav_, &QListWidget::currentRowChanged, stack_, &QStackedWidget::setCurrentIndex);
     nav_->setCurrentRow(0);
     connect(save, &QPushButton::clicked, this, [this] {
-        if (saveSettings()) status_->setText("Saved " + QString::fromStdString(ctx_.paths.settings.string()));
+        if (saveSettings()) ctx_.status("Saved " + QString::fromStdString(ctx_.paths.settings.string()));
     });
     connect(playBtn, &QPushButton::clicked, this, [this] { play(); });
 
@@ -111,9 +114,9 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     e->accept();
 }
 
-void MainWindow::play() {
+void MainWindow::play(bool network) {
     if (game_ && game_->state() != QProcess::NotRunning) {
-        status_->setText("The game is already running.");
+        ctx_.status("The game is already running.");
         return;
     }
     if (!saveSettings()) return;
@@ -141,17 +144,16 @@ void MainWindow::play() {
     game_->setStandardOutputFile(log);
     game_->setWorkingDirectory(QString::fromStdString(ctx_.paths.logs.string()));
     connect(game_, &QProcess::finished, this, [this, log](int code, QProcess::ExitStatus st) {
-        status_->setText(st == QProcess::CrashExit
-                             ? QString("fifa99 crashed — log: %1").arg(log)
-                             : QString("fifa99 exited with code %1 — log: %2").arg(code).arg(log));
+        ctx_.status(st == QProcess::CrashExit ? QString("fifa99 crashed — log: %1").arg(log)
+                                              : QString("fifa99 exited with code %1 — log: %2").arg(code).arg(log));
         if (ctx_.refreshLogs) ctx_.refreshLogs();
     });
     connect(game_, &QProcess::errorOccurred, this,
-            [this](QProcess::ProcessError) { status_->setText("Cannot start fifa99: " + game_->errorString()); });
+            [this](QProcess::ProcessError) { ctx_.status("Cannot start fifa99: " + game_->errorString()); });
     QStringList args;
-    for (auto& a : gameArguments(ctx_.settings)) args << QString::fromStdString(a);
+    for (auto& a : gameArguments(ctx_.settings, network)) args << QString::fromStdString(a);
     game_->start(QString::fromStdString(exe.string()), args);
-    status_->setText("Running " + QString::fromStdString(exe.string()) + " " + args.join(' ') + " — log: " + log);
+    ctx_.status("Running " + QString::fromStdString(exe.string()) + " " + args.join(' ') + " — log: " + log);
 }
 
 } // namespace f99::launcher

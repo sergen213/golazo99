@@ -38,11 +38,12 @@ std::filesystem::path findGame();
 // Full multi-line report for "Copy diagnostics" and --self-test.
 std::string diagnostics();
 
-// Command line for Play: the front end (`--scene frontend`), or a network match built from the
+// Game command line: Play opens the front end (`--scene frontend`; network games are hosted or joined from the
+// game's own Multiplayer lobby); `network` builds the Network page's direct match from the
 // `[network]` section of settings.ini (mode = host|join, docs/NETWORK_PROTOCOL.md). The game itself
 // ignores that section; it is the launcher's own, kept by f99_config as an unknown section.
 std::string networkSetting(const config::Settings& s, std::string_view key, std::string_view fallback = {});
 void setNetworkSetting(config::Settings& s, std::string_view key, std::string value);
-std::vector<std::string> gameArguments(const config::Settings& s);
+std::vector<std::string> gameArguments(const config::Settings& s, bool network = false);
 
 } // namespace f99::launcher

@@ -1,11 +1,11 @@
 #version 450
 #extension GL_GOOGLE_include_directive : require
 // Post chain output: chromatic aberration, exposure, energy-conserving bloom, grading (tint, contrast, saturation),
-// vignette, tonemap (AgX / ACES / Reinhard), film grain, dither, then sRGB (SDR) or BT.2020 PQ (HDR10).
+// vignette, tonemap (AgX / ACES / Reinhard / off = clip), film grain, dither, then sRGB (SDR) or BT.2020 PQ (HDR10).
 //   in0 = scene (display), in1 = bloom (level 0, sum of all levels)
 //   a = (bloom intensity, threshold, knee, 1 / levels), b = (saturation, contrast, vignette, film grain)
 //   c = (tint rgb, chromatic aberration), d = (HDR peak / paper white P, HDR midtone scale s, paper white / 10000, aspect)
-//   e.x = grain cell size in pixels; n = (tonemapper 0 ACES / 1 AgX / 2 Reinhard, 1 = HDR10, frame number, -)
+//   e.x = grain cell size in pixels; n = (tonemapper 0 ACES / 1 AgX / 2 Reinhard / 3 off, 1 = HDR10, frame number, -)
 #define POST_READONLY
 #include "post_common.glsl"
 
@@ -43,6 +43,7 @@ vec3 agx(vec3 c) {
 
 vec3 tonemap(vec3 x) {
     if (pc.n.x == 1) return agx(x);
+    if (pc.n.x == 3) return min(x, vec3(1.0)); // off: no curve, only the clip at white
     if (pc.n.x == 2) return x / (1.0 + luminance(x)) ; // luminance Reinhard keeps hue
     return aces(x);
 }

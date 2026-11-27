@@ -527,7 +527,10 @@ QWidget* makeGraphicsPage(Context& c) {
         gi->setToolTip("Ray-traced GI needs Vulkan ray query support.");
     }
     lf->addRow("", check("Contact shadows", g.contactShadows));
-    lf->addRow("Tone mapping:", enumCombo(g.tonemapper, {{"AgX", int(Tonemapper::Agx)}, {"ACES", int(Tonemapper::Aces)}, {"Reinhard", int(Tonemapper::Reinhard)}}));
+    lf->addRow("Tone mapping:", enumCombo(g.tonemapper, {{"AgX", int(Tonemapper::Agx)},
+                                                          {"ACES", int(Tonemapper::Aces)},
+                                                          {"Reinhard", int(Tonemapper::Reinhard)},
+                                                          {"Off (clip at white)", int(Tonemapper::Off)}}));
     lf->addRow("", check("Automatic exposure", g.autoExposure));
     lf->addRow("", check("Bloom", g.bloom));
     lf->addRow("", check("Depth of field (replays and cut-scenes)", g.depthOfField));
@@ -615,6 +618,11 @@ QWidget* makeNetworkPage(Context& c) {
     auto* page = new QWidget;
     auto* v = new QVBoxLayout(page);
     v->addWidget(heading("Network play"));
+    auto* intro = new QLabel("Play always opens the game's menus, where Multiplayer hosts, browses or joins network "
+                             "games. The button below is a shortcut that skips the menus and starts a direct "
+                             "network friendly with these settings.");
+    intro->setWordWrap(true);
+    v->addWidget(intro);
     auto* form = new QFormLayout;
     v->addLayout(form);
     auto set = [&c](const char* key, const QString& value) {
@@ -622,11 +630,10 @@ QWidget* makeNetworkPage(Context& c) {
         c.changed();
     };
     auto* mode = new QComboBox;
-    mode->addItem("Off (Play opens the game's menus)", "off");
-    mode->addItem("Host a network match", "host");
-    mode->addItem("Join a network match", "join");
-    mode->setCurrentIndex(std::max(0, mode->findData(q(networkSetting(c.settings, "mode", "off")))));
-    form->addRow("Play starts:", mode);
+    mode->addItem("Host the match", "host");
+    mode->addItem("Join a host", "join");
+    mode->setCurrentIndex(std::max(0, mode->findData(q(networkSetting(c.settings, "mode", "host")))));
+    form->addRow("Role:", mode);
     auto line = [&](const char* label, const char* key, const char* fallback, const char* tip) {
         auto* e = new QLineEdit(q(networkSetting(c.settings, key)));
         e->setPlaceholderText(fallback);
@@ -677,12 +684,18 @@ QWidget* makeNetworkPage(Context& c) {
         enable();
     });
     enable();
+    auto* start = new QPushButton(QIcon::fromTheme("network-connect"), "Start network match");
+    start->setToolTip("Launches the game straight into a network friendly (host: waits until every machine joined)");
+    QObject::connect(start, &QPushButton::clicked, start, [&c] { c.playNetwork(); });
+    auto* row = new QHBoxLayout;
+    row->addWidget(start);
+    row->addStretch();
+    v->addLayout(row);
     auto* note = new QLabel(
         "Network play is a lockstep friendly over UDP (LAN broadcast discovery or a direct address, IPv4 or IPv6; "
         "port 1106 is the original IPX socket number). Every machine needs the same game files. The host starts the "
-        "match once all machines have joined; options come from the host. With network play off, Play opens the "
-        "game's menus: friendlies, seasons, Golden Goal, Training drills, local multiplayer (several "
-        "keyboards/gamepads per side) and the Multiplayer lobby (browse, host or join a network game, chat).");
+        "match once all machines have joined; options come from the host. The game's menus also offer friendlies, "
+        "seasons, Golden Goal, Training drills and local multiplayer (several keyboards/gamepads per side).");
     note->setWordWrap(true);
     v->addWidget(note);
     v->addStretch();

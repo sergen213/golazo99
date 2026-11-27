@@ -45,7 +45,7 @@ constexpr std::string_view kPostAA[] = {"off", "fxaa"};
 constexpr std::string_view kUpscaler[] = {"off", "taa", "fsr_native", "fsr_quality", "fsr_balanced", "fsr_performance"};
 constexpr std::string_view kAo[] = {"off", "ssao", "gtao"};
 constexpr std::string_view kGi[] = {"off", "ambient", "raytraced"};
-constexpr std::string_view kTonemapper[] = {"aces", "agx", "reinhard"};
+constexpr std::string_view kTonemapper[] = {"aces", "agx", "reinhard", "off"};
 // [graphics] on/off keys of the enhanced lit pipeline, in file order.
 constexpr std::pair<std::string_view, bool GraphicsSettings::*> kLitBools[] = {
     {"frame_generation", &GraphicsSettings::frameGeneration},

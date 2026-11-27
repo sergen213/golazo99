@@ -295,7 +295,7 @@ int main(int argc, char** argv) {
     device->setCurrentIndex(device->findData("keyboard"));
 
     std::fprintf(stderr, "stage 4\n");
-    // --- Network: Play runs the front end unless host/join is chosen; then the --net-* command line.
+    // --- Network: Play always runs the front end; "Start network match" builds the --net-* command line.
     w.showPage(4);
     CHECK((launcher::gameArguments(config::Settings{}) == std::vector<std::string>{"--scene", "frontend"}));
     auto* netMode = page(4)->findChild<QComboBox*>();
@@ -354,11 +354,13 @@ int main(int argc, char** argv) {
     CHECK(s.game.data.front() == paths.game && s.game.data.size() == 3);
     CHECK(slurp(settingsFile).find("[mods]\nkeep = me") != std::string::npos);
     {
-        auto a = launcher::gameArguments(s);
+        auto a = launcher::gameArguments(s, true);
         CHECK(a.size() > 4 && a[1] == "match" && std::ranges::find(a, std::string("--net-host")) != a.end());
         CHECK(std::ranges::find(a, std::string("--net-machines"))[1] == "3");
+        // A saved host role never hijacks Play.
+        CHECK((launcher::gameArguments(s) == std::vector<std::string>{"--scene", "frontend"}));
     }
-    netMode->setCurrentIndex(netMode->findData("off")); // Play below starts the front end
+    CHECK(button(page(4), "Start network match"));
 
     std::fprintf(stderr, "stage 6\n");
     // --- Logs and Troubleshooting.
@@ -381,6 +383,7 @@ int main(int argc, char** argv) {
     setenv("SDL_VIDEO_DRIVER", "offscreen", 1);
     auto countLogs = [&] { return std::distance(fs::directory_iterator(paths.logs), fs::directory_iterator{}); };
     auto logsBefore = countLogs();
+    const int widthBefore = w.width();
     button(&w, "Play")->click();
     QLabel* status = nullptr;
     for (auto* l : w.findChildren<QLabel*>())
@@ -388,6 +391,9 @@ int main(int argc, char** argv) {
             l->text().startsWith("fifa99 crashed"))
             status = l;
     CHECK(status);
+    // The long "Running <command line> — log: <path>" message must not widen the window.
+    QApplication::processEvents();
+    CHECK(w.width() == widthBefore);
     // The game runs until closed: let it log for a moment (or exit on its own), then end it.
     auto* proc = w.findChild<QProcess*>();
     CHECK(proc);

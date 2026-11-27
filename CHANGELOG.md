@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.4.1 — 2026-11-27
+
+### Fixed
+- **The game seemed not to start**: with the launcher's Network page left on "Host", Play launched a network
+  match that waited, without a window, for a second machine. Play now always opens the game's menus (network
+  games are hosted, browsed and joined from Multiplayer there); the Network page has its own
+  **Start network match** button for the direct shortcut.
+- The launcher window grew wider after Save / Play: the status bar's long messages (command line, log path)
+  set its minimum width. They are now cut to the window (full text in the tooltip).
+
+### Added
+- Tone mapping **Off** (`tonemapper = off`): the exposed colour, clipped at white, with no curve.
+
 ## 0.4.0 — 2026-11-27
 
 ### Added

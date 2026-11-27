@@ -39,7 +39,7 @@ enum class PostAA { Off, Fxaa };
 enum class Upscaler { Off, Taa, FsrNative, FsrQuality, FsrBalanced, FsrPerformance };
 enum class AmbientOcclusion { Off, Ssao, Gtao };
 enum class GlobalIllumination { Off, Ambient, RayTraced };
-enum class Tonemapper { Aces, Agx, Reinhard };
+enum class Tonemapper { Aces, Agx, Reinhard, Off }; // Off: exposed linear colour, clipped at white
 std::string_view name(Presentation v);
 std::string_view name(Aspect v);
 std::string_view name(WindowMode v);

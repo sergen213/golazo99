@@ -26,6 +26,7 @@ struct Context {
     std::function<void(const QString&)> status;
     std::function<void()> refreshLogs;
     std::function<bool()> gameRunning;
+    std::function<void()> playNetwork; // start a network match with the Network page's settings
 };
 
 class MainWindow : public QMainWindow {
@@ -40,7 +41,7 @@ class MainWindow : public QMainWindow {
     void closeEvent(QCloseEvent* e) override;
 
   private:
-    void play();
+    void play(bool network = false);
 
     Context ctx_;
     bool dirty_ = false;

@@ -73,6 +73,7 @@ static_assert(sizeof(PostPush) == 96);
 // Linear tonemapper outputs for grey (host copies of post_final.frag) to match HDR10 midtones to SDR.
 float tonemapGrey(Tonemapper t, float x) {
     if (t == Tonemapper::Reinhard) return x / (1.0f + x);
+    if (t == Tonemapper::Off) return std::min(x, 1.0f);
     if (t == Tonemapper::Aces) return std::clamp((x * (2.51f * x + 0.03f)) / (x * (2.43f * x + 0.59f) + 0.14f), 0.0f, 1.0f);
     const glm::mat3 inset(0.842479062253094, 0.0423282422610123, 0.0423756549057051, 0.0784335999999992, 0.878468636469772, 0.0784336,
                           0.0792237451477643, 0.0791661274605434, 0.879142973793104);

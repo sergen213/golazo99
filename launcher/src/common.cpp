@@ -222,11 +222,11 @@ void setNetworkSetting(config::Settings& s, std::string_view key, std::string va
         e->value = std::move(value);
 }
 
-std::vector<std::string> gameArguments(const config::Settings& s) {
-    auto mode = networkSetting(s, "mode", "off");
-    if (mode != "host" && mode != "join") return {"--scene", "frontend"};
+std::vector<std::string> gameArguments(const config::Settings& s, bool network) {
+    if (!network) return {"--scene", "frontend"};
+    auto mode = networkSetting(s, "mode", "host");
     std::vector<std::string> a{"--scene", "match", "--net-port", networkSetting(s, "port", "1106")};
-    if (mode == "host")
+    if (mode != "join")
         a.insert(a.end(), {"--net-host", "--net-machines", networkSetting(s, "machines", "2"), "--home",
                            networkSetting(s, "home", "110"), "--away", networkSetting(s, "away", "69")});
     else
