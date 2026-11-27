@@ -4,7 +4,8 @@ name: CI
 #     .github/scripts/deps.sh build && .github/scripts/build-test.sh gcc'
 # No game files exist in CI: the tests that need them (or the original executable / unicorn) skip.
 on:
-  push:
+  push: # main only: a release push (main + tag in one push) would otherwise start two identical runs
+    branches: [main]
   pull_request:
 jobs:
   build-test:
