@@ -36,6 +36,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.5" date="2026-11-27">
+      <description><p>Golazo99 Setup: the AppImage now opens an installer that takes your FIFA 99 CD, ISO/ZIP or installation, installs Golazo99 for your user with an application-menu (and optional desktop) shortcut, and can repair or uninstall it; "Run without installing" keeps the portable way. The installed launcher updates itself (download, SHA-256 check, switch, restart) and can roll back to the previous version.</p></description>
+    </release>
     <release version="0.3.4" date="2026-11-27">
       <description><p>Launcher Updates page: checks the latest release at start and tells you when one is available; in the AppImage it downloads the update, verifies its SHA-256, replaces itself and restarts.</p></description>
     </release>

@@ -12,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.3.4)
+## Features (0.3.5)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -28,10 +28,10 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
 * **Presentation**: *original* (640×480, pixel-exact 4:3, optional integer/sharp/CRT scaling) or
   *enhanced* (native resolution, widescreen, MSAA/SSAA/FXAA, anisotropic filtering, soft shadows,
   high-resolution menus, HUD scale, frame limiter). Gameplay is identical in both.
-* **Launcher** (Qt 6): finds, validates and extracts your game files (CD, Windows install, ISO, zipped
-  ISO), graphics/audio/controls/network settings, saves import and backup, logs, diagnostics, and
-  updates (checks the latest release at start; the AppImage downloads it, verifies it, replaces itself
-  and restarts).
+* **Setup and launcher** (Qt 6): the AppImage installs Golazo99 for your user from your CD, ISO/ZIP or
+  Windows installation, with an application-menu shortcut; the installed launcher updates itself
+  (and can roll back). The launcher finds, validates and extracts game files, and has
+  graphics/audio/controls/network settings, saves import and backup, logs and diagnostics.
 * **Tools**: extraction, an asset explorer (texture/font preview, version compare of installs and the
   patch) and an animation inspector (stick-figure GIF/PNG previews, clip compare); see
   [docs/TOOLS.md](docs/TOOLS.md).
@@ -40,8 +40,11 @@ What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Install and play
 
-Download the AppImage or the portable archive from the release, or build from source; then run
-`fifa99-launcher`, add your game files on **Game files**, and press **Play**. Details, requirements and
+Download the AppImage from the release, make it executable and run it: **Golazo99 Setup** asks for your
+game files (CD, ISO/ZIP or Windows installation), installs, and adds **Golazo99** to the application
+menu. Start it from there and press **Play**; it keeps itself up to date. The portable archive and
+source builds work without installing: run `fifa99-launcher`, add your game files on **Game files**,
+and press **Play**. Details, requirements and
 the settings file: [docs/INSTALL.md](docs/INSTALL.md). Hardware, drivers and distributions:
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 

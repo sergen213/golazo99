@@ -36,8 +36,20 @@ fi
 echo "== launcher"
 "$P/fifa99-launcher" --version
 "$P/fifa99-launcher" --self-test
-"$appimage" --self-test >/dev/null
+"$appimage" --launcher --self-test >/dev/null
 "$P/fifa99" --help >/dev/null
+
+echo "== setup: install from the AppImage, run the installed launcher, uninstall"
+"$appimage" --version | grep -F "golazo99-setup"
+mkdir -p "$T/media/DATA/BE" # a DATA tree is enough to install; validation is the launcher's job
+"$appimage" --install "$T/media" --no-desktop-shortcut
+R="$HOME/.local/share/golazo99"
+"$R/current/usr/bin/fifa99-launcher" --self-test >/dev/null
+grep -F "data = $T/media" "$HOME/.config/fifa99-native/settings.ini"
+grep -F "$R/current/usr/bin/fifa99-launcher" "$HOME/.local/share/applications/golazo99.desktop"
+"$R/current/usr/bin/golazo99-setup" --uninstall
+[ ! -e "$R" ] && [ ! -e "$HOME/.local/share/applications/golazo99.desktop" ]
+rm -rf "$HOME/.config/fifa99-native" # back to a new user for the checks below
 
 if [ -n "$GAME" ]; then
     echo "== user-supplied game files: discovery, validation"

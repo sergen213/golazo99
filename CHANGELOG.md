@@ -2,6 +2,26 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.3.5 — 2026-11-27
+
+### Added
+- **Golazo99 Setup** (`golazo99-setup`, what the AppImage now opens): choose your game files (CD or a copy,
+  Windows installation, ISO or ZIP; checked as you choose, prefilled from auto-detect) and a destination
+  (default `~/.local/share/golazo99`). It installs the program into `versions/<version>/` with a `current`
+  symlink, extracts an image's DATA files into `game/` (folders are used in place), points settings at
+  the game data and adds an application-menu entry plus an optional desktop shortcut. Running it again
+  upgrades or repairs; **Uninstall…** removes only what it created (saves, settings and your original
+  files stay). **Run without installing** starts the launcher from the AppImage as before.
+  Headless: `golazo99-setup --install SOURCE [--dest DIR] [--no-desktop-shortcut]`, `--uninstall [DIR]`.
+- **Installed launcher updates itself**: it downloads the release tar.gz, checks it against `SHA256SUMS`,
+  unpacks it into `versions/<new>/`, switches `current` in one rename and restarts. The previous version
+  stays: **Roll back to X** on the Updates page.
+
+### Changed
+- The AppImage opens Setup; `./…AppImage --launcher` starts the launcher directly (`fifa99` still starts
+  the game). A 0.3.4 AppImage that updates itself to this version restarts into Setup; choose
+  **Run without installing** there, or install.
+
 ## 0.3.4 — 2026-11-27
 
 ### Added

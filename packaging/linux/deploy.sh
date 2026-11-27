@@ -23,7 +23,7 @@ f99_version() { # project(... VERSION x.y.z) from the top-level CMakeLists.txt, 
 
 f99_build() { # f99_build <source> <build-dir>: Release build of the shipped targets
     cmake -S "$1" -B "$2" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
-    cmake --build "$2" --target fifa99 fifa99-launcher
+    cmake --build "$2" --target fifa99 fifa99-launcher golazo99-setup
 }
 
 f99_licenses() { # third-party licence texts of the bundled libraries
@@ -80,7 +80,7 @@ f99_deploy() {
 
     # NO_STRIP: linuxdeploy's bundled binutils cannot read current .relr.dyn sections.
     NO_STRIP=1 "$LINUXDEPLOY" --appdir "$appdir" \
-        -e "$appdir/usr/bin/fifa99" -e "$appdir/usr/bin/fifa99-launcher" \
+        -e "$appdir/usr/bin/fifa99" -e "$appdir/usr/bin/fifa99-launcher" -e "$appdir/usr/bin/golazo99-setup" \
         -d "$appdir/usr/share/applications/io.github.fifa99native.Launcher.desktop" \
         -i "$appdir/usr/share/icons/hicolor/256x256/apps/io.github.fifa99native.Launcher.png" \
         --exclude-library 'libvulkan.so*' "${args[@]}" "${@:3}"

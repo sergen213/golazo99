@@ -3,6 +3,7 @@
 // logs and diagnostics. F99_GAME_DIR (optional) adds a real-install validation; F99_UI_SHOTS=<dir>
 // stores a screenshot of each page after the interaction.
 #include "check.hpp"
+#include "install.hpp"
 #include "mainwindow.hpp"
 
 #include "f99/gameplay/options.hpp"
@@ -120,6 +121,36 @@ void writeIso(const fs::path& iso) {
     add("DATA/CMN/FE", "", true);
     add("DATA/CMN/FE/FCENG.BIN", "english text", false);
     add("AUTORUN.EXE", "MZ never extracted", false);
+    CHECK(archive_write_close(a) == ARCHIVE_OK);
+    archive_write_free(a);
+}
+
+// A release archive as packaging/portable/build-portable.sh makes it: one top directory holding usr/.
+// `entries`: {path, data}; data "->x" makes a symlink to x.
+void writeTarGz(const fs::path& out, const std::vector<std::pair<std::string, std::string>>& entries) {
+    auto* a = archive_write_new();
+    CHECK(archive_write_set_format_pax_restricted(a) == ARCHIVE_OK && archive_write_add_filter_gzip(a) == ARCHIVE_OK &&
+          archive_write_open_filename(a, out.c_str()) == ARCHIVE_OK);
+    for (auto& [path, data] : entries) {
+        auto* e = archive_entry_new();
+        archive_entry_set_pathname(e, path.c_str());
+        if (path.ends_with('/')) {
+            archive_entry_set_filetype(e, AE_IFDIR);
+            archive_entry_set_perm(e, 0755);
+        } else if (data.starts_with("->")) {
+            archive_entry_set_filetype(e, AE_IFLNK);
+            archive_entry_set_symlink(e, data.c_str() + 2);
+            archive_entry_set_perm(e, 0777);
+        } else {
+            archive_entry_set_filetype(e, AE_IFREG);
+            archive_entry_set_perm(e, 0755);
+            archive_entry_set_size(e, la_int64_t(data.size()));
+        }
+        CHECK(archive_write_header(a, e) == ARCHIVE_OK);
+        if (archive_entry_filetype(e) == AE_IFREG)
+            CHECK(archive_write_data(a, data.data(), data.size()) == la_ssize_t(data.size()));
+        archive_entry_free(e);
+    }
     CHECK(archive_write_close(a) == ARCHIVE_OK);
     archive_write_free(a);
 }
@@ -377,7 +408,7 @@ int main(int argc, char** argv) {
     // --- Updates: the startup check found v99.0.0; updating swaps the AppImage and restarts into it.
     std::fprintf(stderr, "stage updates\n");
     w.showPage(8);
-    auto* update = button(page(8), "Update and restart");
+    auto* update = button(page(8), "&Update and restart");
     CHECK(waitFor([&] { return update->isEnabled(); }, 10000));
     bool announced = false;
     for (auto* l : page(8)->findChildren<QLabel*>()) announced = announced || l->text().contains("v99.0.0 is available");
@@ -386,6 +417,75 @@ int main(int argc, char** argv) {
     update->click();
     CHECK(waitFor([&] { return fs::exists(restarted); }, 10000));
     CHECK(slurp(appImage) == newApp && !fs::exists(appImage.string() + ".part"));
+
+    // --- golazo99-setup's install: program files, data extracted from the ISO, settings, menu entry.
+    std::fprintf(stderr, "stage install\n");
+    auto inst = tmp / "inst", menu = tmp / "data/applications/golazo99.desktop";
+    fs::create_directories(tmp / "payload/usr/bin");
+    std::ofstream(tmp / "payload/usr/bin/fifa99-launcher") << "#!/bin/sh\n";
+    CHECK(!launcher::install::checkDestination(tmp / "tree").empty()); // not empty and not ours
+    CHECK_THROWS(launcher::install::run({tmp / "orig", inst, tmp / "payload", false})); // not game data
+    auto data = launcher::install::run({iso, inst, tmp / "payload", false});
+    CHECK(data == inst / "game" && slurp(inst / "game/DATA/BE/TEST.BIN") == "match data");
+    CHECK(launcher::install::currentVersion(inst) == F99_VERSION && launcher::install::recordedRoot() == inst);
+    CHECK(fs::exists(launcher::install::launcher(inst)));
+    CHECK(config::load(paths.settings).settings.game.data == std::vector<fs::path>{inst / "game"});
+    CHECK(slurp(menu).find("Exec=\"" + launcher::install::launcher(inst).string() + "\"") != std::string::npos);
+
+    // Release archives may not write outside their top directory or link out of it.
+    writeTarGz(tmp / "evil.tar.gz", {{"golazo99-9.9.9-x86_64/", ""}, {"golazo99-9.9.9-x86_64/../evil", "x"}});
+    CHECK_THROWS(launcher::install::extractRelease(tmp / "evil.tar.gz", inst, "9.9.9"));
+    writeTarGz(tmp / "evil.tar.gz", {{"golazo99-9.9.9-x86_64/usr/lib/", ""},
+                                     {"golazo99-9.9.9-x86_64/usr/lib/libx.so", "->../../../../../etc/passwd"}});
+    CHECK_THROWS(launcher::install::extractRelease(tmp / "evil.tar.gz", inst, "9.9.9"));
+    CHECK(!fs::exists(inst / "evil") && !fs::exists(inst / "versions/evil") && !fs::exists(inst / "versions/9.9.9"));
+
+    // --- Updates in the installed launcher: tar.gz → versions/99.0.0, `current` switched, restart into it.
+    std::fprintf(stderr, "stage installed update\n");
+    auto restarted2 = tmp / "restarted2";
+    const std::string newLauncher = "#!/bin/sh\ntouch '" + restarted2.string() + "'\n";
+    writeTarGz(tmp / "rel/golazo99-99.0.0-x86_64.tar.gz",
+               {{"golazo99-99.0.0-x86_64/", ""},
+                {"golazo99-99.0.0-x86_64/usr/bin/", ""},
+                {"golazo99-99.0.0-x86_64/usr/bin/fifa99-launcher", newLauncher},
+                {"golazo99-99.0.0-x86_64/fifa99", "->usr/bin/fifa99-launcher"}});
+    std::ofstream(tmp / "rel/SHA256SUMS")
+        << std::string(64, '0') << "  golazo99-99.0.0-x86_64.AppImage\n"
+        << QCryptographicHash::hash(QByteArray::fromStdString(slurp(tmp / "rel/golazo99-99.0.0-x86_64.tar.gz")),
+                                    QCryptographicHash::Sha256)
+               .toHex()
+               .toStdString()
+        << "  golazo99-99.0.0-x86_64.tar.gz\n";
+    std::ofstream(tmp / "rel/release.json")
+        << R"({"tag_name":"v99.0.0","assets":[{"name":"golazo99-99.0.0-x86_64.tar.gz","browser_download_url":"file://)"
+        << (tmp / "rel/golazo99-99.0.0-x86_64.tar.gz").string()
+        << R"("},{"name":"SHA256SUMS","browser_download_url":"file://)" << (tmp / "rel/SHA256SUMS").string()
+        << R"("}]})";
+    unsetenv("APPIMAGE");
+    setenv("F99_INSTALL_ROOT", inst.c_str(), 1);
+    {
+        launcher::MainWindow w2;
+        window = &w2;
+        w2.show();
+        w2.showPage(8);
+        auto* update2 = button(page(8), "&Update and restart");
+        CHECK(waitFor([&] { return update2->isEnabled(); }, 10000));
+        update2->click();
+        bool restartedOk = waitFor([&] { return fs::exists(restarted2); }, 20000);
+        if (!restartedOk)
+            for (auto* l : page(8)->findChildren<QLabel*>()) std::fprintf(stderr, "  %s\n", qPrintable(l->text()));
+        CHECK(restartedOk);
+    }
+    CHECK(launcher::install::currentVersion(inst) == "99.0.0");
+    auto versions = launcher::install::versions(inst);
+    std::ranges::sort(versions);
+    CHECK((versions == std::vector<std::string>{F99_VERSION, "99.0.0"})); // previous kept for rollback
+    CHECK(fs::is_symlink(inst / "versions/99.0.0/fifa99") && !fs::exists(inst / "versions/.download.part"));
+    launcher::install::activate(inst, F99_VERSION); // rollback
+    CHECK(launcher::install::currentVersion(inst) == F99_VERSION && launcher::install::versions(inst).size() == 2);
+
+    launcher::install::uninstall(inst);
+    CHECK(!fs::exists(inst) && !fs::exists(menu) && fs::exists(iso) && launcher::install::recordedRoot().empty());
 
     w.close();
     fs::remove_all(tmp);

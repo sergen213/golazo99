@@ -8,8 +8,8 @@ executed.
 
 | Package | How |
 |---|---|
-| AppImage | download `fifa99-native-<ver>-x86_64.AppImage`, `chmod +x` it, run it. Without FUSE: `./fifa99-native-<ver>-x86_64.AppImage --appimage-extract-and-run`. `./…AppImage fifa99 [flags]` starts the game directly. |
-| Portable archive | `tar xzf fifa99-native-<ver>-x86_64.tar.gz`, then `./fifa99-native-<ver>-x86_64/fifa99-launcher` (or `./fifa99` for the game). The folder can be moved anywhere. |
+| AppImage (recommended) | download `golazo99-<ver>-x86_64.AppImage`, `chmod +x` it, run it: **Golazo99 Setup** opens. Choose your game files (CD or a copy, Windows installation, ISO or ZIP) and a folder (default `~/.local/share/golazo99`); Setup installs the game and launcher there, copies an image's DATA files into `game/` (folders are used in place), sets the game files in the settings and adds **Golazo99** to the application menu (optionally to the desktop). The installed launcher updates itself from the **Updates** page (previous version kept: **Roll back**). Run the AppImage again to repair or **Uninstall…**; **Run without installing** uses it portably instead. `./…AppImage --launcher` opens the launcher, `./…AppImage fifa99 [flags]` the game. Without FUSE: add `--appimage-extract-and-run`. Headless: `./…AppImage --install SOURCE [--dest DIR] [--no-desktop-shortcut]`, `--uninstall [DIR]`. |
+| Portable archive | `tar xzf golazo99-<ver>-x86_64.tar.gz`, then `./golazo99-<ver>-x86_64/fifa99-launcher` (or `./fifa99` for the game). The folder can be moved anywhere. |
 | Arch Linux | `cd packaging/arch && makepkg -si` (builds from git; set `F99_SOURCE` to another clone/URL). |
 | From source | `cmake -S . -B build -G Ninja && cmake --build build && sudo cmake --install build` |
 

@@ -1,8 +1,11 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# AppImage entry point: the launcher by default; "fifa99" (or --game) as first argument runs the game.
+# AppImage entry point: Setup by default (install/upgrade/repair/uninstall, or run without installing);
+# "--launcher" runs the launcher (used when an AppImage restarts itself after an update), "fifa99" or
+# "--game" the game.
 HERE="$(dirname "$(readlink -f "$0")")"
 case "${1:-}" in
     fifa99|--game) shift; exec "$HERE/usr/bin/fifa99" "$@" ;;
+    launcher|--launcher) shift; exec "$HERE/usr/bin/fifa99-launcher" "$@" ;;
 esac
-exec "$HERE/usr/bin/fifa99-launcher" "$@"
+exec "$HERE/usr/bin/golazo99-setup" "$@"

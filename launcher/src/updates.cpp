@@ -1,11 +1,15 @@
-// Updates page: checks the latest GitHub release at startup and on request; in the AppImage, downloads
-// the new AppImage (sha256-checked against the release's SHA256SUMS), replaces itself and restarts.
+// Updates page: checks the latest GitHub release at startup and on request. Installed by golazo99-setup,
+// it downloads the release tar.gz (sha256-checked against SHA256SUMS), unpacks it into versions/<v>,
+// switches `current` and restarts; the previous version stays for rollback. Run from the AppImage, it
+// replaces the AppImage file and restarts it. Other builds get a link.
+#include "install.hpp"
 #include "mainwindow.hpp"
 
 #include <QApplication>
 #include <QCryptographicHash>
 #include <QFile>
 #include <QFileInfo>
+#include <QFutureWatcher>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -13,11 +17,11 @@
 #include <QLabel>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
-#include <QProcess>
 #include <QProgressBar>
 #include <QPushButton>
 #include <QVBoxLayout>
 #include <QVersionNumber>
+#include <QtConcurrent/QtConcurrentRun>
 
 #include <cerrno>
 #include <cstdio>
@@ -25,21 +29,24 @@
 
 namespace f99::launcher {
 namespace {
+namespace fs = std::filesystem;
 
 constexpr auto kLatest = "https://api.github.com/repos/sergen213/golazo99/releases/latest";
 constexpr auto kReleases = "https://github.com/sergen213/golazo99/releases/latest";
 
 // The AppImage runtime exports APPIMAGE (the .AppImage file itself); only that file can be replaced in place.
 QString appImage() { return qEnvironmentVariable("APPIMAGE"); }
+QString q(const fs::path& p) { return QString::fromStdString(p.string()); }
 
 class UpdatesPage : public QWidget {
   public:
-    explicit UpdatesPage(Context& c) : ctx_(c) {
+    explicit UpdatesPage(Context& c) : ctx_(c), root_(install::rootOfSelf()) {
         auto* v = new QVBoxLayout(this);
         v->addWidget(new QLabel("Installed version: " F99_VERSION));
-        status_ = new QLabel(appImage().isEmpty()
-                                 ? QString("Updates install themselves only in the AppImage; other builds can check, "
-                                           "then download from <a href=\"%1\">%1</a>.")
+        if (!root_.empty()) v->addWidget(new QLabel("Installed in " + q(root_)));
+        status_ = new QLabel(root_.empty() && appImage().isEmpty()
+                                 ? QString("This build cannot update itself (install it with golazo99-setup, or use "
+                                           "the AppImage); check, then download from <a href=\"%1\">%1</a>.")
                                        .arg(kReleases)
                                  : "Press “Check for updates”.");
         status_->setWordWrap(true);
@@ -49,11 +56,17 @@ class UpdatesPage : public QWidget {
         progress_->hide();
         v->addWidget(progress_);
         auto* row = new QHBoxLayout;
-        check_ = new QPushButton("Check for updates");
-        apply_ = new QPushButton("Update and restart");
+        check_ = new QPushButton("&Check for updates");
+        apply_ = new QPushButton("&Update and restart");
         apply_->setEnabled(false);
         row->addWidget(check_);
         row->addWidget(apply_);
+        for (auto& other : install::versions(root_))
+            if (!root_.empty() && other != install::currentVersion(root_)) {
+                auto* back = new QPushButton("Roll back to " + QString::fromStdString(other));
+                row->addWidget(back);
+                connect(back, &QPushButton::clicked, this, [this, other] { switchTo(other); });
+            }
         row->addStretch();
         v->addLayout(row);
         v->addStretch();
@@ -64,11 +77,17 @@ class UpdatesPage : public QWidget {
 
   private:
     void setStatus(const QString& s) { status_->setText(s); }
+    void idle() {
+        progress_->hide();
+        check_->setEnabled(true);
+        apply_->setEnabled(!expectedSum_.isEmpty());
+    }
 
-    // GET the latest release; when newer, remember its AppImage and checksum and tell the user.
+    // GET the latest release; when newer, remember its package and checksum and tell the user.
     void checkUpdates() {
         check_->setEnabled(false);
         apply_->setEnabled(false);
+        expectedSum_.clear();
         setStatus("Checking for updates…");
         QNetworkRequest req(QUrl(qEnvironmentVariable("F99_UPDATE_URL", kLatest)));
         req.setTransferTimeout(15000);
@@ -82,22 +101,30 @@ class UpdatesPage : public QWidget {
                 setStatus("Update check failed: " + r->errorString());
                 return;
             }
-            const auto latest = QVersionNumber::fromString(tag.startsWith('v') ? tag.mid(1) : tag);
+            version_ = tag.startsWith('v') ? tag.mid(1) : tag;
+            const auto latest = QVersionNumber::fromString(version_);
+            if (latest.isNull() || latest.toString() != version_) { // also names versions/<v>
+                setStatus("Update check failed: unexpected release tag " + tag);
+                return;
+            }
             if (latest <= QVersionNumber::fromString(F99_VERSION)) {
                 setStatus(QString("Up to date (latest release %1).").arg(tag));
                 return;
             }
             ctx_.status(QString("Golazo99 %1 is available — see the Updates page.").arg(tag));
+            const QString suffix = root_.empty() ? "-x86_64.AppImage" : "-x86_64.tar.gz";
             assetUrl_.clear();
             QUrl sums;
             for (const auto& a : rel["assets"].toArray()) {
                 const QString n = a.toObject()["name"].toString();
                 const QUrl u(a.toObject()["browser_download_url"].toString());
-                if (n.endsWith("-x86_64.AppImage")) assetName_ = n, assetUrl_ = u;
-                else if (n == "SHA256SUMS") sums = u;
+                if (n.endsWith(suffix))
+                    assetName_ = n, assetUrl_ = u;
+                else if (n == "SHA256SUMS")
+                    sums = u;
             }
             const QString page = rel["html_url"].toString(kReleases);
-            if (appImage().isEmpty() || assetUrl_.isEmpty() || sums.isEmpty()) {
+            if ((root_.empty() && appImage().isEmpty()) || assetUrl_.isEmpty() || sums.isEmpty()) {
                 setStatus(QString("%1 is available: <a href=\"%2\">%2</a>").arg(tag, page));
                 return;
             }
@@ -107,20 +134,21 @@ class UpdatesPage : public QWidget {
             auto* s = net_.get(QNetworkRequest(sums));
             connect(s, &QNetworkReply::finished, this, [this, s] {
                 s->deleteLater();
-                expectedSum_.clear();
+                QString sum;
                 for (const QString& line : QString::fromUtf8(s->readAll()).split('\n'))
                     if (line.section(' ', -1).trimmed() == assetName_)
-                        expectedSum_ = line.section(' ', 0, 0).trimmed().toLower();
-                if (s->error() != QNetworkReply::NoError || expectedSum_.size() != 64) {
+                        sum = line.section(' ', 0, 0).trimmed().toLower();
+                if (s->error() != QNetworkReply::NoError || sum.size() != 64) {
                     setStatus("Could not read the release checksum for " + assetName_ + ": " + s->errorString());
                     return;
                 }
+                expectedSum_ = sum;
                 apply_->setEnabled(true);
             });
         });
     }
 
-    // Download next to the AppImage (same filesystem, so the final rename is atomic), verify, swap, restart.
+    // Download next to its destination (same filesystem, so the final rename is atomic), verify, install, restart.
     void downloadUpdate() {
         if (ctx_.gameRunning && ctx_.gameRunning()) {
             setStatus("Quit the game first: restarting the launcher would end it.");
@@ -128,12 +156,12 @@ class UpdatesPage : public QWidget {
         }
         apply_->setEnabled(false);
         check_->setEnabled(false);
-        const QString target = appImage();
-        auto* file = new QFile(target + ".part", this);
+        const QString part = root_.empty() ? appImage() + ".part" : q(root_ / "versions" / ".download.part");
+        auto* file = new QFile(part, this);
         if (!file->open(QIODevice::WriteOnly | QIODevice::Truncate)) {
             setStatus("Cannot write " + file->fileName() + ": " + file->errorString());
             delete file;
-            check_->setEnabled(true);
+            idle();
             return;
         }
         auto* hash = new QCryptographicHash(QCryptographicHash::Sha256);
@@ -150,7 +178,7 @@ class UpdatesPage : public QWidget {
             hash->addData(b);
             file->write(b);
         });
-        connect(r, &QNetworkReply::finished, this, [this, r, file, hash, target] {
+        connect(r, &QNetworkReply::finished, this, [this, r, file, hash] {
             r->deleteLater();
             const QByteArray rest = r->readAll();
             hash->addData(rest);
@@ -159,37 +187,83 @@ class UpdatesPage : public QWidget {
             file->close();
             const QString got = QString::fromLatin1(hash->result().toHex());
             delete hash;
-            progress_->hide();
+            file->deleteLater();
             QString err;
-            if (r->error() != QNetworkReply::NoError) err = "Download failed: " + r->errorString();
-            else if (!written) err = "Writing the update failed: " + file->errorString();
-            else if (got != expectedSum_) err = "Checksum mismatch; the download was discarded.";
-            else if (!file->setPermissions(QFileInfo(target).permissions() | QFile::ExeOwner | QFile::ReadOwner))
-                err = "Cannot make the update executable.";
-            // rename(2) over the running AppImage is safe: the mounted runtime keeps the old inode open.
-            else if (std::rename(QFile::encodeName(file->fileName()).constData(), QFile::encodeName(target).constData()))
-                err = "Cannot replace " + target + ": " + QString::fromLocal8Bit(std::strerror(errno));
+            if (r->error() != QNetworkReply::NoError)
+                err = "Download failed: " + r->errorString();
+            else if (!written)
+                err = "Writing the update failed: " + file->errorString();
+            else if (got != expectedSum_)
+                err = "Checksum mismatch; the download was discarded.";
             if (!err.isEmpty()) {
                 file->remove();
-                file->deleteLater();
                 setStatus(err);
-                apply_->setEnabled(true);
-                check_->setEnabled(true);
+                idle();
                 return;
             }
-            file->deleteLater();
-            restart(target);
+            root_.empty() ? replaceAppImage(file) : installRelease(file->fileName());
         });
     }
 
-    // Start the new AppImage without this one's mount paths in its environment, then leave.
-    void restart(const QString& target) {
-        QProcess p;
-        auto env = QProcessEnvironment::systemEnvironment();
-        for (const char* k : {"LD_LIBRARY_PATH", "QT_PLUGIN_PATH", "APPDIR", "APPIMAGE", "ARGV0", "OWD"}) env.remove(k);
-        p.setProcessEnvironment(env);
-        p.setProgram(target);
-        if (!p.startDetached()) {
+    // rename(2) over the running AppImage is safe: the mounted runtime keeps the old inode open.
+    void replaceAppImage(QFile* file) {
+        const QString target = appImage();
+        QString err;
+        if (!file->setPermissions(QFileInfo(target).permissions() | QFile::ExeOwner | QFile::ReadOwner))
+            err = "Cannot make the update executable.";
+        else if (std::rename(QFile::encodeName(file->fileName()).constData(), QFile::encodeName(target).constData()))
+            err = "Cannot replace " + target + ": " + QString::fromLocal8Bit(std::strerror(errno));
+        if (!err.isEmpty()) {
+            file->remove();
+            setStatus(err);
+            idle();
+            return;
+        }
+        restart(target.toStdString(), {"--launcher"}); // AppRun opens Setup without it
+    }
+
+    void installRelease(const QString& archive) {
+        setStatus("Installing " + version_ + "…");
+        progress_->setMaximum(0);
+        progress_->show();
+        auto* w = new QFutureWatcher<QString>(this);
+        connect(w, &QFutureWatcher<QString>::finished, this, [this, w, archive] {
+            w->deleteLater();
+            QFile::remove(archive);
+            if (const QString err = w->result(); !err.isEmpty()) {
+                setStatus("Update failed: " + err);
+                idle();
+                return;
+            }
+            restart(install::launcher(root_));
+        });
+        w->setFuture(QtConcurrent::run([root = root_, version = version_.toStdString(), archive] {
+            try {
+                install::extractRelease(archive.toStdString(), root, version);
+                install::activate(root, version);
+                return QString();
+            } catch (const std::exception& e) {
+                return QString::fromUtf8(e.what());
+            }
+        }));
+    }
+
+    void switchTo(const std::string& version) {
+        if (ctx_.gameRunning && ctx_.gameRunning()) {
+            setStatus("Quit the game first: restarting the launcher would end it.");
+            return;
+        }
+        try {
+            install::activate(root_, version);
+        } catch (const std::exception& e) {
+            setStatus(QString("Rollback failed: ") + e.what());
+            return;
+        }
+        restart(install::launcher(root_));
+    }
+
+    void restart(const fs::path& program, const std::vector<std::string>& args = {}) {
+        if (!install::startDetached(program, args)) {
             setStatus("Updated; restart the launcher to use the new version.");
             return;
         }
@@ -197,11 +271,12 @@ class UpdatesPage : public QWidget {
     }
 
     Context& ctx_;
+    fs::path root_; // golazo99-setup installation this launcher runs from, else empty
     QNetworkAccessManager net_;
     QLabel* status_;
     QProgressBar* progress_;
     QPushButton *check_, *apply_;
-    QString assetName_, expectedSum_;
+    QString assetName_, expectedSum_, version_;
     QUrl assetUrl_;
 };
 
