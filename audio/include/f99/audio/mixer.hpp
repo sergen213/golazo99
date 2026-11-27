@@ -24,12 +24,16 @@ public:
     Mixer(const Mixer&) = delete;
     Mixer& operator=(const Mixer&) = delete;
 
-    SoundId play(const formats::Pcm& pcm, float gain = 1.0f, bool loop = false);
+    // `loopRange` [start, end) in sample frames (AL_SOFT_loop_points), used with `loop`.
+    SoundId play(const formats::Pcm& pcm, float gain = 1.0f, bool loop = false,
+                 std::optional<std::pair<std::uint32_t, std::uint32_t>> loopRange = std::nullopt);
     // Streams `s` from `file` (kept alive by the mixer while playing).
     SoundId stream(std::shared_ptr<const std::vector<std::uint8_t>> file, const formats::SchlStream& s, float gain = 1.0f, bool loop = false);
     void stop(SoundId id);
     [[nodiscard]] bool playing(SoundId id) const;
     void setGain(SoundId id, float gain);
+    // Mono voices: -1 left .. 1 right (listener-relative source position).
+    void setPan(SoundId id, float pan);
     void setMasterGain(float gain);
     // Loopback devices only: refills streams and renders interleaved stereo output.
     void render(std::span<std::int16_t> stereo);

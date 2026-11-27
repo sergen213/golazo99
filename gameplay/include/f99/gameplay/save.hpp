@@ -53,7 +53,7 @@ void loadUserTables(Game& g, const std::filesystem::path& dir = dataDir() / "use
 // Highlight reels <dataDir>/user/replay%02d.sav (format docs/REPLAY_CUTSCENES.md, written by the match's replay
 // saver): the 8-dword header when the file exists and +0x1C is 'FIFA' (0x43B8E4, list check); with `verify` also
 // the CRC 0x4994D0 at +0x20 over [+0x24, +0x10ADC) (0x436788, load check). Header: +0x04 name, +0x10 mode byte,
-// +0x14/+0x16 profile words (0x48D690), +0x18/+0x1A home/away team ids (0x48D630).
+// +0x14/+0x16 side league ids (writer 0x43B9D4, loader 0x48D690), +0x18/+0x1A home/away team ids (0x48D630).
 inline constexpr int kHighlightSlots = 100; // 0x43B820
 std::optional<std::array<std::uint32_t, 8>> highlightHeader(int slot, bool verify, const std::filesystem::path& dir = dataDir() / "user");
 

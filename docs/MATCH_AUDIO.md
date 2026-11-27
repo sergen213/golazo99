@@ -140,35 +140,82 @@ interpolated by ball z between AUDSFX 0xB0..0xB6, scaled by [0xB8] %.
 
 Player (playback): the CRD lists bank slots 0..3 as looping layers; layer i's gain is CRD curve i
 at the controller value *[inferred: curves 0..3 = layer volumes, 4..7 unused]*; the SND library's
-own crowd mixer (100 Hz server 0x5276A0) was not traced. Chants are traced below but not played.
+own crowd mixer (100 Hz server 0x5276A0) was not traced. Chants: below.
 
-## Chants (traced, not played)
+## Chants (ported)
 
-Bank list (0x4320B8, at match load): `findfirst("<chant dir>\*.bnk")`, up to 300 files; each lower-cased
-8-char name (0x43228C) is matched against table 0x57E6E4 = {`cgener` type 2, `cl<home>` 0, `cl<away>` 1,
-`c<home>` 0, `c<away>` 1} (team ids from 0x48D610 via 0x432384 into 0x62BD9C/0x62BDA0) and filed into
-lists 0x62BF04 + 0x1C·n: n = 1 generic (shuffled at load), 2 home, 3 away. Selection 0x432490 by chant type
-through table 0x431E50: home / away = 0x432510 (random entry passing 0x432548: not replayed too soon,
-`rand % count == 0`), generic = 0x4324B8 (next of the shuffled list), falling back to generic.
-Start 0x4323B8 (callback p2) queues a request {bank, fade-in, fade-out, hold (each × 0x57F3E4 / 60),
-volume, load deadline now + 350}; 0x43279C loads `<dir>\<name>.bnk` asynchronously, 0x4326B0 starts the
-CHANT.EAM sequence (0x49C354; programs 0/1 = the bank's two slots panned 0/127, note 60, vol 127, a note-off
-after ≈ 4.7k ticks and the second 200 ticks later) with a volume ramp 0x49AC60 over the fade-in, holds,
-then fades out (0x432580, callback p3: ramp to 0, stop 200 ticks later). Timebase 0x65FAA4 / rate 0x57F3E4
-(set by the SND timer 0x45D1B8..0x45D5F1).
-Trigger 0x4A2374(hold): fade-in rand[AUDSFX 0x10, 0x14], fade-out rand[0x20, 0x24], volume AUDSFX u16 0x48
-(a +20/+10 boost after state 4 is computed and then discarded), state 1; next type: `rand%100 < 60` →
-generic, else `rand%100 < 63` → home, else away. Chant state machine per crowd mode (mode table 0x4A12D8,
-mode setters 0x4A1508 / 0x4A1598 / 0x4A15F0 / 0x4A1628 install the chant callbacks 0x4A2048 / 0x4A20BC /
-none / 0x4A21EC): states 0..4 (0x6673A8) with timers in sim frames (0x6673AC). State 0: mode A → 0x4A22B4
-(state 2 after rand[0x00, 0x04]); mode D (crowd forced to 100) → 0x4A2244 (state 2 after rand[0x30, 0x34],
-type 0 or 1 from 0x46D2C8). 1 → 2 after rand[0x08, 0x0C] (0x4A22F0); 2 → chant (hold rand[0x18, 0x1C])
-when the timer expires and 0x455D98(0x669148) == 0 or phase 0x65F22C == 3; 3 → 4 after rand[0x28, 0x2C]
-(0x4A2338); 4 → chant. Modes A / D chant from state 2 with holds rand[0x38, 0x3C] / [0x40, 0x44] unless
-flag 0x6673D9 & 2. In mode B, 0x455D98(0x669148) != 0 outside phase 3 for more than 240 frames fades the
-chants over 0x1A4 once (0x4A20BC → callback p3).
-Not ported because playback needs the SND library's MIDx sequencer tick rate and ramp units (0x49C354,
-0x49AC60, timer 0x45D1B8) and the crowd mode machine 0x4A12D8, none of which is traced yet.
+Code: `Director::initChants / setCrowdMode / chantUpdate / chantTrigger / chantRequest / chantFade /
+chantService` (audio/src/match/director.cpp), playback in `Player` (player.cpp); test `test_match_chants`.
+
+**Bank lists** (0x4320B8, at match load): `findfirst("<chant dir>\*.bnk")`, up to 300 files (298 on the CD);
+each lower-cased 8-char name (0x43228C) is typed by the first pattern of table 0x57E6E4 it contains (strstr
+0x497567). Patterns (0x431F78): 0 `cgener` → type 2; 1/2 `cl%04.4d` of the home/away league (0x48D610 →
+0x62BD9C/0x62BDA0) → 0/1; 3/4 `c0%4.4d` of the home/away FCDB team id (team +0x32) → 0/1. When both sides
+share the league (team), one random entry of the pair (rand & 1) gets it and the other `cl000000`
+(`c0000000`). 0x4321E5 then empties the load list in random order (rand % remaining) into lists 0x62BF04 +
+0x1C·n: n = 1 generic, 2 home, 3 away. Default friendly: Manchester Utd 215 (England 37) → `c00215xx`,
+`cl0037xx`; AC Milan 143 (Italy 38, no league banks) → `c00143xx`. The league is the one the team was picked
+from on the team select screen (0x4AE2E4); the match setup does not carry it, so `app/match_play.cpp` uses
+the first FCDB league listing the team.
+
+**Request** 0x4323B8 (callback p2 0x5872D0): needs a free node of the 3-node pool 0x62BEAC; bank by type
+through table 0x431E50: home / away = 0x432510(list 2 / 3) = first entry passing 0x432548 (rejected when
+`now < next && count >= 2`, else `rand % count == 0`), generic = 0x4324B8 (a descending walk restarting at
+count − 1); none → generic. Fade-in, fade-out, hold × 0x57F3E4 (100) / 60 → timer ticks; volume; load
+deadline now + 350. 0x43279C loads `<dir>\<name>.bnk` asynchronously (port: loaded at once).
+
+**Service** 0x4326B0 (from the match loop's audio service 0x435554, first two active entries):
+state 1 → SNDseqplayPVB 0x49C5D8 (CHANT.EAM, volume 0), SNDseqautovol 0x49AC60(fade-in, 0x4354D0(1, vol) =
+vol · channel 1 · 0x62C518 · 127 / 10⁶; channel 1 = game SFX volume option +0x1E, default 80, 0x62C518 = 100
+→ 45 % gives 45), state 2 until now + fade-in + hold; bank record: `now >= next` → count 0, next = now + 6000,
+else count + 1. State 2 → autovol(fade-out, −1), state 3 until now + fade-out + 200; state 3 frees the
+node at that time or when the sequence stopped (status 0/2). Fade 0x432580(frames) (callback p3): every
+started chant ramps to 0 over frames × 100 / 60 unless already fading out sooner, stop 200 ticks later.
+
+**SND sequencer** (exact): the timer 0x65FAA4 runs at 100 Hz (0x45D510(100) from 0x435A95); eacsnd.dll calls
+the SND server 0x5274A0 once per rate / 100 samples (0x40293F), which runs the MIDx service 0x49BCF8, so
+**one MIDx tick = 10 ms**. Per tick and sequence: the volume step 0x49BBD4 (cur += step, clamp at the target,
+below 0 stops the sequence 0x49C890; the new volume goes to every voice as chanvol · (cur >> 16) / 127), then
+the events due: the delta byte read before an event is the wait **after** it (0x49BD7D..0x49BDD5), and a
+next status F0 2F ends the sequence. Autovol 0x49AC60: `step = ((vol << 16) − cur) / time` (time ≤ 0 → 1),
+only while playing. CHANT.EAM: tick 0 programs ch0 = 0, ch1 = 1; tick 5 volume 127 both; tick 7 note 60
+vel 120 on ch0; tick 9 on ch1; note-offs at ≈ 6400, end ≈ 6600. Chant banks hold one looping recording
+(e.g. `c0021500`: 91861 samples at 16 kHz EA-XA, loop 0..91859) in programs 0 and 1 with patch pan
+(PT tag 0x0C) 0 / 127: a hard-left / hard-right pair 20 ms apart. Rendered: note 60 at the patch's own
+rate, loop points (AL_SOFT_loop_points), pan via `Mixer::setPan`, voice gain = vol / 127 · velocity / 127
+(the SND voice curve 0x529A0C is not traced: linear *[inferred]*; patch tags 0x06 = 98 / 0x13 = 50 unused
+*[meaning unknown]*).
+
+**Crowd mode machine**: init 0x4A1498 at the period-0 start (0x454CC2) → mode table 0x4A12D0[period
+0x65F224] = {0, 1, 1, 1, 2}; per frame 0x4A18F8: mode 0 → 1 when phase 0x65F22C = 9, modes 1/2 → 3 at phase
+0x10/0x11. Setters (chant part): 0x4A1508 (A) state 0, next type 2, one-shot handlers for presentation
+triggers 0x23 / 0x24 (0x474B04; they set 0x6673D9 bit 0 / 1); 0x4A1598 (B) keeps the state; 0x4A15F0 (C,
+shoot-out) state 1, no chant callback; 0x4A1628 (D) state 0, crowd ramp to 100 over 6 frames. The crowd
+functions 0x6673A4 and the third callback 0x6673C4 (0x4A2598 / 0x4A2624 / 0x4A2680 → p4 0x432F88) are not
+part of this port.
+
+**Chant callbacks** (0x6673B4, timers in frames 0x6673AC, AUDSFX offsets = address − 0x58F688):
+A 0x4A2048: st0 → st2 after rand[0x00, 0x04] (0x4A22B4); st1 → st2 after rand[0x08, 0x0C] (0x4A22F0);
+st2 → chant hold rand[0x38, 0x3C] when the timer expired and !(0x6673D9 & 2). B 0x4A20BC: ball in play
+(0x455D98: |z| ≤ halfLength and |x| < halfWidth) outside phase 3 accumulates frames 0x65F1E0; above 0xF0
+once → fade(0x1A4) (flag 0x5872E8, reset when the ball is out or phase 3); st1 → 0x4A22F0; st2 → chant
+hold rand[0x18, 0x1C] once the timer expired while the ball is out or phase 3; st3 → st4 after rand[0x28,
+0x2C]; st4 → chant. D 0x4A21EC: st0 → st2 after rand[0x30, 0x34], type = leader (0x46D2C8, draw → home);
+st2 → chant hold rand[0x40, 0x44]. Trigger 0x4A2374(hold): fade-in rand[0x10, 0x14], fade-out
+rand[0x20, 0x24], volume u16 0x48 (= 45; a +20/+10 boost for state 4 is computed and discarded at
+0x4A23E7), state 1; next type `rand % 100 < 60` → generic, else `rand % 100 < 63` → home, else away.
+Values: 8–20 s pre-match wait, 27–40 s between chants, fade-in 4–7 s, hold 8–15 s (A/B), fade-out 9–14 s.
+
+Cues: `ChantStart` (bank, request id, timer tick), `ChantVolume` (autovol target −1..127, ticks),
+`ChantStop`. `test_match_chants` scripts a 25-minute match (pre-match, play, a throw-in every 50 s, final
+whistle) and checks the pre-match generic chant at 480–1200 frames, chants only in stoppages, the fade after
+240 frames of play, home / away / generic banks of the right teams, the end chant 276–420 frames after the
+whistle, ≤ 3 at once, volume 45, and renders one chant offline (crowd bed subtracted): RMS 0 before,
+585 early in the fade-in, 2005 in the hold, 0 after. Spectrum of the hold (offline WAV): 73 % of the
+energy in 300–1000 Hz, 26 % in 1–3 kHz, L/R equal level with the 2-tick offset (17 ms at the offline
+renderer's frame granularity). Full match (`--scene match --seed 1 --match-audio`): 16 chants, e.g.
+`cgener89` at frame 852, `c0021505` at 11170, `c0014303` at 16044. Differences: bank loads take no time;
+the port's rand stream is not the exe's.
 
 ## Ball sounds (traced)
 
@@ -197,4 +244,4 @@ fragments is ~9000 against ~5000 for crowd-only stretches.
 Speech deferral while `DAT_00667368` is set (0x5043BC / 0x504348), the score-line fallback
 0x46CAA0, pre-match/half-time summaries (0x46B7F4, 0x46C4E4..0x46CC44), set-piece/dribble/chance
 detectors (0x4803E0, 0x48082C, 0x4D444C..0x4D7116, 0x4D9968), the action-history ring 0x505084
-conditions, and chants.
+conditions.

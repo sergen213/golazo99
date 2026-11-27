@@ -17,6 +17,8 @@ struct Game;
 struct MatchSetup {
     std::uint8_t mode = 0;               // GameMode value (options block +8 / DAT_0065EEC8 source)
     std::array<std::int32_t, 2> teams{-1, -1}; // db.teams indices: 0 home, 1 away
+    // FCDB league id per side (db.leagues[SideSelection::league].id; exe 0x48D610 / 0x66C646, team select 0x4AE2E4)
+    std::array<std::int32_t, 2> leagues{-1, -1};
     std::array<std::int32_t, 2> kits{0, 0};    // 0 home kit, 1 away kit
     std::int32_t stadium = 0, timeOfDay = 0, weather = 0;
     std::vector<std::int8_t> controllerSides;  // per input device: -1 home, 0 not playing, 1 away

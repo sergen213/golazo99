@@ -1,5 +1,6 @@
 // FOPTION (0x491F28) and the save/load screens. docs/FRONTEND.md.
 #include "f99/gameplay/save.hpp"
+#include "f99/gameplay/team_select.hpp"
 #include "f99/ui/frontend.hpp"
 
 #include <algorithm>
@@ -274,7 +275,7 @@ bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
 // NUMITEMSH*NUMITEMSV = 1*128, 0x511924/0x51192D/0x511FF0): rows 0..99 with a reel (0x43B9B8 -> 0x43B8E4: file
 // user\replay%02d.sav with 'FIFA' at +0x1C) show its name (header +4, "%s" 0x575A60), the rest "Empty" (FCLG 0x321)
 // with item status 4. IC06 / selection (0x4FE648): the reel must load (0x436788, CRC); else FCLG 0x33C. Then
-// profile words +0x14/+0x16 (0x48D690, not modelled), teams +0x18/+0x1A (0x48D630), one-off competition 0x4AE6C4,
+// side league ids +0x14/+0x16 (0x48D690 -> 0x66C64E[side]), teams +0x18/+0x1A (0x48D630), one-off competition 0x4AE6C4,
 // mode byte +0x10 -> 0x63302B, and the mode's loading screen (3 eload 0x575A64, 8..11 sload 0x575A6C, else fload
 // 0x575A74), whose match request carries the slot (0x679920).
 bool loadHigh(FrontEnd& fe, const ScreenMsg& m) {
@@ -297,6 +298,8 @@ bool loadHigh(FrontEnd& fe, const ScreenMsg& m) {
         auto home = h ? g.data.teamIndex(std::uint16_t((*h)[6])) : std::size_t(-1), away = h ? g.data.teamIndex(std::uint16_t((*h)[6] >> 16)) : std::size_t(-1);
         if (home == std::size_t(-1) || away == std::size_t(-1)) { fe.messageBox(g.data.string(0x33C), 1); return true; }
         g.selection.sides[0].team = int(home), g.selection.sides[1].team = int(away);
+        for (int s = 0; s < 2; ++s) // 0x4FE681 / 0x4FE694; the port keeps league indices, an unknown id keeps the old one
+            if (auto li = gameplay::leagueIndex(g.data, std::uint16_t((*h)[5] >> (16 * s))); li != std::size_t(-1)) g.selection.sides[std::size_t(s)].league = int(li);
         gameplay::startOneOffMatch(g);
         std::uint8_t mode = std::uint8_t((*h)[4]);
         g.mode = gameplay::GameMode(mode), g.highlightSlot = slot;

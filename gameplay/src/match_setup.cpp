@@ -36,6 +36,7 @@ MatchSetup makeMatchSetup(Game& g) {
         if (sel.team < 0 || std::size_t(sel.team) >= g.data.db.teams.size()) throw std::invalid_argument("match setup: side without a team");
         s.teams[std::size_t(side)] = sel.team;
         s.kits[std::size_t(side)] = sel.kit;
+        if (sel.league >= 0 && std::size_t(sel.league) < g.data.db.leagues.size()) s.leagues[std::size_t(side)] = g.data.db.leagues[std::size_t(sel.league)].id;
         // 0x52D530: FE team buffer (0x4ABD90 squad, transfers applied) + tactics block (0x52168C). Only squad
         // players passing 0x524454 are copied (0x52DC60 loop, FE squad order) into the match records.
         auto& sh = s.sheets[std::size_t(side)] = sim::makeTeamSheet(g.data.db, std::size_t(sel.team));

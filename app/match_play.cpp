@@ -315,6 +315,15 @@ void MatchPlay::attachAudio(audio::Mixer* mixer) {
     audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_));
     audio::match::Teams teams;
     for (int t = 0; t < 2; ++t) teams.team[std::size_t(t)] = data_->sheets[t].team.id;
+    // Chant league patterns (0x431F78): the league each team was picked from (0x48D610, team select 0x4AE2E4).
+    // Setups without one (-1: scripted / demo matches) fall back to the first FCDB league listing the team.
+    std::optional<formats::FcdbDatabase> db;
+    for (int t = 0; t < 2; ++t) {
+        if (setup_.leagues[std::size_t(t)] >= 0) { teams.league[std::size_t(t)] = std::uint32_t(setup_.leagues[std::size_t(t)]); continue; }
+        if (!db) db = formats::FcdbDatabase::parse(readFile(gameDir_ / "DATA" / "CMN" / "FE" / "FCDB.DBI"));
+        for (const auto& l : db->leagues)
+            if (std::ranges::contains(l.teamIds, teams.team[std::size_t(t)])) { teams.league[std::size_t(t)] = l.id; break; }
+    }
     for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
     audio::match::Options o;
     o.seed = setup_.seed;
@@ -413,7 +422,7 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
     if (director_) {
         perf::Scope t(perf, perf::M::Audio);
         for (; eventsSeen_ < w.events.size(); ++eventsSeen_) director_->onEvent(audioEvent(w, w.events[eventsSeen_]));
-        director_->update(std::uint32_t(w.time.totalFrames));
+        director_->update(std::uint32_t(w.time.totalFrames), {w.match.phase, w.ball.posI.x, w.ball.posI.z});
         if (audioPlayer_) audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
     } else eventsSeen_ = w.events.size();
     if (replayEnabled_) {
@@ -857,8 +866,14 @@ public:
         return std::string(p, strnlen(p, 16));
     }
     bool saveHighlight(int slot, const std::string& name) override {
+        // 0x43B9D4: +4 name, +0x10 mode byte 0x63302B, +0x14/+0x16 side league ids (0x48D610 for modes 2/4 else
+        // 0x48D6A8; the port keeps one league per side); the team ids and magic follow in MatchPlay::saveHighlight.
         pr::highlight::Header h{};
         std::memcpy(reinterpret_cast<char*>(h.data() + 1), name.data(), std::min<std::size_t>(name.size(), 16));
+        h[4] = std::uint32_t(game_.mode);
+        for (int s = 0; s < 2; ++s)
+            if (const int li = game_.selection.sides[std::size_t(s)].league; li >= 0 && std::size_t(li) < game_.data.db.leagues.size())
+                h[5] |= std::uint32_t(game_.data.db.leagues[std::size_t(li)].id & 0xFFFF) << (16 * s);
         return m->saveHighlight(slot, h);
     }
 
@@ -1281,6 +1296,9 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     log::info("match: stopped at tick {} ({}), score {}-{}, {} sim events, {} audio cues, state hash {:016x}", match.ticks(),
               match.finished() ? "full time" : "tick limit", res.goals[0], res.goals[1], match.world().events.size(),
               match.director() ? match.director()->timeline().size() : 0, sim::stateHash(match.world()));
+    if (match.director())
+        for (const auto& e : match.director()->timeline())
+            if (e.cue == audio::match::Cue::ChantStart) log::info("audio: chant {} at frame {}", e.name, e.frame);
     if (!o.audioWav.empty() && match.director()) {
         const auto pcm = audio::match::renderOffline(audio::match::AudioData::load(o.gameDir), match.director()->timeline(),
                                                      std::uint32_t(match.world().time.totalFrames));

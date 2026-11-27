@@ -89,6 +89,17 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
                 fe.pointerUp(p.first, p.second);
             }
             frame();
+        } else if (cmd == "drag") { // drag:X1,Y1,X2,Y2 (press, move, release)
+            int v[4] = {};
+            const char* q = arg.data();
+            for (int& n : v) q = std::from_chars(q, arg.data() + arg.size(), n).ptr + 1;
+            fe.pointerMove(v[0], v[1]);
+            fe.pointerDown(v[0], v[1]);
+            frame();
+            fe.pointerMove(v[2], v[3]);
+            frame();
+            fe.pointerUp(v[2], v[3]);
+            frame();
         } else if (cmd == "key") {
             std::uint32_t bit = ui::fejBit(arg);
             if (!bit) throw std::invalid_argument("fe-script: unknown key '" + std::string(arg) + "'");

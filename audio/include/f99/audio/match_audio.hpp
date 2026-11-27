@@ -9,6 +9,7 @@
 #include "f99/formats/schl.hpp"
 #include "f99/formats/speech.hpp"
 #include "f99/sim/events.hpp"
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <filesystem>
@@ -39,6 +40,11 @@ struct AudioData {
     Bytes game, plrs, crowdBnk;                        // SFXS/GAME0x.BNK, PLRS0x.BNK, CRWD/CROWD.BNK
     std::optional<formats::Bnk> gameBnk, plrsBnk, crowdBank;
     std::optional<formats::Crd> crowdCrd;
+    // DATA/AUDIO/CHANTS: lowercase 8-char bank names in directory order (0x4320B8 findfirst "*.bnk", <= 300),
+    // CHANT.EAM (the MIDx sequence every chant bank plays, 0x4326B0). Banks are read when a chant starts.
+    std::filesystem::path chantDir;
+    std::vector<std::string> chantBanks;
+    Bytes chantEam;
     // Duration of untimed fragments (synthetic data without .STR files).
     std::uint32_t fallbackFrames = 60;
 
@@ -59,7 +65,7 @@ struct Fragment {
     std::int32_t group = -1, variant = -1;
 };
 
-enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, Duck, Sfx, Whistle };
+enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, Duck, Sfx, Whistle, ChantStart, ChantVolume, ChantStop };
 const char* cueName(Cue c);
 
 struct Entry {
@@ -73,11 +79,36 @@ struct Entry {
     float gain = 1, pan = 0;    // Sfx
     std::string why;            // exe routine that produced the cue
     bool cancelled = false;     // Speech flushed by an interrupting phrase before it started
+    // Chant cues (0x4326B0): `chant` = request id, `tick` = SND timer 0x65FAA4 (100 Hz) of the call;
+    // ChantStart: `name` = CHANTS bank; ChantVolume: SNDseqautovol 0x49AC60 target `value` (-1..127) over
+    // `frames` timer ticks.
+    std::int32_t chant = -1;
+    std::uint32_t tick = 0;
+    std::string name;
+};
+
+inline constexpr std::uint32_t kSndHz = 100; // SND timer 0x65FAA4 and MIDx sequencer tick (0x45D510(100))
+inline constexpr std::uint32_t sndTick(std::uint32_t frame) { return frame * kSndHz / kFps; }
+
+// Sequence volume of the SND sequencer: seq slot +0x10 (16.16 current), +0x14 step, +0x18 target.
+struct SeqVolume {
+    std::int32_t cur = 0, step = 0, target = 0;
+    void autovol(std::int32_t ticks, std::int32_t vol) { // SNDseqautovol 0x49AC60 (time <= 0 -> 1)
+        target = vol << 16;
+        step = (target - cur) / std::max<std::int32_t>(1, ticks);
+    }
+    bool tick() { // 0x49BBD4, once per sequencer tick while step != 0; false = fell below 0, seq stopped (0x49C890)
+        cur += step;
+        if (step >= 0 ? cur >= target : cur <= target) step = 0, cur = target;
+        return cur >= 0;
+    }
+    [[nodiscard]] int level() const { return cur >> 16; }
 };
 
 // Lineups of the two teams in FCDB ids (Speech_loadNames 0x4341C8 / 0x434390 read the same).
 struct Teams {
     std::array<std::uint32_t, 2> team{};
+    std::array<std::uint32_t, 2> league{};  // FCDB league id per side (0x48D610: the selection's league)
     std::array<std::uint32_t, 22> player{}; // sim player id t*11+i -> FCDB player id (0 = none)
 };
 
@@ -105,6 +136,7 @@ struct Options {
     std::int32_t halfWidth = 1800, halfLength = 2760; // 0x65F368 / 0x65F36C (75 x 115 yd)
     bool cupFinalAltClips = false;  // DAT_0065EF40 (0x52D530): TEAMS.OFF clips 2/3 and group remap
     bool cupFinalAltGroups = false; // DAT_0065EF44 (0x52D530): alternate group set (0x504648)
+    std::int32_t sfxVolume = 80;    // options +0x1E (default 0x50) -> audio channel 1 via 0x43AFA4
 };
 
 // The commentary state machine of the AIAUD library (0x5042F8 .. 0x505268) plus the game-side
@@ -115,8 +147,12 @@ public:
 
     // Advances to `frame` (non-decreasing) and processes one event raised at that frame.
     void onEvent(const MatchEvent& e);
-    // Per-tick update (crowd ramps, ambience, deferred speech); call at least once per sim tick.
+    // World values the crowd mode machine / chants read each frame (phase 0x65F22C, ball posI 0x669148).
+    struct Live { int phase = 0; std::int32_t ballX = 0, ballZ = 0; };
+    // Per-tick update (crowd ramps, chants, ambience, deferred speech); call at least once per sim tick.
+    // Without `live` the phase / ball tracked from events are used.
     void update(std::uint32_t frame);
+    void update(std::uint32_t frame, const Live& live);
 
     [[nodiscard]] const std::vector<Entry>& timeline() const { return timeline_; }
     [[nodiscard]] std::uint32_t speechBusyUntil() const { return speechEnd_; }
@@ -152,6 +188,15 @@ private:
     void ballSound(int kind, const MatchEvent& e);      // 0x4A2818
     void whistle(int patch, const char* why);           // 0x4A273C
     void crowdUpdate();                                 // 0x4A16E0 / 0x4A19D8 / 0x4A1AF8
+    // chants
+    void initChants();                                  // 0x431F78 patterns + 0x4320B8 bank lists
+    void setCrowdMode(int mode);                        // 0x4A12D8 setters (chant part)
+    void chantUpdate(const Live& l);                    // 0x4A18F8 + chant callback 0x6673B4
+    void chantTrigger(std::uint32_t hold);              // 0x4A2374
+    bool chantRequest(int type, std::uint32_t fadeIn, std::uint32_t fadeOut, std::uint32_t hold, int vol); // 0x4323B8
+    void chantFade(std::uint32_t frames);               // 0x432580
+    void chantService();                                // 0x4326A0 (0x43279C load + 0x4326B0)
+    std::uint32_t sfxRange(std::size_t lo);             // AUDSFX u32 [lo], [lo+4]: lo + rand % (hi - lo + 1)
     void emit(Entry e) { e.frame = frame_; timeline_.push_back(std::move(e)); }
     [[nodiscard]] int teamOf(int pid) const { return pid < 0 ? -1 : pid / 11; }
     [[nodiscard]] std::uint32_t fcdb(int pid) const { return pid >= 0 && pid < 22 ? teams_.player[std::size_t(pid)] : 0; }
@@ -194,6 +239,29 @@ private:
     int possessor_ = -1;
     std::uint32_t nextAmbient_ = 0, ambientWindow_ = 0;  // 0x6673CC / 0x6673D0
     std::array<std::uint32_t, 46> hitLast_{};           // per ball-sound kind, 0x667380 table
+
+    // chants: bank records (0x4320B8, 0x2C bytes), lists 0x62BF04 + i * 0x1C (1 generic, 2 home, 3 away)
+    struct ChantBank { std::string name; int type = 2; std::uint32_t count = 0; std::int64_t next = -1; };
+    struct ChantReq {                                    // pool 0x62BEAC (3 nodes)
+        int id = 0, bank = 0, state = 0;                 // +0x08: 0 requested, 1 loaded, 2 playing, 3 fading
+        std::int64_t fadeIn = 0, fadeOut = 0, hold = 0, vol = 0, deadline = 0, end = 0;
+        SeqVolume seq;
+        bool stopped = false;
+    };
+    std::vector<ChantBank> chantBanks_;
+    std::array<std::vector<int>, 4> chantLists_;
+    std::int64_t genericCursor_ = 0;                    // 0x62BD98
+    std::vector<ChantReq> chantPending_, chantActive_;  // 0x62BEC8 / 0x62BEE4
+    int nextChant_ = 0;
+    std::uint32_t chantNow_ = 0;                        // last SND tick the sequencer was stepped to
+    int crowdMode_ = 0;                                 // 0x6673D8
+    std::uint16_t chantState_ = 0, chantType_ = 2;      // 0x6673A8 / 0x6673AA
+    std::uint32_t chantTimer_ = 0;                      // 0x6673AC
+    std::uint8_t chantFlags_ = 0;                       // 0x6673D9 (bit 0 trigger 0x23, bit 1 trigger 0x24)
+    std::array<bool, 2> chantHooks_{};                  // one-shot handlers 0x4A1698 / 0x4A16BC registered
+    std::uint32_t fadeAcc_ = 0;                         // 0x5872E4
+    bool fadeSent_ = false;                             // 0x5872E8
+    std::uint32_t lastUpdate_ = 0;
 };
 
 // Turns timeline entries into f99_audio voices (commentary streamed block by block from the .STR

@@ -115,9 +115,12 @@ left-aligned at its layout x/y (the popup loader 0x42DF60 discards `align`); rad
 shirt number are options (0x633014/0x633015), off by default (`HudView::radar/numbers`).
 
 ## match-demo and verification
-Kick-off line-up 4-4-2 (G99KO.FMT positions computed with `Formation_kickoffSlotPosition` 0x4CFA18, both sides),
-kick-off taker / partner at their State180/State181 targets (ball +(32,−6) / (−128,−16)), referee at (384, 0),
-all idle FSTNDA1, ball on the spot, phase 0, Manchester Utd v AC Milan at MANC.
+Kick-off line-up = the ported simulation's settled kick-off (SimRunner seed 1, tick 600, Manchester Utd 4-4-2
+kicking off v AC Milan 3-4-3: `Formation_kickoffSlotPosition` 0x4CFA18 per team formation, kick-off taker /
+partner at their State180/State181 targets), referee at (384, 0), all idle FSTNDA1, ball on the spot, phase 0,
+at MANC. Camera framing vs `cam_5_stadium.png`: pitch lines and centre circle coincide exactly; the visible
+difference was the demo's old 4-4-2 for both sides (AC Milan's back line / forwards), now fixed
+(docs/VISUAL_REGRESSION.md "Kick-off line-up").
 ```sh
 cmake -S . -B build-matchrender -G Ninja -DF99_GAME_DIR=/path/to/cd && ninja -C build-matchrender
 ctest --test-dir build-matchrender -R 'matchrender|vulkan|renderer|platform'
@@ -176,6 +179,12 @@ MODULATEALPHA 1×. Yet `cam_5_stadium.png` has less blue than the port in 3D onl
 (texture mean 64/94/60), the white kits 202/202/182 vs 225/226/232, while the 2D HUD box matches within 3.
 No step of the traced game code explains it (untraced candidates: THRASH dxa texture / vertex colour
 conversion, or the Wine ddraw path used for the capture); the port is left at the traced values.
+THRASH D3DA.DLL checked statically (base 0x60000000): `THRASH_talloc` 0x60003724 picks the DirectDraw surface
+format from the enumerated table 0x60019AE8 (index 0x6001A118[fmt]); `THRASH_tupdate` 0x6000384C → 0x60006F00
+hands the texels to SetSurfaceDesc unconverted and turns the ARGB palette into PALETTEENTRYs in R, G, B order
+(formats 3/7 palettized). 565 vs 555 / 1555 storage does not change channel ratios; 4444 would raise R/G of
+the grass mean (not seen); the fog colour is bluish. Nothing in the driver layer moves blue down, so there is
+no exe-backed fix; the remaining suspect is the Wine/llvmpipe capture path.
 
 ## Not done / open
 Player tint from the brightness grid, set-piece aiming arrow, off-screen indicator arrows, linesmen.

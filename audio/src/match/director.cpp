@@ -2,6 +2,7 @@
 #include "f99/audio/match_audio.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <fstream>
 
 namespace f99::audio::match {
@@ -40,7 +41,8 @@ const char* srcName(Src s) {
     return k[int(s)];
 }
 const char* cueName(Cue c) {
-    constexpr const char* k[] = {"speech", "speech_stop", "crowd", "crowd_event", "duck", "sfx", "whistle"};
+    constexpr const char* k[] = {"speech", "speech_stop", "crowd", "crowd_event", "duck", "sfx", "whistle",
+                                 "chant_start", "chant_volume", "chant_stop"};
     return k[int(c)];
 }
 
@@ -67,6 +69,17 @@ AudioData AudioData::load(const std::filesystem::path& gameDir, int sfxSet) {
     d.plrsBnk = formats::Bnk::parse(*d.plrs);
     d.crowdBank = formats::Bnk::parse(*d.crowdBnk);
     d.crowdCrd = formats::Crd::parse(*readFile(a / "CRWD" / "CROWD.CRD"));
+    // 0x4320B8: findfirst "<chants>\*.bnk" (ISO 9660 directory order = sorted), at most 300 banks.
+    d.chantDir = a / "CHANTS";
+    std::error_code ec;
+    for (const auto& f : std::filesystem::directory_iterator(d.chantDir, ec)) {
+        auto n = f.path().filename().string();
+        std::ranges::transform(n, n.begin(), [](unsigned char c) { return char(std::tolower(c)); });
+        if (n.size() > 4 && n.ends_with(".bnk")) d.chantBanks.push_back(n.substr(0, std::min<std::size_t>(8, n.size() - 4)));
+    }
+    std::ranges::sort(d.chantBanks);
+    if (d.chantBanks.size() > 300) d.chantBanks.resize(300);
+    if (!d.chantBanks.empty()) d.chantEam = readFile(d.chantDir / "CHANT.EAM");
     return d;
 }
 
@@ -108,6 +121,8 @@ Director::Director(const AudioData& data, Teams teams, Options opt)
     for (std::uint8_t i = 0; i < maxV; ++i) perm_[i] = i;
     for (std::size_t i = 0; i < perm_.size(); ++i) std::swap(perm_[i], perm_[rnd(maxV)]);
     for (auto& g : groups_) g.cursor = maxV ? std::uint8_t(rnd(maxV)) : 0;
+    initChants();
+    setCrowdMode(0); // 0x4A1498 at the period-0 start (0x454CC2): mode table 0x4A12D0[0x65F224 = 0] = 0
 }
 
 void Director::setFrame(std::uint32_t frame) {
@@ -432,9 +447,223 @@ void Director::crowdUpdate() {
             float(pan) / 127.0f, 1));
 }
 
-void Director::update(std::uint32_t frame) {
+void Director::update(std::uint32_t frame) { update(frame, Live{phase_, ballX_, ballZ_}); }
+
+void Director::update(std::uint32_t frame, const Live& live) {
     setFrame(frame);
     crowdUpdate();
+    chantUpdate(live);
+}
+
+// ---- chants -------------------------------------------------------------------------------------
+
+std::uint32_t Director::sfxRange(std::size_t lo) {
+    auto a = sfxU32(data_.audsfx, lo), b = sfxU32(data_.audsfx, lo + 4);
+    return a + rnd(b - a + 1);
+}
+
+void Director::initChants() {
+    // 0x431F78: name patterns of table 0x57E6E4 (16-byte entries, type at +0xC): 0 "cgener" -> 2,
+    // 1/2 "cl%04.4d" home/away league -> 0/1, 3/4 "c0%4.4d" home/away team -> 0/1. When both sides share the
+    // league (team), one random entry of the pair gets it and the other "cl000000" ("c0000000").
+    if (data_.chantBanks.empty()) return; // no CHANTS directory: chant system off (0x62BD8C), no rand drawn
+    std::array<std::string, 5> pat{"cgener"};
+    constexpr int patType[5] = {2, 0, 1, 0, 1};
+    auto fmt = [](const char* f, std::uint32_t v) { char b[16]; std::snprintf(b, sizeof b, f, v); return std::string(b); };
+    if (teams_.league[0] != teams_.league[1]) {
+        pat[1] = fmt("cl%04.4u", teams_.league[0]), pat[2] = fmt("cl%04.4u", teams_.league[1]);
+    } else {
+        auto r = rng_() & 1;
+        pat[1 + r] = fmt("cl%04.4u", teams_.league[0]), pat[2 - r] = "cl000000";
+    }
+    if (teams_.team[0] != teams_.team[1]) {
+        pat[3] = fmt("c0%4.4u", teams_.team[0]), pat[4] = fmt("c0%4.4u", teams_.team[1]);
+    } else {
+        auto r = rng_() & 1;
+        pat[3 + r] = fmt("c0%4.4u", teams_.team[0]), pat[4 - r] = "c0000000";
+    }
+    // 0x4320B8: first pattern contained in the name (strstr 0x497567) types the bank; then 0x4321E5 empties the
+    // load list in random order (rand % remaining) into generic / home / away.
+    std::vector<int> all;
+    for (const auto& n : data_.chantBanks)
+        for (int p = 0; p < 5; ++p)
+            if (n.find(pat[std::size_t(p)]) != std::string::npos) {
+                all.push_back(int(chantBanks_.size()));
+                chantBanks_.push_back({n, patType[p]});
+                break;
+            }
+    while (!all.empty()) {
+        auto i = std::size_t(rnd(std::uint32_t(all.size())));
+        int b = all[i];
+        all.erase(all.begin() + std::ptrdiff_t(i));
+        constexpr int list[3] = {2, 3, 1};
+        chantLists_[std::size_t(list[chantBanks_[std::size_t(b)].type])].push_back(b);
+    }
+    genericCursor_ = std::int64_t(chantLists_[1].size()); // 0x43223E
+}
+
+void Director::setCrowdMode(int mode) {
+    // Chant part of the setters 0x4A1508 / 0x4A1598 / 0x4A15F0 / 0x4A1628 (crowd functions 0x6673A4 and the
+    // 0x6673C4 callback are not modelled here; mode D's crowd ramp is).
+    crowdMode_ = mode;
+    switch (mode) {
+    case 0: // 0x4A1508: state 0, next type generic; one-shot handlers for triggers 0x23 / 0x24 (0x474B04)
+        chantState_ = 0, chantType_ = 2;
+        chantHooks_ = {true, true};
+        break;
+    case 2: chantState_ = 1, chantType_ = 2; break; // 0x4A15F0: no chant callback
+    case 3: chantState_ = 0; crowdRamp(0x640000, 6); break; // 0x4A1628
+    default: break;                                   // 0x4A1598: state kept
+    }
+}
+
+void Director::chantTrigger(std::uint32_t hold) {
+    // 0x4A2374: fade in rand[0x10,0x14], fade out rand[0x20,0x24] frames, volume AUDSFX u16 0x48 (the +10 / +20
+    // boost computed for state 4 is discarded at 0x4A23E7), then the next type: 60 % generic, else 63 % home.
+    auto fadeIn = sfxRange(0x10), fadeOut = sfxRange(0x20);
+    chantRequest(chantType_, fadeIn, fadeOut, hold, int(sfxU16(data_.audsfx, 0x48)));
+    chantState_ = 1;
+    if (rnd(100) < 0x3C) chantType_ = 2;
+    else chantType_ = rnd(100) < 0x3F ? 0 : 1;
+}
+
+bool Director::chantRequest(int type, std::uint32_t fadeIn, std::uint32_t fadeOut, std::uint32_t hold, int vol) {
+    // 0x4323B8: a free pool node (3), a bank by type (table 0x431E50: home 0x432510(2), away 0x432510(3),
+    // generic 0x4324B8(1); fallback generic), frame times -> timer ticks (* 100 / 60), deadline now + 350.
+    if (chantBanks_.empty() || chantPending_.size() + chantActive_.size() >= 3) return false;
+    auto now = std::int64_t(sndTick(frame_));
+    int bank = -1;
+    auto generic = [&] { // 0x4324B8: descending walk, restarting at count - 1
+        auto& l = chantLists_[1];
+        if (l.empty()) return -1;
+        genericCursor_ = genericCursor_ ? genericCursor_ - 1 : std::int64_t(l.size()) - 1;
+        return l[std::size_t(genericCursor_)];
+    };
+    if (type == 0 || type == 1) {
+        // 0x432510: first bank passing 0x432548 (not twice replayed within its 60 s window, then rand % count == 0)
+        auto& l = chantLists_[std::size_t(2 + type)];
+        for (int b : l) {
+            const auto& r = chantBanks_[std::size_t(b)];
+            if (now < r.next && r.count >= 2) continue;
+            if (rnd(std::uint32_t(l.size())) == 0) { bank = b; break; }
+        }
+    } else {
+        bank = generic();
+    }
+    if (bank < 0) bank = generic();
+    if (bank < 0) return false;
+    ChantReq q;
+    q.id = nextChant_++, q.bank = bank;
+    q.fadeIn = fadeIn * kSndHz / kFps, q.fadeOut = fadeOut * kSndHz / kFps, q.hold = hold * kSndHz / kFps;
+    q.vol = vol, q.deadline = now + 350;
+    chantPending_.push_back(q);
+    return true;
+}
+
+void Director::chantFade(std::uint32_t frames) {
+    // 0x432580: every started chant ramps to 0 over the time unless already fading out sooner; stop 200 ticks later.
+    auto t = std::int64_t(frames * kSndHz / kFps), now = std::int64_t(sndTick(frame_));
+    for (auto& q : chantActive_) {
+        if (q.state == 3 && now + t > q.end) continue;
+        if (q.state >= 2) {
+            q.seq.autovol(std::int32_t(t), 0);
+            Entry e = mk(Cue::ChantVolume, 0, "0x432580 chant fade", std::uint32_t(t));
+            e.chant = q.id, e.tick = std::uint32_t(now);
+            emit(std::move(e));
+        }
+        q.state = 3, q.end = now + t + 200;
+    }
+}
+
+void Director::chantService() {
+    // The SND sequencer steps every started chant's volume each 10 ms tick (0x49BBD4) in the sound server.
+    auto now = sndTick(frame_);
+    for (; chantNow_ < now; ++chantNow_)
+        for (auto& q : chantActive_)
+            if (q.state >= 2 && !q.stopped && q.seq.step && !q.seq.tick()) q.stopped = true;
+    // 0x43279C: the request's bank load starts (taken as complete at once), then 0x4326B0 services the first two.
+    for (auto& q : chantPending_) q.state = 1, chantActive_.push_back(q);
+    chantPending_.clear();
+    auto stop = [&](std::size_t i, bool started) {
+        if (started) {
+            Entry e = mk(Cue::ChantStop, 0, "0x4328B0 chant stop");
+            e.chant = chantActive_[i].id, e.tick = now;
+            emit(std::move(e));
+        }
+        chantActive_.erase(chantActive_.begin() + std::ptrdiff_t(i));
+    };
+    for (std::size_t i = 0; i < 2 && i < chantActive_.size(); ++i) {
+        auto& q = chantActive_[i];
+        if (q.state == 1) {
+            if (std::int64_t(now) >= q.deadline) { stop(i, false); continue; } // 0x43293E (index still advances)
+            // SNDseqplayPVB 0x49C5D8 at volume 0, then SNDseqautovol(fade in, 0x4354D0(1, vol) =
+            // vol * channel 1 (game SFX option) * 0x62C518 (100) * 127 / 1000000).
+            auto& b = chantBanks_[std::size_t(q.bank)];
+            Entry s = mk(Cue::ChantStart, 0, "0x43272F chant start");
+            s.chant = q.id, s.tick = now, s.name = b.name;
+            emit(std::move(s));
+            auto v = std::int32_t(q.vol * opt_.sfxVolume * 100 * 127 / 1000000);
+            q.seq = {};
+            q.seq.autovol(std::int32_t(q.fadeIn), v);
+            Entry e = mk(Cue::ChantVolume, v, "0x432756 chant fade in", std::uint32_t(q.fadeIn));
+            e.chant = q.id, e.tick = now;
+            emit(std::move(e));
+            q.state = 2, q.end = std::int64_t(now) + q.fadeIn + q.hold;
+            if (std::int64_t(now) >= b.next) b.count = 0, b.next = std::int64_t(now) + 6000; // 0x4328F6
+            else ++b.count;
+        } else if (q.state == 2) {
+            if (std::int64_t(now) < q.end) continue;
+            q.seq.autovol(std::int32_t(q.fadeOut), -1); // 0x43297D: below 0 stops the sequence
+            Entry e = mk(Cue::ChantVolume, -1, "0x432988 chant fade out", std::uint32_t(q.fadeOut));
+            e.chant = q.id, e.tick = now;
+            emit(std::move(e));
+            q.state = 3, q.end = std::int64_t(now) + q.fadeOut + 200;
+        } else if (q.state == 3) {
+            if (std::int64_t(now) >= q.end || q.stopped) stop(i, true);
+        }
+    }
+}
+
+void Director::chantUpdate(const Live& l) {
+    if (data_.chantBanks.empty()) return; // chant system off (no CHANTS data): keep the rand stream of the rest
+    auto frames = frame_ - std::min(frame_, lastUpdate_); // 0x65F1E0 frames this tick
+    lastUpdate_ = frame_;
+    // 0x4A18F8: mode 0 -> 1 when open play starts; modes 1/2 -> 3 at the end (phase 0x10 / 0x11).
+    if (crowdMode_ == 0 && l.phase == 9) setCrowdMode(1);
+    else if ((crowdMode_ == 1 || crowdMode_ == 2) && (l.phase == 0x10 || l.phase == 0x11)) setCrowdMode(3);
+    auto now = frame_;
+    auto timer = [&](std::size_t lo, std::uint32_t base) { chantTimer_ = base + sfxRange(lo); chantState_ = 2; };
+    switch (crowdMode_) {
+    case 0: // 0x4A2048, table 0x4A2038
+        if (chantState_ == 0) timer(0x00, now);                    // 0x4A22B4
+        else if (chantState_ == 1) timer(0x08, now);               // 0x4A22F0 (+ 0x6673B0 = 0)
+        else if (chantState_ == 2 && now >= chantTimer_ && !(chantFlags_ & 2)) chantTrigger(sfxRange(0x38)); // 0x4A2064
+        break;
+    case 1: { // 0x4A20BC, table 0x4A20AC
+        bool in = std::abs(l.ballZ) <= opt_.halfLength && std::abs(l.ballX) < opt_.halfWidth; // 0x455D98
+        if (!in || l.phase == 3) {
+            fadeSent_ = false, fadeAcc_ = 0;
+        } else if (!fadeSent_ && (fadeAcc_ += frames) > 0xF0) {
+            fadeAcc_ = 0, fadeSent_ = true;
+            chantFade(0x1A4); // 0x4A2119 -> 0x432580
+        }
+        if (chantState_ == 1) timer(0x08, now);                    // 0x4A2138
+        else if (chantState_ == 2) {                               // 0x4A215E
+            if (now >= chantTimer_ && (!in || l.phase == 3)) chantTrigger(sfxRange(0x18));
+        } else if (chantState_ == 3) {                             // 0x4A2338
+            chantTimer_ = now + sfxRange(0x28), chantState_ = 4;
+        } else if (chantState_ == 4 && now >= chantTimer_) chantTrigger(sfxRange(0x18)); // 0x4A21A7
+        break;
+    }
+    case 3: // 0x4A21EC, table 0x4A21DC
+        if (chantState_ == 0) { // 0x4A2244: chant for the leader (0x46D2C8: 0 home, 1 away, 2 draw -> home)
+            timer(0x30, now);
+            chantType_ = score_[1] > score_[0] ? 1 : 0;
+        } else if (chantState_ == 2 && now >= chantTimer_) chantTrigger(sfxRange(0x40)); // 0x4A2208
+        break;
+    default: break; // mode 2 (shoot-out): no chant callback
+    }
+    chantService(); // 0x4326A0 from the audio service 0x435554 of the match loop
 }
 
 // ---- detectors ----------------------------------------------------------------------------------
@@ -634,6 +863,10 @@ void Director::onEvent(const MatchEvent& e) {
     case T::Pass: case T::Cross: case T::Shot: case T::Header: case T::Clearance: case T::KeeperThrow: case T::KeeperKick:
         open();
         kick(e);
+        break;
+    case T::Trigger: // one-shot handlers 0x4A1698 / 0x4A16BC set 0x6673D9 bit 0 / 1 and unregister (0x474B54)
+        for (int k = 0; k < 2; ++k)
+            if (e.ev.a == 0x23 + k && chantHooks_[std::size_t(k)]) chantHooks_[std::size_t(k)] = false, chantFlags_ |= std::uint8_t(1 << k);
         break;
     case T::Possession:
         open();

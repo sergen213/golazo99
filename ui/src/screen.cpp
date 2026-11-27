@@ -161,11 +161,19 @@ std::vector<ListColumn> parseListFormat(std::string_view f) {
     return cols;
 }
 
-std::string fillTemplate(const std::string& tmpl, const std::string& value) {
-    if (tmpl.find("%o") != std::string::npos) return {}; // object column: a shape placed by screen code, no text
-    std::string out = tmpl;
-    if (auto p = out.find("%s"); p != std::string::npos) out.replace(p, 2, value);
-    return out;
+// Item parse 0x513C90: each %s / %o of a column template takes the item's next ';' field ("{}" takes none);
+// an object column (%o) names a shape placed by screen code and draws no text.
+std::string fillTemplate(const std::string& tmpl, const std::vector<std::string>& fields, std::size_t& next) {
+    std::string out;
+    bool object = false;
+    for (std::size_t k = 0; k < tmpl.size(); ++k) {
+        if (tmpl[k] == '%' && k + 1 < tmpl.size() && (tmpl[k + 1] == 's' || tmpl[k + 1] == 'o')) {
+            object |= tmpl[k + 1] == 'o';
+            if (next < fields.size()) out += fields[next];
+            ++next, ++k;
+        } else out += tmpl[k];
+    }
+    return object ? std::string() : out;
 }
 
 } // namespace
@@ -377,12 +385,13 @@ std::vector<DrawCommand> Screen::draw() {
                 if (item == l.selected && showHilite && int(i) == focus_)
                     if (const std::string* cur = firstProp(o, {"CURSORSHAPEID"})) image(o.fname, *cur, -1, ix, iy, true);
                 const auto& strs = l.items[std::size_t(item)];
-                for (std::size_t c = 0; c < columns.size() && c < strs.size(); ++c) {
+                std::size_t next = 0;
+                for (std::size_t c = 0; c < columns.size() && next < strs.size(); ++c) {
                     const ListColumn& col = columns[c];
                     const std::uint32_t st = l.status[std::size_t(item)];
                     int colour = hi ? hilited : (st & 2) ? depressed : (st & 4) ? disabled : col.colour >= 0 ? col.colour : normal;
                     int w = col.w ? col.w : iw - col.x;
-                    drawString(fillTemplate(col.tmpl, strs[c]), font, colour, col.align, {ix + col.x, iy, w, ih});
+                    drawString(fillTemplate(col.tmpl, strs, next), font, colour, col.align, {ix + col.x, iy, w, ih});
                 }
             }
             break;

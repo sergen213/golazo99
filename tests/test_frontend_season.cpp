@@ -229,6 +229,26 @@ int main() {
         const auto& f = bm.rounds[3][0]; // the final's winner is the champion
         const int hg = f.homeScore[0] + std::max(f.homeScore[1], 0), ag = f.awayScore[0] + std::max(f.awayScore[1], 0);
         if (hg != ag) CHECK(*bm.winner == (hg > ag ? f.home : f.away));
+        { // SBAR (vertical) / SBR2 (horizontal) scroll bars (class 0x51831C, TargetID AREA): a press past the thumb pages
+          // the bracket (OMSBAR_PAGEDOWN / PAGERIGHT, 0x51B775 / 0x51B37E), a thumb drag sets its position (SETPOSV)
+            auto& s = fe.screen();
+            (void)s.draw();
+            const int areaH = s.layout().object("AREA")->height, areaW = s.layout().object("AREA")->width;
+            std::printf("bracket scroll: content %dx%d, limits %d,%d\n", bm.contentW, bm.contentH, bm.maxX, bm.maxY);
+            CHECK(bm.contentH > areaH && bm.maxY == bm.contentH + 20 - areaH); // 8 brackets in round 0: TELLHEIGHT - 20
+            const ui::Rect v = s.bounds(s.find("SBAR")), h = s.bounds(s.find("SBR2"));
+            fe.pointerMove(v.x + 6, v.y + v.h - 10), fe.pointerDown(v.x + 6, v.y + v.h - 10), fe.pointerUp(v.x + 6, v.y + v.h - 10);
+            CHECK(bm.scrollY == std::min(100, bm.contentH - areaH));
+            const ui::Screen::ScrollBarGeom g = s.scrollBar(s.find("SBAR"));
+            CHECK(g.thumb > g.start);
+            const int ty = v.y + int(g.thumb) + 5;
+            fe.pointerMove(v.x + 6, ty), fe.pointerDown(v.x + 6, ty), fe.pointerMove(v.x + 6, ty - 1000), fe.pointerUp(v.x + 6, ty - 1000);
+            CHECK(bm.scrollY == 0 && s.scrollBar(s.find("SBAR")).thumb == g.start);
+            if (bm.maxX > 0) {
+                fe.pointerMove(h.x + h.w - 10, h.y + 6), fe.pointerDown(h.x + h.w - 10, h.y + 6), fe.pointerUp(h.x + h.w - 10, h.y + 6);
+                CHECK(bm.scrollX == std::min(100, bm.contentW - areaW));
+            }
+        }
         if (const char* dir = std::getenv("F99_SHOT_DIR")) {
             const auto png = formats::encodePng(ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe.draw()));
             std::ofstream(std::string(dir) + "/scpknoc_ko.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));

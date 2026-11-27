@@ -6,6 +6,9 @@
 #include "f99/log.hpp"
 
 #include <algorithm>
+#include <bit>
+#include <cmath>
+#include <cstdio>
 #include <cctype>
 #include <charconv>
 #include <chrono>

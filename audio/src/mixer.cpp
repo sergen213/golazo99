@@ -5,6 +5,7 @@
 #include <AL/alext.h>
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <format>
 #include <stdexcept>
 
@@ -73,13 +74,17 @@ Mixer::~Mixer() {
     alcCloseDevice(static_cast<ALCdevice*>(device_));
 }
 
-SoundId Mixer::play(const formats::Pcm& pcm, float gain, bool loop) {
+SoundId Mixer::play(const formats::Pcm& pcm, float gain, bool loop, std::optional<std::pair<std::uint32_t, std::uint32_t>> loopRange) {
     std::lock_guard lk(mu_);
     auto v = std::make_unique<Voice>();
     v->id = nextId_++;
     v->buffers.resize(1);
     alGenBuffers(1, v->buffers.data());
     alBufferData(v->buffers[0], alFormat(pcm.channels), pcm.samples.data(), ALsizei(pcm.samples.size() * 2), ALsizei(pcm.sampleRate));
+    if (loop && loopRange && loopRange->first < loopRange->second && loopRange->second <= pcm.frames()) {
+        ALint pts[2] = {ALint(loopRange->first), ALint(loopRange->second)}; // set before the buffer is attached
+        alBufferiv(v->buffers[0], AL_LOOP_POINTS_SOFT, pts);
+    }
     alGenSources(1, &v->source);
     alSourcei(v->source, AL_BUFFER, ALint(v->buffers[0]));
     alSourcei(v->source, AL_LOOPING, loop ? AL_TRUE : AL_FALSE);
@@ -174,6 +179,16 @@ void Mixer::setGain(SoundId id, float gain) {
     std::lock_guard lk(mu_);
     for (auto& v : voices_)
         if (v->id == id) alSourcef(v->source, AL_GAIN, gain);
+}
+
+void Mixer::setPan(SoundId id, float pan) {
+    std::lock_guard lk(mu_);
+    pan = std::clamp(pan, -1.0f, 1.0f);
+    for (auto& v : voices_)
+        if (v->id == id) {
+            alSourcei(v->source, AL_SOURCE_RELATIVE, AL_TRUE);
+            alSource3f(v->source, AL_POSITION, pan, 0.0f, -std::sqrt(1.0f - pan * pan));
+        }
 }
 
 void Mixer::setMasterGain(float gain) {

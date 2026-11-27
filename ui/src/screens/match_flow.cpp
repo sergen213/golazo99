@@ -194,6 +194,17 @@ std::array<int, 2> stadiumTeams(const gameplay::Game& g) {
     return t;
 }
 
+// 0x48DA50 per side: league 0x2D (national teams) -> crest "%04d" (0x488DB8), clubs "0000" with palette entries
+// 2/1/0 = kit colours 0x48D9D0 (= the 0x51F8B5 swatch, gameplay::teamSwatch).
+void paintTeamFlag(Screen& s, const gameplay::Game& g, const char* flg, int t) {
+    if (t < 0 || std::size_t(t) >= g.data.db.teams.size()) return;
+    auto sw = gameplay::teamSwatch(g.data, std::size_t(t));
+    if (sw.club) {
+        s.setShapeName(flg, "0000");
+        for (int e = 0; e < 3; ++e) s.setPaletteEntry(flg, e, sw.palette[std::size_t(e)]);
+    } else s.setShapeName(flg, std::format("{:04d}", sw.teamId));
+}
+
 bool cycle(std::uint8_t& v, int n, int dir) {
     v = std::uint8_t(dir == 0 ? (v + 1) % n : (v == 0 ? n - 1 : v - 1));
     return true;
@@ -309,24 +320,14 @@ void paintControllers(FrontEnd& fe) {
             s.show(kHl[c][r], on);
         }
     for (const char* t : {"TMM1", "TMM2", "TMM3", "TMM4"}) s.show(t, false);
-    // FLG1/FLG2 (FCONTROL init 0x46611F): Training hides both; else 0x48DA50 per side (objects 0x58641C): league 0x2D
-    // (national teams) -> crest "%04d", clubs "0000" with palette entries 2/1/0 = kit colours 0x48D9D0 (= the
-    // 0x51F8B5 swatch, gameplay::teamSwatch); teams = the selection (friendly / golden goal) or the fixture.
+    // FLG1/FLG2 (FCONTROL init 0x46611F): Training hides both; else 0x48DA50 per side (objects 0x58641C), teams = the
+    // selection (friendly / golden goal) or the fixture.
     const auto& g = fe.game();
     const auto teams = stadiumTeams(g);
     for (int side = 0; side < 2; ++side) {
         const char* flg = side == 0 ? "FLG1" : "FLG2";
-        if (g.mode == GameMode::Training) {
-            s.show(flg, false);
-            continue;
-        }
-        int t = teams[std::size_t(side)];
-        if (t < 0 || std::size_t(t) >= g.data.db.teams.size()) continue;
-        auto sw = gameplay::teamSwatch(g.data, std::size_t(t));
-        if (sw.club) {
-            s.setShapeName(flg, "0000");
-            for (int e = 0; e < 3; ++e) s.setPaletteEntry(flg, e, sw.palette[std::size_t(e)]);
-        } else s.setShapeName(flg, std::format("{:04d}", sw.teamId));
+        if (g.mode == GameMode::Training) s.show(flg, false);
+        else paintTeamFlag(s, g, flg, teams[std::size_t(side)]);
     }
 }
 

@@ -489,10 +489,14 @@ void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 hea
             l.add({shirt, tmInitialName(g, p.id), posName, g.data.string(std::size_t(st)), ye ? yn : "NULL", re ? rn : "NULL"});
         } else if (fe.currentName() == "TMPOSITN") {
             // Row callback 0x48F670: only starters (+0x44 0) off slot 0 (+0x40 != 0) get a row, "%d;%s%s;%s"
-            // (0x570B8C) = shirt, initial + name, slot position name. LST1 has no Format, so the list draws no text.
+            // (0x570B8C) = shirt, initial + name, slot position name.
             if (p.status != 0 || p.slot == 0) continue;
-            l.add({"", shirt, tmInitialName(g, p.id), posName});
-        } else l.add({shirt, tmName(g, p.id), posName, ""});
+            l.add({shirt, tmInitialName(g, p.id), posName});
+        } else { // TMKICKRS row callback 0x48ECCC: starters only, "%d;%s%s;%s%s" (0x570B64) = shirt, initial + name,
+                 // slot position, ";%s" of table 0x48ECB8[+0x44] (always status 0 here: Playing 0x6F9)
+            if (p.status != 0) continue;
+            l.add({shirt, tmInitialName(g, p.id), posName, g.data.string(0x6F9)});
+        }
         if (fe.currentName() == "TMSTART" && (p.flags & 7)) l.status.back() |= 4; // 0x4919C0 -> 0x4915C4(status 4)
     }
     l.selected = std::clamp(keep, 0, std::max(0, l.size() - 1));
@@ -555,8 +559,7 @@ void paintTakers(FrontEnd& fe) { // 0x48EDA4
         for (int r = 0; r < (list ? 5 : 4); ++r) {
             std::size_t o = 0x154 + std::size_t(list ? 4 + r : r) * 2;
             std::uint16_t id = std::uint16_t(b[o] | b[o + 1] << 8);
-            auto pi = g.data.playerIndex(id);
-            l.add({"", pi == std::size_t(-1) ? std::string() : g.data.playerName(pi)});
+            l.add({tmInitialName(g, id)}); // "%c." initial + name (0x570B60 / 0x570B74)
         }
         l.selected = std::clamp(keep, 0, l.size() - 1);
     }
