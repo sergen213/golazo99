@@ -73,6 +73,9 @@ void MatchDemo::settle(int ticks) {
     for (int i = 0; i < ticks; ++i) tick();
 }
 
-const render::Frame& MatchDemo::frame(bool enhanced) { return scene->build(snapshot, camera.camera(), enhanced, camera.yaw()); }
+const render::Frame& MatchDemo::frame(bool enhanced) {
+    scene->setFrameMs(16); // shortcut: assumes 60 Hz presents for the weather particles; the demo has no frame clock
+    return scene->build(snapshot, camera.camera(), enhanced, camera.yaw());
+}
 
 } // namespace f99::app

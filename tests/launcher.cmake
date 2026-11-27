@@ -11,4 +11,10 @@ if(TARGET fifa99-launcher)
   add_test(NAME test_launcher_selftest COMMAND fifa99-launcher --self-test)
   set_tests_properties(test_launcher_selftest PROPERTIES ENVIRONMENT
     "QT_QPA_PLATFORM=offscreen;ASAN_OPTIONS=detect_leaks=0;XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/selftest/config;XDG_DATA_HOME=${CMAKE_CURRENT_BINARY_DIR}/selftest/data;XDG_STATE_HOME=${CMAKE_CURRENT_BINARY_DIR}/selftest/state;F99_GAME_DIR=${F99_GAME_DIR}")
+  if(F99_GAME_DIR)
+    # Headless Validate of the original game files: exit 0 = playable.
+    add_test(NAME test_launcher_validate COMMAND fifa99-launcher --validate ${F99_GAME_DIR})
+    set_tests_properties(test_launcher_validate PROPERTIES ENVIRONMENT
+      "XDG_CONFIG_HOME=${CMAKE_CURRENT_BINARY_DIR}/selftest/config;ASAN_OPTIONS=detect_leaks=0")
+  endif()
 endif()

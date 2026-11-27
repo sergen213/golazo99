@@ -5,7 +5,9 @@
 #include "f99/log.hpp"
 
 #include <charconv>
+#include <chrono>
 #include <stdexcept>
+#include <thread>
 
 namespace f99::app {
 
@@ -96,6 +98,26 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
             int n = 0;
             std::from_chars(arg.data(), arg.data() + arg.size(), n);
             for (int i = 0; i < n; ++i) frame();
+        } else if (cmd == "sleep" || cmd == "waitmatch") { // real time (network peers): 20 ms frames for <arg> ms;
+            int n = 0;                                    // waitmatch stops early once a kick-off is requested
+            std::from_chars(arg.data(), arg.data() + arg.size(), n);
+            for (int t = 0; t < n && !(cmd == "waitmatch" && fe.hasMatchRequest()); t += 20) {
+                frame();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
+        } else if (cmd == "waitrows" || cmd == "waitscreen") { // real time: waitrows:LIST,N,MS until LIST has N rows;
+            const auto c1 = arg.find(',');                     // waitscreen:NAME,MS until NAME is current. Timeout throws.
+            const auto c2 = cmd == "waitrows" ? arg.find(',', c1 + 1) : c1;
+            const std::string_view what = arg.substr(0, c1);
+            int rows = 0, ms = 0;
+            if (cmd == "waitrows") std::from_chars(arg.data() + c1 + 1, arg.data() + c2, rows);
+            std::from_chars(arg.data() + c2 + 1, arg.data() + arg.size(), ms);
+            auto ready = [&] { return cmd == "waitrows" ? fe.screen().find(what) >= 0 && fe.screen().list(what).size() >= rows : fe.currentName() == what; };
+            for (int t = 0; !ready(); t += 20) {
+                if (t >= ms) throw std::runtime_error("fe-script: '" + std::string(step) + "' timed out on " + fe.currentName());
+                frame();
+                std::this_thread::sleep_for(std::chrono::milliseconds(20));
+            }
         } else if (cmd == "goto") {
             fe.gotoScreen(arg);
             frame();
@@ -131,6 +153,8 @@ void logMatch(const gameplay::MatchSetup& m, const gameplay::Game& g) {
 
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings) {
     FrontEndScene scene(run.gameDir, run.start);
+    scene.fe().netConfig.port = run.netPort;
+    scene.fe().netConfig.direct = run.netJoin;
     scene.setOutputSize(run.width, run.height);
     if (!run.screenshot.empty()) {
         auto renderer = render::createVulkanRenderer(cfg, settings);
@@ -142,7 +166,18 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         runFrontEndScript(scene, run.script, shoot);
         if (auto m = scene.fe().takeMatchRequest()) {
             logMatch(*m, scene.game());
-            if (run.matchTicks >= 0) { // play the requested match offscreen, then back to the front end
+            if (auto* ng = scene.fe().netGame.get(); ng && ng->session && ng->session->state() == net::State::Running) {
+                // network game: the lockstep match headless with idle local pads; both machines log the final hash
+                const long ticks = run.matchTicks > 0 ? run.matchTicks : 0;
+                const auto h = runNetMatchHeadless(*ng->session, run.gameDir, ticks, "");
+                if (h) log::info("net: ran {} ticks, state hash {:016x}", ng->session->executed(), *h);
+                else log::error("net: match ended: {}", ng->session->endReason());
+                const std::uint64_t until = net::nowMs() + 1000; // let the peer get our last records
+                while (!ng->session->settled() && net::nowMs() < until) ng->session->poll(net::nowMs()), std::this_thread::sleep_for(std::chrono::milliseconds(2));
+                scene.fe().endNetGame();
+                scene.fe().matchFinished(false);
+                scene.fe().tick(20);
+            } else if (run.matchTicks >= 0) { // play the requested match offscreen, then back to the front end
                 MatchOffscreen o;
                 o.gameDir = run.gameDir;
                 o.maxTicks = run.matchTicks;
@@ -221,7 +256,16 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
             mo.radar = ob[gameplay::opt::Radar] != 0, mo.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
             if (feAudio) feAudio->attach(nullptr), mixer.reset(); // the match opens its own Mixer
+            net::Session* ns = scene.fe().netGame && scene.fe().netGame->session && scene.fe().netGame->session->state() == net::State::Running
+                                   ? scene.fe().netGame->session.get() : nullptr;
+            if (ns) { // network game: this machine's devices are its roster entry (keyboard, then gamepads)
+                mo.net = ns;
+                const auto& mine = ns->roster()[std::size_t(ns->machine())].sides;
+                for (std::size_t i = 0; i < input.devices().size(); ++i)
+                    input.assign(input.devices()[i].id, i < mine.size() ? (mine[i] ? input::Side::Away : input::Side::Home) : input::Side::None);
+            }
             const auto r = playMatch(*renderer, window, input, run.gameDir, *m, mo);
+            if (ns) scene.fe().endNetGame();
             if (feAudio) {
                 try {
                     mixer = std::make_unique<audio::Mixer>();

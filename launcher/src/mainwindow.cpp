@@ -62,13 +62,10 @@ MainWindow::MainWindow() {
         QWidget* (*make)(Context&);
     };
     const P pages[] = {
-        {"Game files", "folder-open", makeGameFilesPage},
-        {"Graphics", "video-display", makeGraphicsPage},
-        {"Audio", "audio-volume-high", makeAudioPage},
-        {"Controls", "input-gaming", makeControlsPage},
-        {"Saves", "document-save", makeSavesPage},
-        {"Logs", "text-x-generic", makeLogsPage},
-        {"Troubleshooting", "help-about", makeTroubleshootingPage},
+        {"Game files", "folder-open", makeGameFilesPage}, {"Graphics", "video-display", makeGraphicsPage},
+        {"Audio", "audio-volume-high", makeAudioPage},    {"Controls", "input-gaming", makeControlsPage},
+        {"Network", "network-wired", makeNetworkPage},    {"Saves", "document-save", makeSavesPage},
+        {"Logs", "text-x-generic", makeLogsPage},         {"Troubleshooting", "help-about", makeTroubleshootingPage},
     };
     for (auto& p : pages) {
         nav_->addItem(new QListWidgetItem(QIcon::fromTheme(p.icon), p.name));
@@ -149,8 +146,10 @@ void MainWindow::play() {
     });
     connect(game_, &QProcess::errorOccurred, this,
             [this](QProcess::ProcessError) { status_->setText("Cannot start fifa99: " + game_->errorString()); });
-    game_->start(QString::fromStdString(exe.string()), {});
-    status_->setText("Running " + QString::fromStdString(exe.string()) + " — log: " + log);
+    QStringList args;
+    for (auto& a : gameArguments(ctx_.settings)) args << QString::fromStdString(a);
+    game_->start(QString::fromStdString(exe.string()), args);
+    status_->setText("Running " + QString::fromStdString(exe.string()) + " " + args.join(' ') + " — log: " + log);
 }
 
 } // namespace f99::launcher

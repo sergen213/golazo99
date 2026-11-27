@@ -855,16 +855,17 @@ void State206(World& w, int pid) {
             w.emit(EventType::Catch, p.team, pid);
             Team_keeperTouch_4D7218(w, pid, 6, 2);
         }
-        if (!a) return;
-        if (w.ball.possessor == -1 && w.ball.prevPossessor == pid) {
+        if (a) { // 0x53C0C1 -> 0x53C14A
+            nextSub(p, 2);
+            return;
+        }
+        if (w.ball.possessor == -1 && w.ball.prevPossessor == pid) { // 0x53C0C7: knock a nearby opponent
             std::int32_t d = 0;
             const int n = Team_nearestPlayer_4523E4(w, p.posI, t.opponent, 0xff, &d);
             if (d < 0x40) {
                 const std::int32_t hy = w.ball.posI.y < 0x72 ? w.ball.posI.y : 0x72;
                 Player_setState(w, n, 0x81, 0x31, knockAngle(w, pid, n, hy), false, false);
             }
-        } else {
-            nextSub(p, 2);
         }
         return;
     }

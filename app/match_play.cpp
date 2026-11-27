@@ -323,29 +323,84 @@ void MatchPlay::attachAudio(audio::Mixer* mixer) {
     if (mixer) audioPlayer_ = std::make_unique<audio::match::Player>(*mixer, *audioData_);
 }
 
+// One present of the loop. The 13 presents of 0x4051B4 block it (no sim or replay tick); then the
+// fade-cut's hidden ticks, the tick mode 5 dead ticks, or one MatchLoop_stepTick 0x41B8AC.
 bool MatchPlay::tick() {
     if (runner_->finished()) return false;
-    if (wipe_ > 0) { // 0x4051B4 blocks the loop for its 13 presents: no sim or replay tick runs meanwhile
-        --wipe_;
-        ++ticks_;
-        return true;
+    ++ticks_;
+    if (wipe_ > 0) { // presents k = 0..12: k = 0 follows the tick that started it, so 12 ticks are blocked
+        if (--wipe_ > 0) return true;
+        if (wipeIn_) black_ = false;
     }
+    bool more = true;
+    if (cutHidden_ > 0) {
+        // 0x41BCB4: MatchLoop_stepTick until 0x42E658 passes start + 30 (0x42E618 adds 3 per tick) =
+        // 10 ticks, nothing drawn. An auto replay switched in here leaves its transition (state 1,
+        // 0x40422C) for the next render, so tick mode 3 waits (0x41BB83, 0x57C630 = 0) for the rest.
+        if (!cutReplay_) more = stepTick(true).more;
+        if (--cutHidden_ == 0) finishCut();
+    } else if (deadTicks_ > 0) {
+        // Tick mode 5 (0x41BC04: back to the saved mode once 0x5B3738 == 0x5B373C): two ticks of 0x41B943,
+        // then the 5 -> 0 change tick (0x41B95D), which does not count.
+        if (--deadTicks_ > 0) ++steps_, cutFlag_ = false;
+    } else {
+        const Step s = stepTick(false);
+        more = s.more;
+        // 0x41B80D..0x41B822 after a tick that returned 1 -> 0x41BC5C: cut when flagged, not already busy
+        // (0x57C650) and in tick mode 0; otherwise the flag is dropped.
+        if (s.ran) {
+            if (cutFlag_ && replay_.mode() == pr::ReplayDirector::Mode::Play && !replay_.holding()) {
+                startWipe(false); // 0x404588(0) after drawing the frame ([0x5B372C])
+                cutHidden_ = 10;
+            } else cutFlag_ = false;
+        }
+    }
+    if (fadeInAt_ >= 0 && steps_ >= fadeInAt_) startWipe(true); // state 3: 0x404135 -> 0x404550(7)
+    return more;
+}
+
+// 0x41BCE3 after the hidden ticks: a pending auto replay starts at once (0x41B9CC, tick mode 3; or, if
+// the hidden ticks already switched to mode 3, its transition runs at the next render); otherwise
+// 0x404274(1, 7) (fade-in after the next counted tick) and 0x41B628(0, 2) (tick mode 5 for 2 ticks).
+// The flag is cleared, so triggers fired during the hidden ticks are lost (0x41BD2F).
+void MatchPlay::finishCut() {
+    cutFlag_ = false;
+    if (std::exchange(cutReplay_, false)) {
+        enterReplay();
+    } else if (replay_.type() == 1 && replay_.mode() == pr::ReplayDirector::Mode::Play) {
+        // 0x41BCFB: 0x41B9CC at once and tick mode 3, so only the 3 -> 2 change tick follows — what the
+        // director's mode switch amounts to when made at the end of this tick.
+        replay_.selectMode(false);
+        enterReplay(false);
+    } else {
+        fadeInAt_ = steps_ + 1;
+        deadTicks_ = 3;
+    }
+}
+
+// MatchLoop_stepTick 0x41B8AC: MatchLoop_selectMode 0x41BA40, then the mode's step. `hidden` = inside the
+// fade-cut loop, where a replay transition cannot run (no render).
+MatchPlay::Step MatchPlay::stepTick(bool hidden) {
     if (replayEnabled_) {
         // MatchLoop_selectMode 0x41BA40: an auto replay request switches to tick mode 2; the clip's end or
         // the pause event (0x460E44(0xD) == 1, 0x41BB49) returns to play.
         const bool skip = std::exchange(skipRequest_, false);
         const auto mode = replay_.selectMode(skip);
-        if (replay_.startedAuto) enterReplay();
+        if (replay_.startedAuto) {
+            if (hidden) {
+                cutReplay_ = true;
+                return {};
+            }
+            enterReplay();
+        }
         if (replay_.stoppedAuto) leaveReplay();
         if (mode != pr::ReplayDirector::Mode::Play) {
+            const bool ran = !replay_.holding();
             replayTick();
-            ++ticks_;
-            return true;
+            if (ran) ++steps_;
+            return {true, ran};
         }
-        if (replay_.holding()) { // the tick-mode switch back to play runs nothing (0x41B95D, mode 3)
-            ++ticks_;
-            return true;
-        }
+        if (replay_.holding()) return {}; // the tick-mode switch back to play runs nothing (0x41B95D, mode 3)
     }
     bool more;
     {
@@ -353,7 +408,7 @@ bool MatchPlay::tick() {
         more = runner_->tick();
     }
     if (perf) perf->add(perf::M::Ticks, 1);
-    ++ticks_;
+    ++steps_;
     const sim::World& w = world();
     if (director_) {
         perf::Scope t(perf, perf::M::Audio);
@@ -366,8 +421,11 @@ bool MatchPlay::tick() {
         // handlers' busy polls, then the tick's record (MatchLoop_stepTick 0x41B904 -> 0x44DD44).
         for (; triggersSeen_ < w.events.size(); ++triggersSeen_) {
             const sim::SimEvent& e = w.events[triggersSeen_];
-            if (e.type == sim::EventType::Trigger)
-                replay_.onTrigger(e.a, std::int32_t(e.frame), (w.opt.rules & 0x20) != 0, w.opt.gameMode, w.match.restartType);
+            if (e.type != sim::EventType::Trigger) continue;
+            replay_.onTrigger(e.a, std::int32_t(e.frame), (w.opt.rules & 0x20) != 0, w.opt.gameMode, w.match.restartType);
+            // Immediate handler 0x41BC50 (registered by 0x41BD54). Lockstep play (replay off) keeps the cut out:
+            // its presents would cost lockstep frames.
+            if (e.a == 0xc || e.a == 0x21 || e.a == 0x24 || e.a == 0x30) cutFlag_ = true;
         }
         replay_.pollTicked(pollingTrigger(w), w.time.totalFrames, w.match.restartType, w.opt.gameMode);
         recordOf(w, replay_.buffer.beginRecord());
@@ -385,7 +443,7 @@ bool MatchPlay::tick() {
         if (camera.exeMode() != before) log::info("camera: mode {} -> {} at tick {}", before, camera.exeMode(), ticks_);
     }
     scriptCamTick();
-    return more;
+    return {more, true};
 }
 
 // Camera director 0x467268: trigger 0x2D -> camera mode 0x19 (0x45A4C4; init 0x4E7E94 saves the FOV),
@@ -426,9 +484,12 @@ render::Camera MatchPlay::viewCamera() const {
 }
 
 // 0x41B9CC: save the gameplay camera and restore the replay camera (0x436D00), camera mode 0
-// (0x436B38(0) -> Cam_queueMode; a mode change snaps).
-void MatchPlay::enterReplay() {
-    startWipe();
+// (0x436B38(0) -> Cam_queueMode; a mode change snaps). `wipe` = reached through the transition (state 1
+// fade-out first); the fade-cut calls it directly on a black screen. Tick mode 3 then sets 0x404274(5, 7)
+// (0x41BB9D): the fade-in follows 5 counted ticks later.
+void MatchPlay::enterReplay(bool wipe) {
+    if (wipe) startWipe(false);
+    fadeInAt_ = steps_ + 5;
     gameCamera_ = camera;
     if (replayCameraSaved_) camera = replayCamera_;
     replayCameraSaved_ = true;
@@ -439,9 +500,10 @@ void MatchPlay::enterReplay() {
 }
 
 // 0x41BA00 / 0x436698: replay camera kept for the next replay, gameplay camera back with a snap
-// (0x44DBC8: 0x589C50 |= 0x400002).
+// (0x44DBC8: 0x589C50 |= 0x400002). Fade-in 5 counted (sim) ticks later, as for enterReplay.
 void MatchPlay::leaveReplay() {
-    startWipe();
+    startWipe(false);
+    fadeInAt_ = steps_ + 5;
     replayCamera_ = camera;
     camera = gameCamera_;
     camera.reset();
@@ -528,33 +590,62 @@ void MatchPlay::replayTick() {
     camera.tick(cur_, replay_.cameraFrames() >> 16);
 }
 
-// Transition 0x40422C -> 0x404588 -> 0x4051B4 (type 0, fade out): the last frame is captured (0x404C00,
-// 128-pixel tiles) and drawn modulated by grey b = 0xFF - (k * 0xFF / 9) for k = 0..9, then three black
-// presents (0x40530E), before the callback (0x41B9CC / 0x41BA00) switches. Drawn here as a black overlay
-// of alpha 0xFF - b over the frozen frame. The exe blocks its loop during the 13 presents: tick() counts
-// them down (one present per 60 Hz tick) without stepping the sim or the replay, headless runs too.
-void MatchPlay::startWipe() {
+// Transition 0x4051B4 (13 presents): the frame just drawn is captured (0x404C00, 128-pixel tiles) and
+// redrawn (0x404F70) modulated by grey g = k * 0xFF / 9 for k = 0..9 — 0xFF - g for the fade-out types,
+// g for the fade-in types 6/7/8 (0x404D48) — then three presents black (fade-out) or at full brightness
+// (fade-in, 0x40530E). Drawn as a black overlay of alpha 0xFF - grey over the frozen frame. The exe blocks
+// its loop during the 13 presents: tick() counts them down (one present per tick) without stepping the
+// sim or the replay, headless runs too. Between a fade-out and its fade-in nothing is flipped (0x403E0A:
+// state 3 -> 0x41A968), so the screen stays black.
+void MatchPlay::startWipe(bool fadeIn) {
     wipe_ = 13;
+    wipeIn_ = fadeIn;
+    fadeInAt_ = -1;
+    if (!fadeIn) black_ = true;
     if (!scene_) return;
     wipeSnap_ = cur_;
     wipeCam_ = viewCamera();
     wipeYaw_ = scriptCam_.active() ? scriptCam_.yaw() : camera.yaw();
 }
 
+const render::Frame& MatchPlay::overlaid(const pr::MatchSnapshot& s, const render::Camera& cam, int yaw, bool enhanced, std::uint8_t alpha, bool redraw) {
+    wipeFrame_ = scene_->build(s, cam, enhanced, yaw, redraw);
+    wipeUi_ = wipeFrame_.ui ? *wipeFrame_.ui : render::SpriteBatch{};
+    wipeUi_.setAnchor(render::SpriteBatch::Anchor::Stretch); // enhanced widescreen: the fade covers the whole screen
+    wipeUi_.draw(0, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight}, {0, 0, 1, 1}, render::packRgba(0, 0, 0, alpha));
+    wipeFrame_.ui = &wipeUi_;
+    return wipeFrame_;
+}
+
+int MatchPlay::screenGrey() const {
+    if (wipe_ > 0) {
+        const int k = 13 - wipe_; // present k of 0..12 (tick() advances it)
+        const int g = k < 10 ? (k * 0xFF / 9) & 0xFF : 0xFF;
+        return wipeIn_ ? g : 0xFF - g;
+    }
+    return black_ ? 0 : 0xFF;
+}
+
 const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     if (!scene_) throw std::logic_error("MatchPlay::frame without attachRenderer");
     const double t0 = perf ? perf::nowMs() : 0;
     perf::AllocScope a(perf, perf::M::SceneAllocs);
-    if (wipe_ > 0) {
-        const int k = 13 - wipe_; // present k of 0..12 (tick() advances it)
-        const int b = k < 10 ? 0xFF - ((k * 0xFF / 9) & 0xFF) : 0;
-        wipeFrame_ = scene_->build(wipeSnap_, wipeCam_, enhanced, wipeYaw_);
-        wipeUi_ = wipeFrame_.ui ? *wipeFrame_.ui : render::SpriteBatch{};
-        wipeUi_.setAnchor(render::SpriteBatch::Anchor::Stretch); // enhanced widescreen: the fade covers the whole screen
-        wipeUi_.draw(0, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight}, {0, 0, 1, 1}, render::packRgba(0, 0, 0, std::uint8_t(0xFF - b)));
-        wipeFrame_.ui = &wipeUi_;
-        return wipeFrame_;
-    }
+    // Frame milliseconds 0x57D4E0 (MatchLoop 0x41B791..0x41B854): the interval since the previous frame when
+    // below 200 ms (game time here: ticks + alpha at 30 Hz); on the instant replay screen speed >> 11, 0 at a
+    // clip end it would run past.
+    const double t = (double(ticks_) + std::clamp(alpha, 0.0f, 1.0f)) * 1000.0 / 30.0;
+    int ms = int(t - lastFrameT_);
+    lastFrameT_ = t;
+    if (replay_.mode() == pr::ReplayDirector::Mode::User) {
+        ms = replay_.speed() >> 11;
+        const int pos = replay_.progressPercent();
+        if ((pos == 0 && ms < 0) || (pos == 100 && ms > 0)) ms = 0;
+        scene_->setFrameMs(ms);
+    } else if (ms < 200) scene_->setFrameMs(ms);
+    if (wipe_ > 0) return overlaid(wipeSnap_, wipeCam_, wipeYaw_, enhanced, std::uint8_t(0xFF - screenGrey()), true);
+    // Black while a fade-in is pending: the scene is still drawn (not flipped, 0x403E0A); not at all in the
+    // fade-cut's hidden ticks.
+    if (black_) return overlaid(cur_, viewCamera(), scriptCam_.active() ? scriptCam_.yaw() : camera.yaw(), enhanced, 0xFF, cutHidden_ > 0);
     const pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
     const render::Frame& f = scene_->build(s, viewCamera(), enhanced, scriptCam_.active() ? scriptCam_.yaw() : camera.yaw());
     if (perf) {
@@ -584,40 +675,6 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const std:
 }
 
 // ------------------------------------------------------------------------------------- network match
-
-std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r) {
-    std::vector<std::uint8_t> b;
-    auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(std::uint8_t(v >> (8 * i))); };
-    u32(std::uint32_t(r.home)), u32(std::uint32_t(r.away)), u32(r.seed), u32(std::uint32_t(r.halfIndex)), u32(std::uint32_t(r.options.size()));
-    b.insert(b.end(), r.options.begin(), r.options.end());
-    return b;
-}
-
-std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b) {
-    if (b.size() < 20) return std::nullopt;
-    auto u32 = [&](std::size_t o) { return std::uint32_t(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | std::uint32_t(b[o + 3]) << 24); };
-    NetRecipe r;
-    r.home = int(u32(0)), r.away = int(u32(4)), r.seed = u32(8), r.halfIndex = int(u32(12));
-    if (b.size() != 20 + std::size_t(u32(16)) || r.halfIndex < -1 || r.halfIndex > 6) return std::nullopt;
-    r.options.assign(b.begin() + 20, b.end());
-    return r;
-}
-
-gameplay::MatchSetup recipeSetup(const std::filesystem::path& gameDir, const NetRecipe& r) {
-    gameplay::Game g = gameplay::Game::load(gameDir);
-    if (r.options.size() == g.options.raw.size()) std::copy(r.options.begin(), r.options.end(), g.options.raw.begin());
-    if (r.halfIndex >= 0) g.options.raw[gameplay::opt::HalfLength] = std::uint8_t(r.halfIndex);
-    const int teams = int(g.data.db.teams.size());
-    if (r.home < 0 || r.home >= teams || r.away < 0 || r.away >= teams) throw std::runtime_error("net: team index out of range");
-    g.mode = gameplay::GameMode::Friendly;
-    g.selection.sides[0].team = r.home;
-    g.selection.sides[1].team = r.away;
-    g.selection.sides[1].kit = 1;
-    g.selection.controllerSides = {-1}; // bindings come from the roster (netBindings), not from this
-    g.seed = r.seed;
-    return gameplay::makeMatchSetup(g);
-}
-
 std::vector<sim::HumanBinding> netBindings(const std::vector<net::RosterEntry>& roster) {
     std::vector<sim::HumanBinding> out;
     for (const net::PadRef& p : net::controllerMap(roster)) {
@@ -651,10 +708,10 @@ int netAdvance(MatchPlay& m, net::Session& s, const net::Record* local, std::uin
 }
 
 std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const std::filesystem::path& gameDir, long maxTicks, const std::string& inputScript) {
-    auto now = [] { return std::uint64_t(SDL_GetTicks()); }; // the same clock as the lobby (session timeouts)
-    const auto recipe = decodeNetRecipe(s.setup());
+    auto now = [] { return net::nowMs(); }; // the session clock (the lobby and the front end use it too)
+    const auto recipe = gameplay::decodeNetRecipe(s.setup());
     if (!recipe) throw std::runtime_error("net: malformed match setup from host");
-    MatchPlay match(gameDir, recipeSetup(gameDir, *recipe), netBindings(s.roster()));
+    MatchPlay match(gameDir, gameplay::netRecipeSetup(gameplay::Game::load(gameDir), *recipe), netBindings(s.roster()));
     std::multimap<long, std::pair<std::size_t, std::uint32_t>> script; // "<tick> <slot> <bits hex>"
     if (!inputScript.empty()) {
         std::ifstream f(inputScript);
@@ -952,7 +1009,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     render::TextureId pauseTex = 0;
     render::SpriteBatch overlay;
     TickClock clock;
-    std::uint64_t last = SDL_GetTicks();
+    std::uint64_t last = net::nowMs(); // the session clock: a network game's session was polled with it already
     std::uint32_t prevPad = 0;
     bool periodMenuShown = false; // status 8 / 0x10 with the end-of-period sequence done (0x20): menu opened once
     log::info("match: kick-off, {} human controller(s)", humans.size());
@@ -1034,11 +1091,11 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             in.handle(e);
         }
         if (quit) {
-            if (opt.net) opt.net->hangUp(SDL_GetTicks());
+            if (opt.net) opt.net->hangUp(net::nowMs());
             log::info("match: quit at tick {}", match->ticks());
             return leave(std::nullopt);
         }
-        const std::uint64_t now = SDL_GetTicks();
+        const std::uint64_t now = net::nowMs();
         const std::uint64_t dt = now - last;
         last = now;
         if (pause.open) pause.fe().tick(std::uint32_t(dt));
@@ -1054,7 +1111,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 start(), pause.drillStarted = 0, pause.closeMenu(), inReplay = false, periodMenuShown = false;
                 continue;
             }
-            if (opt.net) opt.net->hangUp(SDL_GetTicks());
+            if (opt.net) opt.net->hangUp(net::nowMs());
             if (c == 4 && opt.exitRequested) *opt.exitRequested = true;
             log::info("match: left from the pause menu (0x57C604 = {}) at tick {}", c, match->ticks());
             return leave(c == 2 && match->finished() ? std::optional(match->result()) : std::nullopt);
@@ -1253,21 +1310,21 @@ bool netLobby(net::Session& s, const MatchSceneRun& run, const std::function<boo
     std::size_t shown = 0;
     while (s.state() == net::State::Joining || s.state() == net::State::Lobby) {
         if (pump && !pump()) {
-            s.hangUp(SDL_GetTicks());
+            s.hangUp(net::nowMs());
             return false;
         }
-        s.poll(SDL_GetTicks());
+        s.poll(net::nowMs());
         if (s.roster().size() != shown && s.state() == net::State::Lobby) {
             shown = s.roster().size();
             for (std::size_t m = 0; m < shown; ++m)
                 log::info("net: machine {} '{}' with {} device(s)", m, s.roster()[m].name, s.roster()[m].sides.size());
         }
         if (s.isHost() && int(s.roster().size()) >= run.netMachines) {
-            NetRecipe r;
+            gameplay::NetRecipe r;
             r.home = run.home, r.away = run.away, r.halfIndex = run.halfIndex;
             r.seed = run.seed ? run.seed : std::uint32_t(SDL_GetTicksNS());
             if (auto o = gameplay::loadOptions()) r.options.assign(o->raw.begin(), o->raw.end());
-            s.start(encodeNetRecipe(r));
+            s.start(gameplay::encodeNetRecipe(r));
         }
         SDL_Delay(2);
     }
@@ -1327,7 +1384,7 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     for (const input::Device* d : in.humans()) sides.push_back(d->side == input::Side::Away ? 1 : 0);
     net::Session s(transport, sc, sides, hostAddr ? &*hostAddr : nullptr, id);
     if (!netLobby(s, run, pump)) return 4;
-    const auto recipe = decodeNetRecipe(s.setup());
+    const auto recipe = gameplay::decodeNetRecipe(s.setup());
     if (!recipe) throw std::runtime_error("net: malformed match setup from host");
     MatchPlayOptions mo;
     mo.camera = run.camera;
@@ -1335,8 +1392,8 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     mo.audio = run.audio;
     mo.maxTicks = run.offscreen.maxTicks;
     mo.net = &s;
-    playMatch(*renderer, window, in, run.gameDir, recipeSetup(run.gameDir, *recipe), mo);
-    if (s.state() == net::State::Running) s.hangUp(SDL_GetTicks());
+    playMatch(*renderer, window, in, run.gameDir, gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe), mo);
+    if (s.state() == net::State::Running) s.hangUp(net::nowMs());
     renderer.reset();
     return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
 }

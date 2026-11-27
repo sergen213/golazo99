@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# Packaging validation + release artifacts: desktop entries, AppStream metainfo, PKGBUILD, then
+# packaging/release.sh (clean Release build, tests, AppImage, portable tar.gz, SHA256SUMS) and a smoke
+# test of both packages from a scratch directory with an empty HOME.
+#   OUT_DIR (default dist), BUILD_DIR (default build-release), VERSION, F99_GAME_DIR (optional: the
+#   smoke test then also validates the game files and renders a match screenshot offscreen).
+set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+cd "$ROOT"
+export OUT_DIR="$(realpath -m "${OUT_DIR:-dist}")" APPIMAGE_EXTRACT_AND_RUN=1
+export PATH="$PATH:$HOME/.local/bin"
+
+desktop-file-validate packaging/linux/*.desktop
+# Errors fail; warnings are listed (url-homepage-missing: the project has no public homepage yet).
+appstreamcli validate --no-net --no-color packaging/linux/*.metainfo.xml | tee /tmp/appstream.log || true
+if grep -E '^E: ' /tmp/appstream.log; then exit 1; fi
+(cd packaging/arch && makepkg --printsrcinfo >/dev/null) # PKGBUILD parses
+namcap packaging/arch/PKGBUILD | { grep -E ' E: ' && exit 1 || true; }
+
+if ! command -v linuxdeploy >/dev/null && [ ! -x "$HOME/.local/bin/linuxdeploy" ]; then
+    mkdir -p "$HOME/.local/bin"
+    base=https://github.com/linuxdeploy
+    wget -q -O "$HOME/.local/bin/linuxdeploy" "$base/linuxdeploy/releases/download/continuous/linuxdeploy-x86_64.AppImage"
+    wget -q -O "$HOME/.local/bin/linuxdeploy-plugin-appimage" \
+        "$base/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage"
+    chmod +x "$HOME/.local/bin/"linuxdeploy*
+fi
+[ "${SKIP_RELEASE:-0}" = 1 ] || packaging/release.sh
+"$ROOT/packaging/smoke.sh" "$OUT_DIR"

@@ -1,32 +1,77 @@
-# fifa99-native
+# FIFA 99 Native
 
 Preservation project: reverse engineering of **EA Sports FIFA 99 (1998, Windows)** and a native
-Linux reimplementation (C++26, Vulkan) that runs the original game data supplied by the user.
+Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data supplied by the user.
 
-* No Wine/Proton, no original executable at runtime.
-* **No original game content is in this repository.** You must supply your own legally obtained
-  FIFA 99 CD/installation. See `docs/LEGAL.md`.
+* No Wine/Proton, and the original executable is never needed or read at run time.
+* **No original game content is in this repository or in the release packages.** You must supply
+  your own legally obtained FIFA 99 CD or installation. See [docs/LEGAL.md](docs/LEGAL.md).
 
-## Layout
-| Path | Purpose |
-|---|---|
-| `core/` | Byte reader, file helpers, logging |
-| `formats/` | Parsers for original file formats (spec per format in `docs/formats/`) |
-| `tools/` | Standalone research/extraction tools (`f99-*`) |
-| `reverse/` | Ghidra scripts and the version-controlled function name map |
-| `audio/`, `renderer/`, `platform/`, `input/`, `simulation/`, `gameplay/`, `ui/`, `app/` | Engine modules |
-| `tests/` | CTest executables (synthetic fixtures + optional checks against original files) |
-| `docs/` | Research, reverse-engineering notes, status |
+## Features (0.2.0)
+
+* **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
+  leagues, cups, custom competitions and the European Dream League; team management, tactics,
+  transfers; credits, front-end video, music and sound effects.
+* **Match**: the match simulation is a port of the executable, checked byte-for-byte against it under
+  an emulator oracle (15000+ ticks, with human input and training drills); stadiums, kitted skinned
+  players on the original animation clips, ball, referee, eight cameras, HUD, cut-scenes, auto and
+  instant replay, highlight saving; commentary, crowd and effects mixed by a port of the audio director.
+* **Multiplayer**: several keyboards/gamepads per side on one PC; UDP lockstep network play on a LAN
+  or to a direct address (replaces the original IPX/serial/modem play).
+* **Saves**: native save slots, options, user tables and highlights; original `USER` saves import.
+* **Presentation**: *original* (640×480, pixel-exact 4:3, optional integer/sharp/CRT scaling) or
+  *enhanced* (native resolution, widescreen, MSAA/SSAA/FXAA, anisotropic filtering, soft shadows,
+  high-resolution menus, HUD scale, frame limiter). Gameplay is identical in both.
+* **Launcher** (Qt 6): finds, validates and extracts your game files (CD, Windows install, ISO, zipped
+  ISO), graphics/audio/controls/network settings, saves import and backup, logs, diagnostics.
+
+What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
+
+## Install and play
+
+Download the AppImage or the portable archive from the release, or build from source; then run
+`fifa99-launcher`, add your game files on **Game files**, and press **Play**. Details, requirements and
+the settings file: [docs/INSTALL.md](docs/INSTALL.md). Hardware, drivers and distributions:
+[docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
+
+### Supplying your own game files
+
+The engine reads the data of the **FIFA 99 Europe CD** (other editions are reported as unknown
+variants): the CD itself or a copy of it (`DATA/` + `Fifa99.exe`), a Windows installation, or an ISO
+image (the launcher extracts its `DATA/` files once to `~/.local/share/fifa99-native/game`). The
+official patch 1.1 is optional. `fifa99-launcher --validate [PATH]` checks every file against the known
+hashes and lists what any missing group of files costs.
 
 ## Build
+
+Dependencies (Arch package names): `cmake ninja gcc|clang sdl3 vulkan-headers vulkan-icd-loader shaderc
+glslang glm openal libpng zlib openssl libarchive ffmpeg qt6-base qt6-svg` (FFmpeg is optional: front-end
+video; Qt 6 is optional: the launcher).
+
 ```sh
-cmake -S . -B build -G Ninja -DF99_GAME_DIR=/path/to/FIFA99/cd-or-install
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DF99_GAME_DIR=/path/to/FIFA99/cd-or-install
 cmake --build build
-ctest --test-dir build
+ctest --test-dir build            # tests that need the original files skip without F99_GAME_DIR
+build/app/fifa99 --game-dir /path/to/FIFA99/cd      # the game (front end)
+build/launcher/fifa99-launcher
 ```
-`F99_GAME_DIR` is optional; tests that need original files are skipped without it.
 
-Run: `build/app/fifa99 --game-dir /path/to/FIFA99/cd --scene pitch` (window) or add
-`--screenshot out.png` for an offscreen render. Renderer design and modes: `docs/RENDERER.md`.
+Packages: `packaging/release.sh` (AppImage, portable tar.gz, SHA256SUMS; [docs/PACKAGING.md](docs/PACKAGING.md)),
+`packaging/arch/PKGBUILD`. Tests and how to run them with the originals: [docs/TESTING.md](docs/TESTING.md);
+gameplay checklist with results: [docs/GAMEPLAY_VALIDATION.md](docs/GAMEPLAY_VALIDATION.md).
 
-Status: see `docs/STATUS.md`.
+## Layout
+
+| Path | Purpose |
+|---|---|
+| `core/`, `formats/`, `assets/` | Byte reader, logging; parsers for every original file format (specs in `docs/formats/`); game-file discovery, validation, ISO extraction |
+| `simulation/`, `gameplay/` | Match simulation port; game modes, competitions, team management, saves |
+| `ui/`, `presentation/`, `renderer/`, `audio/`, `input/`, `platform/`, `net/` | Front end, match presentation, Vulkan renderer, audio, input, SDL3 platform, network play |
+| `app/` | `fifa99` executable |
+| `config/`, `launcher/`, `packaging/` | Shared settings, Qt launcher, install rules and packages |
+| `tools/` | Research/extraction tools (`f99-*`) |
+| `reverse/` | Ghidra scripts, evidence-backed function names, emulator oracles |
+| `tests/` | CTest executables (synthetic fixtures + checks against original files) |
+| `docs/` | Research, format specs, reverse-engineering notes, status ([docs/STATUS.md](docs/STATUS.md)) |
+
+Changes: [CHANGELOG.md](CHANGELOG.md). Contributing: [CONTRIBUTING.md](CONTRIBUTING.md).

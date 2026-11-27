@@ -6,6 +6,8 @@
 #include <array>
 #include <cstdint>
 #include <string>
+#include <optional>
+#include <span>
 #include <vector>
 
 namespace f99::gameplay {
@@ -61,5 +63,23 @@ void startOneOffMatch(Game& g);
 sim::MatchData makeMatchData(const MatchSetup& s, const std::filesystem::path& gameDir);
 // Folds a finished match into the game (competition results, injuries/suspensions, stats).
 void ingestResult(Game& g, const MatchSetup& s, const MatchResult& r);
+
+// Network match setup (the Start payload, docs/NETWORK_PROTOCOL.md): the host's choices, rebuilt on every machine
+// through netRecipeSetup on a freshly loaded Game so the line-ups and the seed are identical everywhere.
+struct NetRecipe {
+    int home = 110, away = 69;
+    int kitHome = 0, kitAway = 1;
+    int stadium = 0, timeOfDay = 0, weather = 0;
+    std::uint32_t seed = 0;
+    int halfIndex = -1;                // options +0x23 half length index 0..6 (-1 = the options block's)
+    std::vector<std::uint8_t> options; // options block image (OptionsBlock::raw); empty = defaults
+};
+std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r);
+std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b); // nullopt when malformed (untrusted)
+// A Friendly from the recipe on `g` (a Game::load result; throws when a team index is out of range).
+MatchSetup netRecipeSetup(Game g, const NetRecipe& r);
+// The recipe of a front-end match request: teams, kits, stadium / time / weather and the options block the match
+// applies (0x44E908: the x STADIUM block when set).
+NetRecipe netRecipeFrom(const Game& g, const MatchSetup& s);
 
 } // namespace f99::gameplay

@@ -363,6 +363,13 @@ Bugs found by the oracle and fixed, with the exe evidence:
     DAT_0057EC24; the port now restores it, since the exe's goal path never calls it.
 38. The penalty keeper's take-control chain (0x539E3F / 0x539CD4) uses the offender's controller
     DAT_0065E048, not the victim's.
+39. Action 96 (0x4E2F9C, hand the penalty to the next outfield player) runs outside a shoot-out
+    (0x4E2FB4 jne); the port required phase 6.
+40. Keeper State206 step 1: when the dive animation ends (0x53C0C1) the keeper goes to step 2; only before
+    that, with the ball loose off him, is a nearby opponent knocked over (0x53C0C7). The port had the branches
+    swapped.
+41. Ball_takePossession 0x475194 stores the new possessor (0x4752D0) before calling 0x4BF708 for a keeper
+    who lost the ball, so that call's switch and busy-clear see the new possessor.
 Earlier, from the leaf and short-match runs: State300 esi loop reset, fixed.hpp iabs/octLength wrap, the
 ball hitPost/hitBar `better()` argument order, and CutScene_play scriptState=4 (0x4644E5).
 

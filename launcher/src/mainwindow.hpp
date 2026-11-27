@@ -54,6 +54,7 @@ QWidget* makeGameFilesPage(Context& c);
 QWidget* makeGraphicsPage(Context& c);
 QWidget* makeAudioPage(Context& c);
 QWidget* makeControlsPage(Context& c);
+QWidget* makeNetworkPage(Context& c);
 QWidget* makeSavesPage(Context& c);
 QWidget* makeLogsPage(Context& c);
 QWidget* makeTroubleshootingPage(Context& c);

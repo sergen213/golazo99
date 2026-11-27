@@ -28,6 +28,10 @@ Default port **1106 = 0x452**, the original IPX socket number.
 | no state check | **added**: state-hash comparison every 30 ticks, desync reported to every machine |
 | F9 chat blob `[machine] + text` (0x51E5A8) | Chat control message `[machine] + text` (≤ 200 bytes), relayed by the host |
 | hang-up (cmd 6, TAPI lineDrop) | Bye control message; silence for 10 s = connection lost |
+| lobby event word (cmd 0x1A: 0x20000 start, 0x30000\|m eject; MLTIPLYR 0x4FB8B0) | Event control message (u32), host delivers it to every machine, the sender included |
+| a machine leaving the game in the lobby (net_killplayer; the game stays open) | Bye in the lobby: host drops the machine, renumbers the later ones (Assign) and resends the Roster |
+| IPX session list (NET_sendbroadcast, MLTIPLYR game list 0x4FB3C4) | `Browser`: non-blocking Discover rounds (broadcast + unicast to `--net-join` addresses), Offers listed |
+| serial (service 1) / modem (service 2, TAPI) | not supported: no serial null-modem or TAPI modem link exists to drive; MLTIPLYR shows the exe's failure box 0x333, the modem list is empty |
 
 The sim never sees the network: it receives exactly the per-tick pad words a local game would
 (`test_net_match` checks a lockstep run against a local run fed the same words).
@@ -75,7 +79,9 @@ reordering need no extra machinery: receivers keep entries with tick ≥ their `
 
 Control messages (kind): 1 Roster (u8 count, per machine: str name, sides), 2 Start (opaque match
 setup, see below), 3 Chat (u8 machine, text), 4 Bye, 5 Desync (u32 tick, u8 machine, u64 host hash,
-u64 machine hash). They are delivered in order per peer: seq starts at 1, a message is taken only
+u64 machine hash), 6 Event (u32 lobby event word), 7 Assign (u8 new machine id, before the Roster that
+follows a lobby drop).
+They are delivered in order per peer: seq starts at 1, a message is taken only
 when its seq equals the receiver's expected seq, and it is dropped from the sender's queue once
 `ctlAck` passes it. Start is preceded by the final Roster.
 
@@ -84,13 +90,26 @@ pads, sides other than 0/1) are dropped; Sync packets are accepted only from the
 joined as that machine id, with the right session id. Frames whose records do not match the
 roster's device counts are dropped.
 
-## Match setup (Start payload, `app::encodeNetRecipe`)
+## Match setup (Start payload, `gameplay::encodeNetRecipe`)
 
-`i32 home, i32 away, u32 seed, i32 half-length index (-1 = options), u32 n, n bytes options block`
-(`gameplay::OptionsBlock::raw` of the host's options.sav; n = 0 → defaults). Every machine rebuilds
-the `gameplay::MatchSetup` through the same path (`Game::load` + options + `makeMatchSetup`,
-`app::recipeSetup`), so the line-ups and the seed are identical; any difference shows up in the
-first hash comparison (tick 0).
+40-byte header `i32 home, i32 away, i32 home kit, i32 away kit, i32 stadium, i32 time of day, i32
+weather, u32 seed, i32 half-length index (-1 = options), u32 n`, then n bytes options block
+(`gameplay::OptionsBlock::raw`; the match options when the host's game uses them, else options.sav;
+n = 0 → defaults). Kits must be 0/1 and the half index -1..6, else the payload is rejected. Every
+machine rebuilds the `gameplay::MatchSetup` through the same path (`Game::load` + options +
+`makeMatchSetup`, `gameplay::netRecipeSetup`), so the line-ups and the seed are identical; any
+difference shows up in the first hash comparison (tick 0). From the front end the recipe is built
+from the host's FLOAD request (`gameplay::netRecipeFrom`).
+
+## Front end (MLTIPLYR, `ui/src/screens/multiplayer.cpp`)
+
+Network type: INIT opens a hosted `Session` on `--net-port` (default 1106; when another local
+instance holds it the screen falls back to an ephemeral port: it can browse and join but is not found
+by broadcast), JOIN joins the selected GAML row. Host IC03 sends event 0x20000: every machine goes to
+MATCHSEL with the session kept open. The host's next kick-off request (FLOAD) becomes `Session::start`
+with its recipe; clients start the match when Start arrives. `fifa99 --scene frontend` plays it
+windowed (this machine's devices bound from its roster entry) or, scripted with `--match-ticks`,
+headless (`net: ran N ticks, state hash H`); afterwards the session is closed.
 
 ## Desync detection
 
@@ -104,8 +123,11 @@ an error naming the tick and the machine, the headless run returns no hash.
 - `net/include/f99/net/protocol.hpp`: packet structs, `encode`/`decode`.
 - `net/include/f99/net/transport.hpp`: `UdpTransport` (non-blocking IPv4 + IPv6 sockets on one
   port, no SO_REUSEADDR), `LossyTransport` (seeded drop / duplicate / reorder, tests).
-- `net/include/f99/net/session.hpp`: `Session` (lobby, lockstep, hashes, chat, hang-up), `discover`,
-  `controllerMap`.
+- `net/include/f99/net/session.hpp`: `Session` (lobby, lockstep, hashes, chat, events, lobby drop,
+  hang-up), `Browser`, `discover`, `controllerMap`, `nowMs` (the one session clock of a process).
+- `gameplay/include/f99/gameplay/match_setup.hpp`: `NetRecipe`, `encodeNetRecipe`/`decodeNetRecipe`,
+  `netRecipeSetup`, `netRecipeFrom`.
+- `ui/src/screens/multiplayer.cpp`: the MLTIPLYR lobby; `app/frontend.cpp` plays the started match.
 - `app/match_play.*`: `netBindings`, `netAdvance` (submit, poll, run complete frames), headless
   `runNetMatchHeadless`, windowed `playMatch` with `MatchPlayOptions::net`, `--net-*` in `fifa99`.
 
@@ -119,9 +141,14 @@ other machines keep playing, local pads go idle).
   over UDP loopback for 600 ticks with a deterministic toy state (identical hashes, every machine
   sees every machine's pads), chat both ways and hang-up; the same with 30 % loss, 10 % duplication,
   20 % reordering; the stall (host stops after 5 records without the client); desync detection at
-  tick 60; three machines (one with two devices) with LAN discovery and a late joiner rejected.
+  tick 60; three machines (one with two devices) with LAN discovery and a late joiner rejected; the
+  lobby: `Browser` finds a game by unicast, an event word reaches all three machines, a machine that
+  hangs up in the lobby is dropped and the last one renumbered, the game still starts.
 - `test_net_match` (F99_GAME_DIR): local multiplayer with two virtual SDL gamepads (2v0 and 1v1);
   two in-process lockstep peers running 300 ticks of a real match with hashes equal to each other
   and to a local run.
 - `net_two_process`: two `fifa99` processes on 127.0.0.1 play 600 headless ticks with scripted
   pads; their final state hashes must match.
+- `net_frontend_two_process`: two scripted `fifa99 --scene frontend --fe-start MLTIPLYR` processes:
+  host picks Network and INIT, client (`--net-join 127.0.0.1:PORT`) clicks the game row and JOIN,
+  host IC03 then Friendly → FTEAM → FSTADIUM → FCONTROL → FLOAD; both log 300 ticks and equal hashes.

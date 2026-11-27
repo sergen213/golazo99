@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <chrono>
 
 using f99::formats::iequals;
 using f99::formats::LayoutMessage;
@@ -139,6 +140,7 @@ const std::map<std::string, ControllerInfo>& FrontEnd::controllers() {
         registerTeamManagementScreens(reg);
         registerOptionsSaveScreens(reg);
         registerMatchFlowScreens(reg);
+        registerMultiplayerScreens(reg);
         registerPauseScreens(reg);
         return reg;
     }();
@@ -503,20 +505,27 @@ void FrontEnd::listOp(int t, std::string_view op) {
     int n = l.size();
     if (n == 0) return;
     int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
+    const int stride = l.stride(o.intProp("NUMITEMSH", 1)); // items per row (0x512F88)
     bool wrap = o.intProp("WRAPROUND", 0) != 0;
     int step = 0;
     if (iequals(op, "OMLIST_CURRIGHT")) step = 1;
     else if (iequals(op, "OMLIST_CURLEFT")) step = -1;
-    else if (iequals(op, "OMLIST_CURDOWN")) step = cols;
-    else if (iequals(op, "OMLIST_CURUP")) step = -cols;
-    else if (iequals(op, "OMLIST_LINEDOWN")) l.top = std::clamp(l.top + cols, 0, std::max(0, n - cols * lines));
-    else if (iequals(op, "OMLIST_LINEUP")) l.top = std::max(0, l.top - cols);
+    else if (iequals(op, "OMLIST_CURDOWN")) step = stride;
+    else if (iequals(op, "OMLIST_CURUP")) step = -stride;
+    else if (iequals(op, "OMLIST_LINEDOWN")) l.top = std::clamp(l.top + stride, 0, std::max(0, n - stride * (lines - 1) - 1));
+    else if (iequals(op, "OMLIST_LINEUP")) l.top = std::max(0, l.top - stride);
     if (step) {
         int v = l.selected + step;
         l.selected = wrap ? ((v % n) + n) % n : std::clamp(v, 0, n - 1);
     }
-    if (l.selected < l.top) l.top = l.selected - l.selected % cols;
-    if (l.selected >= l.top + cols * lines) l.top = l.selected - l.selected % cols - cols * (lines - 1);
+    // keep the cursor inside the NUMLINES x NUMCOLUMNS window (scroll row / scroll column)
+    int tr = l.top / stride, tc = l.top % stride;
+    const int r = l.selected / stride, c = l.selected % stride;
+    if (r < tr) tr = r;
+    if (r >= tr + lines) tr = r - lines + 1;
+    if (c < tc) tc = c;
+    if (c >= tc + cols) tc = c - cols + 1;
+    l.top = tr * stride + tc;
 }
 
 void FrontEnd::setFocus(int t) {
@@ -539,11 +548,12 @@ void FrontEnd::listPointer(int t, int x, int y) {
     if (o.type != int(LayoutObjectType::List)) return;
     auto& l = s.list(s.name(t));
     int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
+    const int stride = l.stride(o.intProp("NUMITEMSH", 1));
     int iw = std::max(1, o.intProp("ITEMWIDTH", o.width)), ih = std::max(1, o.intProp("ITEMHEIGHT", o.height));
     if (x < o.x || y < o.y) return;
     int col = (x - o.x) / iw, row = (y - o.y) / ih;
-    if (col >= std::min(cols, l.size()) || row >= std::min(l.size() / cols + 1, lines)) return;
-    int rowStart = l.top - l.top % cols + row * cols, item = rowStart + col;
+    if (col >= cols || row >= lines) return;
+    int rowStart = l.top + row * stride, item = rowStart + col;
     if (item >= l.size() || item == l.selected) return;
     l.selected = item;
     if (rowStart != listPointerRow_) queueSfx(t, FESFX_CURSOR, 2);
@@ -627,7 +637,42 @@ void FrontEnd::tick(std::uint32_t ms) {
         std::string n = *std::exchange(pending_, std::nullopt);
         switchNow(n, false);
     }
+    if (netGame && netGame->started && netGame->session) {
+        net::Session& s = *netGame->session;
+        s.poll(NetGame::now());
+        if (s.state() == net::State::Running && !s.isHost() && !netGame->matchRequested) { // the host's Start arrived
+            if (auto r = gameplay::decodeNetRecipe(s.setup())) {
+                netGame->matchRequested = true;
+                match_ = gameplay::netRecipeSetup(gameplay::Game::load(game_->gameDir), *r);
+            } else {
+                log::error("net: malformed match setup from host");
+                endNetGame();
+            }
+        } else if (s.state() == net::State::Ended && !netGame->matchRequested) {
+            log::info("net: {}", s.endReason());
+            endNetGame();
+            gotoScreen("MATCHSEL");
+        }
+    }
     flushSfx();
+}
+
+std::uint64_t FrontEnd::NetGame::now() { return net::nowMs(); }
+
+void FrontEnd::requestMatch(gameplay::MatchSetup s) {
+    if (netGame && netGame->started && netGame->session && netGame->session->isHost() && netGame->session->state() == net::State::Lobby) {
+        const gameplay::NetRecipe r = gameplay::netRecipeFrom(*game_, s);
+        netGame->session->start(gameplay::encodeNetRecipe(r));
+        netGame->matchRequested = true;
+        s = gameplay::netRecipeSetup(gameplay::Game::load(game_->gameDir), r); // what every machine plays
+    }
+    match_ = std::move(s);
+}
+
+void FrontEnd::endNetGame() {
+    if (netGame && netGame->session && netGame->session->state() != net::State::Ended) netGame->session->hangUp(NetGame::now());
+    netGame.reset();
+    net = {};
 }
 
 std::vector<DrawCommand> FrontEnd::draw() {

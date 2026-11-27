@@ -58,6 +58,15 @@ void SpriteBatch::draw(TextureId tex, glm::vec4 dst, glm::vec4 uv, std::uint32_t
     else runs_.push_back({tex, first, 6});
 }
 
+void SpriteBatch::quad(TextureId tex, const std::array<glm::vec2, 4>& pos, const std::array<glm::vec2, 4>& uv, const std::array<std::uint32_t, 4>& rgba) {
+    const float side = anchor_ == Anchor::Left ? -1.0f : anchor_ == Anchor::Right ? 1.0f : 0.0f;
+    const glm::vec3 n(pivot_, scalable_ ? 1.0f : 0.0f);
+    const auto first = static_cast<std::uint32_t>(vertices_.size());
+    for (int i : {0, 1, 2, 0, 2, 3}) vertices_.push_back({{pos[std::size_t(i)], side}, n, uv[std::size_t(i)], rgba[std::size_t(i)]});
+    if (!runs_.empty() && runs_.back().texture == tex) runs_.back().vertexCount += 6;
+    else runs_.push_back({tex, first, 6});
+}
+
 Rect fit4x3(std::uint32_t w, std::uint32_t h) {
     if (std::uint64_t(w) * 3 >= std::uint64_t(h) * 4) {
         auto rw = static_cast<std::uint32_t>(std::uint64_t(h) * 4 / 3);

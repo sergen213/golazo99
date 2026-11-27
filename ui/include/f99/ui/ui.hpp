@@ -164,7 +164,10 @@ public:
     struct ListModel {
         std::vector<std::vector<std::string>> items; // cp1252
         std::vector<std::uint32_t> status;           // OMLIST_SETITEMSTATUS 0x84 per item: 2 depressed, 4 disabled colour
-        int selected = 0, top = 0;
+        int selected = 0, top = 0;                    // top = first visible item (0x512F88: scroll row * stride + column)
+        int itemsH = 0;                               // OMLIST_SETNUMITEMSH 0x82 (0 = layout NUMITEMSH, ctor default 1)
+        // Items per logical row (+0x6EA): item (row r, column c) of the visible window = top + r * stride + c (0x512FE0).
+        [[nodiscard]] int stride(int layoutItemsH) const { return std::max(1, itemsH > 0 ? itemsH : layoutItemsH); }
         std::optional<std::string> format;            // OMLIST_SETFORMAT 0x6C (overrides the layout FORMAT)
         void reset() { items.clear(), status.clear(), selected = 0, top = 0; } // OMLIST_RESETITEMS
         void add(std::vector<std::string> cols) { items.push_back(std::move(cols)), status.push_back(0); } // OMLIST_ADDITEM
@@ -215,6 +218,15 @@ public:
     // Video (objecttype 18, class 0x4AFA44; player callbacks 0x43D944 play / 0x43DB68 stop / 0x43DBD0 update).
     void playVideo(std::string_view name, int id);         // OMVIDEO_PLAY 0xCF (stops first, then plays id)
     void stopVideo(std::string_view name);                 // OMVIDEO_STOP 0xD0
+    // Chat box (objecttype 21, class OCHAT 0x51D594, proc 0x51DDE0): the shared history (0x67C9B4, 100 lines; cleared
+    // by MLTIPLYR's SM_INIT, 0x51D4E4) drawn "%s: %s" by 0x51E1A8 in the display box (NUMDISPBOXLINES x 16 px,
+    // DISPBOXWIDTH, FONTID, NTEXTCOLOURID; the last lines in view, 0x51DD28) and the typed line in the edit box under
+    // it (+0x134 = NUMDISPBOXLINES x 16, EDITBOXWIDTH, NUMEDITBOXLINES).
+    struct ChatModel {
+        std::vector<std::string> lines; // "name: text"
+        std::string edit;               // 0x67C7F0 (NUMCOLUMNS chars max, default 0x50)
+    };
+    ChatModel& chat(std::string_view name); // throws std::out_of_range when absent
     [[nodiscard]] int videoStatus(std::string_view name) const; // OMVIDEO_GETSTATUS 0xD1 (obj +0xA4: 1 playing)
     // Audio of the playing video: start (stream set) / stop (stream empty) events since the last call.
     struct VideoAudio {
@@ -261,6 +273,7 @@ private:
         FieldModel field;
         BracketModel bracket;
         FadeModel fade;
+        ChatModel chat;
         std::shared_ptr<VideoPlayer> video; // shared: Screen stays copyable
     };
     std::optional<VideoAudio> videoAudio_;

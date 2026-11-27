@@ -123,6 +123,8 @@ public:
     void setAnchor(Anchor a, glm::vec2 pivot = {}, bool scalable = false) { anchor_ = a, pivot_ = pivot, scalable_ = scalable; }
     // dst = {x, y, w, h} in virtual pixels; uv = {u0, v0, u1, v1}.
     void draw(TextureId tex, glm::vec4 dst, glm::vec4 uv = {0, 0, 1, 1}, std::uint32_t rgba = 0xFFFFFFFFu);
+    // Any quad: corners in drawing order (two triangles 0-1-2, 0-2-3) with per-corner uv and colour.
+    void quad(TextureId tex, const std::array<glm::vec2, 4>& pos, const std::array<glm::vec2, 4>& uv, const std::array<std::uint32_t, 4>& rgba);
     [[nodiscard]] std::span<const Vertex> vertices() const { return vertices_; }
     [[nodiscard]] std::span<const Run> runs() const { return runs_; }
 

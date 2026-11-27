@@ -2,13 +2,13 @@
 # Builds the engine and launcher from git. Game data is not included: supply your own FIFA 99 CD
 # (see /usr/share/licenses/fifa99-native-git/INSTALL.md or run fifa99-launcher).
 pkgname=fifa99-native-git
-pkgver=0.1.0
+pkgver=0.2.0
 pkgrel=1
 pkgdesc="Native Linux engine and launcher for your own copy of EA Sports FIFA 99 (game data not included)"
 arch=('x86_64')
 url="file://${F99_SOURCE:-/mnt/2nd4TB/FIFA99/fifa99-native}"
 license=('LicenseRef-fifa99-native')
-depends=('sdl3' 'openal' 'libarchive' 'openssl' 'libpng' 'zlib' 'vulkan-icd-loader' 'vulkan-driver'
+depends=('sdl3' 'openal' 'libarchive' 'openssl' 'libpng' 'zlib' 'ffmpeg' 'vulkan-icd-loader' 'vulkan-driver'
          'qt6-base' 'qt6-svg' 'hicolor-icon-theme')
 optdepends=('qt6-wayland: native Wayland launcher window'
             'vulkan-validation-layers: graphics debugging (launcher Graphics page)')

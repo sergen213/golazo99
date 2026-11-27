@@ -140,8 +140,9 @@ std::vector<Detection> searchCommonLocations() {
     std::vector<Detection> found;
     auto consider = [&](const fs::path& p) {
         Detection d = detect(p);
-        if (d.layout != Layout::Unknown) found.push_back(std::move(d));
-        return d.layout != Layout::Unknown;
+        const bool known = d.layout != Layout::Unknown;
+        if (known) found.push_back(std::move(d));
+        return known;
     };
     auto children = [](const fs::path& dir) {
         std::vector<fs::path> c;

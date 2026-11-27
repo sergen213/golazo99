@@ -23,7 +23,10 @@ inline constexpr std::uint8_t kNoMachine = 0xFF;
 using Record = std::vector<std::uint32_t>; // one machine's pad words (one per local device with a side) for one tick
 using Frame = std::vector<Record>;         // the records of all machines for one tick, in machine order
 
-enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5 };
+// Event: the 4-byte event word of net commands 0x1A / 0x1C (type 2, 0x458518): MLTIPLYR lobby signals
+// (0x10000 game gone, 0x20000 start, 0x30000 | machine eject). Assign: a client's new machine id after a
+// machine left the lobby (net_killplayer 0x559220.. renumbers the gathering).
+enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5, Event = 6, Assign = 7 };
 struct CtlMsg {
     std::uint32_t seq = 0;
     Ctl kind = Ctl::Chat;

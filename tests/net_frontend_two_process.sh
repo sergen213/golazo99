@@ -1,0 +1,42 @@
+#!/bin/sh
+# Two fifa99 front ends on one machine go through the MLTIPLYR lobby (0x4FBA58): the host picks Network and INIT,
+# the client finds the game and JOINs, the host presses IC03 (start event 0x20000 -> both on MATCHSEL), then plays
+# Friendly -> FTEAM -> FSTADIUM -> FCONTROL -> FLOAD; its request becomes the session's Start and both run the
+# lockstep match headless. The final state hashes must match.
+# Usage: net_frontend_two_process.sh <fifa99> <game dir> [direct|lan]
+#   direct: the client asks 127.0.0.1:PORT by unicast (--net-join); lan: LAN broadcast discovery only.
+# Every step waits for a state (log line, list rows, screen), not for a fixed time.
+exe=$1 game=$2 mode=${3:-direct}
+[ -n "$game" ] && [ -d "$game" ] || { echo "F99_GAME_DIR unset: skipping"; exit 77; }
+port=$((20000 + $$ % 20000))
+dir=$(mktemp -d)
+trap 'kill $hpid 2>/dev/null; rm -rf "$dir"' EXIT
+mkdir -p "$dir/h" "$dir/c"
+common="--scene frontend --fe-start MLTIPLYR --game-dir $game --match-ticks 300 --net-port $port --width 320 --height 240"
+# GAML lists the games found (0x4FB3C4), NAM2 the machines of the joined game (0x4FB598); IC03 is enabled once two
+# machines are in and 0x32 cs passed.
+host='click:BTR1;wait:2;click:INIT;waitrows:NAM2,2,60000;sleep:700;click:IC03;waitscreen:MATCHSEL,10000;click:FRBN;wait:5;click:IC03;wait:5;click:IC03;wait:5;click:IC03;wait:10'
+client='click:BTR1;waitrows:GAML,1,60000;clickxy:160,228;wait:2;click:JOIN;waitscreen:MATCHSEL,60000;waitmatch:60000'
+join=
+[ "$mode" = direct ] && join="--net-join 127.0.0.1:$port"
+XDG_DATA_HOME="$dir/h" F99_CONFIG=/nonexistent "$exe" $common --fe-script "$host" --screenshot "$dir/host.png" > "$dir/host.log" 2>&1 &
+hpid=$!
+# the host binds the lobby port first (a second instance on one machine browses from an ephemeral port)
+i=0
+until grep -q "mltiplyr: UDP port $port open" "$dir/host.log" 2>/dev/null; do
+  i=$((i + 1))
+  if [ $i -gt 600 ] || ! kill -0 $hpid 2>/dev/null; then echo "host did not open UDP port $port"; cat "$dir/host.log"; exit 1; fi
+  sleep 0.1
+done
+XDG_DATA_HOME="$dir/c" F99_CONFIG=/nonexistent "$exe" $common $join --fe-script "$client" --screenshot "$dir/client.png" > "$dir/client.log" 2>&1
+crc=$?
+wait $hpid
+hrc=$?
+h=$(grep -o 'state hash [0-9a-f]*' "$dir/host.log" | tail -1)
+c=$(grep -o 'state hash [0-9a-f]*' "$dir/client.log" | tail -1)
+echo "$mode: host ($hrc): $h; client ($crc): $c"
+if [ $hrc -ne 0 ] || [ $crc -ne 0 ] || [ -z "$h" ] || [ "$h" != "$c" ] ||
+   ! grep -q 'ran 300 ticks' "$dir/host.log" || ! grep -q 'ran 300 ticks' "$dir/client.log"; then
+  echo "--- host"; cat "$dir/host.log"; echo "--- client"; cat "$dir/client.log"
+  exit 1
+fi

@@ -14,11 +14,14 @@
       of the original CD that you own, and configures graphics, audio and controls.
     </p>
     <ul>
+      <li>The complete game: front end, friendlies, leagues, cups, Dream League, Golden Goal, Training, team management</li>
+      <li>Match simulation ported from the original executable and checked against it tick by tick</li>
+      <li>Local multiplayer with several controllers per side and LAN and direct-address UDP network play</li>
       <li>Detects CD copies, Windows installations, ISO images and zipped ISOs</li>
       <li>Per-feature validation against the Europe CD and official patch 1.1</li>
-      <li>Original 640×480 presentation or enhanced native-resolution widescreen</li>
+      <li>Original 640×480 presentation or enhanced native-resolution widescreen with MSAA, supersampling and shadows</li>
       <li>Keyboard and gamepad rebinding with hot-plug detection</li>
-      <li>Save import, backup and restore; log viewer and diagnostics</li>
+      <li>Original save import, backup and restore; log viewer and diagnostics</li>
     </ul>
   </description>
   <launchable type="desktop-id">io.github.fifa99native.Launcher.desktop</launchable>
@@ -32,6 +35,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.2.0" date="2026-11-26">
+      <description><p>Playable game: front end and all game modes, exact match simulation, match presentation and audio, replays and cut-scenes, saves, local and network multiplayer, enhanced presentation options.</p></description>
+    </release>
     <release version="0.1.0" date="2026-10-31">
       <description><p>First preview: launcher, settings, AppImage and portable builds.</p></description>
     </release>

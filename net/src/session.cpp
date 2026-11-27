@@ -15,6 +15,10 @@ std::size_t frameSize(const Frame& f) {
 }
 
 } // namespace
+std::uint64_t nowMs() {
+    return std::uint64_t(std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count());
+}
+
 
 Session::Session(Transport& t, const SessionConfig& cfg, Sides localSides, const Addr* host, std::uint32_t id)
     : t_(t), cfg_(cfg), host_(host == nullptr), state_(host ? State::Joining : State::Lobby), id_(id) {
@@ -154,6 +158,27 @@ bool Session::settled() const {
 }
 std::vector<ChatLine> Session::takeChat() { return std::exchange(chat_, {}); }
 
+void Session::event(std::uint32_t word) {
+    if (state_ == State::Ended || state_ == State::Joining) return;
+    std::vector<std::uint8_t> d{std::uint8_t(word), std::uint8_t(word >> 8), std::uint8_t(word >> 16), std::uint8_t(word >> 24)};
+    if (host_) events_.push_back(word); // the host's own word goes into its queue like everyone's (server merge)
+    sendCtl(Ctl::Event, std::move(d)); // client: to the host, which delivers and relays it
+}
+
+std::vector<std::uint32_t> Session::takeEvents() { return std::exchange(events_, {}); }
+
+void Session::dropMachine(std::size_t m) {
+    if (m == 0 || m >= peers_.size()) return;
+    roster_.erase(roster_.begin() + std::ptrdiff_t(m));
+    peers_.erase(peers_.begin() + std::ptrdiff_t(m));
+    for (std::size_t i = m; i < peers_.size(); ++i) { // renumbered: tell each its new id before the roster
+        Peer& p = peers_[i];
+        p.out.push_back({p.outSeq++, Ctl::Assign, {std::uint8_t(i)}});
+        p.dirty = true;
+    }
+    sendCtl(Ctl::Roster, encodeRoster(roster_));
+}
+
 void Session::hangUp(std::uint64_t nowMs) {
     if (state_ == State::Ended) return;
     sendCtl(Ctl::Bye, {});
@@ -223,7 +248,22 @@ void Session::handleCtl(int m, const CtlMsg& c) {
             } else chat_.back().machine = c.data[0];
         }
         break;
-    case Ctl::Bye: end(State::Ended, host_ ? "machine " + std::to_string(m) + " hung up" : "host hung up"); break;
+    case Ctl::Bye:
+        if (host_ && state_ == State::Lobby) drops_.push_back(std::size_t(m)); // net_killplayer: the game stays open
+        else end(State::Ended, host_ ? "machine " + std::to_string(m) + " hung up" : "host hung up");
+        break;
+    case Ctl::Event:
+        if (c.data.size() == 4) {
+            const std::uint32_t w = c.data[0] | c.data[1] << 8 | c.data[2] << 16 | std::uint32_t(c.data[3]) << 24;
+            events_.push_back(w);
+            if (host_) // relay to every client, the sender included: the server's frame queue reaches all machines
+                for (std::size_t i = 1; i < peers_.size(); ++i)
+                    if (peers_[i].used) peers_[i].out.push_back({peers_[i].outSeq++, Ctl::Event, c.data}), peers_[i].dirty = true;
+        }
+        break;
+    case Ctl::Assign:
+        if (!host_ && c.data.size() == 1 && c.data[0] < kMaxMachines) machine_ = c.data[0];
+        break;
     case Ctl::Desync:
         if (!host_)
             if (auto d = decodeDesync(c.data)) {
@@ -332,6 +372,10 @@ void Session::poll(std::uint64_t nowMs) {
         if (auto p = decode(d->second)) handle(d->first, *p, nowMs);
         if (state_ == State::Ended) return;
     }
+    std::ranges::sort(drops_, std::greater{});
+    for (std::size_t i = 0; i < drops_.size(); ++i)
+        if (i == 0 || drops_[i] != drops_[i - 1]) dropMachine(drops_[i]);
+    drops_.clear();
     if (state_ == State::Joining) {
         if (lastHello_ == 0 || nowMs - lastHello_ >= cfg_.helloMs) {
             Packet h;
@@ -348,10 +392,34 @@ void Session::poll(std::uint64_t nowMs) {
         if (!p.used) continue;
         if (p.lastRecv == 0) p.lastRecv = nowMs;
         if (nowMs - p.lastRecv > cfg_.timeoutMs) {
+            if (host_ && state_ == State::Lobby) { // a silent machine leaves the lobby, the game stays open
+                dropMachine(i);
+                return;
+            }
             end(State::Ended, host_ ? "connection to machine " + std::to_string(i) + " lost" : "connection to host lost");
             return;
         }
         if (p.dirty || nowMs - p.lastSend >= cfg_.resendMs) send(p, nowMs);
+    }
+}
+
+void Browser::refresh() {
+    games_ = std::exchange(round_, {});
+    nonce_ = std::uint32_t(std::chrono::steady_clock::now().time_since_epoch().count()) | 1;
+    Packet d;
+    d.body = Discover{nonce_};
+    const auto bytes = encode(d);
+    t_.broadcast(port_, bytes);
+    for (const Addr& a : direct_) t_.send(a, bytes);
+}
+
+void Browser::poll() {
+    while (auto r = t_.recv()) {
+        auto p = decode(r->second);
+        const auto* o = p ? std::get_if<Offer>(&p->body) : nullptr;
+        if (!o || o->nonce != nonce_) continue;
+        if (std::none_of(round_.begin(), round_.end(), [&](const GameInfo& g) { return g.session == p->session; }))
+            round_.push_back({r->first, p->session, *o});
     }
 }
 

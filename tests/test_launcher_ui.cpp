@@ -5,6 +5,8 @@
 #include "check.hpp"
 #include "mainwindow.hpp"
 
+#include "f99/gameplay/options.hpp"
+
 #include <archive.h>
 #include <archive_entry.h>
 
@@ -20,12 +22,14 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QSpinBox>
 #include <QStackedWidget>
 #include <QTableWidget>
 #include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
 
+#include <algorithm>
 #include <fstream>
 #include <functional>
 #include <sstream>
@@ -236,9 +240,26 @@ int main(int argc, char** argv) {
     device->setCurrentIndex(device->findData("keyboard"));
 
     std::fprintf(stderr, "stage 4\n");
-    // --- Saves: import originals (copies only), back up.
+    // --- Network: Play runs the front end unless host/join is chosen; then the --net-* command line.
+    w.showPage(4);
+    CHECK((launcher::gameArguments(config::Settings{}) == std::vector<std::string>{"--scene", "frontend"}));
+    auto* netMode = page(4)->findChild<QComboBox*>();
+    netMode->setCurrentIndex(netMode->findData("host"));
+    page(4)->findChildren<QSpinBox*>().at(1)->setValue(3); // port, machines, [home, away without game data]
+    shot("network");
+
+    // --- Saves: import originals (options converted, user files copied, others ignored), back up.
+    auto options = gameplay::OptionsBlock::defaults();
+    options[gameplay::opt::HalfLength] = 4;
     {
-        std::ofstream(tmp / "orig/USER/OPTIONS.SAV") << "options";
+        std::ofstream(tmp / "orig/USER/OPTIONS.SAV", std::ios::binary)
+            .write(reinterpret_cast<const char*>(options.raw.data()), std::streamsize(options.raw.size()));
+    }
+    {
+        std::ofstream(tmp / "orig/USER/REPLAY03.SAV") << "highlight";
+    }
+    {
+        std::ofstream(tmp / "orig/USER/CUSTOM.DB") << "custom";
     }
     {
         std::ofstream(tmp / "orig/USER/mltset.dat") << "multi";
@@ -247,21 +268,23 @@ int main(int argc, char** argv) {
         std::ofstream(tmp / "orig/USER/notes.txt") << "ignored";
     }
     auto before = fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV");
-    w.showPage(4);
+    auto dataDir = paths.saves.parent_path();
+    w.showPage(5);
     onModal([&](QWidget* m) {
         auto* fd = qobject_cast<QFileDialog*>(m);
         CHECK(fd);
         chooseInDialog(fd, tmp / "orig");
     });
-    button(page(4), "Import original saves…")->click();
-    CHECK(slurp(paths.saves / "OPTIONS.SAV") == "options" && slurp(paths.saves / "mltset.dat") == "multi");
-    CHECK(!fs::exists(paths.saves / "notes.txt"));
-    CHECK(slurp(tmp / "orig/USER/OPTIONS.SAV") == "options" &&
-          fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV") == before);
-    CHECK(page(4)->findChild<QTreeWidget*>()->topLevelItemCount() == 2);
-    button(page(4), "Back up now")->click();
-    auto backups = paths.saves.parent_path() / "save-backups";
+    button(page(5), "Import original saves…")->click();
+    CHECK(slurp(dataDir / "options.sav") == slurp(tmp / "orig/USER/OPTIONS.SAV"));
+    CHECK(slurp(dataDir / "user/replay03.sav") == "highlight" && slurp(dataDir / "user/custom.db") == "custom");
+    CHECK(!fs::exists(dataDir / "user/mltset.dat") && !fs::exists(dataDir / "user/notes.txt"));
+    CHECK(fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV") == before);
+    CHECK(page(5)->findChild<QTreeWidget*>()->topLevelItemCount() == 3);
+    button(page(5), "Back up now")->click();
+    auto backups = dataDir / "save-backups";
     CHECK(fs::is_directory(backups) && std::distance(fs::directory_iterator(backups), fs::directory_iterator{}) == 1);
+    CHECK(slurp(fs::directory_iterator(backups)->path() / "user/replay03.sav") == "highlight");
     shot("saves");
 
     std::fprintf(stderr, "stage 5\n");
@@ -275,6 +298,12 @@ int main(int argc, char** argv) {
     CHECK(s.bindings("keyboard")->actions[size_t(config::Action::TacticPress)].empty());
     CHECK(s.game.data.front() == paths.game && s.game.data.size() == 3);
     CHECK(slurp(settingsFile).find("[mods]\nkeep = me") != std::string::npos);
+    {
+        auto a = launcher::gameArguments(s);
+        CHECK(a.size() > 4 && a[1] == "match" && std::ranges::find(a, std::string("--net-host")) != a.end());
+        CHECK(std::ranges::find(a, std::string("--net-machines"))[1] == "3");
+    }
+    netMode->setCurrentIndex(netMode->findData("off")); // Play below starts the front end
 
     std::fprintf(stderr, "stage 6\n");
     // --- Logs and Troubleshooting.
@@ -282,13 +311,13 @@ int main(int argc, char** argv) {
     {
         std::ofstream(paths.logs / "fifa99-20261031-000000.log") << "log body line\n";
     }
-    w.showPage(5);
-    button(page(5), "Refresh")->click();
-    CHECK(page(5)->findChild<QPlainTextEdit*>()->toPlainText().contains("log body line"));
-    shot("logs");
     w.showPage(6);
     button(page(6), "Refresh")->click();
-    auto diag = page(6)->findChild<QPlainTextEdit*>()->toPlainText();
+    CHECK(page(6)->findChild<QPlainTextEdit*>()->toPlainText().contains("log body line"));
+    shot("logs");
+    w.showPage(7);
+    button(page(7), "Refresh")->click();
+    auto diag = page(7)->findChild<QPlainTextEdit*>()->toPlainText();
     CHECK(diag.contains("Vulkan loader") && diag.contains("SDL 3.") &&
           diag.contains("Missing features (last validation)"));
     shot("troubleshooting");

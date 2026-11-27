@@ -29,7 +29,7 @@ using namespace f99;
 namespace {
 
 constexpr const char* kUsage =
-    "usage: fifa99 [--scene pitch|ui|match-demo|match|frontend] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
+    "usage: fifa99 [--scene frontend|match|match-demo|pitch|ui (default frontend: the game)] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
     "              [--home N --away N --seed N --half 0..6 --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
     "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
     "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa] [--msaa 1|2|4|8] [--render-scale F] [--aa off|fxaa]\n"
@@ -47,6 +47,8 @@ constexpr const char* kUsage =
     "  network (docs/NETWORK_PROTOCOL.md): --scene match --net-host | --net-join ADDR[:PORT]|lan\n"
     "              [--net-port 1106] [--net-machines 2..8] [--net-sides h,a] [--net-name NAME];\n"
     "  with --match-ticks N the lockstep match runs headless and logs the final state hash.\n"
+    "  --scene frontend: the MLTIPLYR lobby uses --net-port and asks each --net-join ADDR[:PORT] directly;\n"
+    "  fe-script steps sleep:MS / waitmatch:MS tick in real time (waitmatch stops at a kick-off request).\n"
     "  profiling (docs/PERFORMANCE.md): --scene match --perf-report out.md [--present fifo|mailbox|immediate]\n"
     "  (windowed with --smoke --match-ticks N; offscreen renders + reads back every tick).\n";
 
@@ -58,7 +60,8 @@ std::uint32_t parseUint(std::string_view s) {
 }
 
 int run(int argc, char** argv) {
-    std::string scene = "pitch", screenshot, pitch = "NM", gameDir, feScript, feStart = "LEGALSCR";
+    std::string scene = "frontend", screenshot, pitch = "NM", gameDir, feScript, feStart = "LEGALSCR";
+    std::vector<std::string> feJoin; // --net-join addresses for the MLTIPLYR browser (direct connect)
     app::MatchSceneRun matchRun;
     bool matchOffscreen = false;
     presentation::MatchSetup match;
@@ -135,7 +138,7 @@ int run(int argc, char** argv) {
         else if (a == "--match-audio") matchRun.offscreen.audioWav = next();
         else if (a == "--no-audio") matchRun.audio = false;
         else if (a == "--net-host") matchRun.netHost = true;
-        else if (a == "--net-join") matchRun.netJoin = next();
+        else if (a == "--net-join") matchRun.netJoin = next(), feJoin.push_back(matchRun.netJoin);
         else if (a == "--net-port") matchRun.netPort = std::uint16_t(parseUint(next()));
         else if (a == "--net-machines") matchRun.netMachines = int(parseUint(next()));
         else if (a == "--net-sides") matchRun.netSides = next();
@@ -208,7 +211,10 @@ int run(int argc, char** argv) {
         } else throw std::invalid_argument("unknown argument '" + std::string(a) + "'\n" + kUsage);
     }
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
-    if (scene == "frontend") return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen, matchOffscreen ? matchRun.offscreen.maxTicks : -1}, cfg, settings);
+    if (scene == "frontend")
+        return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen, matchOffscreen ? matchRun.offscreen.maxTicks : -1,
+                                 matchRun.netPort, feJoin},
+                                cfg, settings);
     if (scene == "match") {
         matchRun.gameDir = gameDir;
         matchRun.camera = camera;

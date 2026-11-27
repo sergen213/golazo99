@@ -4,6 +4,7 @@
 // 0x485F34(name, handler); one controller per handler). Docs: docs/FRONTEND.md.
 #include "f99/gameplay/game.hpp"
 #include "f99/gameplay/match_setup.hpp"
+#include "f99/net/session.hpp"
 #include "f99/ui/ui.hpp"
 
 #include <cstdint>
@@ -127,13 +128,34 @@ public:
         bool lobbyBusy = false;   // [0x67990C]+8 (0x4FC8E8 blocks F1..F10 while set)
     };
     NetFlags net;
+    // MLTIPLYR network game (IPX replaced by f99_net UDP, docs/NETWORK_PROTOCOL.md): the "IPX service" opened by
+    // net command 5 (0x45936C) is the UDP transport plus the game browser; INIT / JOIN create the session.
+    struct NetGame {
+        std::unique_ptr<net::UdpTransport> transport;
+        std::unique_ptr<net::Browser> browser;
+        std::unique_ptr<net::Session> session;
+        bool started = false;        // start event 0x20000 seen (net command 0xC: network game running)
+        bool matchRequested = false; // the session's match was handed to the app
+        [[nodiscard]] static std::uint64_t now(); // ms, steady clock (session time-outs run on wall time)
+    };
+    struct NetConfig {
+        std::uint16_t port = net::kDefaultPort;   // the IPX socket 0x452 of Net_ipxBind 0x548330
+        std::vector<std::string> direct;          // host addresses also asked by unicast (direct connect)
+    };
+    NetConfig netConfig;
+    std::unique_ptr<NetGame> netGame;
+    // After a network match (or when its session ends): hang up and leave the network game.
+    void endNetGame();
     // F-key / hotkey index of a PC scan code (table 0x57E030, Input_readKeyboard 0x42E344: Esc 1, F1..F10 2..0xB,
     // F11/F12 0xC/0xD, 1..0 0xE..0x17, T 0x18, Y 0x19, KP+ 0x1A, '-' 0x1B, '=' 0x1C, KP- 0x1D, ScrLk 0x1E, Tab 0x1F).
     [[nodiscard]] static int hotkeyIndex(int scan);
 
     // Match hand-off.
-    void requestMatch(gameplay::MatchSetup s) { match_ = std::move(s); }
+    // In a running network game the host's request becomes the session's Start (gameplay::NetRecipe) and every
+    // machine plays the setup rebuilt from it (gameplay::netRecipeSetup on a freshly loaded Game).
+    void requestMatch(gameplay::MatchSetup s);
     std::optional<gameplay::MatchSetup> takeMatchRequest() { return std::exchange(match_, std::nullopt); }
+    [[nodiscard]] bool hasMatchRequest() const { return match_.has_value(); }
     // The app calls this after the match scene returns (after gameplay::ingestResult when played): goes to the
     // screen the front end resumes on (competition modes: the mode's table screen; else Match Select).
     void matchFinished(bool played);
@@ -226,7 +248,8 @@ void registerCoreScreens(Registry& r);            // FrontEndModes: legalscr, fe
 void registerCompetitionScreens(Registry& r);     // FeCompetition: season menu, creators, fixtures/standings/results/charts, Dream League
 void registerTeamManagementScreens(Registry& r);  // FeTeamMgmt: tm*, plyredit, teamedit
 void registerOptionsSaveScreens(Registry& r);     // FeOptionsSaves: foption, loadgame, savegame, loadhigh
-void registerMatchFlowScreens(Registry& r);       // FeMatchFlow: x TEAM, x CONTROL, x STADIUM, x LOAD, mltiplyr
+void registerMatchFlowScreens(Registry& r);       // FeMatchFlow: x TEAM, x CONTROL, x STADIUM, x LOAD
+void registerMultiplayerScreens(Registry& r);     // MLTIPLYR lobby (ui/src/screens/multiplayer.cpp)
 void registerPauseScreens(Registry& r);           // in-match pm* screens (ui/src/screens/pause.cpp)
 
 } // namespace f99::ui

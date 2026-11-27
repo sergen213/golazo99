@@ -3,10 +3,12 @@
 //   fifa99-launcher --page controls      GUI opened on a page
 //   fifa99-launcher --self-test          headless check of settings round trip + game detection (CI)
 //   fifa99-launcher --screenshot-pages DIR   renders every page to DIR/NN-name.png (use QT_QPA_PLATFORM=offscreen)
+//   fifa99-launcher --validate [PATH]    headless Validate of the game files (exit 0 = playable)
 #include "common.hpp"
 #include "mainwindow.hpp"
 
 #include "f99/assets/install.hpp"
+#include "f99/assets/manifest.hpp"
 #include "f99/config/settings.hpp"
 
 #include <QApplication>
@@ -96,6 +98,37 @@ int selfTest() {
     return failures ? 1 : 0;
 }
 
+// Headless Validate (Game files page): PATH, else the first configured game folder, else the first
+// auto-detected one. Exit 0 when playable.
+int validateCli(std::string path) {
+    config::Settings s;
+    try {
+        s = config::load(launcher::paths().settings).settings;
+    } catch (const std::exception&) {
+    }
+    if (path.empty() && !s.game.data.empty()) path = s.game.data.front().string();
+    if (path.empty())
+        for (auto& d : assets::searchCommonLocations())
+            if (d.layout != assets::Layout::PatchDir) {
+                path = d.path.string();
+                break;
+            }
+    if (path.empty()) return std::println(stderr, "no game files configured or found"), 2;
+    try {
+        auto rep = assets::validate(path, s.game.patch);
+        std::println("{}: {} ({}), {}", path, rep.variant(), assets::layoutName(rep.source.layout),
+                     rep.playable ? "playable" : "NOT playable");
+        for (auto& f : rep.features)
+            std::println("  {:<24} {:>5} ok {:>4} bad  {}", f.feature.name, f.ok, f.bad,
+                         f.bad == 0           ? "ok"
+                         : f.feature.required ? "MISSING (required)"
+                                              : "missing");
+        return rep.playable ? 0 : 1;
+    } catch (const std::exception& e) {
+        return std::println(stderr, "validate {}: {}", path, e.what()), 2;
+    }
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -103,13 +136,15 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
         if (a == "--self-test") return selfTest();
+        if (a == "--validate") return validateCli(i + 1 < argc && argv[i + 1][0] != '-' ? argv[i + 1] : "");
         if (a == "--version") return std::println("fifa99-launcher {}", F99_VERSION), 0;
         if (a == "--page" && i + 1 < argc)
             page = argv[++i];
         else if (a == "--screenshot-pages" && i + 1 < argc)
             shots = argv[++i];
         else if (a == "-h" || a == "--help") {
-            std::println("usage: fifa99-launcher [--page NAME] [--self-test] [--screenshot-pages DIR] [--version]");
+            std::println("usage: fifa99-launcher [--page NAME] [--self-test] [--validate [GAME-DIR|ISO]] "
+                         "[--screenshot-pages DIR] [--version]");
             return 0;
         }
     }

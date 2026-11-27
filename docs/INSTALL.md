@@ -15,8 +15,9 @@ executed.
 
 Requirements: x86-64 Linux with a Vulkan 1.3 driver (Mesa RADV/ANV, NVIDIA) and the system Vulkan
 loader (`vulkan-icd-loader` / `libvulkan1`). The AppImage and the archive bundle SDL3, OpenAL Soft,
-libarchive and Qt 6, but always use the host's Vulkan loader and GPU driver. They are built on a
-current distribution; very old glibc versions cannot run them (build from source instead).
+libarchive, FFmpeg (front-end video) and Qt 6, but always use the host's Vulkan loader and GPU driver.
+They are built on a current distribution; very old glibc versions cannot run them (build from source
+instead). Hardware and distribution notes: [COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## 2. Supply the game files
 
@@ -46,15 +47,21 @@ The first folder in the list that exists is the one the game uses (**Move up** t
 
 | Page | What it does |
 |---|---|
-| Graphics | presentation (*original*: 640×480 3D, pixel-exact 4:3; *enhanced*: native resolution, MSAA, widescreen), resolution, aspect (auto, 4:3, 16:9, 16:10, 21:9), windowed/borderless/fullscreen, vsync, MSAA, texture filtering, Vulkan device (by name; listed with driver), validation layers |
+| Graphics | presentation (*original*: 640×480 3D, pixel-exact 4:3; *enhanced*: native resolution, widescreen), resolution, aspect (auto, 4:3, 16:9, 16:10, 21:9), windowed/borderless/fullscreen, vsync, frame limit (off, 30–240 fps); original only: scaling filter (nearest, integer, sharp bilinear, CRT); enhanced only: MSAA (off/2×/4×/8×), render scale 50–200 % (> 100 % = supersampling), FXAA, texture filtering (nearest/bilinear/trilinear/anisotropic 2–16×), soft player and ball shadows with shadow-map resolution, HUD scale 50–200 %, HUD in the widescreen corners, high-resolution menus and text; Vulkan device (by name; listed with driver), validation layers |
 | Audio | master, music, sound effects, commentary and crowd volumes; OpenAL output device |
-| Controls | per device: keyboard, "Gamepad (any)" and each connected pad (by SDL GUID; hot-plug is detected live). Select an action, **Bind…** (replace) or **Add input…**, then press the key / button / stick direction. **Clear** unbinds, **Reset** restores the defaults below |
-| Saves | lists `~/.local/share/fifa99-native/saves`; **Import original saves…** copies `USER/*.sav` and `mltset.dat` from an original installation (the originals are only read); **Back up now** / **Restore** keep timestamped copies in `~/.local/share/fifa99-native/save-backups` (the current saves are backed up before every import or restore) |
+| Controls | per device: keyboard, "Gamepad (any)" and each connected pad (by SDL GUID; hot-plug is detected live). Select an action, **Bind…** (replace) or **Add input…**, then press the key / button / stick direction. **Clear** unbinds, **Reset** restores the defaults below. Several devices may play on the same side (local multiplayer: choose the sides on the game's controller screen) |
+| Network | what **Play** starts: *Off* (the game's menus), *Host a network match* (UDP port, number of machines 2–8, home and away team) or *Join a network match* (`lan` = find a host by broadcast, or an address/name with optional `:port`); sides of this machine's controllers (`h`/`a`, comma-separated, keyboard first) and machine name. See [NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md) |
+| Saves | lists the game's files in `~/.local/share/fifa99-native`: `saves/game####.f99s` (saved games), `options.sav`, `user/` (highlights `replay##.sav`, `default.sav`, edited teams/transfers `*.db`). **Import original saves…** reads an original installation's `USER` folder: `OPTIONS.SAV` goes through the original options loader, `GAME####.SAV` is converted into the native slot of the same number (needs the game files), highlights, default teams and the team-management tables are copied (their format is unchanged); the originals are only read. **Back up now** / **Restore** keep timestamped copies in `~/.local/share/fifa99-native/save-backups` (the current files are backed up before every import or restore) |
 | Logs | the game's logs in `~/.local/state/fifa99-native/logs` (one per **Play**), with Copy / Open folder |
 | Troubleshooting | launcher, SDL, Qt and Vulkan versions, every GPU with driver name/version, OpenAL devices, settings problems, configured game paths and the features missing at the last validation; **Copy diagnostics** for bug reports |
 
-**Play** saves the settings and starts `fifa99` (next to the launcher, else from `PATH`); its
-output goes to a new log file and the exit status appears in the status bar.
+**Play** saves the settings and starts `fifa99` (next to the launcher, else from `PATH`): the front end
+(`--scene frontend`), or with network play on `fifa99 --scene match --net-host|--net-join …`. Its
+output goes to a new log file and the exit status appears in the status bar. All game modes
+(friendly, Golden Goal, Training, seasons, Dream League) are chosen in the game's menus.
+
+Headless: `fifa99-launcher --validate [GAME-DIR|ISO]` (exit 0 = playable), `--self-test`,
+`--screenshot-pages DIR`, `--page NAME`.
 
 Default controls (original manual):
 
@@ -91,7 +98,17 @@ aspect = auto               ; auto | 4:3 | 16:9 | 16:10 | 21:9
 window = borderless         ; windowed | borderless | fullscreen
 vsync = true
 msaa = 4                    ; 1 | 2 | 4 | 8
-filter = nearest            ; nearest | linear | anisotropic
+filter = anisotropic        ; nearest | bilinear | linear (trilinear) | anisotropic
+anisotropy = 16             ; 2..16
+fps_limit = 0               ; 0 = off
+render_scale = 1            ; 0.5..2.0 (enhanced; > 1 = supersampling)
+post_aa = off               ; off | fxaa
+shadows = true              ; enhanced soft shadows
+shadow_resolution = 2048    ; 1024 | 2048 | 4096
+hud_scale = 100             ; 50..200 %
+hud_anchor = true           ; widescreen HUD in the corners
+ui_upscale = true           ; high-resolution menus and text
+output_filter = nearest     ; original presentation: nearest | integer | sharp | crt
 device =                    ; Vulkan device name or pipelineCacheUUID, empty = automatic
 validation = false
 [audio]
@@ -103,6 +120,8 @@ pass = S                    ; SDL key names, comma-separated
 pass = a                    ; SDL buttons, lefttrigger/righttrigger, axis directions (leftx-, lefty+)
 [gameplay]
 ; passed through to the game options untouched
+[network]
+; launcher only (Network page): mode = off|host|join, address, port, machines, home, away, sides, name
 ```
 
 Unknown sections and keys are kept when the launcher saves (comments are not). Invalid values are
@@ -110,8 +129,10 @@ reported (launcher status bar, Troubleshooting, the game's log) and replaced by 
 Files without `[meta] version` are migrated (`[game] game_dir` becomes `data`).
 
 The game reads the same file at startup; its command-line flags win over it
-(`fifa99 --help`: `--game-dir`, `--mode`, `--aspect`, `--fullscreen`/`--windowed`, `--no-msaa`,
-`--width/--height`, `--vk-validation`; `F99_GAME_DIR` overrides `[game] data`).
+(`fifa99 --help`: `--game-dir`, `--mode`, `--aspect`, `--fullscreen`/`--windowed`, `--msaa`, `--render-scale`,
+`--aa`, `--filter`, `--shadows`, `--hud-scale`, `--output-filter`, `--fps-limit`, `--width/--height`,
+`--vk-validation`, network `--net-*`; `F99_GAME_DIR` overrides `[game] data`). Without `--scene` the game
+starts the front end.
 
 ## 5. Troubleshooting
 

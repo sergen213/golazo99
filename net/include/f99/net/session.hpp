@@ -71,7 +71,12 @@ public:
 
     void chat(std::string text);        // F9 chat (blob command 0x1D: machine byte + text, 0x51E5A8)
     std::vector<ChatLine> takeChat();
-    void hangUp(std::uint64_t nowMs);   // Bye to everyone (command 6 FUN_00459598 / TAPI lineDrop)
+    // Event word (net command 0x1A 0x458518 -> server -> every machine's frame queue, read by 0x1C): delivered to
+    // every machine including the sender, in the host's order.
+    void event(std::uint32_t word);
+    std::vector<std::uint32_t> takeEvents();
+    void hangUp(std::uint64_t nowMs);   // Bye to everyone (command 6 FUN_00459598 / TAPI lineDrop); a client's Bye in
+                                        // the lobby only removes it (net_killplayer), the host renumbers the rest
 
     std::size_t packetsSent = 0, packetsReceived = 0;
 
@@ -95,6 +100,7 @@ private:
     void sendCtl(Ctl kind, std::vector<std::uint8_t> data);
     void handle(const Addr& from, const Packet& p, std::uint64_t now);
     void handleCtl(int m, const CtlMsg& c);
+    void dropMachine(std::size_t m);    // host, lobby: remove machine m, renumber the later ones, resend the roster
     void buildFrames();
     void checkHashes(int m);
     void end(State s, std::string why);
@@ -117,6 +123,8 @@ private:
     std::map<std::uint32_t, std::uint64_t> ownHashes_;
     std::deque<std::pair<std::uint32_t, std::uint64_t>> hashOut_; // client: recent hashes, repeated
     std::vector<ChatLine> chat_;
+    std::vector<std::uint32_t> events_;
+    std::vector<std::size_t> drops_;    // host: machines that said Bye in the lobby (dropped after the receive loop)
     std::optional<DesyncInfo> desync_;
     std::string endReason_;
 };
@@ -130,11 +138,31 @@ struct GameInfo {
 // on `port`, collect Offers for `waitMs`. One entry per hosted session.
 std::vector<GameInfo> discover(UdpTransport& t, std::uint16_t port, std::uint64_t waitMs);
 
+// Non-blocking game browser for a lobby screen (NET_getgames 0x547AD0 as MLTIPLYR polls it every 2 s, 0x4FB670):
+// refresh() publishes the Offers answered since the previous refresh and sends a new Discover (broadcast on `port`
+// plus unicast to each `direct` address); poll() takes Offers off the transport.
+class Browser {
+public:
+    Browser(UdpTransport& t, std::uint16_t port, std::vector<Addr> direct = {}) : t_(t), port_(port), direct_(std::move(direct)) {}
+    void refresh();
+    void poll();
+    [[nodiscard]] const std::vector<GameInfo>& games() const { return games_; }
+
+private:
+    UdpTransport& t_;
+    std::uint16_t port_;
+    std::vector<Addr> direct_;
+    std::uint32_t nonce_ = 0;
+    std::vector<GameInfo> games_, round_;
+};
+
 // Controller mapping (0x466600 / Input_readPadBits 0x4664F8): controller c -> (machine, slot).
 struct PadRef {
     int machine = 0, slot = 0;
     std::int8_t side = 0;
 };
+// The session clock (ms, steady): every caller of Session::poll / hangUp in a process uses this one.
+std::uint64_t nowMs();
 std::vector<PadRef> controllerMap(const std::vector<RosterEntry>& roster);
 
 } // namespace f99::net

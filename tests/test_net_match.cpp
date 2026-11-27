@@ -7,6 +7,7 @@
 #include "check.hpp"
 #include "match_play.hpp"
 
+#include "f99/gameplay/game.hpp"
 #include "f99/input/input.hpp"
 #include "f99/sim/world.hpp"
 
@@ -46,9 +47,9 @@ SDL_Joystick* attachPad(const char* name, std::uint16_t product) {
 }
 
 gameplay::MatchSetup setup() {
-    NetRecipe r;
+    gameplay::NetRecipe r;
     r.seed = 7, r.halfIndex = 0;
-    gameplay::MatchSetup s = recipeSetup(gGame, r);
+    gameplay::MatchSetup s = gameplay::netRecipeSetup(gameplay::Game::load(gGame), r);
     s.options.rules &= ~0x40; // Cinemas off: keeps the kick-off walk-out scene out of the scripted window
     return s;
 }
@@ -154,15 +155,16 @@ void lockstepMatch() {
     const net::Addr ha = *net::Addr::parse("127.0.0.1", ht.port());
     net::Session client(ct, cfg, {1}, &ha, 2);
     while (host.roster().size() < 2) host.poll(ms()), client.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    NetRecipe r;
+    gameplay::NetRecipe r;
     r.seed = 11, r.halfIndex = 0;
-    host.start(encodeNetRecipe(r));
+    host.start(gameplay::encodeNetRecipe(r));
     while (client.state() != net::State::Running) host.poll(ms()), client.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    const auto recipe = decodeNetRecipe(client.setup());
+    const auto recipe = gameplay::decodeNetRecipe(client.setup());
     CHECK(recipe && recipe->seed == 11);
     const auto humans = netBindings(client.roster());
     CHECK(humans.size() == 2 && humans[0].team == 0 && humans[1].team == 1);
-    MatchPlay hm(gGame, recipeSetup(gGame, *recipe), humans), cm(gGame, recipeSetup(gGame, *recipe), humans);
+    const gameplay::MatchSetup rs = gameplay::netRecipeSetup(gameplay::Game::load(gGame), *recipe);
+    MatchPlay hm(gGame, rs, humans), cm(gGame, rs, humans);
     const std::uint64_t end = ms() + 60000;
     while ((host.executed() < kTicks || client.executed() < kTicks) && ms() < end) {
         for (auto [s, m] : {std::pair{&host, &hm}, std::pair{&client, &cm}}) {
@@ -175,7 +177,7 @@ void lockstepMatch() {
     const std::uint64_t h = sim::stateHash(hm.world());
     CHECK(h == sim::stateHash(cm.world()));
     // Local reference: the same pad words without the network.
-    MatchPlay lm(gGame, recipeSetup(gGame, *recipe), humans);
+    MatchPlay lm(gGame, rs, humans);
     for (std::uint32_t t = 0; t < kTicks; ++t) {
         lm.setPad(0, scriptPad(0, t));
         lm.setPad(1, scriptPad(1, t));

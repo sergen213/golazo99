@@ -1147,6 +1147,7 @@ void Ball_takePossession(World& w, int pid, int edx) {
     if (old < 0 && pid == b.prevPossessor) {
         b.prevPossessor = b.prevPossessor2;
     } else if (old >= 0) {
+        b.possessor = pid; // 0x4752D0: before 0x4BF708 runs
         b.prevPossessor2 = b.prevPossessor;
         b.prevPossessor = old;
         if (w.players[old].slot == 0 && old != w.teams[w.players[old].team].f1b8) Player_onBallLost(w, old);

@@ -41,6 +41,8 @@ archive is the same tree without the AppImage-specific top-level files, plus run
 packaging/appimage/build-appimage.sh      # -> dist/fifa99-native-<ver>-x86_64.AppImage
 packaging/portable/build-portable.sh      # -> dist/fifa99-native-<ver>-x86_64.tar.gz
 packaging/release.sh                      # clean build, ctest, both packages, dist/SHA256SUMS
+packaging/smoke.sh [dist]                 # smoke test of the packages from an empty HOME (below)
+.github/scripts/package.sh                # validation + release.sh + smoke.sh (what CI runs)
 ```
 
 Variables: `BUILD_DIR` (default `build-release`), `OUT_DIR` (default `dist`), `SKIP_BUILD=1`
@@ -51,30 +53,46 @@ Tools: cmake, ninja, `linuxdeploy` and `linuxdeploy-plugin-appimage` (in `PATH` 
 
 ## Release process
 
-1. Bump `project(fifa99native VERSION x.y.z)` and add a `<release>` to the metainfo.
-2. `packaging/release.sh` locally (optionally with `F99_GAME_DIR` for the original-data tests).
-3. Smoke outside the build tree (see below), then tag `vX.Y.Z` and push. `release.yml` repeats the
-   build/test/package in `archlinux:latest`, runs both packages' `--self-test`, and attaches the
-   AppImage, the archive and `SHA256SUMS` to the GitHub release.
+1. Bump `project(fifa99native VERSION x.y.z)`, add a `<release>` to the metainfo, the `pkgver` of the
+   PKGBUILD and a CHANGELOG.md entry.
+2. `.github/scripts/package.sh` locally (validates the desktop entries, metainfo and PKGBUILD, runs
+   `packaging/release.sh`, then `packaging/smoke.sh`); with `F99_GAME_DIR` the original-data tests and the
+   game-file part of the smoke test run too.
+3. Tag `vX.Y.Z` and push. `release.yml` runs the same script in `archlinux:latest` (without game files)
+   and attaches the AppImage, the archive and `SHA256SUMS` to the GitHub release. Every CI push also
+   uploads them as a workflow artifact (`ci.yml` job `package`).
 
-Smoke check (what was run for 0.1.0):
+### Smoke test (`packaging/smoke.sh [DIST]`)
 
-```sh
-tar -C /tmp/smoke -xzf dist/fifa99-native-<ver>-x86_64.tar.gz
-cd /tmp/smoke/fifa99-native-<ver>-x86_64
-QT_QPA_PLATFORM=offscreen ./fifa99-launcher --self-test
-ldd usr/bin/fifa99 usr/bin/fifa99-launcher | grep -E 'not found|build-|libvulkan'   # only the host libvulkan
-./fifa99 --screenshot /tmp/ui.png --scene ui --game-dir <game> --width 1280 --height 960
-dist/fifa99-native-<ver>-x86_64.AppImage --appimage-extract-and-run --self-test
-dist/fifa99-native-<ver>-x86_64.AppImage --appimage-extract-and-run fifa99 --screenshot /tmp/ui2.png --scene ui
-```
+Run from a scratch directory under `/tmp` with `HOME` set to an empty directory and no `XDG_*`
+variables, as a new user:
 
-The binaries are built on the CI distribution (Arch), so they need a glibc at least as new as it.
-For older distributions build from source or use the PKGBUILD/distribution packages.
+1. `sha256sum -c SHA256SUMS`; unpack the portable archive.
+2. Bundled libraries: nothing `not found`; SDL3, OpenAL, libarchive and FFmpeg resolve inside the
+   package; no `libvulkan` and no game file in it.
+3. `fifa99-launcher --version`, `--self-test` (portable and AppImage), `fifa99 --help`.
+4. With `F99_GAME_DIR` (your files): linked as `~/Games/FIFA 99`, the launcher's self-test must
+   auto-detect it and `fifa99-launcher --validate` must report it playable; then, through the settings
+   file only, the portable `fifa99` renders the front end and a 900-tick match with its audio mixed to
+   WAV (original mode), and the AppImage's `fifa99` a match in enhanced 16:9. `SMOKE_KEEP=DIR` keeps the
+   renders.
+
+0.2.0 result: see [TESTING.md](TESTING.md#latest-results).
+
+The binaries are built on the CI distribution (Arch), so they need a glibc at least as new as it
+(2.43 for 0.2.0). For older distributions build from source or use the PKGBUILD/distribution packages.
+
+### Licences in the packages
+
+`usr/share/licenses/fifa99-native/`: `INSTALL.md`, `LEGAL.md`, and `third-party/` with the bundled
+libraries' licence texts and a README listing them with their source locations. The FFmpeg build
+bundled from Arch is GPL-3.0-only — see [LEGAL.md](LEGAL.md) before publishing.
 
 ## Tests
 
 `tests/launcher.cmake`: `test_config` (settings model), `test_launcher_ui` (drives every page
-offscreen: add + extract a synthetic ISO, validate, rebind keys with live key events, import/back up
-saves, save settings; `F99_UI_SHOTS=<dir>` writes page screenshots), `test_launcher_selftest`
-(`fifa99-launcher --self-test` with isolated XDG directories).
+offscreen: add + extract a synthetic ISO, validate, rebind keys with live key events, network host
+command line, import original options/highlights/team tables and back them up, save settings, Play
+starts the front end; `F99_UI_SHOTS=<dir>` writes page screenshots), `test_launcher_selftest`
+(`fifa99-launcher --self-test` with isolated XDG directories), `test_launcher_validate`
+(`--validate $F99_GAME_DIR`, with game files only).

@@ -63,6 +63,9 @@ struct FrontEndRun {
     // Offscreen: a kick-off requested by the script is played for this many ticks (0 = to full time;
     // -1 = not played, the request is only logged); screenshot <stem>_match.png at the end.
     long matchTicks = -1;
+    // MLTIPLYR network game: UDP port (--net-port) and host addresses asked directly (--net-join, repeatable).
+    std::uint16_t netPort = 0x452;
+    std::vector<std::string> netJoin;
 };
 // `fifa99 --scene frontend`: windowed interactive front end, or scripted offscreen screenshots.
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings);

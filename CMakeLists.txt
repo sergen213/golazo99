@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.28)
-project(fifa99native VERSION 0.1.0 LANGUAGES CXX)
+project(fifa99native VERSION 0.2.0 LANGUAGES CXX)
 
 # C++26 (ISO DIS approved March 2026; GCC 16 / Clang 23 support it). Only C++23-era
 # library features are relied on; see docs/TOOLCHAIN.md.

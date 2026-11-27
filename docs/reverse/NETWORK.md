@@ -201,13 +201,26 @@ section 2; none transmits state).
   | +0x00 | u8 connection-type index (MODT) | 0 |
   | +0x01 | char[0x33] machine name (MNAM) | text 0x562 "Machine Name" |
   | +0x47 | char[0x20] game name (GNAM) | text 0x40E "Game Name" |
-  | +0x64 | COM port (COMP; passed to command 0x24) | 0 |
+  | +0x67 | u8 COM port index (COMP; the dword at +0x64 `sar 24`, passed to command 0x24; AR01/AR02 cycle it mod 8) | 0 |
 
   Confirmed offsets (0x4FB1B8, 0x4FB1D2, 0x4FB233, 0x4FB308, 0x4FBB05..0x4FBB49); the default texts
   match the shipped `user/mltset.dat` ("Machine Name" at +1, "Game Name" at +0x47, type 1).
-  Byte +0x67 is written by 0x4FA8D8 (length 8) [unresolved].
+  Byte +0x67 is the COM port: 0x4FA8D8 cycles it (length 8) and the serial set-up reads `[+0x64] sar 24`.
 - `user\mltdir.dat`, 0x18C0 bytes (0x4FBB4E): phone directory, 0x63 × 32-byte names at +0 and
   0x63 × 32-byte numbers at +0xC60 (default text 0x321, loop 0x4FBB79..0x4FBBDC). Confirmed.
+- Connection types, table 0x58E31C (3 × {text id, service number, object list}): Modem (text 0x5A6,
+  service 2), Network (0x629, service 3 = IPX), Serial (0x88E, service 1); MODT/BTR1 cycles the index,
+  the refresh 0x4FABF8 shows only the type's objects. Network widgets 0x4FAEC8: GAMS shows 0x530 "List
+  of Games" before joining, 0x531 "List of Machines" after; game rows 0x4FB3C4 `"%s (%d)"` (name,
+  machines), player rows 0x4FB598. INIT hosts, JOIN joins the selected game; the list refresh 0x4FB670
+  runs every 0xC8 centiseconds.
+- Lobby event words (sent with command 0x1A, polled 0x4FB8B0 on SM_TICK): 0x20000 = host started (every
+  machine goes to MATCHSEL); 0x30000|m = eject machine m (box 0x11B on the host first, the ejected
+  machine leaves and shows 0xA12, 0x4FB760). IC03 (start) is enabled on the host once 2+ machines are in
+  the game and 0x32 cs passed; IC01 asks 0x11C, IC02 0x121.
+- Serial / modem: SERL/DIAL/WAIT open a set-6 box (0x33E "Establish Serial Connection", 0x33F
+  "Establishing Connection", 0x9DD "Waiting for Call"); a failed service open shows 0x333 "Error
+  Establishing Connection". The modem device list comes from TAPI (`lineInitialize`/`lineGetDevCaps`).
 
 ## Not traced
 

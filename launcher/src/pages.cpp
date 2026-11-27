@@ -1,9 +1,11 @@
-// Game files, Graphics, Audio, Saves, Logs and Troubleshooting pages.
+// Game files, Graphics, Audio, Network, Saves, Logs and Troubleshooting pages.
 #include "mainwindow.hpp"
 
 #include "f99/assets/install.hpp"
 #include "f99/assets/iso.hpp"
 #include "f99/assets/manifest.hpp"
+#include "f99/gameplay/game.hpp"
+#include "f99/gameplay/save.hpp"
 
 #include <QApplication>
 #include <QCheckBox>
@@ -27,6 +29,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSlider>
+#include <QSpinBox>
 #include <QTreeWidget>
 #include <QUrl>
 #include <QVBoxLayout>
@@ -35,6 +38,9 @@
 #include <algorithm>
 #include <filesystem>
 #include <format>
+#include <fstream>
+#include <optional>
+#include <regex>
 
 namespace f99::launcher {
 namespace fs = std::filesystem;
@@ -390,7 +396,8 @@ QWidget* makeGraphicsPage(Context& c) {
         });
         return cb;
     };
-    using config::Presentation, config::Aspect, config::WindowMode, config::TextureFilter, config::OutputFilter, config::PostAA;
+    using config::Presentation, config::Aspect, config::WindowMode, config::TextureFilter, config::OutputFilter,
+        config::PostAA;
     form->addRow(
         "Presentation:",
         enumCombo(g.presentation, {{"Original (640×480, pixel-exact 4:3)", int(Presentation::Original)},
@@ -431,31 +438,47 @@ QWidget* makeGraphicsPage(Context& c) {
         auto* cb = new QComboBox;
         for (auto& [label, val] : items) cb->addItem(label, val);
         cb->setCurrentIndex(std::max(0, cb->findData(field)));
-        QObject::connect(cb, &QComboBox::currentIndexChanged, cb, [&c, &field, cb](int) { field = cb->currentData().toUInt(), c.changed(); });
+        QObject::connect(cb, &QComboBox::currentIndexChanged, cb,
+                         [&c, &field, cb](int) { field = cb->currentData().toUInt(), c.changed(); });
         return cb;
     };
-    form->addRow("Frame limit:", uintCombo(g.fpsLimit, {{"Off", 0}, {"30 fps", 30}, {"60 fps", 60}, {"75 fps", 75}, {"120 fps", 120},
-                                                       {"144 fps", 144}, {"165 fps", 165}, {"240 fps", 240}}));
-    form->addRow("Scaling (original):", enumCombo(g.outputFilter, {{"Nearest (fit to window)", int(OutputFilter::Nearest)},
-                                                                   {"Integer (whole multiples only)", int(OutputFilter::Integer)},
-                                                                   {"Sharp bilinear", int(OutputFilter::Sharp)},
-                                                                   {"CRT (scanlines + mask)", int(OutputFilter::Crt)}}));
+    form->addRow("Frame limit:", uintCombo(g.fpsLimit, {{"Off", 0},
+                                                        {"30 fps", 30},
+                                                        {"60 fps", 60},
+                                                        {"75 fps", 75},
+                                                        {"120 fps", 120},
+                                                        {"144 fps", 144},
+                                                        {"165 fps", 165},
+                                                        {"240 fps", 240}}));
+    form->addRow("Scaling (original):",
+                 enumCombo(g.outputFilter, {{"Nearest (fit to window)", int(OutputFilter::Nearest)},
+                                            {"Integer (whole multiples only)", int(OutputFilter::Integer)},
+                                            {"Sharp bilinear", int(OutputFilter::Sharp)},
+                                            {"CRT (scanlines + mask)", int(OutputFilter::Crt)}}));
     form->addRow("MSAA (enhanced):", uintCombo(g.msaa, {{"Off", 1}, {"2×", 2}, {"4×", 4}, {"8×", 8}}));
     auto* scale = new QComboBox;
     for (float f : {0.5f, 0.75f, 1.0f, 1.5f, 2.0f})
-        scale->addItem(f == 1.0f ? QString("100% (native)") : f > 1.0f ? QString("%1% (supersampling)").arg(int(f * 100)) : QString("%1%").arg(int(f * 100)), f);
+        scale->addItem(f == 1.0f  ? QString("100% (native)")
+                       : f > 1.0f ? QString("%1% (supersampling)").arg(int(f * 100))
+                                  : QString("%1%").arg(int(f * 100)),
+                       f);
     scale->setCurrentIndex(std::max(0, scale->findData(g.renderScale)));
-    QObject::connect(scale, &QComboBox::currentIndexChanged, scale, [&c, &g, scale](int) { g.renderScale = scale->currentData().toFloat(), c.changed(); });
+    QObject::connect(scale, &QComboBox::currentIndexChanged, scale,
+                     [&c, &g, scale](int) { g.renderScale = scale->currentData().toFloat(), c.changed(); });
     form->addRow("Render scale (enhanced):", scale);
-    form->addRow("Post anti-aliasing (enhanced):", enumCombo(g.postAA, {{"Off", int(PostAA::Off)}, {"FXAA", int(PostAA::Fxaa)}}));
-    form->addRow("Texture filtering (enhanced):", enumCombo(g.filter, {{"Nearest", int(TextureFilter::Nearest)},
-                                                                       {"Bilinear", int(TextureFilter::Bilinear)},
-                                                                       {"Trilinear", int(TextureFilter::Linear)},
-                                                                       {"Anisotropic", int(TextureFilter::Anisotropic)}}));
+    form->addRow("Post anti-aliasing (enhanced):",
+                 enumCombo(g.postAA, {{"Off", int(PostAA::Off)}, {"FXAA", int(PostAA::Fxaa)}}));
+    form->addRow("Texture filtering (enhanced):",
+                 enumCombo(g.filter, {{"Nearest", int(TextureFilter::Nearest)},
+                                      {"Bilinear", int(TextureFilter::Bilinear)},
+                                      {"Trilinear", int(TextureFilter::Linear)},
+                                      {"Anisotropic", int(TextureFilter::Anisotropic)}}));
     form->addRow("Anisotropy:", uintCombo(g.anisotropy, {{"2×", 2}, {"4×", 4}, {"8×", 8}, {"16×", 16}}));
     form->addRow("", check("Soft player and ball shadows (enhanced)", g.shadows));
     form->addRow("Shadow resolution:", uintCombo(g.shadowResolution, {{"1024", 1024}, {"2048", 2048}, {"4096", 4096}}));
-    form->addRow("HUD scale (enhanced):", uintCombo(g.hudScale, {{"50%", 50}, {"75%", 75}, {"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}}));
+    form->addRow(
+        "HUD scale (enhanced):",
+        uintCombo(g.hudScale, {{"50%", 50}, {"75%", 75}, {"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}}));
     form->addRow("", check("Widescreen: HUD in the screen corners", g.hudAnchor));
     form->addRow("", check("High-resolution menus and text (enhanced)", g.uiUpscale));
     auto* dev = new QComboBox;
@@ -477,9 +500,9 @@ QWidget* makeGraphicsPage(Context& c) {
         warn->setWordWrap(true);
         v->addWidget(warn);
     }
-    auto* note =
-        new QLabel("The original presentation always renders at 640×480; its scaling filter only changes how that image is "
-                   "enlarged. Every other option here applies to the enhanced presentation and never changes gameplay.");
+    auto* note = new QLabel(
+        "The original presentation always renders at 640×480; its scaling filter only changes how that image is "
+        "enlarged. Every other option here applies to the enhanced presentation and never changes gameplay.");
     note->setWordWrap(true);
     v->addWidget(note);
     v->addStretch();
@@ -529,25 +552,189 @@ QWidget* makeAudioPage(Context& c) {
     return scrollPage(page);
 }
 
+// ---- Network ----------------------------------------------------------------------------------
+
+namespace {
+
+// The game database from the first configured folder it loads from (the ISO/ZIP entries cannot).
+std::optional<gameplay::Game> loadGame(const config::Settings& s) {
+    for (auto& d : s.game.data) try {
+            if (fs::is_directory(d)) return gameplay::Game::load(d, config::languageFileCode(s.game.language));
+        } catch (const std::exception&) {
+        }
+    return std::nullopt;
+}
+
+} // namespace
+
+QWidget* makeNetworkPage(Context& c) {
+    auto* page = new QWidget;
+    auto* v = new QVBoxLayout(page);
+    v->addWidget(heading("Network play"));
+    auto* form = new QFormLayout;
+    v->addLayout(form);
+    auto set = [&c](const char* key, const QString& value) {
+        setNetworkSetting(c.settings, key, value.trimmed().toStdString());
+        c.changed();
+    };
+    auto* mode = new QComboBox;
+    mode->addItem("Off (Play opens the game's menus)", "off");
+    mode->addItem("Host a network match", "host");
+    mode->addItem("Join a network match", "join");
+    mode->setCurrentIndex(std::max(0, mode->findData(q(networkSetting(c.settings, "mode", "off")))));
+    form->addRow("Play starts:", mode);
+    auto line = [&](const char* label, const char* key, const char* fallback, const char* tip) {
+        auto* e = new QLineEdit(q(networkSetting(c.settings, key)));
+        e->setPlaceholderText(fallback);
+        e->setToolTip(tip);
+        QObject::connect(e, &QLineEdit::textEdited, e, [set, key](const QString& t) { set(key, t); });
+        form->addRow(label, e);
+        return e;
+    };
+    auto spin = [&](const char* label, const char* key, int lo, int hi, int fallback) {
+        auto* s = new QSpinBox;
+        s->setRange(lo, hi);
+        s->setValue(QString::fromStdString(networkSetting(c.settings, key, std::to_string(fallback))).toInt());
+        QObject::connect(s, &QSpinBox::valueChanged, s, [set, key](int x) { set(key, QString::number(x)); });
+        form->addRow(label, s);
+        return s;
+    };
+    auto* address =
+        line("Host address:", "address", "lan",
+             "lan (find a host on the local network by broadcast), an IPv4/IPv6 address or name, optionally :port");
+    spin("UDP port:", "port", 1, 65535, 1106);
+    auto* machines = spin("Machines:", "machines", 2, 8, 2);
+    // Teams by FCDB index (the friendly the host sends to every machine); names when the game files load.
+    auto game = loadGame(c.settings);
+    auto team = [&](const char* label, const char* key, int fallback) -> QWidget* {
+        int cur = QString::fromStdString(networkSetting(c.settings, key, std::to_string(fallback))).toInt();
+        if (!game) return spin(label, key, 0, 9999, fallback);
+        auto* cb = new QComboBox;
+        for (std::size_t i = 0; i < game->data.db.teams.size(); ++i)
+            cb->addItem(QString("%1 (%2)").arg(q(game->data.teamName(i))).arg(i), int(i));
+        cb->setCurrentIndex(std::max(0, cb->findData(cur)));
+        QObject::connect(cb, &QComboBox::currentIndexChanged, cb,
+                         [set, key, cb](int) { set(key, QString::number(cb->currentData().toInt())); });
+        form->addRow(label, cb);
+        return cb;
+    };
+    auto* home = team("Home team:", "home", 110);
+    auto* away = team("Away team:", "away", 69);
+    line("Sides of this machine:", "sides", "host h, client a",
+         "Comma-separated sides of this machine's controllers in device order (keyboard first, then gamepads): h or a");
+    line("Machine name:", "name", "Machine Name", "Shown to the other machines");
+    auto enable = [=] {
+        auto m = mode->currentData().toString();
+        address->setEnabled(m == "join");
+        for (auto* w : {static_cast<QWidget*>(machines), home, away}) w->setEnabled(m == "host");
+    };
+    QObject::connect(mode, &QComboBox::currentIndexChanged, mode, [set, mode, enable](int) {
+        set("mode", mode->currentData().toString());
+        enable();
+    });
+    enable();
+    auto* note = new QLabel(
+        "Network play is a lockstep friendly over UDP (LAN broadcast discovery or a direct address, IPv4 or IPv6; "
+        "port 1106 is the original IPX socket number). Every machine needs the same game files. The host starts the "
+        "match once all machines have joined; options come from the host. Friendlies, seasons, Golden Goal, Training "
+        "drills and local multiplayer (several keyboards/gamepads per side) are started from the game's menus with "
+        "network play off.");
+    note->setWordWrap(true);
+    v->addWidget(note);
+    v->addStretch();
+    return scrollPage(page);
+}
+
 // ---- Saves ------------------------------------------------------------------------------------
 
 namespace {
 
-bool isSaveName(const fs::path& f) {
-    auto n = QString::fromStdString(f.filename().string()).toLower();
-    return n.endsWith(".sav") || n == "mltset.dat";
+std::string lower(std::string s) {
+    std::ranges::transform(s, s.begin(), [](unsigned char ch) { return char(std::tolower(ch)); });
+    return s;
 }
 
-// Copies the save files of `from` into `to` (created). Never modifies `from`.
-int copySaves(const fs::path& from, const fs::path& to) {
-    fs::create_directories(to);
+// Original USER files whose format the game keeps unchanged in <dataDir>/user (gameplay/save.hpp).
+bool isUserFileName(const std::string& lowerName) {
+    static const std::regex re(R"(default\.sav|xfer\.db|tmmng\.db|custom\.db|cusplyr\.db|replay\d\d\.sav)");
+    return std::regex_match(lowerName, re);
+}
+
+// The game's files under a data dir (or a backup of it), relative: options.sav, saves/game%04d.f99s, user/...
+std::vector<fs::path> gameFiles(const fs::path& dir) {
+    std::vector<fs::path> out;
+    std::error_code ec;
+    if (fs::is_regular_file(dir / "options.sav", ec)) out.emplace_back("options.sav");
+    for (const char* sub : {"saves", "user"})
+        if (fs::is_directory(dir / sub, ec))
+            for (auto& e : fs::directory_iterator(dir / sub, ec)) {
+                auto n = e.path().filename().string();
+                if (e.is_regular_file() && (sub[0] == 's' ? n.ends_with(".f99s") : isUserFileName(n)))
+                    out.push_back(fs::path(sub) / n);
+            }
+    std::ranges::sort(out);
+    return out;
+}
+
+// Copies the game's files of `from` into `to`. Never modifies `from`.
+int copyGameFiles(const fs::path& from, const fs::path& to) {
     int n = 0;
-    for (auto& e : fs::directory_iterator(from))
-        if (e.is_regular_file() && isSaveName(e.path())) {
-            fs::copy_file(e.path(), to / e.path().filename(), fs::copy_options::overwrite_existing);
-            ++n;
-        }
+    for (auto& rel : gameFiles(from)) {
+        fs::create_directories((to / rel).parent_path());
+        fs::copy_file(from / rel, to / rel, fs::copy_options::overwrite_existing);
+        ++n;
+    }
     return n;
+}
+
+std::vector<std::uint8_t> readBytes(const fs::path& f) {
+    std::ifstream in(f, std::ios::binary);
+    if (!in) throw std::runtime_error("cannot read");
+    return {std::istreambuf_iterator<char>(in), {}};
+}
+
+struct ImportResult {
+    int files = 0;
+    QStringList errors;
+};
+
+// An original USER folder into the game's data dir. options.sav goes through the Options_load port
+// (0x43B0E8), game%04d.sav through the save loader port (0x43A744, needs the game files) into the native
+// slot of the same number; highlights, default teams and team-management tables keep their format and are
+// copied. The originals are only read.
+ImportResult importOriginal(const fs::path& src, const fs::path& dataDir, const config::Settings& s) {
+    ImportResult r;
+    static const std::regex gameSave(R"(game(\d{4})\.sav)");
+    std::optional<gameplay::Game> game;
+    std::vector<fs::directory_entry> entries{fs::directory_iterator(src), fs::directory_iterator{}};
+    std::ranges::sort(entries);
+    for (auto& e : entries) {
+        if (!e.is_regular_file()) continue;
+        auto name = lower(e.path().filename().string());
+        std::smatch m;
+        try {
+            if (name == "options.sav") {
+                fs::create_directories(dataDir);
+                gameplay::saveOptions(gameplay::importOriginalOptions(e.path()), dataDir / "options.sav");
+            } else if (isUserFileName(name)) {
+                fs::create_directories(dataDir / "user");
+                fs::copy_file(e.path(), dataDir / "user" / name, fs::copy_options::overwrite_existing);
+            } else if (std::regex_match(name, m, gameSave)) {
+                if (!game && !(game = loadGame(s)))
+                    throw std::runtime_error("converting needs the game files (Game files page)");
+                auto g = *game;
+                gameplay::importOriginalSave(readBytes(e.path()), g);
+                fs::create_directories(dataDir / "saves");
+                gameplay::writeSave(dataDir / "saves" / ("game" + m[1].str() + ".f99s"), g,
+                                    gameplay::competitionTitle(g));
+            } else
+                continue;
+            ++r.files;
+        } catch (const std::exception& ex) {
+            r.errors << QString("%1: %2").arg(q(e.path().filename()), QString::fromUtf8(ex.what()));
+        }
+    }
+    return r;
 }
 
 } // namespace
@@ -556,11 +743,15 @@ QWidget* makeSavesPage(Context& c) {
     auto* page = new QWidget;
     auto* v = new QVBoxLayout(page);
     v->addWidget(heading("Saves"));
-    auto backups = c.paths.saves.parent_path() / "save-backups";
-    auto* info =
-        new QLabel(QString("Saves live in <tt>%1</tt>; backups in <tt>%2</tt>. Importing copies the original game's "
-                           "<tt>USER/*.sav</tt> and <tt>mltset.dat</tt>; the originals are never changed.")
-                       .arg(q(c.paths.saves).toHtmlEscaped(), q(backups).toHtmlEscaped()));
+    auto dataDir = c.paths.saves.parent_path();
+    auto backups = dataDir / "save-backups";
+    auto* info = new QLabel(
+        QString("The game keeps its files in <tt>%1</tt>: <tt>saves/game####.f99s</tt> (saved games), "
+                "<tt>options.sav</tt> and <tt>user/</tt> (highlights, default teams, edited teams and transfers). "
+                "Backups go to <tt>%2</tt>. <i>Import</i> reads an original FIFA 99 <tt>USER</tt> folder: options and "
+                "saved games are converted (saved games need the game files), the other files are copied; the "
+                "originals are never changed.")
+            .arg(q(dataDir).toHtmlEscaped(), q(backups).toHtmlEscaped()));
     info->setWordWrap(true);
     v->addWidget(info);
     auto* tree = new QTreeWidget;
@@ -582,50 +773,46 @@ QWidget* makeSavesPage(Context& c) {
     row->addWidget(open);
     v->addLayout(row);
 
-    auto refresh = [&c, tree, restoreList, backups] {
+    auto refresh = [tree, restoreList, dataDir, backups] {
         tree->clear();
-        std::error_code ec;
-        if (fs::is_directory(c.paths.saves, ec))
-            for (auto& e : fs::directory_iterator(c.paths.saves, ec)) {
-                if (!e.is_regular_file()) continue;
-                QFileInfo fi(q(e.path()));
-                tree->addTopLevelItem(new QTreeWidgetItem({fi.fileName(), QString("%1 bytes").arg(fi.size()),
-                                                           fi.lastModified().toString("yyyy-MM-dd HH:mm:ss")}));
-            }
-        tree->sortItems(0, Qt::AscendingOrder);
+        for (auto& rel : gameFiles(dataDir)) {
+            QFileInfo fi(q(dataDir / rel));
+            tree->addTopLevelItem(new QTreeWidgetItem(
+                {q(rel), QString("%1 bytes").arg(fi.size()), fi.lastModified().toString("yyyy-MM-dd HH:mm:ss")}));
+        }
         for (int i = 0; i < 3; ++i) tree->resizeColumnToContents(i);
         restoreList->clear();
         std::vector<std::string> names;
+        std::error_code ec;
         if (fs::is_directory(backups, ec))
             for (auto& e : fs::directory_iterator(backups, ec))
                 if (e.is_directory()) names.push_back(e.path().filename().string());
         std::ranges::sort(names, std::greater{});
         for (auto& n : names) restoreList->addItem(q(n));
     };
-    auto backupNow = [&c, backups]() -> int {
-        std::error_code ec;
-        if (!fs::is_directory(c.paths.saves, ec) || fs::is_empty(c.paths.saves, ec)) return 0;
-        auto dir = backups / QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss").toStdString();
-        return copySaves(c.paths.saves, dir);
+    auto backupNow = [dataDir, backups]() -> int {
+        if (gameFiles(dataDir).empty()) return 0;
+        return copyGameFiles(dataDir, backups / QDateTime::currentDateTime().toString("yyyyMMdd-HHmmss").toStdString());
     };
     refresh();
 
-    QObject::connect(import, &QPushButton::clicked, page, [&c, page, refresh, backupNow] {
+    QObject::connect(import, &QPushButton::clicked, page, [&c, page, refresh, backupNow, dataDir] {
         auto d = QFileDialog::getExistingDirectory(page, "Original FIFA 99 installation (or its USER folder)");
         if (d.isEmpty()) return;
         fs::path src = p(d);
         for (auto& e : fs::directory_iterator(src))
-            if (e.is_directory() && QString::fromStdString(e.path().filename().string()).toLower() == "user")
-                src = e.path();
-        try {
-            if (fs::equivalent(src, c.paths.saves)) return;
-        } catch (...) {
-        }
+            if (e.is_directory() && lower(e.path().filename().string()) == "user") src = e.path();
         try {
             backupNow();
-            int n = copySaves(src, c.paths.saves);
-            c.status(QString("Imported %1 save file(s) from %2").arg(n).arg(q(src)));
-            if (!n) QMessageBox::information(page, "No saves", "No *.sav or mltset.dat files were found in " + q(src));
+            auto r = importOriginal(src, dataDir, c.settings);
+            c.status(QString("Imported %1 file(s) from %2").arg(r.files).arg(q(src)));
+            if (!r.errors.isEmpty())
+                QMessageBox::warning(page, "Some files were not imported", r.errors.join('\n'));
+            else if (!r.files)
+                QMessageBox::information(page, "No saves",
+                                         "No FIFA 99 files (OPTIONS.SAV, GAME####.SAV, REPLAY##.SAV, DEFAULT.SAV, "
+                                         "XFER/TMMNG/CUSTOM/CUSPLYR.DB) were found in " +
+                                             q(src));
         } catch (const std::exception& e) {
             QMessageBox::critical(page, "Import failed", e.what());
         }
@@ -640,23 +827,24 @@ QWidget* makeSavesPage(Context& c) {
         }
         refresh();
     });
-    QObject::connect(restore, &QPushButton::clicked, page, [&c, page, restoreList, refresh, backupNow, backups] {
-        if (restoreList->currentText().isEmpty()) return;
-        auto from = backups / restoreList->currentText().toStdString();
-        if (QMessageBox::question(page, "Restore saves",
-                                  "Replace the current saves with backup " + restoreList->currentText() +
-                                      "?\nThe current saves are backed up first.") != QMessageBox::Yes)
-            return;
-        try {
-            backupNow();
-            int n = copySaves(from, c.paths.saves);
-            c.status(QString("Restored %1 file(s)").arg(n));
-        } catch (const std::exception& e) {
-            QMessageBox::critical(page, "Restore failed", e.what());
-        }
-        refresh();
-    });
-    QObject::connect(open, &QPushButton::clicked, page, [&c] { openFolder(c.paths.saves); });
+    QObject::connect(
+        restore, &QPushButton::clicked, page, [&c, page, restoreList, refresh, backupNow, backups, dataDir] {
+            if (restoreList->currentText().isEmpty()) return;
+            auto from = backups / restoreList->currentText().toStdString();
+            if (QMessageBox::question(page, "Restore saves",
+                                      "Replace the current saves with backup " + restoreList->currentText() +
+                                          "?\nThe current saves are backed up first.") != QMessageBox::Yes)
+                return;
+            try {
+                backupNow();
+                int n = copyGameFiles(from, dataDir);
+                c.status(QString("Restored %1 file(s)").arg(n));
+            } catch (const std::exception& e) {
+                QMessageBox::critical(page, "Restore failed", e.what());
+            }
+            refresh();
+        });
+    QObject::connect(open, &QPushButton::clicked, page, [dataDir] { openFolder(dataDir); });
     return page;
 }
 

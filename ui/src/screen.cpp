@@ -349,10 +349,12 @@ std::vector<DrawCommand> Screen::draw() {
             break;
         }
         case LayoutObjectType::List: {
-            // Visible window: NUMCOLUMNS x NUMLINES items of ITEMWIDTH x ITEMHEIGHT, row-major from `top`.
+            // Visible window (0x512FE0): NUMCOLUMNS x NUMLINES items of ITEMWIDTH x ITEMHEIGHT; item (row r, column c) =
+            // top + r * NUMITEMSH + c; the first index past the item count ends the drawing.
             const ListModel& l = s.list;
             if (l.items.empty()) break;
             int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
+            const int stride = l.stride(o.intProp("NUMITEMSH", 1));
             int iw = o.intProp("ITEMWIDTH", o.width), ih = o.intProp("ITEMHEIGHT", o.height);
             const std::string* fmt = l.format ? &*l.format : o.prop("FORMAT");
             auto columns = parseListFormat(fmt ? *fmt : "{%s}");
@@ -363,7 +365,7 @@ std::vector<DrawCommand> Screen::draw() {
             int hilited = o.intProp("HILITEDTEXTCOLOURID", 1), depressed = o.intProp("DEPRESSEDTEXTCOLOURID", 2), disabled = o.intProp("DISABLEDTEXTCOLOURID", 3);
             bool showHilite = o.intProp("SHOWHILITE", 0) != 0;
             for (int v = 0; v < cols * lines; ++v) {
-                int item = l.top + v;
+                int item = l.top + (v / cols) * stride + v % cols;
                 if (item < 0 || item >= l.size()) break;
                 int ix = o.x + (v % cols) * iw, iy = o.y + (v / cols) * ih;
                 bool hi = showHilite && item == l.selected && int(i) == focus_;
@@ -505,7 +507,34 @@ std::vector<DrawCommand> Screen::draw() {
                                                       {s.video->x(), s.video->y(), b->width, b->height}, true, b}});
             }
             break;
-        default: // chat: contents come from screen code
+        case LayoutObjectType::Chat: { // 0x51E1A8
+            if (!isNullFsh(o.fname) && !o.sname.empty()) image(o.fname, o.sname, -1, o.x, o.y, blend);
+            const int font = o.intProp("FONTID", 0), colour = o.intProp("NTEXTCOLOURID", 0), disp = o.intProp("NUMDISPBOXLINES", 3);
+            const int dispW = o.intProp("DISPBOXWIDTH", 320), editW = o.intProp("EDITBOXWIDTH", 320), edits = o.intProp("NUMEDITBOXLINES", 1);
+            constexpr int kLine = 16; // +0x110 = 16.0
+            auto f = res_->font(ref_.kind, font);
+            auto wrap = [&](const std::string& t, int w) { // split at the box width (by glyph advance)
+                std::vector<std::string> out;
+                std::string cur;
+                for (char c : t) {
+                    if (f && !cur.empty() && textWidth(*f, cur + c) > w) out.push_back(std::exchange(cur, {}));
+                    cur += c;
+                }
+                if (!cur.empty() || out.empty()) out.push_back(cur);
+                return out;
+            };
+            std::vector<std::string> rows;
+            for (const auto& l : s.chat.lines)
+                for (auto& r : wrap(l, dispW)) rows.push_back(std::move(r));
+            const std::size_t first = rows.size() > std::size_t(disp) ? rows.size() - std::size_t(disp) : 0; // scroll (count - lines) * 16
+            for (std::size_t r = first; r < rows.size(); ++r)
+                drawString(rows[r], font, colour, TextAlign::Left, {o.x, o.y + kLine * int(r - first), dispW, kLine});
+            auto er = wrap(s.chat.edit, editW);
+            for (std::size_t r = 0; r < er.size() && r < std::size_t(edits); ++r)
+                drawString(er[r], font, colour, TextAlign::Left, {o.x, o.y + disp * kLine + kLine * int(r), editW, kLine});
+            break;
+        }
+        default:
             if (!isNullFsh(o.fname) && !o.sname.empty()) image(o.fname, o.sname, -1, o.x, o.y, blend);
             break;
         }
@@ -579,6 +608,11 @@ Screen::BracketModel& Screen::bracket(std::string_view name) {
     auto* s = st(name);
     if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
     return s->bracket;
+}
+Screen::ChatModel& Screen::chat(std::string_view name) {
+    auto* s = st(name);
+    if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
+    return s->chat;
 }
 Screen::FadeModel& Screen::fade(std::string_view name) {
     auto* s = st(name);

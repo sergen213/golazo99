@@ -20,5 +20,5 @@ qt_add_resources(fifa99-launcher icon PREFIX / BASE ${PROJECT_SOURCE_DIR}/packag
 target_compile_options(f99_launcher_ui PRIVATE -Wno-missing-field-initializers) # Vk*Info{sType} idiom
 target_compile_definitions(f99_launcher_ui PUBLIC F99_VERSION="${PROJECT_VERSION}" QT_NO_KEYWORDS)
 target_link_libraries(fifa99-launcher PRIVATE f99_launcher_ui)
-target_link_libraries(f99_launcher_ui PUBLIC f99_config f99_assets f99_platform Qt6::Widgets Qt6::Concurrent
+target_link_libraries(f99_launcher_ui PUBLIC f99_config f99_assets f99_platform f99_gameplay Qt6::Widgets Qt6::Concurrent
   OpenAL::OpenAL Vulkan::Headers ${CMAKE_DL_LIBS})

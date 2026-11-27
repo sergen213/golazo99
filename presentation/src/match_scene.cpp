@@ -9,6 +9,7 @@
 #include "f99/presentation/kits.hpp"
 #include "f99/presentation/model.hpp"
 #include "f99/sim/skeleton.hpp"
+#include "f99/presentation/weather.hpp"
 
 #include "exe_tables.inc"
 
@@ -137,6 +138,7 @@ struct MatchScene::Impl {
     std::vector<render::DrawItem> statics, glows;
     TextureId netShadowTex = 0;
     std::map<std::string, TextureId> misc; // MISC16.FSH
+    std::map<std::string, glm::vec2> miscSize;
     std::array<TextureId, 12> ball{};
     TextureId white = 0, dark = 0;
     std::vector<glm::vec3> linePts;
@@ -169,6 +171,7 @@ struct MatchScene::Impl {
     Look refLook;
     std::array<int, 26> lodState{};
     std::array<int, 26> shadowState{};
+    std::array<int, 5> shadowUsed{}; // per frame, shadow level budgets
 
     // animation
     std::vector<AnimClip> clips;
@@ -182,6 +185,16 @@ struct MatchScene::Impl {
     std::array<std::string, 2> names;
     std::string halfLabel[2];
     std::array<TextureId, 2> radarDot{};
+
+    // weather particles (0x421F70 / 0x4221A4), drawn after the players and foreground goals, before the HUD
+    Weather weatherFx;
+    bool weatherStarted = false;
+    std::array<TextureId, 5> flakeTex{};
+    std::array<glm::vec2, 5> flakeSize{};
+    std::vector<Weather::Line> weatherLines;
+    std::vector<Weather::Flake> weatherFlakes;
+    void loadWeather();
+    void drawWeather(const render::Camera& cam, int camYaw16, bool redraw);
 
     // per frame
     std::vector<render::DrawItem> draws;
@@ -384,7 +397,11 @@ void MatchScene::Impl::loadProps() {
     for (const auto& e : m16.entries)
         if (e.bitmap) {
             std::string t = trimTag(e.tag);
-            if (!misc.contains(t)) misc[t] = texture(toImage(*e.bitmap), render::Wrap::Clamp, "be/misc16:" + t);
+            if (!misc.contains(t)) {
+                const Image img = toImage(*e.bitmap);
+                misc[t] = texture(img, render::Wrap::Clamp, "be/misc16:" + t);
+                miscSize[t] = {float(img.width), float(img.height)};
+            }
         }
     // Ball pattern: B08_90.FSH (FUN_004023D0, '9' by default).
     FshFile b08 = FshFile::parse(data.file("DATA/BE/B08_90.FSH"));
@@ -741,16 +758,74 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
         }
     if (shadowCount) return; // enhanced: the visible mesh casts into the shadow maps instead of the planar shadows
 
-    // Planar shadows per light (Player_drawShadow 0x415024), colour rparms +0x1C.
+    // Planar shadows per light (Player_drawShadow 0x415024), colour rparms +0x1C. Levels by the metric with
+    // the detail-3 budgets (Lod_assignLevels 0x42596C, table 0x57D5D0: 23, 8, 6, 4, 3), players in metric order.
     static constexpr float sLo[5] = {0, 30, 50, 70, 120}, sHi[5] = {40, 60, 80, 130, 1000};
+    static constexpr int sBudget[5] = {23, 8, 6, 4, 3};
     int& S = shadowState[std::size_t(slot)];
     while (S > 0 && metric < sLo[S]) --S;
     while (S < 4 && metric > sHi[S]) ++S;
+    while (S > 0 && shadowUsed[std::size_t(S)] >= sBudget[S]) --S;
+    ++shadowUsed[std::size_t(S)];
     std::uint32_t sc = rp.u32(0x1C);
     if ((sc >> 24) == 0) return;
     Material sm{white, render::Blend::Alpha};
     sm.doubleSided = true;
-    // ponytail: levels 0/1 (textured quad lshd / foot triangles) use shmed.xxx like level 2.
+    if (S <= 1) {
+        // Level 0 (Shadow_drawQuad 0x414EF8): the upright world-aligned rectangle x +-80, y -10..600 (render
+        // units) sheared onto the ground by the light (Shadow_buildProjMatrix 0x4147F0), texture lshd, white.
+        // Level 1 (Shadow_drawFeet 0x414958): the rectangle x +-60, y 300..560 with mshd, then flat triangles
+        // (bottom right, bottom left, centre) (bottom right, centre, RFoot) (bottom left, LFoot, centre); the
+        // centre averages the four. When the lines bottom left - LFoot and bottom right - RFoot meet inside
+        // the four points' bounds (and neither foot lies in the other's triangle), the feet swap, for the
+        // remaining lights too (the feet block is shared).
+        const float hw = S == 0 ? 20.0f : 15.0f, y0 = S == 0 ? -2.5f : 75.0f, y1 = S == 0 ? 150.0f : 140.0f;
+        const std::string tag = S == 0 ? "lshd" : "mshd";
+        Material qm{misc.at(tag), render::Blend::Alpha};
+        qm.doubleSided = true;
+        const glm::vec2 sz = miscSize.at(tag);
+        const glm::vec4 uv{0.5f / sz.x, 0.5f / sz.y, (sz.x - 0.5f) / sz.x, (sz.y - 0.5f) / sz.y}; // shape record 0x41F4A0
+        std::array<glm::vec2, 2> feet{}; // xz, LFoot (0x57C0FC) and RFoot (0x57C100) of the pose (0x415149..0x4151E5)
+        if (S == 1)
+            for (std::size_t f = 0; f < 2; ++f) {
+                const auto it = L3.nodes.find(f ? "rfoot" : "lfoot");
+                const glm::vec4 w = it == L3.nodes.end() ? glm::vec4(p.pos, 1) : model * pal[it->second] * glm::vec4(0, 0, 0, 1);
+                feet[f] = {w.x, w.z};
+            }
+        const std::uint32_t flat = argbToRgba(sc);
+        for (const Light& l : lights) {
+            const glm::mat4 sh = shadowMatrix(p.pos, l, 0.4f);
+            auto at = [&](float x, float y) { return glm::vec3(sh * glm::vec4(p.pos.x + x, y, p.pos.z, 1)); };
+            const glm::vec3 v0 = at(hw, y1), v1 = at(-hw, y1), v2 = at(-hw, y0), v3 = at(hw, y0);
+            world.quad(qm, {v0, v3, v2, v1}, uv, 0xFFFFFFFFu); // corners 0..3 take the record's uv corners
+            if (S == 0) continue;
+            const glm::vec2 a(v2.x, v2.z), b(v3.x, v3.z);
+            auto side = [](glm::vec2 p0, glm::vec2 p1, glm::vec2 q) { return (p1.x - p0.x) * (q.y - p0.y) - (p1.y - p0.y) * (q.x - p0.x); };
+            auto inTri = [&](glm::vec2 t0, glm::vec2 t1, glm::vec2 t2, glm::vec2 q) { // 0x41534c
+                const float d0 = side(t0, t1, q), d1 = side(t1, t2, q), d2 = side(t2, t0, q);
+                return (d0 >= 0 && d1 >= 0 && d2 >= 0) || (d0 <= 0 && d1 <= 0 && d2 <= 0);
+            };
+            glm::vec2& f0 = feet[0];
+            glm::vec2& f1 = feet[1];
+            if (!inTri(a, b, f1, f0) && !inTri(a, b, f0, f1)) {
+                // 0x415668: intersection of the lines a-f0 and b-f1 (slope form), then 0x4156B8 / 0x415728 bounds.
+                const float mB = (f1.y - b.y) / (f1.x - b.x), mA = (f0.y - a.y) / (f0.x - a.x);
+                const float cB = f1.y - f1.x * mB, cA = a.y - a.x * mA;
+                const float xx = (cA - cB) / (mB - mA), xz = cA + mA * xx;
+                const float lo[2] = {std::min({a.x, b.x, f0.x, f1.x}), std::min({a.y, b.y, f0.y, f1.y})};
+                const float hi[2] = {std::max({a.x, b.x, f0.x, f1.x}), std::max({a.y, b.y, f0.y, f1.y})};
+                if (xx >= lo[0] && xx <= hi[0] && xz >= lo[1] && xz <= hi[1]) std::swap(f0, f1);
+            }
+            const glm::vec2 c = (a + b + f0 + f1) * 0.25f;
+            const float y = v2.y;
+            auto P = [&](glm::vec2 q) { return glm::vec3(q.x, y, q.y); };
+            auto tri = [&](glm::vec2 t0, glm::vec2 t1, glm::vec2 t2) { world.quad(sm, {P(t0), P(t1), P(t2), P(t2)}, {0, 0, 1, 1}, flat); };
+            tri(b, a, c);
+            tri(b, c, f1);
+            tri(a, f0, c);
+        }
+        return;
+    }
     const auto& body = S >= 3 ? shhigBody : shmedParts;
     for (const Light& l : lights) {
         glm::mat4 sh = shadowMatrix(p.pos, l, 0.4f) * model;
@@ -915,6 +990,56 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
     }
 }
 
+// WEATHER.FSH shapes "0000".."0004" (0x4201B4 "3dwthr" in the D3D path): the flake of each depth layer.
+void MatchScene::Impl::loadWeather() {
+    FshFile f = FshFile::parse(data.file("DATA/BE/WEATHER.FSH"));
+    for (const FshEntry& e : f.entries) {
+        const std::string t = trimTag(e.tag);
+        if (!e.bitmap || t.size() != 4 || t.compare(0, 3, "000") != 0 || t[3] < '0' || t[3] > '4') continue;
+        const std::size_t L = std::size_t(t[3] - '0');
+        const Image img = toImage(*e.bitmap);
+        flakeTex[L] = texture(img, render::Wrap::Clamp, "be/weather:" + t);
+        flakeSize[L] = {float(img.width), float(img.height)};
+    }
+    weatherFx.init(weather, {}); // 0x421F70 at match load (0x403541); the camera is taken from the first frame
+}
+
+// 0x4221A4 with the frame's camera globals (yaw 0x5A3E50, eye 0x5A3E64 / 0x5A3E6C, game units); the first
+// frame only records them (no camera exists at load time). `redraw` (a captured frame shown again by the
+// screen transition 0x4051B4) repeats the last particles without stepping them.
+void MatchScene::Impl::drawWeather(const render::Camera& cam, int camYaw16, bool redraw) {
+    const Weather::View view{camYaw16, 0, int(cam.eye.x), int(cam.eye.z)};
+    if (!weatherStarted) {
+        weatherFx.setView(view);
+        weatherStarted = true;
+    }
+    if (!redraw) {
+        weatherLines.clear();
+        weatherFlakes.clear();
+        weatherFx.update(view, weatherLines, weatherFlakes);
+    }
+    ui.setAnchor(render::SpriteBatch::Anchor::Center);
+    // D3D lines (0x423030, no texture): one pixel wide; D3D 5 pixel centres sit on integer coordinates.
+    for (const Weather::Line& l : weatherLines) {
+        const glm::vec2 a(float(l.x0) + 0.5f, float(l.y0) + 0.5f), b(float(l.x1) + 0.5f, float(l.y1) + 0.5f);
+        const glm::vec2 d = b - a;
+        const float len = glm::length(d);
+        if (len <= 0) continue;
+        const glm::vec2 n = glm::vec2(-d.y, d.x) / len * 0.5f;
+        const std::uint32_t c0 = argbToRgba(l.colour), c1 = argbToRgba(l.colour | std::uint32_t(l.alpha) << 24);
+        ui.quad(white, {a - n, b - n, b + n, a + n}, {glm::vec2(0), glm::vec2(0), glm::vec2(0), glm::vec2(0)}, {c0, c1, c1, c0});
+    }
+    // Flakes (0x422934): (x, y) .. (x + w, y + h) with the shape record's texel-centre uvs (0x41F4A0).
+    for (const Weather::Flake& f : weatherFlakes) {
+        const glm::vec2 sz = flakeSize[std::size_t(f.layer)];
+        if (sz.x <= 0) continue;
+        const float x0 = float(f.x), y0 = float(f.y), x1 = float(f.x) + sz.x, y1 = float(f.y) + sz.y;
+        const float u0 = 0.5f / sz.x, u1 = (sz.x - 0.5f) / sz.x, v0 = 0.5f / sz.y, v1 = (sz.y - 0.5f) / sz.y;
+        const std::uint32_t c = argbToRgba(0x00FFFFFFu | std::uint32_t(f.alpha) << 24);
+        ui.quad(flakeTex[std::size_t(f.layer)], {glm::vec2(x0, y0), {x1, y0}, {x1, y1}, {x0, y1}}, {glm::vec2(u0, v0), {u1, v0}, {u1, v1}, {u0, v1}}, {c, c, c, c});
+    }
+}
+
 // ------------------------------------------------------------------------------------------- public
 
 MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSetup& setup) : impl_(std::make_unique<Impl>(r, data, setup)), setup_(setup) {
@@ -929,6 +1054,7 @@ MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSet
     m.buildLines();
     m.loadPlayers();
     m.loadHud();
+    m.loadWeather();
     m.setupShadows();
 }
 
@@ -956,7 +1082,9 @@ void MatchScene::prewarm(const MatchSnapshot& s) {
     for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i) warm(s.officials[i], int(22 + i));
 }
 
-const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16) {
+void MatchScene::setFrameMs(int ms) { impl_->weatherFx.setFrameMs(ms); }
+
+const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw) {
     Impl& m = *impl_;
     m.draws = m.statics;
     m.joints.clear();
@@ -996,6 +1124,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     static constexpr float kLo[4] = {0, 40, 70, 140}, kHi[4] = {50, 80, 150, 1000};
     static constexpr int kBudget[4] = {23, 23, 8, 4};
     int used[4] = {};
+    m.shadowUsed = {};
     for (const Impl::Item& it : items) {
         int& L = m.lodState[std::size_t(it.slot)];
         while (L > 0 && it.metric < kLo[L]) --L;
@@ -1007,6 +1136,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         m.drawPlayer(*it.p, it.slot, lod, it.metric);
     }
     m.drawBall(s.ball, cam, camYaw16);
+    m.drawWeather(cam, camYaw16, redraw); // 0x403ABF / 0x403B5F after Goal_drawForeground 0x41D9E0
     m.drawHud(s, cam);
     m.draws.insert(m.draws.end(), m.glows.begin(), m.glows.end());
 

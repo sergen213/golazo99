@@ -76,6 +76,52 @@ MatchSetup makeMatchSetup(Game& g) {
     return s;
 }
 
+std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r) {
+    std::vector<std::uint8_t> b;
+    auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(std::uint8_t(v >> (8 * i))); };
+    for (int v : {r.home, r.away, r.kitHome, r.kitAway, r.stadium, r.timeOfDay, r.weather}) u32(std::uint32_t(v));
+    u32(r.seed), u32(std::uint32_t(r.halfIndex)), u32(std::uint32_t(r.options.size()));
+    b.insert(b.end(), r.options.begin(), r.options.end());
+    return b;
+}
+
+std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b) {
+    constexpr std::size_t kHead = 40;
+    if (b.size() < kHead) return std::nullopt;
+    auto u32 = [&](std::size_t o) { return std::uint32_t(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | std::uint32_t(b[o + 3]) << 24); };
+    NetRecipe r;
+    r.home = int(u32(0)), r.away = int(u32(4)), r.kitHome = int(u32(8)), r.kitAway = int(u32(12));
+    r.stadium = int(u32(16)), r.timeOfDay = int(u32(20)), r.weather = int(u32(24)), r.seed = u32(28), r.halfIndex = int(u32(32));
+    if (b.size() != kHead + std::size_t(u32(36)) || r.halfIndex < -1 || r.halfIndex > 6 || (r.kitHome | r.kitAway) & ~1) return std::nullopt;
+    r.options.assign(b.begin() + kHead, b.end());
+    return r;
+}
+
+MatchSetup netRecipeSetup(Game g, const NetRecipe& r) {
+    if (r.options.size() == g.options.raw.size()) std::copy(r.options.begin(), r.options.end(), g.options.raw.begin());
+    if (r.halfIndex >= 0) g.options.raw[opt::HalfLength] = std::uint8_t(r.halfIndex);
+    g.useMatchOptions = false;
+    const int teams = int(g.data.db.teams.size());
+    if (r.home < 0 || r.home >= teams || r.away < 0 || r.away >= teams) throw std::runtime_error("net: team index out of range");
+    g.mode = GameMode::Friendly;
+    g.selection.sides[0].team = r.home, g.selection.sides[0].kit = r.kitHome;
+    g.selection.sides[1].team = r.away, g.selection.sides[1].kit = r.kitAway;
+    g.selection.stadium = r.stadium, g.selection.timeOfDay = r.timeOfDay, g.selection.weather = r.weather;
+    g.selection.controllerSides = {-1}; // bindings come from the roster (app::netBindings), not from this
+    g.seed = r.seed;
+    return makeMatchSetup(g);
+}
+
+NetRecipe netRecipeFrom(const Game& g, const MatchSetup& s) {
+    NetRecipe r;
+    r.home = s.teams[0], r.away = s.teams[1], r.kitHome = s.kits[0], r.kitAway = s.kits[1];
+    r.stadium = s.stadium, r.timeOfDay = s.timeOfDay, r.weather = s.weather;
+    r.seed = s.seed;
+    const OptionsBlock& o = g.useMatchOptions ? g.matchOptions : g.options; // 0x44E908
+    r.options.assign(o.raw.begin(), o.raw.end());
+    return r;
+}
+
 void competitionSimMode(Game& g, std::uint8_t type) {
     // table 0x52E220: 0 friendly, 1 shoot-out, 2 training, 3 golden goal, 4..15 cups, 16 Dream League, 17..19
     // leagues, 20 / 21 other league kinds, 22 demo; 23 (trophy) keeps the previous values.

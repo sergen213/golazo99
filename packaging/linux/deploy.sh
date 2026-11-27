@@ -35,12 +35,22 @@ f99_licenses() { # third-party licence texts of the bundled libraries
             mkdir -p "$dest/$pkg" && cp "/usr/share/doc/$pkg/copyright" "$dest/$pkg/"
         fi
     done
+    # FFmpeg as built by the distribution (Arch: GPL-3.0-only build); the licence text comes from SPDX.
+    if ls "$1"/usr/lib/libavcodec.so* >/dev/null 2>&1; then
+        mkdir -p "$dest/ffmpeg"
+        for f in /usr/share/licenses/spdx/GPL-3.0-only.txt /usr/share/licenses/spdx/LGPL-2.1-or-later.txt; do
+            [ -f "$f" ] && cp "$f" "$dest/ffmpeg/"
+        done
+    fi
     cat > "$dest/README.txt" <<'EOF'
 Bundled libraries and their licences:
   SDL3 (zlib), OpenAL Soft (LGPL-2.1-or-later), libarchive (BSD-2-Clause), OpenSSL libcrypto
-  (Apache-2.0), Qt 6 (LGPL-3.0-only; dynamically linked, replaceable in usr/lib), and their
-  dependencies as copied by linuxdeploy. Source code: https://www.libsdl.org, https://openal-soft.org,
-  https://libarchive.org, https://www.openssl.org, https://download.qt.io/official_releases/qt/.
+  (Apache-2.0), Qt 6 (LGPL-3.0-only; dynamically linked, replaceable in usr/lib), FFmpeg libavcodec/
+  libavutil/libswscale (LGPL-2.1-or-later; the distribution build bundled here is configured with
+  --enable-gpl and is therefore GPL-3.0-only), and their dependencies as copied by linuxdeploy.
+  Source code: https://www.libsdl.org, https://openal-soft.org, https://libarchive.org,
+  https://www.openssl.org, https://download.qt.io/official_releases/qt/, https://ffmpeg.org/download.html
+  (and the distribution's source packages for the exact builds).
 No FIFA 99 game data, executable, logo or other Electronic Arts material is included.
 EOF
 }

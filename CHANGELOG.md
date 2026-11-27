@@ -1,0 +1,55 @@
+# Changelog
+
+All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
+
+## 0.2.0 — 2026-11-26
+
+The game is playable end to end from the front end, with the original data supplied by the user.
+
+### Added
+- **Match simulation**: exact port of the executable's simulation (players, ball, keeper, referee,
+  team AI, set pieces, fouls/cards, restarts, both periods, extra time, shoot-outs, training drills);
+  the whole `Sim_advance` is byte-identical to the executable under a unicorn differential oracle,
+  including human input on one or two controllers per team and the four training drills.
+- **Playable match**: front-end kick-off → 30 Hz simulation with live input, rendering and audio,
+  pause screens → full time → result into the competition → back to the front end.
+- **Front end**: all 148 screens; friendly, Golden Goal, Training, leagues, cups, custom competitions,
+  European Dream League; team management, tactics, transfers, player/team editors, user tables,
+  default teams, credits, front-end video (FFmpeg `eamad`), music and sound effects; F-key hotkeys.
+- **Competition engine** byte-identical to the executable under the emulator oracle.
+- **Presentation**: poses evaluated through the executable's skeleton (crossfades, head look, body
+  scale), kit-clash handling, referee body scale, camera director with automatic camera modes,
+  AISCRIPT cut-scene VM with script camera, auto replay, instant replay screen, highlight save/load.
+- **Enhanced presentation**: high-resolution menus and text, MSAA/SSAA (render scale)/FXAA,
+  anisotropic filtering, pose-accurate soft shadows, HUD scale and widescreen anchoring, frame
+  limiter; original mode gains integer, sharp-bilinear and CRT scaling.
+- **Saves**: native versioned save slots, `options.sav` in the original format, user tables,
+  highlights; original `game%04d.sav` import/export accepted by the executable's checksum check.
+- **Multiplayer**: several local controllers per side; UDP lockstep network play (LAN discovery or
+  direct address, IPv4/IPv6) with desync detection; the original IPX/serial/modem protocol documented.
+- **Launcher**: Network page (host/join, port, machines, teams, sides, name — Play starts the network
+  match); Saves page manages the game's real files (`saves/*.f99s`, `options.sav`, `user/`) and converts
+  original `USER` saves (`OPTIONS.SAV` through the options loader port, `GAME####.SAV` through the save
+  loader port) instead of copying them; `--validate [PATH]` headless validation.
+- **Packaging/CI**: CI jobs as scripts runnable locally in `archlinux:latest` (GCC and Clang with
+  ASan/UBSan, lavapipe Vulkan tests, clang-format on the formatted files, clang-tidy subset, history-wide
+  original-asset scan, packaging validation + artifacts); `packaging/smoke.sh` tests the packages from
+  an empty HOME with user-supplied game files (discovery, validation, front end and match renders).
+- Docs: TESTING, GAMEPLAY_VALIDATION, COMPATIBILITY, KNOWN_LIMITATIONS.
+
+### Changed
+- `fifa99` without `--scene` starts the front end (was the pitch test scene), so the desktop entry,
+  the AppImage's `fifa99` mode and the launcher's Play start the game.
+- Packages bundle FFmpeg (front-end video) with its licence; PKGBUILD depends on `ffmpeg`.
+
+### Fixed
+- Launcher Play started the pitch test scene instead of the game.
+- Launcher save import copied original files to a folder the game never reads; backups missed the
+  native saves.
+- `assets::searchCommonLocations` read a moved-from detection (clang-tidy bugprone-use-after-move).
+
+## 0.1.0 — 2026-10-31
+
+First preview: file-format parsers and tools for every CD format, executable analysis, Vulkan
+renderer and SDL3 platform, front-end screens, match presentation demo, game-file discovery and
+validation, settings, Qt 6 launcher, AppImage and portable packages.

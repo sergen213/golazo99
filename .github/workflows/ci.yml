@@ -1,4 +1,8 @@
 name: CI
+# Every job is a script under .github/scripts, so it runs the same locally:
+#   docker run --rm -v "$PWD:/src:ro" archlinux:latest bash -c 'cp -r /src /w && cd /w &&
+#     .github/scripts/deps.sh build && .github/scripts/build-test.sh gcc'
+# No game files exist in CI: the tests that need them (or the original executable / unicorn) skip.
 on:
   push:
   pull_request:
@@ -7,36 +11,52 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:latest
     strategy:
+      fail-fast: false
       matrix:
         compiler: [gcc, clang]
     steps:
-      - name: Install dependencies
-        run: |
-          pacman -Syu --noconfirm --needed base-devel git cmake ninja clang sdl3 vulkan-headers \
-            vulkan-icd-loader vulkan-validation-layers shaderc glslang openal libpng zlib ffmpeg mesa python \
-            glm openssl libarchive qt6-base qt6-svg
       - uses: actions/checkout@v4
-      - name: Configure
-        run: |
-          if [ "${{ matrix.compiler }}" = clang ]; then export CC=clang CXX=clang++; fi
-          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DF99_SANITIZE=ON
-      - name: Build
-        run: cmake --build build
-      - name: Test (original-asset tests are skipped: no game files in CI)
-        run: ctest --test-dir build --output-on-failure
+      - name: Install dependencies
+        run: .github/scripts/deps.sh build
+      - name: Build all modules (ASan/UBSan) and run the tests that need no game data
+        run: .github/scripts/build-test.sh ${{ matrix.compiler }}
+      - name: clang-tidy subset
+        if: matrix.compiler == 'clang'
+        run: .github/scripts/lint.sh tidy build-ci-clang
   format:
     runs-on: ubuntu-latest
     container: archlinux:latest
     steps:
-      - run: pacman -Syu --noconfirm --needed clang git
       - uses: actions/checkout@v4
+      - run: .github/scripts/deps.sh lint
       - name: clang-format check
-        run: git ls-files '*.cpp' '*.hpp' | xargs clang-format --dry-run --Werror
+        run: .github/scripts/lint.sh format
   no-original-assets:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Refuse original game files
+        with:
+          fetch-depth: 0 # the whole history is scanned
+      - name: Refuse original game files and renders (checkout + history)
+        run: .github/scripts/no-original-assets.sh
+  package:
+    # Packaging validation and the release artifacts of this commit (uploaded, not published).
+    runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v4
+      - run: .github/scripts/deps.sh package
+      - name: Validate desktop/metainfo/PKGBUILD, build AppImage + tar.gz + SHA256SUMS, smoke them
         run: |
-          if git ls-files | grep -iE '\.(big|fsh|viv|mad|asf|str|bnk|dbi|exe|dll|iso)$'; then
-            echo "Original game file types must not be committed"; exit 1; fi
+          useradd -m builder # makepkg refuses root
+          chown -R builder .
+          su builder -c 'OUT_DIR=dist .github/scripts/package.sh'
+      - uses: actions/upload-artifact@v4
+        with:
+          name: fifa99-native-packages
+          path: |
+            dist/*.AppImage
+            dist/*.tar.gz
+            dist/SHA256SUMS

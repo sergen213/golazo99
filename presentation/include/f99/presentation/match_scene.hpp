@@ -31,8 +31,12 @@ public:
 
     // Builds the frame for an (interpolated) snapshot seen through `camera` (MatchCamera::camera(); its
     // yaw selects the ball sprite frame). `enhanced` drops the original 16-step animation quantisation.
-    // The returned frame references storage owned by the scene and stays valid until the next build().
-    const render::Frame& build(const MatchSnapshot& s, const render::Camera& camera, bool enhanced, int cameraYaw16);
+    // `redraw`: the frame stands for a captured picture shown again (transition 0x4051B4), so per-frame
+    // effects (weather particles) are not stepped. The returned frame references storage owned by the
+    // scene and stays valid until the next build().
+    const render::Frame& build(const MatchSnapshot& s, const render::Camera& camera, bool enhanced, int cameraYaw16, bool redraw = false);
+    // Frame milliseconds for the per-frame effects (0x422148 -> 0x57D4E0); kept until set again.
+    void setFrameMs(int ms);
     // Creates the kit textures and the meshes of all four LODs for every player in `s` now instead of on first
     // use (a 0.5-4 s hitch after kick-off, docs/PERFORMANCE.md). Same resources, so rendering is unchanged.
     void prewarm(const MatchSnapshot& s);

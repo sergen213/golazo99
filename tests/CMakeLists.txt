@@ -16,6 +16,9 @@ function(f99_test name)
 endfunction()
 f99_test(test_core test_core.cpp)
 f99_test(test_big_refpack test_big_refpack.cpp)
+# Before the areas: aiscript/matchplay/net.cmake test it and are included before sim.cmake, so a fresh
+# configure (CI, release.sh) would otherwise drop their tests.
+option(F99_SIM_LINKS "Build sim targets that need the fully linked simulation" ON)
 # Each work area registers its tests in tests/<area>.cmake to avoid edit conflicts.
 file(GLOB F99_TEST_AREAS CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/*.cmake)
 foreach(a IN LISTS F99_TEST_AREAS)

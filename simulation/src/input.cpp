@@ -1096,8 +1096,8 @@ void Input_runAction(World& w, int pid, int action, int ref) {
     case 93: m.setPieceKind = 0; m.setPieceArmed = 0; break; // 0x4E2F8C
     case 94: break;                                          // 0x4E2F88 (ret)
     case 95: m.setPieceKind = 4; m.setPieceArmed = 0; break; // 0x4E2F70
-    case 96: // 0x4E2F9C: hand the penalty to the next outfield player
-        if (m.restartType != 4 || static_cast<std::uint32_t>(T.playerCount) <= 2 || m.phase != 6) break;
+    case 96: // 0x4E2F9C: hand the penalty to the next outfield player (not during a shoot-out, 0x4E2FB4)
+        if (m.restartType != 4 || static_cast<std::uint32_t>(T.playerCount) <= 2 || m.phase == 6) break;
         Player_dropBallAndReset(w, pid);
         Player_setState(w, nextOutfield(w, pid), 0x185, 0, 0, true);
         break;

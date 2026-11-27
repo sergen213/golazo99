@@ -412,18 +412,6 @@ bool load(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
-// ---- MLTIPLYR 0x4FBA58: network play is out of scope; the screen is shown, connection buttons disabled.
-bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
-    if (m.id == SM_INIT) {
-        Screen& s = fe.screen();
-        for (const auto& o : s.layout().objects)
-            if (o.type == int(formats::LayoutObjectType::Button) && !o.name.starts_with("IC")) s.enable(o.name, false);
-        return false;
-    }
-    if (m.id == SM_GOTO_SCREEN && !m.from("IC01")) { fe.gotoScreen("MATCHSEL"); return true; }
-    return false;
-}
-
 } // namespace
 
 void registerMatchFlowScreens(Registry& r) {
@@ -432,7 +420,6 @@ void registerMatchFlowScreens(Registry& r) {
     for (const char* s : {"FSTADIUM", "ESTADIUM", "GSTADIUM", "SSTADIUM"}) add(r, s, 0x4EC580, stadium);
     for (const char* s : {"FCONTROL", "ECONTROL", "GCONTROL", "SCONTROL", "TCONTROL"}) add(r, s, 0x465E48, control);
     for (const char* s : {"FLOAD", "ELOAD", "GLOAD", "HLOAD", "SLOAD", "SFLOAD", "TLOAD", "EFLOAD"}) add(r, s, 0x4ED4BC, load);
-    add(r, "MLTIPLYR", 0x4FBA58, multiplayer);
 }
 
 } // namespace f99::ui

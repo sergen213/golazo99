@@ -119,6 +119,8 @@ public:
     bool tick();
     // Frame interpolated `alpha` (0..1) from the previous to the current tick (attachRenderer first).
     const render::Frame& frame(float alpha, bool enhanced);
+    // Brightness 0..255 frame() draws the picture at (transition 0x4051B4 / no flip while black).
+    [[nodiscard]] int screenGrey() const;
 
     [[nodiscard]] bool finished() const { return runner_->finished(); }
     [[nodiscard]] long ticks() const { return ticks_; }
@@ -163,15 +165,31 @@ private:
     void scriptCamTick();
     int replayCam_ = 0; // 0x57D880
     void replayTick();
-    void enterReplay();
+    void enterReplay(bool wipe = true);
     void leaveReplay();
-    // auto-replay transition fade 0x4051B4 (13 presents)
-    void startWipe();
+    // Screen transitions 0x4040D8 (per present): state 1 fade-out 0x404588 then callback, state 3 fade-in
+    // 0x404550 once the tick counter 0x5B3738 reaches 0x5A3E14 (0x404274), without flipping meanwhile.
+    // Both run 0x4051B4 (13 presents, blocking the loop).
+    void startWipe(bool fadeIn);
     int wipe_ = 0, wipeYaw_ = 0;
+    bool wipeIn_ = false;   // 0x404D48(type): 6/7/8 brighten
+    bool black_ = false;    // last presents black, nothing flipped until the fade-in
+    long steps_ = 0;        // 0x5B3738: MatchLoop_stepTick calls with an unchanged tick mode
+    long fadeInAt_ = -1;    // 0x5A3E14 while state 3 is pending
     presentation::MatchSnapshot wipeSnap_;
     render::Camera wipeCam_;
     render::Frame wipeFrame_;
     render::SpriteBatch wipeUi_;
+    const render::Frame& overlaid(const presentation::MatchSnapshot& s, const render::Camera& cam, int yaw, bool enhanced, std::uint8_t alpha, bool redraw);
+    double lastFrameT_ = 0; // game-time ms of the previous frame() (frame interval for 0x57D4E0)
+    // Fade-cut 0x41BC5C (flag 0x57C64C from the immediate handler 0x41BC50, triggers 0xC/0x21/0x24/0x30).
+    struct Step { bool more = true, ran = false; }; // ran: MatchLoop_stepTick returned 1 (tick mode unchanged)
+    Step stepTick(bool hidden);
+    void finishCut();
+    bool cutFlag_ = false;  // 0x57C64C
+    int cutHidden_ = 0;     // hidden MatchLoop_stepTick calls left (0x41BCB4)
+    bool cutReplay_ = false; // an auto replay switched during the hidden ticks: its transition waits for the render
+    int deadTicks_ = 0;     // tick mode 5 (0x41B628(0, 2)) and its change tick
     // audio
     std::unique_ptr<audio::match::AudioData> audioData_;
     std::unique_ptr<audio::match::Director> director_;
@@ -244,17 +262,7 @@ struct MatchSceneRun {
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config);
 
 // ------------------------------------------------------------------------------------- network match
-// What the host sends in the Start message: the recipe of the --scene match friendly, rebuilt on every
-// machine through the same gameplay path (Game::load + options block + makeMatchSetup).
-struct NetRecipe {
-    int home = 110, away = 69;
-    std::uint32_t seed = 0;
-    int halfIndex = -1;
-    std::vector<std::uint8_t> options; // options block image (gameplay::OptionsBlock::raw); empty = defaults
-};
-std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r);
-std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b);
-gameplay::MatchSetup recipeSetup(const std::filesystem::path& gameDir, const NetRecipe& r);
+// The Start message carries a gameplay::NetRecipe (encodeNetRecipe / netRecipeSetup in f99/gameplay/match_setup.hpp).
 // Human bindings for a roster (0x466600: controller c = c-th device with a side, machine-major).
 std::vector<sim::HumanBinding> netBindings(const std::vector<net::RosterEntry>& roster);
 // Lockstep step: submit `local` (if non-null and the lead allows), poll, then run every complete frame

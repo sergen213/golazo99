@@ -241,6 +241,48 @@ void threeMachinesAndDiscovery() {
     CHECK(late.state() == State::Ended && late.endReason() == "game already started");
 }
 
+// MLTIPLYR lobby: the browser finds the game by unicast, event words reach every machine (the sender too), a
+// machine that hangs up in the lobby is dropped and the later machines are renumbered (Assign before the roster).
+void lobby() {
+    UdpTransport ht(0), at(0), bt(0), dt(0);
+    SessionConfig cfg;
+    cfg.maxMachines = 8, cfg.gameName = "Lobby";
+    Session host(ht, cfg, {0}, nullptr, 70);
+    Browser br(dt, 1, {loopback(ht)}); // port 1: nothing listens on the broadcast; the unicast address answers
+    br.refresh();
+    for (int i = 0; i < 300 && br.games().empty(); ++i) {
+        host.poll(ms()), br.poll();
+        if (i % 50 == 49) br.refresh();
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(br.games().size() == 1 && br.games()[0].session == 70 && br.games()[0].offer.gameName == "Lobby");
+    const Addr ha = loopback(ht);
+    Session a(at, cfg, {1}, &ha, 71), b(bt, cfg, {1}, &ha, 72);
+    auto pump = [&](auto done) {
+        for (int i = 0; i < 3000 && !done(); ++i) {
+            host.poll(ms()), a.poll(ms()), b.poll(ms());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    pump([&] { return host.roster().size() == 3 && a.roster().size() == 3 && b.roster().size() == 3; });
+    CHECK(a.machine() == 1 && b.machine() == 2);
+    b.event(0x30001);
+    std::vector<std::uint32_t> eh, ea, eb;
+    pump([&] {
+        for (auto w : host.takeEvents()) eh.push_back(w);
+        for (auto w : a.takeEvents()) ea.push_back(w);
+        for (auto w : b.takeEvents()) eb.push_back(w);
+        return !eh.empty() && !ea.empty() && !eb.empty();
+    });
+    CHECK(eh == std::vector<std::uint32_t>{0x30001} && ea == eh && eb == eh);
+    a.hangUp(ms()); // machine 1 leaves: b becomes machine 1
+    pump([&] { return host.roster().size() == 2 && b.machine() == 1 && b.roster().size() == 2; });
+    CHECK(host.state() == State::Lobby && b.state() == State::Lobby && b.machine() == 1 && host.roster().size() == 2);
+    host.start({9});
+    pump([&] { return b.state() == State::Running; });
+    CHECK(b.state() == State::Running && b.roster().size() == 2);
+}
+
 } // namespace
 
 int main() {
@@ -249,6 +291,7 @@ int main() {
     twoPeers(0.3, 0.1, 0.2);
     stallAndDesync();
     threeMachinesAndDiscovery();
+    lobby();
     std::puts("test_net: ok");
     return 0;
 }
