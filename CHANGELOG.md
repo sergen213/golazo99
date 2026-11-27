@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.5.2 — 2026-11-27
+
+### Fixed
+- Enhanced matches: a ball kicked or thrown out of the goalkeeper's hands (or volleyed, headed) spins at a real
+  kick's rate (about 8 turns a second) instead of the rolling rate, which at punt speed spun so fast it strobed and
+  could look like it was turning backwards.
+
 ## 0.5.1 — 2026-11-27
 
 ### Fixed

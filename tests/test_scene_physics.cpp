@@ -114,16 +114,16 @@ int main() {
     w.step(1.0f / 60);
     const glm::quat turned = w.ballRotation() * glm::inverse(q0);
     CHECK(std::abs(glm::angle(turned) - 0.5f) < 0.01f && std::abs(glm::axis(turned).y) > 0.999f);
-    // Kicked out of his hands: the punt flies on with the forward roll of its direction, not the held ball's zero spin.
+    // Kicked out of his hands (a 19 m/s punt): the ball flies on with a forward roll about its direction at a real
+    // kick's rate (50 rad/s), not the held ball's zero spin nor the strobing no-slip rate (200 rad/s here).
     for (int i = 0; i < 5; ++i) {
-        b += glm::vec3(8, 3, 0);
+        b += glm::vec3(20, 6, 0);
         w.trackBall(b + glm::vec3(0, 40, 0), false, 1.5f, w.stepTime(1.0f / 60), false);
         w.step(1.0f / 60);
     }
     const glm::vec3 punt = w.ballAngularVelocity();
-    const float puntWant = 8 * 60 / PhysicsWorld::kBallRadius;
-    std::printf("punt spin %.2f %.2f %.2f (want 0 0 %.2f)\n", punt.x, punt.y, punt.z, -puntWant);
-    CHECK(std::abs(punt.z + puntWant) < 0.05f * puntWant && std::abs(punt.x) < 0.05f * puntWant);
+    std::printf("punt spin %.2f %.2f %.2f (want 0 0 -50)\n", punt.x, punt.y, punt.z);
+    CHECK(std::abs(punt.z + 50) < 2.5f && std::abs(punt.x) < 2.5f);
 
     // A reset from a different state reproduces the first settled state exactly.
     w.setClock(10);

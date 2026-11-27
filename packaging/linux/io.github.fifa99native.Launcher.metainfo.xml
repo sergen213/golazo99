@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.2" date="2026-11-27">
+      <description><p>A ball kicked or thrown out of the goalkeeper's hands spins at a believable rate instead of strobing.</p></description>
+    </release>
     <release version="0.5.1" date="2026-11-27">
       <description><p>Goal nets no longer look crunched in the wind: the roof hangs from the back bar and the panels no longer crumple, while goals still bulge the net. The 3D ball now spins when the goalkeeper kicks or throws it out, and on volleys and headers.</p></description>
     </release>

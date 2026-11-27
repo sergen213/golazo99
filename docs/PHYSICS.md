@@ -120,7 +120,8 @@ snapshot position (`trackBall`; jumps over 200 units or a reset teleport it, kee
 rolls without slipping (w = up x v / r); in flight it keeps its spin (light angular damping); contacts with posts,
 crossbars, nets and player capsules change it. A strike in the air (goal kick, punt or throw out of the keeper's
 hands, volley, header: the imposed velocity jumps by more than 3 m/s beyond gravity from rest or turns by more than
-20°) gives it the same forward roll. The 3D ball draws the body's rotation at the snapshot position.
+20°) gives it a forward roll in its direction, capped at 50 rad/s (about a real kick's 8 rev/s; the no-slip rate of
+a punt would strobe at 60 Hz). The 3D ball draws the body's rotation at the snapshot position.
 While a goalkeeper holds it (`BallView::held`) the body is kinematic and keeps its orientation in the keeper's yaw
 frame: no spin while he carries it or winds up a throw or kick. `held` comes from the simulation (possessor in slot 0 in
 State201 0x539280, or holding it off the ground); replays have no possession field, so `snapshotOfRecord` derives it

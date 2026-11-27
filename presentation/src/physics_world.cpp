@@ -407,14 +407,17 @@ void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float
     bi.SetLinearVelocity(ball_, v);
     // A strike in the air (a keeper's goal kick, punt or throw, a volley, a header) starts it moving or turns it
     // sharply; speed changes alone are frame-timing noise. Such a ball would otherwise keep the spin it had (none
-    // out of a keeper's hands), so it gets the forward roll a ground pass has.
+    // out of a keeper's hands), so it gets a forward roll in its direction, at most the ~8 rev/s of a real kick: the
+    // no-slip rate v / r of a punt (40 rev/s, sampled from a jittery per-frame velocity) strobes at 60 Hz.
     const JPH::Vec3 dv = v - ballVel_ - system_.GetGravity() * dt;
     const float speed = v.Length(), was = ballVel_.Length();
     const bool struck = speed >= 1 && dv.Length() > 3 && (was < 1 || v.Dot(ballVel_) < 0.94f * speed * was); // turned > 20 degrees
     ballVel_ = v;
     // On the ground the turf grips the ball: roll without slipping (w = up x v / r). In the air it keeps its spin.
-    if (centre.y <= kBallRadius + 1.5f || struck)
-        bi.SetAngularVelocity(ball_, JPH::Vec3(v.GetZ(), 0, -v.GetX()) / (kBallRadius * kMetresPerUnit));
+    const JPH::Vec3 roll = JPH::Vec3(v.GetZ(), 0, -v.GetX()) / (kBallRadius * kMetresPerUnit);
+    constexpr float kStrikeSpin = 50; // rad/s
+    if (centre.y <= kBallRadius + 1.5f) bi.SetAngularVelocity(ball_, roll);
+    else if (struck) bi.SetAngularVelocity(ball_, roll.Length() > kStrikeSpin ? roll.Normalized() * kStrikeSpin : roll);
 }
 
 glm::quat PhysicsWorld::ballRotation() const { return fromJolt(system_.GetBodyInterface().GetRotation(ball_)); }
