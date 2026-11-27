@@ -9,6 +9,10 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   (`share/fifa99-native/lighting/*.ini`; copies in `~/.config/fifa99-native/lighting/` win and reload live
   while a match runs). Sun, floodlights, ambient, post-processing look and per-material tweaks; see
   docs/LIGHTING.md. Every match mesh gets smooth normals (players per joint, so they follow the animation).
+- **Temporal anti-aliasing, AMD FSR 3.1.4 upscaling and frame generation** in the enhanced lit pipeline:
+  native TAA with CAS sharpening, FSR quality modes (native AA / quality / balanced / performance) with RCAS,
+  and FSR 3.1.4 frame interpolation in windowed play (the UI is drawn on both frames; a presenter thread
+  paces the generated and real frames). `--perf-report` lists presented images per frame.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer

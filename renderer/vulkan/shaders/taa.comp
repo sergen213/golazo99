@@ -1,0 +1,107 @@
+#version 460
+// Native-resolution TAA (vk_upscale.cpp): motion-vector reprojection (closest-depth dilated), Catmull-Rom history,
+// YCoCg neighbourhood variance clipping in a tonemapped space (HDR-stable), depth-based disocclusion, per-pixel sample
+// count (history.a) so a reset converges like a box filter over the first 16 jittered frames.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(set = 0, binding = 0) uniform sampler2D curColor;  // HDR radiance, render = display size (point)
+layout(set = 0, binding = 1) uniform sampler2D curDepth;  // hardware depth [0,1] (point)
+layout(set = 0, binding = 2) uniform sampler2D motionTex; // previous UV - current UV (point)
+layout(set = 0, binding = 3) uniform sampler2D history;   // last output: rgb radiance, a = sample count (linear clamp)
+layout(set = 0, binding = 4) uniform sampler2D prevDepth; // last frame's linear depth (point)
+layout(set = 0, binding = 5, rgba16f) uniform writeonly image2D outHistory;
+layout(set = 0, binding = 6, r32f) uniform writeonly image2D outDepth;
+
+layout(push_constant) uniform Params {
+    vec4 size;  // w, h, 1/w, 1/h
+    vec4 misc;  // x = reset, y = near, z = far
+} pc;
+
+const float kMaxSamples = 16.0;
+
+float linearDepth(float d) { return pc.misc.y * pc.misc.z / (pc.misc.z - d * (pc.misc.z - pc.misc.y)); }
+float maxc(vec3 c) { return max(max(c.r, c.g), c.b); }
+vec3 tonemap(vec3 c) { return c / (1.0 + maxc(c)); }
+vec3 untonemap(vec3 c) { return c / max(1.0 - maxc(c), 1.0 / 65504.0); }
+vec3 toYCoCg(vec3 c) { return vec3(0.25 * c.r + 0.5 * c.g + 0.25 * c.b, 0.5 * c.r - 0.5 * c.b, -0.25 * c.r + 0.5 * c.g - 0.25 * c.b); }
+vec3 fromYCoCg(vec3 c) { return vec3(c.x + c.y - c.z, c.x + c.z, c.x - c.y - c.z); }
+
+// 9-tap Catmull-Rom in 5 bilinear fetches (the corner taps' weights are negligible and dropped).
+vec3 catmullRom(vec2 uv) {
+    vec2 pos = uv * pc.size.xy;
+    vec2 c1 = floor(pos - 0.5) + 0.5;
+    vec2 f = pos - c1;
+    vec2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    vec2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    vec2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    vec2 w3 = f * f * (-0.5 + 0.5 * f);
+    vec2 w12 = w1 + w2;
+    vec2 t0 = (c1 - 1.0) * pc.size.zw, t3 = (c1 + 2.0) * pc.size.zw, t12 = (c1 + w2 / w12) * pc.size.zw;
+    vec3 r = textureLod(history, vec2(t12.x, t0.y), 0).rgb * (w12.x * w0.y) +
+             textureLod(history, vec2(t0.x, t12.y), 0).rgb * (w0.x * w12.y) +
+             textureLod(history, t12, 0).rgb * (w12.x * w12.y) +
+             textureLod(history, vec2(t3.x, t12.y), 0).rgb * (w3.x * w12.y) +
+             textureLod(history, vec2(t12.x, t3.y), 0).rgb * (w12.x * w3.y);
+    float w = w12.x * w0.y + w0.x * w12.y + w12.x * w12.y + w3.x * w12.y + w12.x * w3.y;
+    return max(r / w, vec3(0.0));
+}
+
+// Moves `h` towards the box centre until it lies inside [lo, hi].
+vec3 clipToBox(vec3 lo, vec3 hi, vec3 h) {
+    vec3 c = 0.5 * (hi + lo), e = 0.5 * (hi - lo) + 1e-5;
+    vec3 v = h - c;
+    vec3 a = abs(v / e);
+    float m = max(a.x, max(a.y, a.z));
+    return m > 1.0 ? c + v / m : h;
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 last = ivec2(pc.size.xy) - 1;
+    if (any(greaterThan(p, last))) return;
+
+    vec3 cur = max(texelFetch(curColor, p, 0).rgb, vec3(0.0));
+    float d0 = texelFetch(curDepth, p, 0).r;
+    float lin = linearDepth(d0);
+    imageStore(outDepth, p, vec4(lin));
+    if (pc.misc.x > 0.5) {
+        imageStore(outHistory, p, vec4(cur, 1.0));
+        return;
+    }
+
+    // Neighbourhood moments (YCoCg of tonemapped colour) and the closest depth's motion.
+    vec3 curY = toYCoCg(tonemap(cur));
+    vec3 m1 = vec3(0.0), m2 = vec3(0.0), lo = vec3(1e9), hi = vec3(-1e9), blur = vec3(0.0);
+    float closest = d0;
+    ivec2 cp = p;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            ivec2 q = clamp(p + ivec2(x, y), ivec2(0), last);
+            vec3 c = (x == 0 && y == 0) ? curY : toYCoCg(tonemap(max(texelFetch(curColor, q, 0).rgb, vec3(0.0))));
+            m1 += c, m2 += c * c, lo = min(lo, c), hi = max(hi, c);
+            blur += c * float((2 - abs(x)) * (2 - abs(y))); // 1-2-1 tent: weights sum to 16
+            float d = texelFetch(curDepth, q, 0).r;
+            if (d < closest) closest = d, cp = q;
+        }
+    vec2 uv = (vec2(p) + 0.5) * pc.size.zw;
+    vec2 prevUv = uv + texelFetch(motionTex, cp, 0).rg;
+
+    float count = 0.0;
+    vec3 hist = blur / 16.0; // no history: the tent-filtered sample, not the aliased jittered one
+    if (all(greaterThanEqual(prevUv, vec2(0.0))) && all(lessThanEqual(prevUv, vec2(1.0)))) {
+        // Disocclusion: none of the 4 previous depths around the reprojected point is near the surface whose motion
+        // moved it (the closest neighbour, so silhouettes keep their edge history).
+        float linC = linearDepth(closest);
+        vec4 rel = abs(textureGather(prevDepth, prevUv, 0) - linC) / linC;
+        if (min(min(rel.x, rel.y), min(rel.z, rel.w)) < 0.05) {
+            count = textureLod(history, prevUv, 0).a;
+            hist = toYCoCg(tonemap(catmullRom(prevUv)));
+        }
+    }
+    vec3 mean = m1 / 9.0, sigma = sqrt(max(m2 / 9.0 - mean * mean, 0.0));
+    hist = clipToBox(max(lo, mean - 1.25 * sigma), min(hi, mean + 1.25 * sigma), hist);
+
+    float n = min(count + 1.0, kMaxSamples);
+    vec3 res = count == 0.0 ? hist : mix(hist, curY, 1.0 / n);
+    imageStore(outHistory, p, vec4(untonemap(fromYCoCg(res)), n));
+}

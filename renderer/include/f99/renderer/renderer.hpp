@@ -330,6 +330,7 @@ struct RenderStats {
     std::uint64_t streamBytes = 0;  // host -> device bytes streamed for the last frame (vertices, joints, UBO)
     std::uint64_t imageBytes = 0, bufferBytes = 0; // live device memory of images (textures + targets) / buffers
     std::uint32_t textures = 0, meshes = 0;
+    std::uint32_t presented = 0;    // swapchain images queued by the last present(): 2 with frame generation, else 1
 };
 
 // Optional device capabilities (UI greys out what is missing; the renderer falls back on its own).

@@ -15,6 +15,7 @@
 #include <format>
 #include <functional>
 #include <memory>
+#include <mutex>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -150,6 +151,7 @@ public:
     void destroyTexture(TextureId id) override;
     void destroyMesh(MeshId id) override;
     void setSettings(const RenderSettings& s) override {
+        stopPresenter(); // samplers / targets may be rebuilt with vkDeviceWaitIdle below
         settings_ = s;
         updateSamplers();
     }
@@ -207,7 +209,10 @@ public:
         VkSubmitInfo2 si{VK_STRUCTURE_TYPE_SUBMIT_INFO_2};
         si.commandBufferInfoCount = 1;
         si.pCommandBufferInfos = &cbi;
-        VK(vkQueueSubmit2(queue_, 1, &si, uploadFence_));
+        {
+            std::scoped_lock lock(queueMutex_);
+            VK(vkQueueSubmit2(queue_, 1, &si, uploadFence_));
+        }
         VK(vkWaitForFences(device_, 1, &uploadFence_, VK_TRUE, UINT64_MAX));
         VK(vkResetFences(device_, 1, &uploadFence_));
         vkFreeCommandBuffers(device_, uploadPool_, 1, &cmd);
@@ -235,6 +240,7 @@ public:
     struct LitResult {
         VkImage image;
         VkDescriptorSet outputSet; // samples `image` for the output pass (post.frag)
+        VkImage generated = VK_NULL_HANDLE; // frame generation: LDR image (COLOR_ATTACHMENT_OPTIMAL) shown before `image`
     };
     // uiArea: draw Frame::ui into the LDR image there (nullptr: the UI is drawn after the output pass, or there is none).
     LitResult recordLit(PerFrame& pf, const Frame& f, const Layout& layout, std::uint32_t shadowLights, const Rect* uiArea, bool offscreen);
@@ -332,6 +338,16 @@ public:
     std::vector<const DrawItem*> order_; // recordFrame draw order, reused between frames
     std::unordered_map<VkImage, VkImageView> outViews_; // output-pass views of swapchain / readback images
     std::uint64_t litFrames_ = 0;
+    // Frame generation (present()): recordFrame blits LitResult::generated (or the real frame) into genOut_ when set; the
+    // upscale pass generates a frame only while it is set. The presenter thread owns the swapchain while it exists and
+    // presents each frame's generated image, then its real one half a rendered-frame interval later.
+    VkImage genOut_ = VK_NULL_HANDLE;
+    struct Presenter;
+    std::unique_ptr<Presenter> presenter_;
+    std::mutex queueMutex_; // queue submits / presents from the main thread and the presenter thread
+    int frameGenSupport_ = -1; // FSR 3 frame interpolation on this device for kColorFormat (-1: not checked yet)
+    void stopPresenter();      // drains the presenter thread and destroys it (device idle afterwards)
+    void drainPresenter();     // waits until the presenter thread presented everything queued (it then idles)
 };
 
 } // namespace f99::render::vk
