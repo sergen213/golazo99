@@ -81,18 +81,22 @@ Gameplay checklist with results: [GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md
 
 ## Latest results
 
-2026-11-26, 0.2.0 working tree (CachyOS, GCC 16, RX 7900 XTX RADV):
+2026-11-27, release 0.3.0 (HEAD f44dfd7 + version bump; CachyOS, GCC 16, RX 7900 XTX RADV):
 
 | Run | Result |
 |---|---|
-| `build-rel` Release, `F99_GAME_DIR` + `F99_ORIGINALS_DIR` + unicorn (`F99_ORACLE_PYTHON`), 2026-11-27 | **80/80 pass**, nothing skipped (includes the 9 oracle tests and the 8 tools tests); 190 s with `-j10` |
-| same build, 0.2.0 (2026-11-26) | 70/70 pass |
-| `packaging/release.sh` inside `.github/scripts/package.sh` (fresh configure, `F99_GAME_DIR`) | 70 tests: 61 pass, 9 oracle skipped (no unicorn configured there); AppImage + tar.gz built |
-| `packaging/smoke.sh` (empty HOME, user files) | pass: checksums, bundled libraries, self-tests, discovery of `~/Games/FIFA 99`, *Europe CD 1.0, playable*, front-end + match renders (portable original mode, AppImage enhanced 16:9), match WAV |
-| CI in `archlinux:latest` (Docker), no game data | format: 27 files clean; GCC + ASan/UBSan: 68/68 pass (48 skipped: game data/exe); Clang + ASan/UBSan: same; clang-tidy subset: 51 files clean; packaging: validation, 68/68, packages, smoke test pass |
-| `no-original-assets.sh` | clean (checkout and full history) |
+| `.github/scripts/package.sh` → `packaging/release.sh` (fresh Release configure with `F99_GAME_DIR`, `F99_ORIGINALS_DIR`, `F99_ORACLE_PYTHON`) | **80/80 pass**, nothing skipped (9 unicorn oracle tests, 8 tools tests included), 188 s; desktop entries, metainfo (one warning: no homepage URL), PKGBUILD valid; AppImage + tar.gz + SHA256SUMS built |
+| `packaging/smoke.sh` (empty HOME, user files) | pass: checksums, bundled libraries, self-tests, discovery of `~/Games/FIFA 99`, *Europe CD 1.0 (cd-tree), playable*, front-end + 900-tick match render with WAV (portable, original mode), AppImage match in enhanced 16:9 |
+| CI scripts in `archlinux:latest` (Docker), no game data | format: 30 files clean; GCC + ASan/UBSan: 71/71 pass (51 skipped: game data/exe/unicorn); Clang + ASan/UBSan: same; clang-tidy subset: 52 files clean; package job: validation, 71/71, packages, smoke test pass |
+| `no-original-assets.sh` | clean (checkout and the full history, 42 commits) |
+| Gameplay checklist | 18/18 re-checked on the 0.3.0 release build ([GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md)) |
 
-Packages (built from HEAD e5644ae plus the working tree of 2026-11-27, GPL-3.0-or-later):
-`/mnt/2nd4TB/FIFA99/generated/packages/` — `fifa99-native-0.2.0-x86_64.AppImage`
-(sha256 `820a543c5f1b02e0c600ea27add2f1178c82a248cf45312322f27d909c48d6f1`), `fifa99-native-0.2.0-x86_64.tar.gz`
-(sha256 `b6af01848a9736b351d224a11b905a136d2f1b3580eb2a78f25c2515226e64a9`), `SHA256SUMS`.
+Packages (GPL-3.0-or-later) in `/mnt/2nd4TB/FIFA99/generated/packages/`:
+
+| File | SHA-256 |
+|---|---|
+| `fifa99-native-0.3.0-x86_64.AppImage` | `cbc142c1c187b6d67aa9be9f295eeb2ab56a73bf419ae978a845b433ac6b239d` |
+| `fifa99-native-0.3.0-x86_64.tar.gz` | `d5e11657e2a964eac8ddd55855d61b9cde92590a67d08c12b38239e2e0c9bf10` |
+
+Previous release 0.2.0 (2026-11-26): 70/70 with the originals; AppImage `820a543c…48d6f1`, tar.gz
+`b6af0184…a64a9` (`SHA256SUMS-0.2.0`).

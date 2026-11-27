@@ -77,10 +77,10 @@ variables, as a new user:
    WAV (original mode), and the AppImage's `fifa99` a match in enhanced 16:9. `SMOKE_KEEP=DIR` keeps the
    renders.
 
-0.2.0 result: see [TESTING.md](TESTING.md#latest-results).
+0.3.0 result: see [TESTING.md](TESTING.md#latest-results).
 
 The binaries are built on the CI distribution (Arch), so they need a glibc at least as new as it
-(2.43 for 0.2.0). For older distributions build from source or use the PKGBUILD/distribution packages.
+(2.44 for 0.2.0 and 0.3.0, set by the bundled FFmpeg). For older distributions build from source or use the PKGBUILD/distribution packages.
 
 ### Licences in the packages
 

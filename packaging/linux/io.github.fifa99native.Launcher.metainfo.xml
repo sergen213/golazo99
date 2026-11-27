@@ -36,6 +36,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.0" date="2026-11-27">
+      <description><p>Exact commentary, crowd chants and crowd mixer; fade cuts, weather and all shadow levels; set-piece aim arrow, player markers and radar; exact front-end handlers; more robust network play; asset explorer and animation inspector tools.</p></description>
+    </release>
     <release version="0.2.0" date="2026-11-26">
       <description><p>Playable game: front end and all game modes, exact match simulation, match presentation and audio, replays and cut-scenes, saves, local and network multiplayer, enhanced presentation options.</p></description>
     </release>

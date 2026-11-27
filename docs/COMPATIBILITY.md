@@ -10,12 +10,12 @@
 | Display | Wayland or X11 through SDL3 (the bundled launcher has the Qt Wayland, X11 and offscreen platforms) |
 | Audio | OpenAL Soft over PipeWire, PulseAudio or ALSA (SDL3/OpenAL pick the host backend at run time) |
 | Input | keyboard, mouse; any gamepad SDL3 knows (XInput/DualShock/DualSense/Switch/generic with SDL mappings), hot-plug |
-| glibc | the release binaries are built on Arch Linux (glibc 2.44, GCC 16) and need **glibc ≥ 2.43**. Older distributions (Debian 12/13, Ubuntu 24.04, RHEL 9): build from source with GCC ≥ 15 or Clang ≥ 20 that supports `-std=c++26` |
+| glibc | the release binaries are built on Arch Linux (glibc 2.44, GCC 16) and need **glibc ≥ 2.44** (the bundled FFmpeg `libavutil` imports `sinh`/`cosh`@GLIBC_2.44; the project's own binaries need 2.43). Older distributions (Debian 12/13, Ubuntu 24.04, RHEL 9): build from source with GCC ≥ 15 or Clang ≥ 20 that supports `-std=c++26` |
 | Game data | your FIFA 99 **Europe** CD (1.0), optionally patch 1.1; other editions are reported as unknown variants by Validate and are untested |
 
 ## Tested configurations
 
-| Configuration | Result (0.2.0, 2026-11-26) |
+| Configuration | Result (0.3.0, 2026-11-27) |
 |---|---|
 | CachyOS (Arch), kernel 7.3.6, KDE Plasma Wayland; AMD Radeon RX 7900 XTX, Mesa RADV 26.3.1, Vulkan loader 1.4.363; SDL 3.4.20, Qt 6.12.1, OpenAL Soft 1.25.2 | full test suite with the original files passes (see `docs/TESTING.md`); front end, matches, launcher; AppImage and portable archive smoke-tested from an empty HOME |
 | `archlinux:latest` container (Docker, no GPU), GCC 16 and Clang 23 with ASan/UBSan, lavapipe | the CI jobs (build, tests without game data, clang-format, clang-tidy subset, packaging) pass |

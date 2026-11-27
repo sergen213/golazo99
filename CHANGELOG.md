@@ -2,9 +2,34 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
-## Unreleased
+## 0.3.0 — 2026-11-27
+
+All changes since 0.2.0 (commits 73758b4..f44dfd7).
 
 ### Added
+- **Commentary**: every sim-side commentary detector is ported and checked against the oracle: keeper save,
+  goal, substitution, and the kick, touch and run trees. Also ported: the director lines, the pre-match
+  summary and the per-session statics. The commentary director is wired into the simulation (speech duck,
+  listener/pan, shouts, intro).
+- **Crowd audio**: crowd chants (MIDx 100 Hz sequencer, volume ramps, crowd mode machine, bank selection,
+  stereo pairs) and the SND crowd mixer (master level, CRD curves, bend, ambience). Also the action-history
+  ring with possession and goal crowd jumps, the exe's random order for crowd, chants and shouts, exact SND
+  voice level and pan, and the crowd functions 0x6673A4/0x6673C4.
+- **Presentation**:
+  - fade cut 0x41BC50, weather particles 0x421F70/0x4221A4, and shadow detail levels 0/1;
+  - set-piece aim arrow, player markers, crosshair and off-screen arrows, all hidden in cut-scenes and menus
+    under the 0x57BA64 conditions; radar hide conditions 0x417751..0x4177A8;
+  - exe trigonometry in the cameras, ball-camera timers, pitch brightness tint, screen-space pitch lines,
+    and the exe's tick-clock catch-up;
+  - match intro inputs: fixture position 0x65EF3C, setup flags, time of day, derby flag.
+  The match goldens were re-baselined against the original captures.
+- **Front end**: exact FTEAM, FSTADIUM, LOADGAME and SAVEGAME handlers and the exact FCONTROL device table.
+  Lists scroll by pixel, with clip rects and held-button repeat. Added the loading-screen painter 0x4ED560,
+  trophy matches end to end, and highlight mode/league fields. The results, charts and team-management rows
+  are exact, and the front end runs in lockstep for network play.
+- **Network**: match-start barrier (fixes the host's backlog at kick-off). The session is serviced during
+  match load. Also added free-port selection, bulk file transfer, network pause, language reload, and
+  leaving/out-of-sync notices.
 - `f99-asset-explorer`: list directories and BIG/VIV archives, preview FSH textures and FFN font atlases
   (PNG or contact sheet, 24-bit ANSI terminal preview), and compare two versions: install or CD trees,
   a patch over the CD, single files or archives, down to archive members ([docs/TOOLS.md](docs/TOOLS.md)).
@@ -16,16 +41,24 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   cost; `--tie-break N` sends a `--scene match` draw to extra time and a shoot-out ([docs/PERFORMANCE.md](docs/PERFORMANCE.md)).
 
 ### Fixed
+- Simulation: Team_lineUp for seed 9 and 8 more exe mismatches found by the human-input oracle and a broad
+  oracle sweep. The tick-84107 long-match divergence is gone, and missing or stub speech files no longer
+  change the match.
 - The first time a chant played, its bank was read from disk on the match thread: up to 450 ms frozen
   from a cold rotating disk. The chant banks are now read ahead in the background at match load.
 - Animated front-end screens at 4K (credits) took 23 ms per frame and grew the upscale cache to 1.2 GB:
   now 8 ms and about 0.55 GB, pixel-identical.
+
+### Packaging
+- `packaging/release.sh` also passes `F99_ORIGINALS_DIR` and `F99_ORACLE_PYTHON`, so a release build can run
+  the original-tree and unicorn oracle tests.
 
 ### Documentation
 - Status and known-limitation lists updated to match the ported fade cut, weather, shadows, chants,
   front-end results and brackets, and the fixed tick-84107 divergence. Validation runs R1 and R2 were
   re-run. The PCGamingWiki findings are in docs/RESEARCH.md, and the docs explain why there is no
   OpenGL backend and no Flatpak.
+- The glibc requirement of the packages is corrected to 2.44 (bundled FFmpeg); 0.2.0 already needed it.
 
 ## 0.2.0 — 2026-11-26
 

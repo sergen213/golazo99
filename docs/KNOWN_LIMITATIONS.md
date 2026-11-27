@@ -1,4 +1,4 @@
-# Known limitations (0.2.0)
+# Known limitations (0.3.0)
 
 Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the linked area docs.
 
@@ -22,7 +22,7 @@ Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the
 ## Packages and platforms
 
 * Built and tested only on Arch-based systems with an AMD GPU (RADV); see
-  [COMPATIBILITY.md](COMPATIBILITY.md). The binaries need glibc ≥ 2.43.
+  [COMPATIBILITY.md](COMPATIBILITY.md). The packages need glibc ≥ 2.44.
 * Local multiplayer with several physical gamepads and network play between two physical machines
   were exercised through automated tests (scripted pad words, two processes on one host), not in a
   hands-on session ([GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md)).
