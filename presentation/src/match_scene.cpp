@@ -246,6 +246,8 @@ struct MatchScene::Impl {
     bool cut = true;         // history invalid (first frame, MatchScene::markCut, camera jump)
     std::uint64_t frameNo = 0, lastLitFrame = 0;
     render::Camera lastCam;
+    int dofSubject = -1;     // replay / cut-scene depth of field: focused object (0..21 players, 22 ball), smoothed distance
+    float dofFocus = 0;
     std::array<std::array<glm::mat4, PlayerRig::kJoints>, 26> lastPal{};
     std::array<glm::vec3, 26> lastPos{};
     std::array<std::uint64_t, 26> lastSeen{}; // frameNo a slot was last drawn in
@@ -1668,7 +1670,36 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         L.skyColor = R.sky, L.groundColor = R.ground;
         L.ambientIntensity = R.ambientIntensity, L.bakedLightMix = R.bakedLightMix, L.giIntensity = R.giIntensity;
         m.frame.post = R.post;
+        // Replays and cut-scenes focus on the subject nearest the view axis (the featured player / the ball), with
+        // hysteresis against focus hunting between players and a short glide; live play stays sharp.
         m.frame.post.dofFocus = 0;
+        if (s.hud.replay || s.hud.cutScene) {
+            const glm::vec3 fwd = glm::normalize(cam.target - cam.eye);
+            const float tanHalf = std::tan(glm::radians(cam.verticalFovDeg) * 0.5f) * 1.2f;
+            auto probe = [&](int i, float& depth) {
+                const bool ball = i == 22;
+                if (ball ? !s.ball.visible : !s.players[std::size_t(i)].visible) return 1e9f;
+                const glm::vec3 p = ball ? s.ball.pos + glm::vec3(0, 5, 0) : s.players[std::size_t(i)].pos + glm::vec3(0, 45, 0); // chest
+                const glm::vec3 v = p - cam.eye;
+                depth = glm::dot(v, fwd);
+                if (depth <= cam.nearZ) return 1e9f;
+                const float off = glm::length(v - fwd * depth) / depth; // tangent of the angle off the view axis
+                return off < tanHalf ? off : 1e9f;
+            };
+            int best = -1;
+            float bestOff = 1e9f, bestDepth = 0, d = 0;
+            for (int i = 0; i <= 22; ++i)
+                if (const float off = probe(i, d); off < bestOff) best = i, bestOff = off, bestDepth = d;
+            if (m.dofSubject >= 0 && !m.cut) {
+                const float off = probe(m.dofSubject, d);
+                if (off < 1e8f && off < bestOff * 1.3f + 0.02f) best = m.dofSubject, bestDepth = d;
+            }
+            if (best >= 0) {
+                m.dofFocus = m.cut || m.dofSubject < 0 || m.dofFocus <= 0 ? bestDepth : m.dofFocus + (bestDepth - m.dofFocus) * 0.2f;
+                m.frame.post.dofFocus = m.dofFocus;
+            }
+            m.dofSubject = best;
+        } else m.dofSubject = -1, m.dofFocus = 0;
         m.frame.prevJoints = m.prevJoints;
         m.frame.cameraCut = m.cut;
         m.cut = false;

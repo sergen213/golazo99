@@ -1,0 +1,29 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Depth of field 1/4: work-resolution (display / k, ~540 lines) colour + signed circle of confusion in work pixels
+// (< 0 near, > 0 far).
+//   in0 = scene (display), in1 = depth (render), a.xy = display size, a.z = k, c.xy = render size
+//   b.x = focus distance, b.y = CoC at infinity (work px), b.z = max |CoC|
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(dst)))) return;
+    int k = int(pc.a.z), h = max(k / 2, 1);
+    vec2 base = vec2(p) * float(k);
+    vec3 c = vec3(0.0);
+    for (int j = 0; j < h; ++j)
+        for (int i = 0; i < h; ++i) c += texture(in0, (base + vec2(i, j) * 2.0 + min(float(k), 2.0) * 0.5) / pc.a.xy).rgb; // 2x2 box per tap
+    c /= float(h * h);
+    ivec2 rmax = ivec2(pc.c.xy) - 1;
+    float d = 1.0;
+    for (int i = 0; i < 4; ++i) {
+        vec2 o = (vec2(i & 1, i >> 1) * 0.5 + 0.25) * float(k); // the four quadrants of the block
+        d = min(d, texelFetch(in1, clamp(ivec2((base + o) / pc.a.xy * pc.c.xy), ivec2(0), rmax), 0).r);
+    }
+    float z = linearDepth(d);
+    float coc = clamp(pc.b.y * (z - pc.b.x) / max(z, 1e-3), -pc.b.z, pc.b.z);
+    imageStore(dst, p, vec4(min(c, vec3(65000.0)), coc));
+}

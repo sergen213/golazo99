@@ -1,0 +1,52 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Motion blur 3/3: McGuire's reconstruction filter. 15 jittered taps along the neighbourhood's dominant velocity,
+// each weighted by depth order (soft compare), the tap's own velocity (does it cover this pixel?) and ours.
+//   in0 = scene, in1 = motion, in2 = depth, in3 = neighbour max; a/c as post_mb_tiles, b.x = soft depth range
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
+
+const int kTaps = 15;
+
+vec2 velocity(vec2 uv) {
+    vec2 v = texelFetch(in1, clamp(ivec2(uv * pc.c.xy), ivec2(0), ivec2(pc.c.xy) - 1), 0).rg * pc.a.xy * pc.a.w;
+    float l = length(v);
+    return l > pc.a.z ? v * (pc.a.z / l) : v;
+}
+float depthAt(vec2 uv) { return linearDepth(texelFetch(in2, clamp(ivec2(uv * pc.c.xy), ivec2(0), ivec2(pc.c.xy) - 1), 0).r); }
+float softCompare(float za, float zb) { return clamp(1.0 - (za - zb) / pc.b.x, 0.0, 1.0); }
+float cone(float d, float v) { return clamp(1.0 - d / max(v, 1e-3), 0.0, 1.0); }
+float cylinder(float d, float v) { return 1.0 - smoothstep(0.95 * v, 1.05 * v, d); }
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(dst)))) return;
+    vec3 c = texelFetch(in0, p, 0).rgb;
+    ivec2 t = clamp(p / int(pc.a.z), ivec2(0), textureSize(in3, 0) - 1);
+    vec2 vn = texelFetch(in3, t, 0).rg;
+    float vnLen = length(vn);
+    if (vnLen < 0.5) {
+        imageStore(dst, p, vec4(c, 1.0));
+        return;
+    }
+    vec2 uv = (vec2(p) + 0.5) / pc.a.xy;
+    float vxLen = max(length(velocity(uv)), 0.5);
+    float zx = depthAt(uv);
+    float wsum = 1.0 / vxLen;
+    vec3 sum = c * wsum;
+    float j = ign(vec2(p) + float(pc.n.x % 64) * 5.588238) - 0.5;
+    for (int i = 0; i < kTaps; ++i) {
+        if (i == kTaps / 2) continue;
+        float s = mix(-1.0, 1.0, (float(i) + j + 1.0) / float(kTaps + 1));
+        vec2 off = vn * s;
+        vec2 uy = uv + off / pc.a.xy;
+        if (any(lessThan(uy, vec2(0.0))) || any(greaterThan(uy, vec2(1.0)))) continue;
+        float d = length(off);
+        float zy = depthAt(uy), vyLen = length(velocity(uy));
+        float f = softCompare(zy, zx), b = softCompare(zx, zy); // f: the tap is in front of us, b: behind
+        float a = f * cone(d, vyLen) + b * cone(d, vxLen) + cylinder(d, vyLen) * cylinder(d, vxLen) * 2.0;
+        sum += texture(in0, uy).rgb * a, wsum += a;
+    }
+    imageStore(dst, p, vec4(sum / wsum, 1.0));
+}

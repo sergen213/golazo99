@@ -1,0 +1,33 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Depth of field 4/4: full-resolution blend of the sharp scene and the work-resolution bokeh. The upsample weights the
+// four nearest work texels by CoC similarity to this pixel, so blur does not leak across depth edges.
+//   in0 = scene, in1 = depth, in2 = gather (rgb, spill CoC), in3 = prep (CoC); parameters as post_dof_prep
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(dst)))) return;
+    vec2 uv = (vec2(p) + 0.5) / pc.a.xy;
+    vec3 sharp = texelFetch(in0, p, 0).rgb;
+    float z = linearDepth(texelFetch(in1, clamp(ivec2(uv * pc.c.xy), ivec2(0), ivec2(pc.c.xy) - 1), 0).r);
+    float coc = clamp(pc.b.y * (z - pc.b.x) / max(z, 1e-3), -pc.b.z, pc.b.z);
+
+    ivec2 wsize = textureSize(in2, 0);
+    vec2 w = uv * vec2(wsize) - 0.5, f = fract(w);
+    ivec2 b = ivec2(floor(w));
+    vec3 blur = vec3(0.0);
+    float wsum = 0.0, spill = 0.0;
+    for (int i = 0; i < 4; ++i) {
+        ivec2 o = ivec2(i & 1, i >> 1), q = clamp(b + o, ivec2(0), wsize - 1);
+        float bw = (o.x == 1 ? f.x : 1.0 - f.x) * (o.y == 1 ? f.y : 1.0 - f.y);
+        vec4 g = texelFetch(in2, q, 0);
+        float wt = bw / (0.25 + abs(texelFetch(in3, q, 0).a - coc)) + 1e-6;
+        blur += g.rgb * wt, wsum += wt, spill += g.a * bw;
+    }
+    blur /= wsum;
+    float a = smoothstep(0.35, 1.25, max(abs(coc), spill));
+    imageStore(dst, p, vec4(mix(sharp, blur, a), 1.0));
+}

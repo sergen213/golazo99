@@ -1,0 +1,25 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Auto exposure 1/2: log2-luminance histogram of in0 (hdrDisplay) over every second pixel, centre weighted.
+//   a.xy = input size, a.z = log2 luminance of bin 1, a.w = bins per log2 unit. Bin 0 = (near) black.
+#include "post_common.glsl"
+layout(local_size_x = 16, local_size_y = 16) in;
+
+shared uint bins[256];
+
+void main() {
+    bins[gl_LocalInvocationIndex] = 0;
+    barrier();
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy) * 2;
+    if (all(lessThan(p, ivec2(pc.a.xy)))) {
+        vec3 c = texelFetch(in0, p, 0).rgb;
+        float l = luminance(c);
+        uint bin = 0;
+        if (l > 1e-5 && !isnan(l) && !isinf(l)) bin = uint(clamp((log2(l) - pc.a.z) * pc.a.w + 1.0, 1.0, 255.0));
+        vec2 q = (vec2(p) + 1.0) / pc.a.xy - 0.5;
+        uint w = 1u + uint(3.0 * max(1.0 - dot(q, q) * 4.0, 0.0) + 0.5); // 4 at the centre, 1 at the edges
+        atomicAdd(bins[bin], w);
+    }
+    barrier();
+    atomicAdd(expo.hist[gl_LocalInvocationIndex], bins[gl_LocalInvocationIndex]);
+}

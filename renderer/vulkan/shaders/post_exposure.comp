@@ -1,0 +1,36 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Auto exposure 2/2: mean log2 luminance between the 40th and 95th percentile of the histogram, exposure EV that maps
+// it to the key, clamped to [min, max] and adapted exponentially in EV space.
+//   a.x = 1 auto / 0 manual, a.y = 1 reset (no history), a.z = adaptation factor 1 - exp(-dt * speed), a.w = bias EV
+//   b.xy = auto EV range, b.z = log2 key luminance, c.x = log2 luminance of bin 1, c.y = bins per log2 unit
+#include "post_common.glsl"
+layout(local_size_x = 1) in;
+
+void main() {
+    if (pc.a.x < 0.5) {
+        expo.ev = 0.0;
+        expo.scale = exp2(pc.a.w);
+        return;
+    }
+    float total = 0.0;
+    for (int i = 1; i < 256; ++i) total += float(expo.hist[i]);
+    float target = expo.ev;
+    if (total > 0.0) {
+        float lo = total * 0.40, hi = total * 0.95, acc = 0.0, sum = 0.0, cnt = 0.0;
+        for (int i = 1; i < 256; ++i) {
+            float h = float(expo.hist[i]);
+            float take = clamp(acc + h, lo, hi) - clamp(acc, lo, hi); // part of this bin inside [lo, hi]
+            sum += take * (pc.c.x + (float(i) - 0.5) / pc.c.y);
+            cnt += take;
+            acc += h;
+        }
+        float avg = cnt > 0.0 ? sum / cnt : pc.b.z;
+        expo.avgLog = avg;
+        // Partial compensation (60 %): night and overcast rigs stay darker than day instead of all metering to one key.
+        target = clamp(0.6 * (pc.b.z - avg), pc.b.x, pc.b.y);
+    }
+    float ev = pc.a.y > 0.5 || isnan(expo.ev) ? target : mix(expo.ev, target, pc.a.z);
+    expo.ev = ev;
+    expo.scale = exp2(ev + pc.a.w);
+}

@@ -69,6 +69,7 @@ struct LitPipeline::Impl {
     struct Slot {
         Buffer ubo, draws, prevJoints;
         VkDescriptorSet frameSet = VK_NULL_HANDLE, gbufSet = VK_NULL_HANDLE, outputSet = VK_NULL_HANDLE;
+        VkImageView outputView = VK_NULL_HANDLE; // what outputSet samples (lf.output may be a post-pass image)
     };
     std::array<Slot, kFramesInFlight> slots;
     Img depth, albedo, normal, motion, hdr, output, white, black;
@@ -240,6 +241,7 @@ struct LitPipeline::Impl {
                 w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
                 w.pImageInfo = &ii;
                 vkUpdateDescriptorSets(b.device_, 1, &w, 0, nullptr);
+                s.outputView = output.view;
             }
         }
     }
@@ -493,6 +495,16 @@ struct LitPipeline::Impl {
         b.beginLabel(cmd, "post");
         post->record(lf);
         b.endLabel(cmd);
+        if (s.outputView != lf.output.view) { // the post pass published its own output (HDR10 PQ image)
+            VkDescriptorImageInfo ii{b.postSampler_, lf.output.view, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
+            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
+            w.dstSet = s.outputSet;
+            w.descriptorCount = 1;
+            w.descriptorType = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
+            w.pImageInfo = &ii;
+            vkUpdateDescriptorSets(b.device_, 1, &w, 0, nullptr);
+            s.outputView = lf.output.view;
+        }
 
         // ---- UI into the LDR output (when it is not drawn after the output pass)
         transition(cmd, lf.output, CA, COLOR_OUT, CW);
@@ -514,7 +526,7 @@ struct LitPipeline::Impl {
             vkCmdSetScissor(cmd, 0, 1, &usc);
             vkCmdSetFrontFace(cmd, VK_FRONT_FACE_COUNTER_CLOCKWISE);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, b.pipeLayout_, 0, 1, &pf.uboSet, 0, nullptr);
-            b.drawUi(cmd, pf, f, b.pipeline(Kind::Ui, VK_SAMPLE_COUNT_1_BIT, kColorFormat, VK_FORMAT_UNDEFINED), 1);
+            b.drawUi(cmd, pf, f, b.pipeline(Kind::Ui, VK_SAMPLE_COUNT_1_BIT, lf.output.format, VK_FORMAT_UNDEFINED), 1);
             vkCmdEndRendering(cmd);
         }
 
@@ -544,7 +556,7 @@ struct LitPipeline::Impl {
 
         prevViewProj = lf.viewProjNoJitter, prevJitter = lf.jitter, prevUpscaler = st.upscaler;
         ++frameNumber;
-        return {output.image, s.outputSet};
+        return {lf.output.image, s.outputSet};
     }
 };
 

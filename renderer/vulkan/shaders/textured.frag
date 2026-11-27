@@ -55,5 +55,6 @@ void main() {
         float t = (kBayer4[p.y * 4 + p.x] + 0.5) / 16.0 - 0.5;
         c.rgb = clamp(c.rgb + t / vec3(31.0, 63.0, 31.0), 0.0, 1.0);
     }
+    if (pc.params.w > 0.0) c.rgb = sdrToPq(c.rgb, pc.params.w); // UI on an HDR10 swapchain (blends in PQ, like gamma)
     outColor = c;
 }

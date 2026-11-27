@@ -9,6 +9,11 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   (`share/fifa99-native/lighting/*.ini`; copies in `~/.config/fifa99-native/lighting/` win and reload live
   while a match runs). Sun, floodlights, ambient, post-processing look and per-material tweaks; see
   docs/LIGHTING.md. Every match mesh gets smooth normals (players per joint, so they follow the animation).
+- **Enhanced post-processing** for lit matches: histogram auto exposure that adapts over time, energy-conserving
+  bloom, depth of field in replays and cut-scenes (focused on the featured player or the ball), McGuire motion
+  blur, AgX / ACES / Reinhard tone mapping, grading (tint, contrast, saturation), vignette, film grain and
+  chromatic aberration, each with its settings toggle; **HDR10 output** (ST.2084 swapchain with HDR metadata,
+  menus at the paper-white level) on displays that offer it. Rig key `dof_aperture` now defaults to 1.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer
