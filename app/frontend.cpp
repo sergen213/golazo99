@@ -10,8 +10,8 @@
 namespace f99::app {
 
 FrontEndScene::FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen)
-    : game_(gameplay::Game::load(gameDir)), res_(std::make_unique<ui::Resources>(gameDir, ui::Language::English)) {
-    if (auto o = gameplay::loadOptions()) game_.options = *o;
+    : gameDir_(gameDir), game_(gameplay::Game::load(gameDir)), res_(std::make_unique<ui::Resources>(gameDir, ui::Language::English)) {
+    if (auto o = gameplay::loadOptions()) game_.options = *o, gameplay::loadDefaultTeams(game_); // 0x43B0D0: after Options_load
     gameplay::loadUserTables(game_);
     game_.selection.controllerSides = {0}; // keyboard/mouse; gamepads are appended by the windowed app
     fe_ = std::make_unique<ui::FrontEnd>(*res_, game_);
@@ -27,7 +27,12 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
     // ponytail: one CPU-composited 640x480 texture per frame (exact original glyph/blend behaviour of
     // ui::composite); switch to per-image/glyph sprites if upload cost ever matters.
     if (tex_) r.destroyTexture(tex_);
-    tex_ = r.createTexture(compose(), render::Wrap::Clamp);
+    render::Image img = compose();
+    if (const ui::PlayerPreview* p = ui::playerPreview()) {
+        if (!preview_) preview_ = std::make_unique<PlayerPreviewRenderer>(gameDir_);
+        preview_->draw(r, *p, fe_->clock(), img);
+    } else if (preview_) preview_->close();
+    tex_ = r.createTexture(img, render::Wrap::Clamp);
     batch_.clear();
     batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
     return {{}, {}, &batch_, {0, 0, 0, 1}, {}, nullptr, {}};
@@ -104,16 +109,52 @@ namespace f99::app {
 
 namespace {
 
-// Keyboard -> FEJ bits. ponytail: Input_readKeyboard 0x42E2D0's mapping is not traced; arrows, Enter
-// (confirm = FEJ_BUTC) and Backspace (FEJ_BUTZ, the layouts' "back to icon bar" key) are the obvious subset.
-std::uint32_t fejForKey(SDL_Keycode k) {
-    switch (k) {
-    case SDLK_UP: return ui::FEJ_UP;
-    case SDLK_DOWN: return ui::FEJ_DOWN;
-    case SDLK_LEFT: return ui::FEJ_LEFT;
-    case SDLK_RIGHT: return ui::FEJ_RIGHT;
-    case SDLK_RETURN: case SDLK_KP_ENTER: case SDLK_SPACE: return ui::FEJ_BUTC;
-    case SDLK_BACKSPACE: return ui::FEJ_BUTZ;
+// SDL (USB HID) scan code -> the PC set-1 scan code the exe's keyboard tables are indexed by (extended keys fold onto
+// their base code: arrows 0x48 / 0x50 / 0x4B / 0x4D, Ins 0x52 ...). 0 = no table entry.
+int pcScanCode(SDL_Scancode s) {
+    static constexpr std::uint8_t kLetters[26] = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
+                                                  0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C};
+    if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) return kLetters[s - SDL_SCANCODE_A];
+    if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_0) return 2 + (s - SDL_SCANCODE_1);
+    if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F10) return 0x3B + (s - SDL_SCANCODE_F1);
+    switch (s) {
+    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return 0x1C;
+    case SDL_SCANCODE_ESCAPE: return 0x01;
+    case SDL_SCANCODE_BACKSPACE: return 0x0E;
+    case SDL_SCANCODE_TAB: return 0x0F;
+    case SDL_SCANCODE_SPACE: return 0x39;
+    case SDL_SCANCODE_MINUS: return 0x0C;
+    case SDL_SCANCODE_EQUALS: return 0x0D;
+    case SDL_SCANCODE_LEFTBRACKET: return 0x1A;
+    case SDL_SCANCODE_RIGHTBRACKET: return 0x1B;
+    case SDL_SCANCODE_BACKSLASH: return 0x2B;
+    case SDL_SCANCODE_SEMICOLON: return 0x27;
+    case SDL_SCANCODE_APOSTROPHE: return 0x28;
+    case SDL_SCANCODE_GRAVE: return 0x29;
+    case SDL_SCANCODE_COMMA: return 0x33;
+    case SDL_SCANCODE_PERIOD: return 0x34;
+    case SDL_SCANCODE_SLASH: case SDL_SCANCODE_KP_DIVIDE: return 0x35;
+    case SDL_SCANCODE_KP_MULTIPLY: return 0x37;
+    case SDL_SCANCODE_CAPSLOCK: return 0x3A;
+    case SDL_SCANCODE_LCTRL: case SDL_SCANCODE_RCTRL: return 0x1D;
+    case SDL_SCANCODE_LSHIFT: return 0x2A;
+    case SDL_SCANCODE_RSHIFT: return 0x36;
+    case SDL_SCANCODE_LALT: case SDL_SCANCODE_RALT: return 0x38;
+    case SDL_SCANCODE_UP: case SDL_SCANCODE_KP_8: return 0x48;
+    case SDL_SCANCODE_DOWN: case SDL_SCANCODE_KP_2: return 0x50;
+    case SDL_SCANCODE_LEFT: case SDL_SCANCODE_KP_4: return 0x4B;
+    case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_KP_6: return 0x4D;
+    case SDL_SCANCODE_HOME: case SDL_SCANCODE_KP_7: return 0x47;
+    case SDL_SCANCODE_PAGEUP: case SDL_SCANCODE_KP_9: return 0x49;
+    case SDL_SCANCODE_KP_MINUS: return 0x4A;
+    case SDL_SCANCODE_KP_5: return 0x4C;
+    case SDL_SCANCODE_KP_PLUS: return 0x4E;
+    case SDL_SCANCODE_END: case SDL_SCANCODE_KP_1: return 0x4F;
+    case SDL_SCANCODE_PAGEDOWN: case SDL_SCANCODE_KP_3: return 0x51;
+    case SDL_SCANCODE_INSERT: case SDL_SCANCODE_KP_0: return 0x52;
+    case SDL_SCANCODE_DELETE: case SDL_SCANCODE_KP_PERIOD: return 0x53;
+    case SDL_SCANCODE_F11: return 0x57;
+    case SDL_SCANCODE_F12: return 0x58;
     default: return 0;
     }
 }
@@ -196,7 +237,8 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             case SDL_EVENT_MOUSE_BUTTON_UP: if (e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = virt(e.button.x, e.button.y); scene.fe().pointerUp(x, y); } break;
             case SDL_EVENT_KEY_DOWN:
                 if (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) window.toggleFullscreen();
-                else if (auto b = fejForKey(e.key.key)) scene.fe().key(b);
+                else if (int sc = pcScanCode(e.key.scancode))
+                    scene.fe().keyboardKey(sc, e.key.mod & SDL_KMOD_SHIFT, e.key.mod & SDL_KMOD_CAPS, e.key.mod & SDL_KMOD_CTRL, e.key.mod & SDL_KMOD_ALT);
                 break;
             default: break;
             }

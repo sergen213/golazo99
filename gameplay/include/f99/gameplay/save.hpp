@@ -39,6 +39,10 @@ void saveOptions(const OptionsBlock& b, const std::filesystem::path& p = dataDir
 std::optional<OptionsBlock> loadOptions(const std::filesystem::path& p = dataDir() / "options.sav");
 // Import of an original user\options.sav (Options_load 0x43B0E8 semantics); the original is not modified.
 OptionsBlock importOriginalOptions(const std::filesystem::path& originalOptionsSav);
+// user\default.sav (12 bytes: league id, team id per side, 'FIFA'): FTEAM/GTEAM/TTEAM IC05 "Set Teams as Default"
+// (0x521344 id 4 → Options_saveDefaults 0x43B4C8) and the reader 0x43B2A0 run after Options_load.
+void saveDefaultTeams(const Game& g, const std::filesystem::path& p = dataDir() / "user" / "default.sav");
+void loadDefaultTeams(Game& g, const std::filesystem::path& p = dataDir() / "user" / "default.sav");
 
 // user\xfer.db, tmmng.db, custom.db, cusplyr.db (strings 0x56BF64..): one RefPack(0x439B88 container) per table.
 // 0x439DEC writes the tables in `mask` (team-management save); 0x439EA4 reads all four, a missing or malformed

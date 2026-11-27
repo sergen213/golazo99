@@ -1,4 +1,5 @@
 // Team select, stadium, controller select, loading and multiplayer screens (docs/FRONTEND.md).
+#include "f99/gameplay/save.hpp"
 #include "f99/gameplay/team_management.hpp"
 #include "f99/gameplay/team_select.hpp"
 #include "f99/ui/frontend.hpp"
@@ -113,6 +114,7 @@ const char* stadiumScreen(GameMode m) {
     }
 }
 
+int g_teamDialog = 0; // 5 IC05 default teams, 100 quit
 bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT:
@@ -143,10 +145,29 @@ bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) return teamSelect(fe, {.id = SM_FORWARD});
         if (m.from("IC02")) return teamSelect(fe, {.id = SM_BACKWARD});
-        if (m.from("IC01")) { fe.messageBox(fe.game().data.string(0x11C), 1); return true; } // 0x48A2C0 quit
-        return true; // IC05 (save default teams dialog 0x521344): see FRONTEND.md
+        if (m.from("IC01")) { g_teamDialog = 100, fe.messageBox(fe.game().data.string(0x11C), 1); return true; } // 0x48A2C0 quit
+        if (m.from("IC05") && fe.currentName() != "TTEAM") { // 0x4EDBC8 / 0x4EDE8C: "Set Teams as Default" (TTEAM has none)
+            g_teamDialog = 5, fe.messageBox(fe.game().data.string(0x890), 1);
+            return true;
+        }
+        return true;
     case SM_DIALOG_RETURN:
-        if (m.param1 == 0) fe.quit();
+        if (const int d = std::exchange(g_teamDialog, 0); d == 5) {
+            if (m.param1 == 0) { // 0x4EDC25: commit both sides (0x4AE2E4), 0x521344(4) -> Options_saveDefaults 0x43B4C8
+                readSide(fe, 0), readSide(fe, 1);
+                int msg = 0x1F9;
+                try {
+                    gameplay::saveDefaultTeams(fe.game());
+                    fe.send(ScreenMsg{.id = SM_IORESULT, .param1 = 0});
+                } catch (const std::filesystem::filesystem_error& e) {
+                    msg = e.code() == std::errc::no_space_on_device ? 0x1A : 0x32D;
+                } catch (const std::exception&) {
+                    msg = 0x32D;
+                }
+                g_teamDialog = 6; // result box: OK returns here with nothing to do
+                fe.messageBox(fe.game().data.string(std::size_t(msg)), 0);
+            }
+        } else if (d == 100 && m.param1 == 0) fe.quit();
         return true;
     default: return false;
     }
@@ -288,13 +309,19 @@ void paintControllers(FrontEnd& fe) {
             s.show(kHl[c][r], on);
         }
     for (const char* t : {"TMM1", "TMM2", "TMM3", "TMM4"}) s.show(t, false);
-    // FLG1/FLG2 team swatches: the original captures show the 0x51F8B5 swatch here too; the FCONTROL code that
-    // sets it was not located (0x465AE8 only sets TM01/TM02), so this reuses gameplay::teamSwatch.
+    // FLG1/FLG2 (FCONTROL init 0x46611F): Training hides both; else 0x48DA50 per side (objects 0x58641C): league 0x2D
+    // (national teams) -> crest "%04d", clubs "0000" with palette entries 2/1/0 = kit colours 0x48D9D0 (= the
+    // 0x51F8B5 swatch, gameplay::teamSwatch); teams = the selection (friendly / golden goal) or the fixture.
     const auto& g = fe.game();
+    const auto teams = stadiumTeams(g);
     for (int side = 0; side < 2; ++side) {
-        int t = g.selection.sides[std::size_t(side)].team;
-        if (t < 0 || std::size_t(t) >= g.data.db.teams.size()) continue;
         const char* flg = side == 0 ? "FLG1" : "FLG2";
+        if (g.mode == GameMode::Training) {
+            s.show(flg, false);
+            continue;
+        }
+        int t = teams[std::size_t(side)];
+        if (t < 0 || std::size_t(t) >= g.data.db.teams.size()) continue;
         auto sw = gameplay::teamSwatch(g.data, std::size_t(t));
         if (sw.club) {
             s.setShapeName(flg, "0000");
@@ -306,10 +333,12 @@ void paintControllers(FrontEnd& fe) {
 bool control(FrontEnd& fe, const ScreenMsg& m) {
     auto& g = fe.game();
     auto& sides = g.selection.controllerSides;
-    auto names = [&] {
+    auto names = [&] { // 0x465AE8: TM01/TM02 = the side's team full name (fixture in competitions); Training FCLG 0x132 / 0x2CD
+        const auto teams = stadiumTeams(g);
         for (int s = 0; s < 2; ++s) {
-            int t = g.selection.sides[std::size_t(s)].team;
-            fe.screen().setText(s == 0 ? "TM01" : "TM02", t >= 0 ? g.data.teamName(std::size_t(t)) : std::string());
+            int t = g.mode == GameMode::Training ? g.selection.sides[0].team : teams[std::size_t(s)];
+            if (t < 0) continue;
+            fe.screen().setText(s == 0 ? "TM01" : "TM02", g.mode == GameMode::Training ? g.data.string(s == 0 ? 0x132 : 0x2CD) : g.data.teamName(std::size_t(t)));
         }
     };
     switch (m.id) {

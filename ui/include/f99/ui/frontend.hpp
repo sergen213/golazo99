@@ -38,6 +38,15 @@ enum Fej : std::uint32_t {
 };
 // FEJ_* symbol name -> bit (0 when unknown); used to match Message keyMask fields.
 std::uint32_t fejBit(std::string_view name);
+// Keyboard device (Input_readKeyboard 0x42E2D0) for a PC set-1 scan code: the FEJ bit of the d-pad table 0x57E188
+// (arrows) or button table 0x57E130 (A S D Q W E -> BUTA..BUTZ, LCtrl / LShift -> BUTL, Alt / Ins -> BUTR, Space ->
+// SELECT), and the key word of 0x497A30 (tables 0x57F688 normal / 0x57F6E3 shift / 0x57F73E caps / 0x57F799 ctrl /
+// 0x57F7F4 alt: < 0x80 the character, 0x80..0x8F v << 8, >= 0x90 (v & 0x7F) << 8, e.g. arrows 0x4800 / 0x5000 /
+// 0x4B00 / 0x4D00, Enter 0x0D, Esc 0x1B, Backspace 8).
+struct KeyboardInput {
+    std::uint32_t fej = 0, word = 0;
+};
+[[nodiscard]] KeyboardInput keyboardInput(int scan, bool shift, bool caps, bool ctrl, bool alt);
 
 // FESFX_* front-end sound ids.
 enum Fesfx : int { FESFX_ABORT = 0, FESFX_CURSOR = 1, FESFX_SELECT = 2, FESFX_SELECTNEXT = 3, FESFX_SCROLL = 4, FESFX_RANDOM = 5, FESFX_END = 6, FESFX_NONE = 7 };
@@ -114,6 +123,9 @@ public:
     void pointerDown(int x, int y);
     void pointerUp(int x, int y);
     void key(std::uint32_t fej); // press+release
+    // A keyboard press (scan code, modifiers): keyboardInput()'s FEJ bit then key word, or only the key word while
+    // the focused object is an Edit in input mode 1 (typing: A/S/D... are characters, not buttons).
+    void keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt);
     // Advances the front end by `ms` milliseconds: FE clock, pending screen switch, SM_TICK.
     void tick(std::uint32_t ms = 20);
     // 0x45C22C: FE clock in 1/100 s; 0x45C23C: clock value of the last input.
@@ -165,6 +177,20 @@ public:
     // Fires `trigger` (OM_*) on an object of the current screen as if it had received it (scripts / controllers).
     void fire(int object, std::string_view trigger, std::uint32_t key) { deliver(object, trigger, key); }
 };
+
+// PLY1 (objecttype 19, class 0x517AD4) on TEAMEDIT / PLYREDIT: the 0x48BA58 data block the editors hand to the 3D
+// player preview (0x4059F0), drawn by the app (app/frontend_preview.cpp) inside `rect`.
+struct PlayerPreview {
+    int mode = 0;                         // 0x405534 EDX: 0 team editor (turning, clip ULSLGC5), 1 player editor (GLJOGA1)
+    Rect rect;                            // PLY1 bounds
+    std::array<std::uint32_t, 20> team{}; // FCDB words carrying the edited kit (+0x10..+0x19)
+    bool away = false;                    // +4
+    std::uint16_t player = 0;             // +8
+    bool keeper = false;                  // +0xC
+    std::array<std::uint8_t, 5> looks{};  // +0x1A..+0x1E: skin, face, facial hair, hair colour, hair type
+};
+// Non-null while an editor screen is open (set at its SM_INIT, cleared at SM_DESTROY).
+const PlayerPreview* playerPreview();
 
 // Controller registration: each screens/*.cpp file defines one of these and adds its handlers.
 using Registry = std::map<std::string, ControllerInfo>;

@@ -1,11 +1,13 @@
 #include "f99/presentation/model.hpp"
 
+#include "f99/presentation/data.hpp"
 #include "f99/sim/skeleton.hpp"
 
 #include <algorithm>
 #include <cctype>
 
 #include <cmath>
+#include <cstring>
 #include <map>
 #include <stdexcept>
 
@@ -152,6 +154,57 @@ sim::AnimPose clipPose(const sim::AnimPose& base, const sim::AnimClip& c, std::i
     sim::Pose_sample(p, c, kp >> 16, (kp >> 16) + 1, kp & 0xffff, mirror, angle, nullptr);
     sim::Pose_bodyScale(p, base, scale);
     return p;
+}
+
+std::array<SkinCurve, 4> loadSkinCurves(const GameData& data) {
+    std::array<SkinCurve, 4> out{};
+    auto shd = data.file("DATA/PLAYER/MODELS/SKIN.SHD");
+    if (shd.size() < 1 + 28 * 4) throw std::runtime_error("SKIN.SHD too short");
+    for (int k = 0; k < 4; ++k)
+        for (int i = 0; i < 7; ++i) std::memcpy(&out[std::size_t(k)][std::size_t(i)], shd.data() + 1 + (k * 7 + i) * 4, 4);
+    return out;
+}
+
+namespace {
+std::array<std::uint8_t, 256> curve(int g, int lo, int hi) { // Lm_buildCurve 0x40D8D4
+    std::array<std::uint8_t, 256> c{};
+    for (int i = 0; i < 256; ++i)
+        c[std::size_t(i)] = std::uint8_t(std::clamp(int(std::lround(std::pow(i / 255.0, g / 255.0) * (hi - lo) + lo)), 0, 255));
+    return c;
+}
+} // namespace
+
+std::array<std::uint8_t, 4> adjustLm(std::array<std::uint8_t, 4> c, const SkinCurve& k, int gamma) {
+    int r = c[0], g = c[1], b = c[2];
+    int mx = std::max({r, g, b}), mn = std::min({r, g, b});
+    int v = mx, s = mx ? 255 * (mx - mn) / mx : 0, h = 0;
+    if (mx != mn) {
+        int d = mx - mn;
+        if (mx == r) h = (0x55 * (g - b) / d) / 2;
+        else if (mx == g) h = 0x55 + (0x55 * (b - r) / d) / 2;
+        else h = 0xAA + (0x55 * (r - g) / d) / 2;
+        h &= 255;
+    }
+    if (((h - 220) & 255) < ((h - 50) & 255) && s >= 40) {
+        h = (h + k[0]) & 255;
+        s = curve(k[4], k[5], k[6])[std::size_t(s)];
+        v = curve(k[1], k[2], k[3])[std::size_t(v)];
+    }
+    v = curve(gamma, 0, 255)[std::size_t(v)];
+    // HSV -> RGB with hue 0..255 split into six sectors of 42.5.
+    double hf = h / 256.0 * 6.0, sf = s / 255.0, vf = v;
+    int sector = int(hf) % 6;
+    double f = hf - std::floor(hf), p = vf * (1 - sf), q = vf * (1 - sf * f), t = vf * (1 - sf * (1 - f));
+    double rr, gg, bb;
+    switch (sector) {
+    case 0: rr = vf, gg = t, bb = p; break;
+    case 1: rr = q, gg = vf, bb = p; break;
+    case 2: rr = p, gg = vf, bb = t; break;
+    case 3: rr = p, gg = q, bb = vf; break;
+    case 4: rr = t, gg = p, bb = vf; break;
+    default: rr = vf, gg = p, bb = q; break;
+    }
+    return {std::uint8_t(std::lround(rr)), std::uint8_t(std::lround(gg)), std::uint8_t(std::lround(bb)), 255};
 }
 
 } // namespace f99::presentation

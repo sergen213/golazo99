@@ -3,7 +3,9 @@
 #include "check.hpp"
 #include "f99/file.hpp"
 #include "f99/formats/refpack.hpp"
+#include "f99/gameplay/editor.hpp"
 #include "f99/gameplay/save.hpp"
+#include "f99/gameplay/team_select.hpp"
 #include "f99/gameplay/tactics.hpp"
 #include "f99/gameplay/team_management.hpp"
 #include "f99/ui/frontend.hpp"
@@ -261,6 +263,99 @@ int main() {
         fe.tick(20);
         auto m = fe.takeMatchRequest();
         CHECK(m && m->highlightSlot == 2 && m->teams[0] == 0 && m->teams[1] == 1 && game.highlightSlot == -1);
+    }
+    // Keyboard device 0x42E2D0 / key words 0x497A30.
+    {
+        auto k = ui::keyboardInput(0x48, false, false, false, false);
+        CHECK(k.fej == ui::FEJ_UP && k.word == 0x4800);
+        k = ui::keyboardInput(0x1E, true, false, false, false);
+        CHECK(k.fej == ui::FEJ_BUTA && k.word == 'A');
+        k = ui::keyboardInput(0x1C, false, false, false, false);
+        CHECK(k.fej == 0 && k.word == 0x0D);
+        CHECK(ui::keyboardInput(0x39, false, false, false, false).fej == ui::FEJ_SELECT && ui::keyboardInput(0x10, false, true, false, false).word == 'Q');
+    }
+    // TEAMEDIT 0x4F437C: kit colour (ARRR -> CL01, code 3) and name edits pack custom.db (0x4AC974); IC05 saves.
+    // FTEAM IC05 "Set Teams as Default" (0x4EDBC8 -> 0x521344(4) -> user\default.sav 0x43B4C8; reader 0x43B2A0).
+    {
+        fe.gotoScreen("FTEAM");
+        fe.tick(20);
+        auto chosen = game.selection.sides;
+        click(fe, "IC05");
+        ok(fe); // yes
+        CHECK(fe.currentName() == "MESSAGE");
+        ok(fe); // "Changes saved"
+        CHECK(fe.currentName() == "FTEAM" && std::filesystem::file_size(gameplay::dataDir() / "user/default.sav") == 12);
+        game.selection.sides[0].team = game.selection.sides[1].team = -1;
+        gameplay::loadDefaultTeams(game);
+        CHECK(game.selection.sides[0].team == chosen[0].team && game.selection.sides[1].team == chosen[1].team);
+        fe.gotoScreen("MATCHSEL");
+        fe.tick(20);
+    }
+    {
+        auto type = [&](std::string_view s) { for (char c : s) fe.key(std::uint8_t(c)); };
+        game.selection.sides[0].team = int(gameplay::teamSelectTeams(game.data, gameplay::teamSelectLeagues(0)[0])[0]); // widget 0x489D00 side 0
+        fe.gotoScreen("TEAMEDIT");
+        fe.tick(20);
+        auto& s = fe.screen();
+        const std::size_t ti = game.selection.sides[0].team >= 0 ? std::size_t(game.selection.sides[0].team) : 0;
+        const std::uint16_t id = game.data.db.teams[ti].id;
+        CHECK(!gameplay::hasCustomTeam(game, id) && s.text("TMNM") == game.data.teamName(ti).substr(0, 10));
+        CHECK(!s.enabled(s.find("IC05")) && !s.enabled(s.find("IC17")));
+        int before = s.list("CL01").selected;
+        click(fe, "ARRR");
+        CHECK(gameplay::hasCustomTeam(game, id) && s.list("CL01").selected == (before + 1) % 23);
+        CHECK(gameplay::teamEdit(game, ti).at(gameplay::kitColourOffset(0, 0, 0)) == (before + 1) % 23);
+        CHECK(s.enabled(s.find("IC05")) && s.enabled(s.find("IC17")));
+        click(fe, "TMNM");
+        CHECK(s.inputMode(s.find("TMNM")) == 1);
+        for (int i = 0; i < 12; ++i) fe.key(8);
+        type("TEST FC");
+        fe.key(0x0D);
+        CHECK(s.inputMode(s.find("TMNM")) == 0 && game.data.teamName(ti) == "TEST FC");
+        click(fe, "IC05");
+        ok(fe); // "You may save 199 more teams"
+        CHECK(fe.currentName() == "MESSAGE");
+        ok(fe); // "Changes saved"
+        CHECK(fe.currentName() == "TEAMEDIT" && !fe.screen().enabled(fe.screen().find("IC05")));
+        auto saved = game.teamManagement.customTeams;
+        game.teamManagement.customTeams.clear();
+        gameplay::loadUserTables(game);
+        gameplay::syncRosters(game);
+        CHECK(game.teamManagement.customTeams == saved && game.data.teamName(ti) == "TEST FC");
+        click(fe, "IC17");
+        ok(fe); // delete this team's record
+        CHECK(!gameplay::hasCustomTeam(game, id) && game.data.teamName(ti) == game.original.teamName(ti));
+    }
+    // PLYREDIT 0x4F4E7C: skill points (lock 0x48A564), name, delete.
+    {
+        auto type = [&](std::string_view s) { for (char c : s) fe.key(std::uint8_t(c)); };
+        fe.gotoScreen("PLYREDIT");
+        fe.tick(20);
+        auto& s = fe.screen();
+        const std::size_t ti = game.selection.sides[0].team >= 0 ? std::size_t(game.selection.sides[0].team) : 0;
+        const std::uint16_t pid = gameplay::squad(game, ti)[0];
+        auto e = gameplay::playerEdit(game, pid);
+        CHECK(gameplay::pointsLeft(e) == 0 && s.text("PNT2") == "0" && s.list("TXT1").size() == e.s[0x15 + 0xC] + 1); // locked
+        click(fe, "ATED");
+        CHECK(s.visible(s.find("TXT1")) && !s.visible(s.find("TEX1")));
+        const int old = e.s[0x15 + 0xC];
+        click(fe, "AR16"); // locked: the list ends at the value, nothing moves (0x48AFC8 refuses v >= old)
+        CHECK(gameplay::playerEdit(game, pid).s[0x15 + 0xC] == old && !gameplay::hasCustomPlayer(game, pid));
+        click(fe, "AR15"); // lower: one point back, lists unlocked
+        CHECK(gameplay::playerEdit(game, pid).s[0x15 + 0xC] == old - 1 && s.list("TXT1").size() == 16 && s.text("PNT2") == "1");
+        CHECK(gameplay::playerRecord(game, pid)->attributes[0xC] == old - 1);
+        click(fe, "AR16"); // spend it again: locked
+        CHECK(gameplay::playerEdit(game, pid).s[0x15 + 0xC] == old && s.list("TXT1").size() == old + 1 && s.text("PNT2") == "0");
+        click(fe, "ATED");
+        click(fe, "PLNM");
+        for (int i = 0; i < 12; ++i) fe.key(8);
+        for (int sc : {0x2C, 0x12, 0x20}) fe.keyboardKey(sc, true, false, false, false); // Z E D: characters only while typing
+        fe.keyboardKey(0x1C, false, false, false, false);
+        CHECK(game.data.playerName(game.data.playerIndex(pid)) == "ZED" && s.list("PLYR").items[0][0] == "ZED");
+        click(fe, "IC17");
+        ok(fe);
+        CHECK(!gameplay::hasCustomPlayer(game, pid) && game.data.playerName(game.data.playerIndex(pid)) == game.original.playerName(game.original.playerIndex(pid)));
+        CHECK(fe.screen().text("PNT2") == "0");
     }
     std::puts("team management + saves ok");
     return 0;

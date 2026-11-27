@@ -33,6 +33,9 @@ TeamEdit teamEdit(const Game& g, std::size_t teamIndex);
 // 0x4AC974: clamps, then inserts or replaces the team's custom.db record (0x4A8950) and re-syncs Game::data.
 // false when the table is full and the team has no record yet.
 bool packCustomTeam(Game& g, const TeamEdit& t);
+// The buffer's fields written back into FCDB team words (the inverse of the 0x4ABD90 FCDB branch), e.g. for the
+// editor preview's kit (presentation::kitFromTeam reads the same words as 0x4742D4).
+void putTeamFields(std::array<std::uint32_t, 20>& raw, const TeamEdit& t);
 
 // 0x5202B0 player struct (offsets as the exe's): s[off] for the fields the editor touches.
 struct PlayerEdit {

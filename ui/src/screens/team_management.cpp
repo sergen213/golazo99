@@ -1,6 +1,7 @@
 // Team management screens (docs/FRONTEND.md "Team management"). Transfers use the traced xfer.db rules in
 // gameplay/team_management.cpp; line-up, formations, strategy, positions and kick takers edit the tactics block of
 // the team-management module (gameplay/tm_editor.hpp, exe [0x592FB0]) which IC03/IC05 store into tmmng.db.
+#include "f99/gameplay/editor.hpp"
 #include "f99/gameplay/save.hpp"
 #include "f99/gameplay/tactics.hpp"
 #include "f99/gameplay/team_management.hpp"
@@ -11,6 +12,9 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <filesystem>
+#include <functional>
+#include <tuple>
 
 namespace f99::ui {
 
@@ -82,6 +86,20 @@ std::string fclgFmt(FrontEnd& fe, int id, int v) {
 
 void paintField(FrontEnd& fe, int arrow = -1);
 
+// 0x521344 (ids 5 / 6 / 7 -> 0x43B578 / 0x43B5A0 / 0x43B5C8): write the user tables of `mask`, send SM_IORESULT 0 on
+// success; returns the result box text (FCLG 0x1F9 saved, 0x1A disk full, 0x32D error).
+int saveUserTablesResult(FrontEnd& fe, unsigned mask) {
+    try {
+        gameplay::saveUserTables(fe.game(), mask);
+    } catch (const std::filesystem::filesystem_error& e) {
+        return e.code() == std::errc::no_space_on_device ? 0x1A : 0x32D;
+    } catch (const std::exception&) {
+        return 0x32D;
+    }
+    fe.send(ScreenMsg{.id = SM_IORESULT, .param1 = 0});
+    return 0x1F9;
+}
+
 // ---- TMMENU 0x48E4B4 --------------------------------------------------------------------------------------
 bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
     Game& g = fe.game();
@@ -123,7 +141,7 @@ bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
             case 3: gameplay::eraseTmmng(g, g.data.db.teams[g_tmTeam].id), loadTm(fe); break; // 0x4A89A8
             case 4: g.teamManagement.tmmng.clear(), loadTm(fe); break;                         // 0x4A8F3C(0x5874F4)
             case 6: g.teamManagement.transfers.clear(), gameplay::syncRosters(g), loadTm(fe); break; // 0x4A8F3C(0x5874C8)
-            case 5: gameplay::saveUserTables(g, gameplay::kUserXfer | gameplay::kUserTmmng); break; // 0x521344 -> 0x43B578
+            case 5: fe.messageBox(g.data.string(std::size_t(saveUserTablesResult(fe, gameplay::kUserXfer | gameplay::kUserTmmng))), 0); break; // 0x521344(5) -> 0x43B578
             default: break;
             }
         g_dialog = 0;
@@ -592,19 +610,527 @@ bool tmSub(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
-// ---- PLYREDIT 0x4F4E7C / TEAMEDIT 0x4F437C: entered from Match Select; edit packers untraced (exit only) -----
-bool editScreen(FrontEnd& fe, const ScreenMsg& m) {
+// ---- PLYREDIT 0x4F4E7C / TEAMEDIT 0x4F437C (module 0x489D00..0x48BC64, data gameplay/editor.hpp) -----------
+// Unsaved flags 0x66C3F0 (players) / 0x66C3F4 (teams) survive leaving the screen; SM_IORESULT 0 clears them.
+bool g_unsavedPlayers = false, g_unsavedTeams = false;
+struct Editor {
+    bool team = false;      // 0x66C3E4 (1 TEAMEDIT)
+    bool dirty = false;     // 0x66C3F8
+    bool cheat = false;     // 0x66C400 (player name SAUSAGE / sausage)
+    bool lock = false;      // 0x66C414 (skill lists capped at their value)
+    bool page = false;      // 0x66C3FC (PLYREDIT: attributes page shown)
+    bool keeper = false;    // 0x66C410
+    int kit = 0, part = 0;  // 0x66C404 home / away, 0x66C408 shirt / shorts / socks
+    int shirtDir = 0;       // 0x66C418 (AR01 0, AR02 1)
+    std::size_t teamIdx = 0;
+    gameplay::TeamEdit buf; // 0x66C46C
+    std::array<std::uint8_t, 18> colours{}; // 0x66C56E + kit * 9 + part * 3 + k
+    std::array<std::uint8_t, 6> styles{};   // 0x66C580 + kit * 3 + part
+    std::uint16_t previewPlayer = 0;        // 0x66C420
+    gameplay::PlayerEdit ply;               // *0x66C424
+    std::vector<std::uint16_t> squad;       // 0x66C5AC
+    std::vector<std::uint8_t> shirts;       // 0x66C58C
+    std::vector<std::array<std::uint32_t, 11>> backupTeams; // 0x4A8F6C snapshot
+    std::vector<std::array<std::uint32_t, 8>> backupPlayers;
+} g_ed;
+
+constexpr std::uint32_t kKitColour[23] = {0xFFE65986, 0xFFB8212E, 0xFF83062E, 0xFFE4B059, 0xFFE66728, 0xFFD95E05, 0xFFECEC40, 0xFFEDD425,
+                                          0xFFDF9F0C, 0xFF6CC473, 0xFF2FA418, 0xFF156F31, 0xFF79AED5, 0xFF3D71C2, 0xFF293C9A, 0xFF25246E,
+                                          0xFF9A49C6, 0xFF7D248A, 0xFF4F1D7B, 0xFFFFFFFF, 0xFFC6C6C6, 0xFF3F5050, 0xFF000000}; // 0x5863BC
+constexpr std::uint32_t kKitColourUnused = 0xFFC2C3B3; // 0x586418 (CBX3 for shorts / socks)
+constexpr int kStadiumName[19] = {0x184, 0x272, 0x2ED, 0x424, 0x432, 0x4CC, 0x4F1, 0x52D, 0x533, 0x53F,
+                                  0x563, 0x569, 0x59E, 0x5AF, 0x60E, 0x6C9, 0x7CA, 0x99E, 0x9A2}; // 0x489B00
+constexpr int kStadiumRow[19] = {8, 0xB, 0x12, 0xC, 0xA, 0, 0xE, 2, 9, 0x10, 7, 0xF, 0xD, 4, 3, 6, 5, 0x11, 1}; // 0x5832EC
+constexpr int kKitPartText[3] = {0x899, 0x89D, 0x8C2}; // 0x58E1D0
+constexpr const char* kSkillList[10] = {"TXT1", "TXT2", "TXT3", "TXT4", "TXT5", "TXT6", "TXT7", "TXT8", "TXT9", "TX10"}; // 0x583364
+constexpr int kSkillOff[10] = {0xC, 0xA, 0xB, 0, 0xD, 7, 4, 1, 6, 5}; // 0x583338 (struct +0x15 + n)
+constexpr int kSkillLabel[10] = {0x8D5, 0x8A4, 0x8A1, 0xE6, 0x935, 0x488, 0x17D, 0x106, 0x3B9, 0x286};
+constexpr const char* kPageLooks[27] = {"TEX1", "ARRR", "ARRL", "TEX2", "AR02", "AR01", "TEX3", "AR04", "AR03", "TEX4", "AR06", "AR05", "TEX5", "AR08",
+                                        "AR07", "TEX6", "AR10", "AR09", "TEX7", "AR12", "AR11", "BRS1", "CALM", "NUTR", "AGGR", "SLID", "PLNM"}; // 0x58E1DC
+constexpr const char* kPageSkills[33] = {"TXT1", "AR16", "AR15", "TXT2", "AR18", "AR17", "TXT3", "AR20", "AR19", "TXT4", "AR22",
+                                         "AR21", "TXT5", "AR24", "AR23", "TXT6", "AR26", "AR25", "TXT7", "AR28", "AR27", "TXT8",
+                                         "AR30", "AR29", "TXT9", "AR32", "AR31", "TX10", "AR34", "AR33", "PNTS", "PNT2", "BARS"}; // 0x58E248
+constexpr int kPosName[17] = {0x3EF, 0x81A, 0x760, 0x761, 0x1B1, 0x501, 0x500, 0x772, 0x763, 0x1BE, 0x503, 0x50C, 0x771, 0x762, 0x1B2, 0x502, 0x509}; // 0x48F600
+
+void editText(Screen& s, const char* n, std::string t) { s.setText(n, std::move(t)), s.setValue(n, 0); } // 0x48A0D0 (CLEAR + SETTEXT)
+void selectRow(Screen& s, const char* n, int row) { // 0x489DDC OMLIST_SETITEMVISIBLE
+    auto& l = s.list(n);
+    l.selected = l.top = std::clamp(row, 0, std::max(0, l.size() - 1));
+}
+void stepRow(Screen& s, const char* n, int d) { // OMLIST_CURRIGHT 0x7A / CURLEFT 0x7B on a WRAPROUND list
+    auto& l = s.list(n);
+    if (int k = l.size()) l.selected = l.top = ((l.selected + d) % k + k) % k;
+}
+void fillRows(Screen& s, const char* n, int count, const std::function<std::vector<std::string>(int)>& row) { // 0x6D x count
+    auto& l = s.list(n);
+    int keep = l.selected;
+    l.reset();
+    for (int i = 0; i < count; ++i) l.add(row(i));
+    selectRow(s, n, keep);
+}
+std::string fclgD(FrontEnd& fe, int id, std::int64_t v) { // "%d" / "%s" of a number into an FCLG string
+    std::string t = fe.game().data.string(std::size_t(id));
+    for (const char* f : {"%d", "%s"})
+        if (auto p = t.find(f); p != std::string::npos) return t.replace(p, 2, std::to_string(v));
+    return t;
+}
+void hideIconLabels(Screen& s) { // 0x48B910
+    for (const char* n : {"IL17", "IL14", "IL05", "IL01", "IL02", "IL03"}) s.show(n, false);
+}
+
+void edEnables(FrontEnd& fe) { // 0x48A388
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    bool rec = g_ed.team ? gameplay::hasCustomTeam(g, g_ed.buf.id) : gameplay::hasCustomPlayer(g, g_ed.ply.id);
+    bool any = g_ed.team ? !g.teamManagement.customTeams.empty() : !g.teamManagement.customPlayers.empty();
+    s.enable("IC17", rec), s.enable("IC14", any), s.enable("IC05", g_ed.team ? g_unsavedTeams : g_unsavedPlayers);
+}
+
+// Team widget 0x51EFB0 (LEAG / TEAM / FLG1) over Game::data; the swatch as the x TEAM widget draws it (0x51F8B5).
+void edPickTeam(FrontEnd& fe) {
+    g_ed.teamIdx = pickTeam(fe, "LEAG", "TEAM", g_ed.teamIdx);
+    Screen& s = fe.screen();
+    auto sw = gameplay::teamSwatch(fe.game().data, g_ed.teamIdx);
+    if (sw.club) {
+        s.setShapeName("FLG1", "0000");
+        for (int e = 0; e < 3; ++e) s.setPaletteEntry("FLG1", e, sw.palette[std::size_t(e)]);
+    } else s.setShapeName("FLG1", std::format("{:04d}", sw.teamId));
+}
+
+// 0x48BA58 data block 0x66C428 for the PLY1 preview (class 0x517AD4 message 0xD2): team mode carries the working kit
+// of the shown home / away kit and the looks of squad player 2; player mode the home kit of the buffer re-read by
+// 0x4ABD90 and the edited player's looks.
+std::optional<PlayerPreview> g_preview;
+void edPreview(FrontEnd& fe) { // 0x48BA58 + 0x48BA28
+    Game& g = fe.game();
+    if (!g_preview) return;
+    PlayerPreview& d = *g_preview;
+    d.player = g_ed.previewPlayer;
+    gameplay::PlayerEdit look;
+    gameplay::TeamEdit t;
+    if (g_ed.team) {
+        t = g_ed.buf;
+        for (int k = 0; k < 2; ++k)
+            for (int p = 0; p < 3; ++p) {
+                for (int c = 0; c < 3; ++c)
+                    if (int off = gameplay::kitColourOffset(k, p, c); off >= 0) t.at(off) = g_ed.colours[std::size_t(k * 9 + p * 3 + c)];
+                t.at(gameplay::kitStyleOffset(k, p)) = g_ed.styles[std::size_t(k * 3 + p)];
+            }
+        d.away = g_ed.kit == 1, d.keeper = false;
+        look = gameplay::playerEdit(g, g_ed.previewPlayer);
+    } else {
+        t = gameplay::teamEdit(g, g_ed.teamIdx);
+        d.away = false, d.keeper = g_ed.keeper;
+        look = g_ed.ply;
+    }
+    d.team = g.data.db.teams.at(g_ed.teamIdx).raw;
+    gameplay::putTeamFields(d.team, t);
+    static constexpr int kLook[5] = {0xB, 0xF, 0xE, 0xC, 0xD};
+    for (int i = 0; i < 5; ++i) d.looks[std::size_t(i)] = look.s[std::size_t(kLook[i])];
+}
+void previewOpen(FrontEnd& fe, int mode) { // PLY1 0x405534 on the editor's SM_INIT
+    g_preview = PlayerPreview{.mode = mode, .rect = fe.screen().bounds(fe.screen().find("PLY1"))};
+}
+
+} // namespace
+
+const PlayerPreview* playerPreview() { return g_preview ? &*g_preview : nullptr; }
+
+namespace {
+
+// ---- TEAMEDIT ----
+void paintKitLists(Screen& s) { // 0x48A61C styles, 0x48A690 colours
+    for (int p = 0; p < 3; ++p) selectRow(s, std::array{"PL01", "PL02", "PL03"}[std::size_t(p)], g_ed.styles[std::size_t(g_ed.kit * 3 + p)]);
+    for (int k = 0; k < 3; ++k) selectRow(s, std::array{"CL01", "CL02", "CL03"}[std::size_t(k)], g_ed.colours[std::size_t(g_ed.kit * 9 + g_ed.part * 3 + k)]);
+}
+void paintColours(Screen& s) { // 0x48B750: lists + CBX swatches (message 0x4F, palette entry 0)
+    const int b = g_ed.kit * 9 + g_ed.part * 3;
+    auto colour = [&](int k) { return kKitColour[std::min<int>(g_ed.colours[std::size_t(b + k)], 22)]; };
+    selectRow(s, "CL01", g_ed.colours[std::size_t(b)]), s.setPaletteEntry("CBX1", 0, colour(0));
+    selectRow(s, "CL02", g_ed.colours[std::size_t(b + 1)]), s.setPaletteEntry("CBX2", 0, colour(1));
+    if (g_ed.part == 0) selectRow(s, "CL03", g_ed.colours[std::size_t(b + 2)]), s.setPaletteEntry("CBX3", 0, colour(2));
+    else s.setPaletteEntry("CBX3", 0, kKitColourUnused);
+}
+void toggleHome(Screen& s) { // 0x4F4C50
+    g_ed.kit ^= 1;
+    s.setTextId("HMAW", g_ed.kit ? 0x14D : 0x490);
+    paintKitLists(s), paintColours(s);
+}
+void nextKitPart(Screen& s) { // 0x4F4CB8
+    if (++g_ed.part > 2) g_ed.part = 0;
+    s.setTextId("KITT", kKitPartText[g_ed.part]);
+    paintKitLists(s), paintColours(s);
+    s.show("AR03", g_ed.part == 0), s.show("AR04", g_ed.part == 0);
+}
+
+void loadTeam(FrontEnd& fe) { // 0x48A764
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    edPickTeam(fe);
+    g_ed.buf = gameplay::teamEdit(g, g_ed.teamIdx);
+    auto sq = gameplay::squad(g, g_ed.teamIdx);
+    g_ed.previewPlayer = sq.size() > 2 ? sq[2] : 0; // 0x520E40 list +4
+    s.setText("BNK2", fclgD(fe, 0xA43, money(gameplay::bankroll(g, g_ed.teamIdx), g.options[gameplay::opt::Language])));
+    edEnables(fe);
+    selectRow(s, "STDB", kStadiumRow[std::min<int>(g_ed.buf.at(0x71), 18)]);
+    if (g_ed.buf.name.size() > 10) g_ed.buf.name.resize(10); // 0x48A850
+    editText(s, "TMNM", g_ed.buf.name);
+    for (int k = 0; k < 2; ++k)
+        for (int p = 0; p < 3; ++p) {
+            for (int c = 0; c < 3; ++c) {
+                int off = gameplay::kitColourOffset(k, p, c);
+                g_ed.colours[std::size_t(k * 9 + p * 3 + c)] = off < 0 ? 0 : g_ed.buf.at(off);
+            }
+            g_ed.styles[std::size_t(k * 3 + p)] = g_ed.buf.at(gameplay::kitStyleOffset(k, p));
+        }
+    for (int p = 0; p < 3; ++p) selectRow(s, std::array{"PL01", "PL02", "PL03"}[std::size_t(p)], g_ed.styles[std::size_t(g_ed.kit * 3 + p)]);
+    paintColours(s);
+    g_ed.keeper = false;
+    edPreview(fe);
+}
+
+void teamChange(FrontEnd& fe, int code) { // 0x48B2AC
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    bool pack = false, preview = false;
+    const int b = g_ed.kit * 9 + g_ed.part * 3;
+    switch (code) {
+    case 0: preview = true; break; // HOME (0x4F4C50 already toggled)
+    case 1: break;                 // KITB
+    case 2: { // STDB -> +0x71 (row back to stadium code, 0x48A038)
+        int row = s.list("STDB").selected;
+        for (int c = 0; c < 19; ++c)
+            if (kStadiumRow[c] == row) g_ed.buf.at(0x71) = std::uint8_t(c);
+        pack = true;
+        break;
+    }
+    case 3: case 4: case 5:
+        g_ed.colours[std::size_t(b + code - 3)] = std::uint8_t(s.list(std::array{"CL01", "CL02", "CL03"}[std::size_t(code - 3)]).selected);
+        pack = true, paintColours(s), preview = true;
+        break;
+    case 6: case 7: case 8:
+        g_ed.styles[std::size_t(g_ed.kit * 3 + code - 6)] = std::uint8_t(s.list(std::array{"PL01", "PL02", "PL03"}[std::size_t(code - 6)]).selected);
+        pack = true, preview = true;
+        break;
+    case 9: { // TMNM: 0x48A130 (an empty name is refused and the buffer name put back)
+        std::string t = s.text("TMNM");
+        if (t.empty()) editText(s, "TMNM", g_ed.buf.name);
+        else g_ed.buf.name = t;
+        pack = true;
+        break;
+    }
+    default: break;
+    }
+    bool allowed = g.teamManagement.customTeams.size() < gameplay::kCustomTeamCapacity || gameplay::hasCustomTeam(g, g_ed.buf.id);
+    if (pack) {
+        for (int k = 0; k < 2; ++k) // 0x48AD34: working kit back into the buffer
+            for (int p = 0; p < 3; ++p) {
+                for (int c = 0; c < 3; ++c)
+                    if (int off = gameplay::kitColourOffset(k, p, c); off >= 0) g_ed.buf.at(off) = g_ed.colours[std::size_t(k * 9 + p * 3 + c)];
+                g_ed.buf.at(gameplay::kitStyleOffset(k, p)) = g_ed.styles[std::size_t(k * 3 + p)];
+            }
+        if (!gameplay::packCustomTeam(g, g_ed.buf)) g_dialog = 3, fe.messageBox(g.data.string(0xA1E), 0);
+        if (allowed) g_ed.dirty = true, g_unsavedTeams = true, edEnables(fe);
+        fillTeams(fe, "LEAG", "TEAM", g_ed.teamIdx); // 0x51FCDC
+    }
+    if (preview) edPreview(fe);
+}
+
+// 0x48B6C0: "you may save %d more" when the table has room, else "Save Changes?"; dialog 4.
+void savePrompt(FrontEnd& fe) {
+    Game& g = fe.game();
+    std::size_t used = g_ed.team ? g.teamManagement.customTeams.size() : g.teamManagement.customPlayers.size();
+    std::size_t cap = g_ed.team ? gameplay::kCustomTeamCapacity : gameplay::kCustomPlayerCapacity;
+    g_dialog = 4;
+    fe.messageBox(used < cap ? fclgD(fe, g_ed.team ? 0xA19 : 0xA17, std::int64_t(cap - used)) : g.data.string(0x827), 1);
+}
+
+// Editor saves (0x521344 ids 6 / 7): then the editor's enables / label hiding run on the editor screen before the
+// result box opens over it.
+void saveTables(FrontEnd& fe, unsigned mask) {
+    const int msg = saveUserTablesResult(fe, mask);
+    edEnables(fe);
+    hideIconLabels(fe.screen());
+    fe.messageBox(fe.game().data.string(std::size_t(msg)), 0);
+}
+
+// Exits and dialogs shared by both editors (handlers 0x4F437C / 0x4F4E7C).
+bool editCommon(FrontEnd& fe, const ScreenMsg& m) {
+    Game& g = fe.game();
+    auto leave = [&] { // BACKWARD / IC02: unsaved edits ask first (FCLG 0x9B1, dialog 5)
+        if (g_ed.dirty) g_dialog = 5, fe.messageBox(g.data.string(0x9B1), 1);
+        else fe.gotoScreen("MATCHSEL");
+    };
     switch (m.id) {
-    case SM_FORWARD: case SM_BACKWARD: fe.gotoScreen("MATCHSEL"); return true;
+    case SM_FORWARD: fe.gotoScreen("MATCHSEL"); return true;
+    case SM_BACKWARD: leave(); return true;
     case SM_GOTO_SCREEN:
-        if (m.from("IC03") || m.from("IC02")) fe.gotoScreen("MATCHSEL");
+        if (m.from("IC02")) leave();
+        else if (m.from("IC03")) fe.gotoScreen("MATCHSEL");
         else if (m.from("IC01")) quit(fe);
         return true;
-    case SM_DIALOG_RETURN:
-        if (g_dialog == 100 && m.param1 == 0) fe.quit();
-        g_dialog = 0;
+    case SM_DESTROY: g_preview.reset(); return false; // PLY1 0x4057CC
+    case SM_IORESULT:
+        if (m.param1 == 0) (g_ed.team ? g_unsavedTeams : g_unsavedPlayers) = false;
         return true;
     default: return false;
+    }
+}
+
+bool teamEditScreen(FrontEnd& fe, const ScreenMsg& m) {
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    switch (m.id) {
+    case SM_INIT: { // 0x4F4B1C
+        previewOpen(fe, 0);
+        s.setInputMode(s.find("TMNM"), 0);
+        g_ed.backupTeams = g.teamManagement.customTeams;
+        g_ed.team = true, g_ed.dirty = false;
+        auto& side = g.selection.sides[0]; // 0x489D00: widget on the side-0 selection (0x48D604 / 0x48D610)
+        g_ed.teamIdx = side.team >= 0 ? std::size_t(side.team) : 0;
+        g_ed.kit = 1, toggleHome(s);
+        g_ed.part = 2, nextKitPart(s);
+        fillRows(s, "STDB", 19, [&](int i) { return std::vector{g.data.string(std::size_t(kStadiumName[i]))}; }); // 0x48A060
+        loadTeam(fe);
+        s.setTextId("STYL", 0x89A), s.setTextId("BNK1", 0x181);
+        for (auto [n, c] : {std::pair{"CL01", 0x17}, {"CL02", 0x17}, {"CL03", 0x17}, {"PL01", 0x32}, {"PL02", 5}, {"PL03", 4}})
+            fillRows(s, n, c, [](int) { return std::vector<std::string>{" "}; }); // 0x489F10
+        paintKitLists(s);
+        fillTeams(fe, "LEAG", "TEAM", g_ed.teamIdx);
+        edPreview(fe);
+        return false;
+    }
+    case SM_PROCESS_HIGHLIGHT: // style label
+        if (m.from("AR05") || m.from("AR06") || m.from("PL01")) s.setTextId("STYL", 0x89A);
+        else if (m.from("AR07") || m.from("AR08") || m.from("PL02")) s.setTextId("STYL", 0x89E);
+        else if (m.from("AR09") || m.from("AR10") || m.from("PL03")) s.setTextId("STYL", 0x8C3);
+        return true;
+    case SM_PROCESS_SELECTION: {
+        static constexpr std::pair<const char*, int> kCodes[] = {
+            {"AR01", 4}, {"AR02", 4}, {"AR03", 5}, {"AR04", 5}, {"AR05", 6}, {"AR06", 6}, {"AR07", 7}, {"AR08", 7},
+            {"AR09", 8}, {"AR10", 8}, {"AR11", 2}, {"AR12", 2}, {"ARRL", 3}, {"ARRR", 3}};
+        for (auto [n, c] : kCodes)
+            if (m.from(n)) { teamChange(fe, c); return true; }
+        if (m.from("BTL1") || m.from("BTR1") || m.from("BTL2") || m.from("BTR2")) loadTeam(fe); // 0x48A740 / 0x48A74C
+        else if (m.from("HOME")) toggleHome(s), teamChange(fe, 0);
+        else if (m.from("KITB")) {
+            if (m.param2 == 4) fe.setFocus(s.find(std::array{"PL01", "PL02", "PL03"}[std::size_t(g_ed.part)])); // 0x4F4DF4
+            else nextKitPart(s), teamChange(fe, 1);
+        }
+        else if (m.from("TMNM")) {
+            if (m.param2 == 0) teamChange(fe, 9);
+            else if (m.param2 == 2) loadTeam(fe); // Esc: name back from the buffer
+        } else if (m.from("IC05")) savePrompt(fe);
+        else if (m.from("IC14")) g_dialog = 2, fe.messageBox(g.data.string(0x121), 1);
+        else if (m.from("IC17")) g_dialog = 1, fe.messageBox(g.data.string(0x121), 1);
+        else if (m.from("LEAG") || m.from("TEAM") || m.from("STDB") || m.from("CL01") || m.from("CL02") || m.from("CL03") ||
+                 m.from("PL01") || m.from("PL02") || m.from("PL03")) {
+            // 0x4F4D44 (PSX bar helper, the bar argument is unused on PC): 1 / 3 / 4 move the hilite, 5 OM_GETMODE only.
+            if (m.param2 == 1) fe.setFocus(s.find(g_ed.part ? "CL02" : "CL03"));      // 0x4F4DC0
+            else if (m.param2 == 3) fe.setFocus(s.find(g_ed.part ? "STDB" : "CL03")); // 0x4F4D8C
+            else if (m.param2 == 4) fe.setFocus(s.find(std::array{"PL01", "PL02", "PL03"}[std::size_t(g_ed.part)])); // 0x4F4DF4
+        }
+        return true;
+    }
+    case SM_DIALOG_RETURN: {
+        const bool yes = m.param1 == 0;
+        switch (std::exchange(g_dialog, 0)) {
+        case 100: if (yes) fe.quit(); break;
+        case 1: if (yes) gameplay::eraseCustomTeam(g, g_ed.buf.id), g_unsavedTeams = true, loadTeam(fe), edEnables(fe), fillTeams(fe, "LEAG", "TEAM", g_ed.teamIdx); break; // 0x48B5AC
+        case 2: if (yes) g.teamManagement.customTeams.clear(), gameplay::syncRosters(g), g_ed.dirty = false, g_unsavedTeams = true, loadTeam(fe), edEnables(fe), fillTeams(fe, "LEAG", "TEAM", g_ed.teamIdx); break; // 0x48B630
+        case 3: s.setInputMode(s.find("TMNM"), 0), gameplay::eraseCustomTeam(g, g_ed.buf.id), loadTeam(fe); return true; // 0x48B560
+        case 4: if (yes) saveTables(fe, gameplay::kUserCustom); break;
+        case 5: if (yes) g.teamManagement.customTeams = g_ed.backupTeams, gameplay::syncRosters(g), fe.gotoScreen("MATCHSEL"); break; // 0x4A89E4
+        default: return true;
+        }
+        if (fe.hasScreen() && fe.currentName() == "TEAMEDIT") hideIconLabels(fe.screen());
+        return true;
+    }
+    default: return editCommon(fe, m);
+    }
+}
+
+// ---- PLYREDIT ----
+void fillPlayers(FrontEnd& fe, bool keep) { // team widget player list 0x51F1A8, rows 0x489CB4
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    g_ed.squad = gameplay::squad(g, g_ed.teamIdx);
+    auto& l = s.list("PLYR");
+    int sel = keep ? l.selected : 0;
+    l.reset();
+    for (auto p : g_ed.squad) {
+        auto e = gameplay::playerEdit(g, p);
+        l.add({gameplay::hasCustomPlayer(g, p) ? e.name : std::format("{}. {}", char(e.s[0x3A]), e.name)});
+    }
+    selectRow(s, "PLYR", sel);
+}
+void shirtTable(FrontEnd& fe) { // 0x48AE3C
+    g_ed.shirts.clear();
+    for (auto p : g_ed.squad) g_ed.shirts.push_back(gameplay::playerEdit(fe.game(), p).s[0x26]);
+}
+void setLock(Screen& s, bool on) { // 0x48A488: skill lists capped at value + 1 items (OMLIST_SETNUMITEMSH 0x82) or 16
+    if (on == g_ed.lock) return;
+    for (int i = 0; i < 10; ++i) {
+        int n = on ? s.list(kSkillList[i]).selected + 1 : 0x10;
+        std::string label = s.list(kSkillList[i]).items.empty() ? std::string() : s.list(kSkillList[i]).items[0][0];
+        fillRows(s, kSkillList[i], n, [&](int r) { return std::vector{label, std::to_string(r + 1)}; });
+    }
+    g_ed.lock = on;
+}
+void showPoints(FrontEnd& fe) { // 0x48A564
+    Screen& s = fe.screen();
+    int left = gameplay::pointsLeft(g_ed.ply);
+    setLock(s, left == 0 && !g_ed.cheat);
+    s.setText("PNT2", std::to_string(left));
+}
+void loadPlayer(FrontEnd& fe) { // 0x48AAD8
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    setLock(s, false);
+    edPickTeam(fe);
+    g_ed.buf = gameplay::teamEdit(g, g_ed.teamIdx);
+    if (g_ed.squad != gameplay::squad(g, g_ed.teamIdx)) fillPlayers(fe, false);
+    int sel = s.list("PLYR").selected;
+    g_ed.ply = gameplay::playerEdit(g, sel >= 0 && sel < int(g_ed.squad.size()) ? g_ed.squad[std::size_t(sel)] : 0);
+    g_ed.previewPlayer = g_ed.ply.id;
+    edEnables(fe);
+    if (g_ed.ply.name.size() > 10) g_ed.ply.name.resize(10); // 0x48AB4C
+    editText(s, "PLNM", g_ed.ply.name);
+    const auto& p = g_ed.ply.s;
+    selectRow(s, "TEX2", p[0x26]);
+    int pos = g_ed.buf.isClub ? p[0x11] : p[0x12];
+    selectRow(s, "TEX1", pos), g_ed.keeper = pos == 0;
+    selectRow(s, "TEX3", p[0xD]), selectRow(s, "TEX4", p[0xC]), selectRow(s, "TEX5", p[0xB]);
+    selectRow(s, "TEX6", p[0xF]), selectRow(s, "TEX7", p[0xE]);
+    for (int i = 0; i < 10; ++i) selectRow(s, kSkillList[i], p[std::size_t(0x15 + kSkillOff[i])]);
+    s.setValue("SLID", p[0x23]);
+    showPoints(fe);
+    edPreview(fe);
+}
+int pickShirt(FrontEnd& fe) { // 0x48AEAC: taken numbers (any squad entry, the player's own included) and 0 skip on
+    Screen& s = fe.screen();
+    for (;;) {
+        int v = s.list("TEX2").selected;
+        bool clash = std::ranges::any_of(g_ed.shirts, [&](std::uint8_t n) { return n == v || v == 0; });
+        if (!clash) {
+            for (std::size_t i = 0; i < g_ed.squad.size(); ++i)
+                if (g_ed.squad[i] == g_ed.ply.id) g_ed.shirts[i] = std::uint8_t(v);
+            return v;
+        }
+        stepRow(s, "TEX2", g_ed.shirtDir ? 1 : -1);
+    }
+}
+
+void playerChange(FrontEnd& fe, int code) { // 0x48AFC8
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    auto& p = g_ed.ply.s;
+    bool pack = false, preview = false, list = false;
+    auto sel = [&](const char* n) { return std::uint8_t(s.list(n).selected); };
+    if (code >= 0 && code <= 9) { // skills; refused while locked unless lowered
+        auto& b = p[std::size_t(0x15 + kSkillOff[code])];
+        std::uint8_t v = sel(kSkillList[code]);
+        if (!g_ed.lock || v < b) b = v, pack = true, showPoints(fe);
+    } else switch (code) {
+        case 0xA: p[0x23] = std::uint8_t(s.value("SLID")), pack = true; break;
+        case 0xB: {
+            auto& b = p[g_ed.buf.isClub ? 0x11 : 0x12];
+            b = sel("TEX1"), g_ed.keeper = b == 0, pack = preview = true;
+            break;
+        }
+        case 0xC: p[0x26] = std::uint8_t(pickShirt(fe)), pack = preview = true; break;
+        case 0xD: p[0xD] = sel("TEX3"), pack = preview = true; break;
+        case 0xE: p[0xC] = sel("TEX4"), pack = preview = true; break;
+        case 0xF: p[0xB] = sel("TEX5"), pack = preview = true; break;
+        case 0x10: p[0xF] = sel("TEX6"), pack = preview = true; break;
+        case 0x11: p[0xE] = sel("TEX7"), pack = preview = true; break;
+        case 0x12: { // PLNM: 0x48A130 (empty refused; SAUSAGE / sausage unlocks the points)
+            std::string t = s.text("PLNM");
+            if (t.empty()) editText(s, "PLNM", g_ed.ply.name);
+            else {
+                if (t == "SAUSAGE" || t == "sausage") g_ed.cheat = true, showPoints(fe);
+                g_ed.ply.name = t;
+            }
+            pack = list = true;
+            break;
+        }
+        default: break;
+        }
+    bool allowed = g.teamManagement.customPlayers.size() < gameplay::kCustomPlayerCapacity || gameplay::hasCustomPlayer(g, g_ed.ply.id);
+    if (pack) {
+        if (!gameplay::packCustomPlayer(g, g_ed.ply)) g_dialog = 3, fe.messageBox(g.data.string(0xA1C), 0); // 0x48ACF8
+        if (allowed) g_ed.dirty = true, g_unsavedPlayers = true, edEnables(fe);
+    }
+    if (preview) edPreview(fe);
+    if (list) fillPlayers(fe, true); // 0x51FC40(1)
+}
+
+bool playerEditScreen(FrontEnd& fe, const ScreenMsg& m) {
+    Screen& s = fe.screen();
+    Game& g = fe.game();
+    switch (m.id) {
+    case SM_INIT: { // 0x4F5588
+        previewOpen(fe, 1);
+        g_ed = Editor{};
+        g_ed.backupPlayers = g.teamManagement.customPlayers; // 0x4A8F6C
+        auto& side = g.selection.sides[0];
+        g_ed.teamIdx = side.team >= 0 ? std::size_t(side.team) : 0;
+        edPickTeam(fe);
+        fillPlayers(fe, false);
+        fillRows(s, "TEX1", 17, [&](int i) { return std::vector{g.data.string(0x703) + "   " + g.data.string(std::size_t(kPosName[i]))}; }); // 0x489EB0
+        fillRows(s, "TEX2", 100, [&](int i) { return std::vector{g.data.string(0x65B) + "   " + std::to_string(i)}; });                      // 0x489FD0
+        for (auto [n, id, c] : {std::tuple{"TEX3", 0x478, 0xE}, {"TEX4", 0x477, 4}, {"TEX5", 0x8BB, 4}, {"TEX6", 0x381, 9}, {"TEX7", 0x382, 7}})
+            fillRows(s, n, c, [&](int) { return std::vector{g.data.string(std::size_t(id))}; }); // 0x489E48
+        for (int i = 0; i < 10; ++i)
+            fillRows(s, kSkillList[i], 0x10, [&](int r) { return std::vector{g.data.string(std::size_t(kSkillLabel[i])), std::to_string(r + 1)}; }); // 0x489F64
+        s.setTextId("ATTR", 0x6EB), s.setTextId("PNTS", 0x700), s.setTextId("AGGR", 0x102), s.setTextId("CALM", 0x1E2), s.setTextId("NUTR", 0x666);
+        loadPlayer(fe);
+        shirtTable(fe);
+        edPreview(fe);
+        return false;
+    }
+    case SM_PROCESS_SELECTION: {
+        static constexpr std::pair<const char*, int> kCodes[] = {
+            {"AR15", 0}, {"AR16", 0}, {"AR17", 1}, {"AR18", 1}, {"AR19", 2}, {"AR20", 2}, {"AR21", 3}, {"AR22", 3}, {"AR23", 4},
+            {"AR24", 4}, {"AR25", 5}, {"AR26", 5}, {"AR27", 6}, {"AR28", 6}, {"AR29", 7}, {"AR30", 7}, {"AR31", 8}, {"AR32", 8},
+            {"AR33", 9}, {"AR34", 9}, {"SLID", 0xA}, {"ARRL", 0xB}, {"ARRR", 0xB}, {"AR03", 0xD}, {"AR04", 0xD}, {"AR05", 0xE},
+            {"AR06", 0xE}, {"AR07", 0xF}, {"AR08", 0xF}, {"AR09", 0x10}, {"AR10", 0x10}, {"AR11", 0x11}, {"AR12", 0x11}};
+        for (auto [n, c] : kCodes)
+            if (m.from(n)) { playerChange(fe, c); return true; }
+        if (m.from("AR01") || m.from("AR02")) g_ed.shirtDir = m.from("AR02"), playerChange(fe, 0xC);
+        else if (m.from("ATED")) {
+            if (m.param2 != 2) { // 0x4F57B8
+                for (const char* n : kPageLooks) s.show(n, g_ed.page);
+                for (const char* n : kPageSkills) s.show(n, !g_ed.page);
+                g_ed.page = !g_ed.page;
+                s.setTextId("ATTR", g_ed.page ? 0x6E1 : 0x6EB);
+            }
+        } else if (m.from("BTL1") || m.from("BTR1") || m.from("BTL2") || m.from("BTR2"))
+            edPickTeam(fe), fillPlayers(fe, false), loadPlayer(fe), shirtTable(fe); // 0x48A740 / 0x48A74C
+        else if (m.from("BTL3") || m.from("BTR3")) loadPlayer(fe);
+        else if (m.from("PLNM")) {
+            if (m.param2 == 1) playerChange(fe, 0x12), loadPlayer(fe);
+            else if (m.param2 == 2) loadPlayer(fe);
+        } else if (m.from("IC05")) savePrompt(fe);
+        else if (m.from("IC14")) g_dialog = 2, fe.messageBox(g.data.string(0x121), 1);
+        else if (m.from("IC17")) g_dialog = 1, fe.messageBox(g.data.string(0x121), 1);
+        return true;
+    }
+    case SM_DIALOG_RETURN: {
+        const bool yes = m.param1 == 0;
+        switch (std::exchange(g_dialog, 0)) {
+        case 100: if (yes) fe.quit(); break;
+        case 1: if (yes) gameplay::eraseCustomPlayer(g, g_ed.ply.id), fillPlayers(fe, true), g_unsavedPlayers = true, edEnables(fe), loadPlayer(fe); break; // 0x48B5AC
+        case 2: if (yes) g.teamManagement.customPlayers.clear(), gameplay::syncRosters(g), fillPlayers(fe, true), g_ed.dirty = false, g_unsavedPlayers = true, edEnables(fe), loadPlayer(fe); break; // 0x48B630
+        case 3: s.setInputMode(s.find("PLNM"), 0), gameplay::eraseCustomPlayer(g, g_ed.ply.id), fillPlayers(fe, true), loadPlayer(fe); return true; // 0x48B51C
+        case 4: if (yes) saveTables(fe, gameplay::kUserCusplyr); break;
+        case 5: if (yes) g.teamManagement.customPlayers = g_ed.backupPlayers, gameplay::syncRosters(g), fe.gotoScreen("MATCHSEL"); break;
+        default: return true;
+        }
+        if (fe.hasScreen() && fe.currentName() == "PLYREDIT") hideIconLabels(fe.screen());
+        return true;
+    }
+    default: return editCommon(fe, m);
     }
 }
 
@@ -618,8 +1144,8 @@ void registerTeamManagementScreens(Registry& r) {
     add(r, "TMSTRATG", 0x490980, tmSub);
     add(r, "TMPOSITN", 0x48F8C4, tmSub);
     add(r, "TMKICKRS", 0x48F054, tmSub);
-    add(r, "PLYREDIT", 0x4F4E7C, editScreen);
-    add(r, "TEAMEDIT", 0x4F437C, editScreen);
+    add(r, "PLYREDIT", 0x4F4E7C, playerEditScreen);
+    add(r, "TEAMEDIT", 0x4F437C, teamEditScreen);
 }
 
 } // namespace f99::ui

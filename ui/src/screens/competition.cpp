@@ -935,7 +935,8 @@ bool groupDraw(FrontEnd& fe, const ScreenMsg& m) {
 }
 
 // ---- SCPKNOC / SCPFKNOC 0x4F5C54: knock-out rounds; EFSTPLAY / ESTDPLAY 0x4F1F24: Dream League play-offs ----
-// The bracket is drawn into AREA (object type 17) by code not traced; the round's ties are shown in SUBT.
+// The AREA bracket (objecttype 17, class 0x51B254, painter 0x51C24C) is traced but not ported (docs/FRONTEND.md); the
+// round's ties are shown in SUBT.
 bool knockout(FrontEnd& fe, const ScreenMsg& m) {
     Game& g = fe.game();
     auto& c = g.competition;

@@ -1,6 +1,7 @@
 #pragma once
 // Interactive front end scene: f99_ui FrontEnd + gameplay::Game, drawn through the SpriteBatch.
 #include "f99/gameplay/game.hpp"
+#include "frontend_preview.hpp"
 #include "f99/renderer/renderer.hpp"
 #include "f99/ui/frontend.hpp"
 
@@ -23,11 +24,13 @@ public:
     render::Frame frame(render::Renderer& r);
 
 private:
+    std::filesystem::path gameDir_;
     gameplay::Game game_;
     std::unique_ptr<ui::Resources> res_;
     std::unique_ptr<ui::FrontEnd> fe_;
     render::SpriteBatch batch_;
     render::TextureId tex_ = 0;
+    std::unique_ptr<PlayerPreviewRenderer> preview_; // PLY1 on TEAMEDIT / PLYREDIT, loaded on first use
 };
 
 // Scripted input, ';'-separated steps (FE time advances 20 ms per frame):

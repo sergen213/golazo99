@@ -26,7 +26,9 @@ std::string upper(std::string_view s) {
 int toInt(std::string_view s, int fallback = 0) {
     int v = fallback;
     while (!s.empty() && s.front() == ' ') s.remove_prefix(1);
-    std::from_chars(s.data(), s.data() + s.size(), v);
+    int base = 10;
+    if (s.size() > 2 && s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) s.remove_prefix(2), base = 16; // keyMask "0x0d"
+    std::from_chars(s.data(), s.data() + s.size(), v, base);
     return v;
 }
 
@@ -45,7 +47,8 @@ int symbol(std::string_view name, int fallback = -1) {
 // compares it with the input word for equality (`cmp ebp,[msg+0xC]`); mask 0 matches the input 0 only, which is
 // what the OM_HILITE / OM_SWITCHMODE / SM_* triggers carry. No retail layout uses the '-' prefix.
 bool keyMatches(std::string_view mask, std::uint32_t key) {
-    std::uint32_t m = mask.starts_with("FEJ_") ? fejBit(mask) : std::uint32_t(toInt(mask));
+    std::uint32_t m = fejBit(mask); // FEJ_* bits; key codes (FEJ_KEYR 0x4D00, FEJ_CR ...) and numbers via FEMSG / toInt
+    if (m == 0) m = std::uint32_t(symbol(mask, 0));
     return m == key;
 }
 
@@ -62,7 +65,7 @@ void editKey(Screen& s, int object, std::uint32_t key) {
         t.erase(std::size_t(cur - 1), 1), --cur;
     } else {
         unsigned ch = key & 0xFF;
-        if (ch < 0x20 || key > 0xFF || cur >= o.intProp("TEXTLENGTH", 0)) return;
+        if (ch < 0x20 || cur >= o.intProp("TEXTLENGTH", 0)) return;
         if (cur < int(t.size())) t[std::size_t(cur)] = char(ch);
         else t.push_back(char(ch));
         ++cur;
@@ -90,6 +93,37 @@ std::uint32_t fejBit(std::string_view name) {
     for (auto [n, b] : kBits)
         if (iequals(n, name)) return b;
     return 0;
+}
+
+KeyboardInput keyboardInput(int scan, bool shift, bool caps, bool ctrl, bool alt) {
+    // 0x57E188 {scan, d-pad bit} and 0x57E130 {scan, button bit}; the device's d-pad nibble (1 up, 2 down, 4 right,
+    // 8 left) and buttons (A 1 .. Space 0x100) are FEJ_UP.. << 26 and FEJ_BUTA.. << 16.
+    static constexpr std::pair<int, std::uint32_t> kPad[] = {{0x48, 1}, {0x50, 2}, {0x4B, 8}, {0x4D, 4}};
+    static constexpr std::pair<int, std::uint32_t> kButton[] = {{0x1E, 1},     {0x1F, 2},     {0x20, 4},     {0x11, 0x10}, {0x10, 8}, {0x12, 0x20},
+                                                                {0x1D, 0x40},  {0x2A, 0x40},  {0x38, 0x80},  {0x52, 0x80}, {0x39, 0x100}};
+    using Table = std::array<std::uint8_t, 0x5B>;
+    static constexpr auto hex = [](std::string_view s) {
+        Table t{};
+        auto nib = [](char c) { return c <= '9' ? c - '0' : c - 'a' + 10; };
+        for (std::size_t i = 0; i < t.size(); ++i) t[i] = std::uint8_t(nib(s[2 * i]) << 4 | nib(s[2 * i + 1]));
+        return t;
+    };
+    static constexpr Table kNormal = hex("001b313233343536373839302d3d080971776572747975696f705b5d0d006173646667686a6b6c3b2760005c7a786376626e6d2c2e2f002a002000bbbcbdbebfc0c1c2c3c40000c7c8c92dcbcccd2bcfd0d1d2d300000087880000");
+    static constexpr Table kShift = hex("001b21402324255e262a28295f2b088f51574552545955494f507b7d0d004153444647484a4b4c3a227e007c5a584356424e4d3c3e3f0000002000d4d5d6d7d8d9dadbdcdd0000c7c8c92dcbcccd2bcfd0d1d2d3000000898a0000");
+    static constexpr Table kCaps = hex("001b313233343536373839302d3d088f51574552545955494f505b5d0d004153444647484a4b4c3b2760005c5a584356424e4d2c2e2f0000002000d4d5d6d7d8d9dadbdcdd0000c7c8c92dcbcccd2bcfd0d1d2d3000000898a0000");
+    static constexpr Table kCtrl = hex("001b21002324251e262a28291fb37f0911170512141915090f101b1d0d000113040607080a0b0c3b2c60001c1a180316020eb23c3e3f0000002000dedfe0e1e2e3e4e5e6e70000c7c8c92dcbcccd2bcfd0d1d2d30000008b8c0000");
+    static constexpr Table kAlt = hex("001b21402324255e262a28295f2b088f909192939495969798997b7d0d009e9fa0a1a2a3a4a5a63a227e007cacadaeafb0b1b23c3e3f0000002000f8f9fafbfcfdfeff80810000c7c8c92dcbcccd2bcfd0d1d2d30000008d8e0000");
+    KeyboardInput k;
+    for (auto [s, b] : kPad)
+        if (s == scan) k.fej = b << 26;
+    for (auto [s, b] : kButton)
+        if (s == scan) k.fej = b << 16;
+    if (scan > 0 && scan < 0x5B && scan != 0x3A) { // 0x3A (Caps Lock) only toggles 0x57F604
+        const Table& t = alt ? kAlt : ctrl ? kCtrl : shift ? kShift : caps ? kCaps : kNormal;
+        std::uint32_t v = t[std::size_t(scan)];
+        k.word = v < 0x80 ? v : (v < 0x90 ? v : v & 0x7F) << 8;
+    }
+    return k;
 }
 
 void add(Registry& r, std::string_view screen, std::uint32_t exeHandler, ScreenHandler h) {
@@ -316,6 +350,10 @@ void FrontEnd::deliver(int object, std::string_view trigger, std::uint32_t key) 
     if (iequals(trigger, "OM_BUTTON_UP") && (key == FEJ_BUTC || key == FEJ_MOUSEL) &&
         s.layout().objects[std::size_t(object)].type == int(LayoutObjectType::CheckBox) && s.interactive(object))
         s.setCheck(s.name(object), !s.check(s.name(object)));
+    // Edit box 0x50FB18: in input mode 1 a non-zero key goes to 0x50FE54 before the layout messages run.
+    if (iequals(trigger, "OM_BUTTON_UP") && key != 0 && s.layout().objects[std::size_t(object)].type == int(LayoutObjectType::Edit) &&
+        s.inputMode(object) == 1)
+        editKey(s, object, key);
     // Copy: dispatch may switch screens or change state.
     std::vector<LayoutMessage> msgs = s.layout().objects[std::size_t(object)].messages;
     Screen* origin = &s;
@@ -353,9 +391,27 @@ void FrontEnd::dispatch(int src, const LayoutMessage& m, std::uint32_t key) {
     else if (iequals(op, "OM_ENABLE")) s.enable(tn, true);
     else if (iequals(op, "OM_DISABLE")) s.enable(tn, false);
     else if (iequals(op, "OM_SWITCHMODE")) {
-        s.setInputMode(t, s.inputMode(t) ^ 1);
+        s.setInputMode(t, s.inputMode(t) ^ 1); // 0x488FD0
+        if (s.layout().objects[std::size_t(t)].type == int(LayoutObjectType::Edit)) { // edit class 0x3C
+            std::string txt = s.text(tn);
+            if (s.inputMode(t) == 1) { // cursor to the end, at most TEXTLENGTH - 1
+                int len = int(txt.size()), max = s.layout().objects[std::size_t(t)].intProp("TEXTLENGTH", 0);
+                s.setValue(tn, len >= max ? max - 1 : len);
+            } else { // 0x510054: trailing spaces dropped
+                txt.erase(txt.find_last_not_of(' ') + 1);
+                s.setText(tn, std::move(txt));
+            }
+        }
         deliver(t, "OM_SWITCHMODE", 0);
-    } else if (iequals(op, "OM_BUTTON_UP") || iequals(op, "OM_BUTTON_DOWN")) {
+    } else if (iequals(op, "OMEDIT_BACKSPACE")) editKey(s, t, 8); // 0xC5 -> 0x50FE54(8)
+    else if (iequals(op, "OMEDIT_CURSORLEFT")) s.setValue(tn, std::max(0, s.value(tn) - 1)); // 0xC6 0x510244
+    else if (iequals(op, "OMEDIT_CURSORRIGHT")) { // 0xC7 0x5101DC: up to TEXTLENGTH while a character follows
+        int c = s.value(tn);
+        if (c < s.layout().objects[std::size_t(t)].intProp("TEXTLENGTH", 0) && c < int(s.text(tn).size())) s.setValue(tn, c + 1);
+    } else if (iequals(op, "OMEDIT_CLEAR")) s.setText(tn, {}), s.setValue(tn, 0); // 0xC1 0x51002C
+    // OMEDIT_PREVCHAR / NEXTCHAR (0xC2 / 0xC3, 0x510100 / 0x510168) step the edit's pad character (+0x24), which
+    // no PC draw path shows and nothing writes into the text: no visible state.
+    else if (iequals(op, "OM_BUTTON_UP") || iequals(op, "OM_BUTTON_DOWN")) {
         std::uint32_t k = m.param2.starts_with("FEJ_") ? fejBit(m.param2) : std::uint32_t(symbol(m.param2, 0));
         deliver(t, op, k);
     } else if (op.starts_with("OMLIST_")) listOp(t, op);
@@ -442,6 +498,18 @@ void FrontEnd::key(std::uint32_t fej) {
     if (!stack_.empty() && &screen() == &s) send(ScreenMsg{.id = SM_BUTTON_DOWN, .sender = s.focus(), .key = fej});
     if (!stack_.empty() && &screen() == &s) deliver(s.focus(), "OM_BUTTON_UP", fej);
     if (!stack_.empty() && &screen() == &s && !pending_) send(ScreenMsg{.id = SM_BUTTON_UP, .sender = s.focus(), .key = fej});
+}
+
+void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt) {
+    const KeyboardInput k = keyboardInput(scan, shift, caps, ctrl, alt);
+    bool typing = false;
+    if (!stack_.empty()) {
+        const Screen& s = screen();
+        const int f = s.focus();
+        typing = f >= 0 && s.layout().objects[std::size_t(f)].type == int(formats::LayoutObjectType::Edit) && s.inputMode(f) == 1;
+    }
+    if (k.fej && !typing) key(k.fej);
+    if (k.word) key(k.word);
 }
 
 void FrontEnd::tick(std::uint32_t ms) {

@@ -3,6 +3,7 @@
 #include "f99/file.hpp"
 #include "f99/formats/refpack.hpp"
 #include "f99/gameplay/game.hpp"
+#include "f99/gameplay/team_select.hpp"
 #include "f99/gameplay/team_management.hpp"
 
 #include <array>
@@ -201,6 +202,33 @@ void saveOptions(const OptionsBlock& b, const fs::path& p) { writeFile(p, b.raw)
 std::optional<OptionsBlock> loadOptions(const fs::path& p) {
     if (!fs::exists(p)) return std::nullopt;
     return OptionsBlock::parseOptionsSav(readFile(p));
+}
+
+// user\default.sav (Options_saveDefaults 0x43B4C8 / reader 0x43B2A0 after Options_load): u16 league id, u16 team id
+// per side (0x66C646[s] / 0x66C642[s]), 'FIFA' at +8; the reader ignores files without the magic.
+void saveDefaultTeams(const Game& g, const fs::path& p) {
+    std::vector<std::uint8_t> b(12);
+    auto put16 = [&](std::size_t o, std::uint32_t v) { b[o] = std::uint8_t(v), b[o + 1] = std::uint8_t(v >> 8); };
+    for (std::size_t s = 0; s < 2; ++s) {
+        const auto& side = g.selection.sides[s];
+        put16(s * 4, side.league >= 0 && std::size_t(side.league) < g.data.db.leagues.size() ? g.data.db.leagues[std::size_t(side.league)].id : 0xFFFF);
+        put16(s * 4 + 2, side.team >= 0 ? g.data.db.teams.at(std::size_t(side.team)).id : 0xFFFF);
+    }
+    b[8] = 'F', b[9] = 'I', b[10] = 'F', b[11] = 'A';
+    fs::create_directories(p.parent_path());
+    writeFile(p, b);
+}
+
+void loadDefaultTeams(Game& g, const fs::path& p) {
+    if (!fs::exists(p)) return;
+    auto b = readFile(p);
+    if (b.size() < 12 || std::memcmp(b.data() + 8, "FIFA", 4) != 0) return;
+    for (std::size_t s = 0; s < 2; ++s) {
+        const std::uint16_t league = std::uint16_t(b[s * 4] | b[s * 4 + 1] << 8), team = std::uint16_t(b[s * 4 + 2] | b[s * 4 + 3] << 8);
+        const std::size_t li = leagueIndex(g.data, league), ti = g.data.teamIndex(team);
+        if (li >= g.data.db.leagues.size() || ti >= g.data.db.teams.size()) continue;
+        g.selection.sides[s].league = int(li), g.selection.sides[s].team = int(ti);
+    }
 }
 
 OptionsBlock importOriginalOptions(const fs::path& original) { return OptionsBlock::parseOptionsSav(readFile(original)); }

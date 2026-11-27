@@ -58,6 +58,10 @@ TeamEdit teamEdit(const Game& g, std::size_t ti) {
     return t;
 }
 
+void putTeamFields(std::array<std::uint32_t, 20>& raw, const TeamEdit& t) {
+    for (const auto& f : kTeamFields) put(raw[std::size_t(f.raw)], f.rawBit, f.n, t.at(f.off));
+}
+
 bool packCustomTeam(Game& g, const TeamEdit& in) {
     auto& ct = g.teamManagement.customTeams;
     auto it = findRecord(ct, [&](const auto& r) { return (r[4] & 0x7FF) == in.id; });

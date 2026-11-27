@@ -243,6 +243,7 @@ std::vector<DrawCommand> Screen::draw() {
         };
         bool blend = o.intProp("ALPHABLEND", 0) != 0 || o.intProp("TRANSPARENT_50_PLUS_50", 0) != 0;
         ButtonState state = s.disabled ? ButtonState::Disabled : int(i) == pressed_ ? ButtonState::Pressed : int(i) == focus_ ? ButtonState::Hilited : ButtonState::Normal;
+        if (o.type == int(LayoutObjectType::Edit) && s.mode == 1) state = ButtonState::Hilited; // 0x50F958: +0x50 == 1 -> +0xE8
         switch (LayoutObjectType(o.type)) {
         case LayoutObjectType::Image: {
             std::string tag = o.intProp("TITLE", 0) ? languageShapeTag(res_->language()) : s.shapeTag.value_or(o.sname);

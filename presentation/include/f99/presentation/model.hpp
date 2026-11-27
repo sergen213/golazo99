@@ -46,4 +46,13 @@ std::vector<ModelPart> buildSkinnedParts(const formats::PcmdModel& m, const form
 [[nodiscard]] sim::AnimPose clipPose(const sim::AnimPose& base, const sim::AnimClip& c, std::int32_t time, bool mirror,
                                      std::int32_t angle, sim::Fixed scale);
 
+class GameData;
+// SKIN.SHD curves (identical to exe table 0x57C150): {hueShift, vGamma, vLo, vHi, sGamma, sLo, sHi} per tone.
+using SkinCurve = std::array<int, 7>;
+// DATA/PLAYER/MODELS/SKIN.SHD: 28 ints from offset 1 = 4 tones x SkinCurve.
+[[nodiscard]] std::array<SkinCurve, 4> loadSkinCurves(const GameData& data);
+// Lm_adjustColourHsv 0x40DC0C (Rgb_toHsv 0x40D9E0 / Hsv_toRgb 0x40DB28): a .lm corner colour (R,G,B,A after the
+// B,G,R,A swap) through the tone's curves and the gamma (235 day / 205 night).
+[[nodiscard]] std::array<std::uint8_t, 4> adjustLm(std::array<std::uint8_t, 4> c, const SkinCurve& k, int gamma);
+
 } // namespace f99::presentation
