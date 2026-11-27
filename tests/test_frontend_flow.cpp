@@ -51,7 +51,6 @@ int main() {
     auto root = gameDirOrSkip();
     setenv("XDG_DATA_HOME", "/tmp/f99_test_frontend_flow", 1);
     auto game = gameplay::Game::load(root);
-    game.selection.controllerSides = {0};
     ui::Resources res(root, ui::Language::English);
     Sink sink;
     ui::FrontEnd fe(res, game, &sink);
@@ -159,6 +158,9 @@ int main() {
     CHECK(stadium == rows[(start + 1) % rows.size()].code);
     click(fe, "IC03");
     CHECK(fe.currentName() == "FCONTROL");
+    fe.key(ui::FEJ_LEFT); // keyboard device: the press is latched (0x480AD4), the release reported on the next read
+    fe.tick(20), fe.tick(20); // ... and SM 0x20 puts the device on the home side (0x465FA9)
+    CHECK(game.selection.controllers.find(0, 0) == 0 && game.selection.controllers.entries[0][0].side == 0);
     click(fe, "IC03"); // -> FLOAD, whose first SM_TICK hands over to the match (0x4ED4BC -> 0x45C1C0)
     auto m = fe.takeMatchRequest();
     CHECK(m.has_value());
@@ -178,10 +180,22 @@ int main() {
             CHECK(found);
         }
     }
-    CHECK(m->controllerSides.size() == 1 && m->controllerSides[0] == -1);
+    CHECK(m->controllers.size() == 1 && m->controllers[0].side == 0 && m->controllers[0].key == 0 && m->controllers[0].devType == 1);
     CHECK(m->options.halfLengthMinutes == 4); // default options: half length index 0 (0x44E294)
     fe.tick(20);
     CHECK(fe.currentName() == "MATCHSEL");
+    { // Controller Select table (0x465F9B): same side stays, other side removes, 11 per side and 20 in total
+        using C = gameplay::ControllerTable::Change;
+        gameplay::ControllerTable t;
+        auto w = [](int key, int dir) { return std::uint16_t(6 | key << 5 | dir << 10); };
+        CHECK(t.apply(0, w(3, 8)).kind == C::Assigned && t.entries[0][0].key == 3 && t.entries[0][0].side == 0);
+        CHECK(t.apply(0, w(3, 8)).kind == C::None && t.apply(0, w(3, 0)).kind == C::None);
+        CHECK(t.apply(0, w(3, 4)).kind == C::Removed && t.entries[0][0].side == 2 && t.total == 0 && t.sideCount[0] == 0);
+        int home = 0, away = 0;
+        for (int i = 0; i < 12; ++i) home += t.apply(i / 4, w(i % 4, 8)).kind == C::Assigned;
+        for (int i = 11; i < 21; ++i) away += t.apply(i / 4, w(i % 4, 4)).kind == C::Assigned;
+        CHECK(home == 11 && away == 9 && t.total == 20 && t.bindings().size() == 20 && t.bindings()[11].machine == 2);
+    }
 
     // Options: GAME tab, change offside (row 1 -> AR04 = next), forward commits into game.options.
     click(fe, "OPBN");

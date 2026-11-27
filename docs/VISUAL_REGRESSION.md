@@ -69,10 +69,10 @@ ctest --test-dir build-visual -R visual_golden
 | scene | PSNR dB | SSIM | notes |
 |---|---|---|---|
 | ui_legal / ui_title / ui_match_select | 30.8 / 32.2 / 37.4 | 0.988 / 0.993 / 0.998 | layout pixel-exact (framing fit 1.000, +0/+0); remaining error = animated logo / PRESS blink |
-| ui_options | 25.4 (before 21.9) | 0.968 (0.912) | layout exact; tabs 25.0 dB / 0.98; value fields (rows) 23.4 dB (before 18.5) after the 0x2A premultiplied blend; native shows help text "MATCH OPTIONS" because its pointer stays on the tab |
-| ui_friendly_team_select | 24.4 (before 23.7) | 0.971 (0.957) | flags 19.7 dB / 0.93; team rows 33.0 dB (before 21.7); stat bars 25.0 dB / 0.96 |
-| ui_stadium_select | 29.6 (before 22.1, 18.3) | 0.989 (0.952, 0.843) | picture 48.6 dB / 1.000; value icons 24.5 dB / 0.98. Golden re-baselined 2026-11-27 (build-fe9): FSTADIUM init now runs 0x4ECE34 (OM_HIDE IL01..IL04, OM_UNHILITE IC01..IC04), so the bottom-right 8x6 luma blocks (icon bar) moved from -23.1 / -41.1 / -46.5 vs the original capture to +0.5 / +0.5 / +0.5 (old golden grid max delta 47.0). Remaining: STA1 drawn hilited (the port's hilite follows the focus) |
-| ui_controller_select | 27.3 (before 28.7) | 0.978 (0.979) | device rows 27.5 dB (before 31.4): the HLnn yellow highlight (Hilites.fsh, 0x2A) is brighter than the original with the premultiplied blend, see below |
+| ui_options | 26.4 (before 25.4, 21.9) | 0.974 (0.968, 0.912) | layout exact; tabs 49.2 dB / 1.000; value fields (rows) 23.4 dB after the 0x2A premultiplied blend. 2026-11-27: the scripts now park the pointer at (2,478) before the capture like `oracle/capture_all.sh` (`park`), and a moved pointer over nothing un-hilites (0x486D74), so the "MATCH OPTIONS" help text is gone as in the original |
+| ui_friendly_team_select | 24.9 (before 24.4, 23.7) | 0.975 (0.971, 0.957) | flags 19.7 dB / 0.93; team rows 40.2 dB (before 33.0, 21.7); stat bars 25.0 dB / 0.96 |
+| ui_stadium_select | 34.7 (before 29.6, 22.1, 18.3) | 0.996 (0.989, 0.952, 0.843) | picture 48.6 dB / 1.000; value icons 45.3 dB / 1.000 (before 24.5): FSTADIUM init runs 0x4ECE34 (OM_HIDE IL01..IL04, OM_UNHILITE IC01..IC04) and the parked pointer un-hilites STA1 (0x486D74), which the original shows without ARR1 / hilite |
+| ui_controller_select | 29.1 (before 27.3, 28.7) | 0.991 (0.978, 0.979) | device rows 27.8 dB; the script now presses Left before parking, as the capture does (`key Left`) |
 | match_* (8 cameras) | 18.2–25.2 (before: 17.4–21.9) | 0.67–0.78 (before: 0.58–0.65) | see below |
 
 ### Front end (owner: FrontEnd3, ui/)

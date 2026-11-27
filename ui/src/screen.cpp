@@ -205,11 +205,17 @@ std::vector<DrawCommand> Screen::draw() {
             if (!b) return miss("image", std::format("{}:{}", fname, index >= 0 ? std::to_string(index) : tag));
             ++resolved_;
             DrawImage d{f, b, {0, 0, b->width, b->height}, {x, y, b->width, b->height}, blend};
-            if (!s.palette.empty() && !b->indices.empty()) { // 0x517868: RGB of the replaced palette entries
+            if ((!s.palette.empty() || s.tint) && !b->indices.empty()) { // 0x517868: RGB of the replaced palette entries
                 auto pal = b->palette;
                 for (auto [e, argb] : s.palette)
                     if (e >= 0 && std::size_t(e) < pal.size())
                         pal[std::size_t(e)] = {std::uint8_t(argb >> 16), std::uint8_t(argb >> 8), std::uint8_t(argb), pal[std::size_t(e)][3]};
+                if (s.tint) // 0x44A058, strength 0x100: channel * (0x100 - ((0x100 - colour) * 0x100 >> 8)) >> 8
+                    for (auto& p : pal)
+                        for (int c = 0; c < 3; ++c) {
+                            const unsigned col = *s.tint >> (16 - 8 * c) & 0xFF;
+                            p[std::size_t(c)] = std::uint8_t(std::min(255u, p[std::size_t(c)] * (0x100 - ((0x100 - col) * 0x100 >> 8)) >> 8));
+                        }
                 auto copy = std::make_shared<formats::FshBitmap>(*b);
                 for (std::size_t p = 0; p < copy->indices.size() && p * 4 + 3 < copy->rgba.size(); ++p)
                     if (copy->indices[p] < pal.size())
@@ -250,7 +256,7 @@ std::vector<DrawCommand> Screen::draw() {
             drawString(*str, fontId, colourId, TextAlign(std::clamp(align, 0, 2)), box);
         };
         bool blend = o.intProp("ALPHABLEND", 0) != 0 || o.intProp("TRANSPARENT_50_PLUS_50", 0) != 0;
-        ButtonState state = s.disabled ? ButtonState::Disabled : int(i) == pressed_ ? ButtonState::Pressed : int(i) == focus_ ? ButtonState::Hilited : ButtonState::Normal;
+        ButtonState state = s.disabled ? ButtonState::Disabled : int(i) == pressed_ ? ButtonState::Pressed : int(i) == focus_ && focusHilited_ ? ButtonState::Hilited : ButtonState::Normal;
         if (o.type == int(LayoutObjectType::Edit) && s.mode == 1) state = ButtonState::Hilited; // 0x50F958: +0x50 == 1 -> +0xE8
         switch (LayoutObjectType(o.type)) {
         case LayoutObjectType::Image: {
@@ -602,6 +608,9 @@ void Screen::setPaletteEntry(std::string_view name, int entry, std::uint32_t arg
         std::erase_if(s->palette, [&](const auto& e) { return e.first == entry; });
         s->palette.emplace_back(entry, argb);
     }
+}
+void Screen::setPaletteTint(std::string_view name, std::optional<std::uint32_t> argb) {
+    if (auto* s = st(name)) s->palette.clear(), s->tint = argb; // 0x50 restores the shape's palette first
 }
 void Screen::setShapeSet(std::string_view name, int set) {
     if (auto* s = st(name)) s->shapeSet = std::max(0, set);

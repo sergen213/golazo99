@@ -330,7 +330,9 @@ void State180(World& w, int pid) {
         nextSub(p); // 0x535E16
         [[fallthrough]];
     }
-    case 4: { // 0x535E24 (Match_stamp 0x46C4E4 / 0x504FBC: audio only)
+    case 4: { // 0x535E24
+        Commentary_audioCall(w, 0x46C4E4); // early-period line, stamps the Director's 0x6673F4
+        Commentary_ringClear(w);           // 0x535E29
         const int r = Team_nearestPlayer_4523E4(w, p.posI, p.team, p.curSlot, nullptr);
         Player_assignControlToReceiver(w, r, -1);
         std::int32_t rel[4];
@@ -470,8 +472,8 @@ void State185(World& w, int pid) {
         v.z += w.ball.restartPos.z > 0 ? -off : off;
         Player_moveToward_4BE804(w, pid, v);
         kickReset(w, pid);
-        // 0x4D4400: commentary, not simulated.
-        w.emit(EventType::ActionKind, -1, pid, 7); // 0x4D4400 -> 0x505084(pid, 7)
+        w.emit(EventType::ActionKind, -1, pid, 7);
+        Commentary_4D4400(w, pid); // 0x53694A
         nextSub(p);
         return;
     }
@@ -706,7 +708,8 @@ void State182(World& w, int pid) {
         w.time.timer65f1f8 = 0x12c;
         w.ball.lastKicker = w.ball.possessor;
         m.restartTaker = pid;
-        w.emit(EventType::ActionKind, -1, w.ball.possessor, 9); // 0x5371EF
+        w.emit(EventType::ActionKind, -1, w.ball.possessor, 9);
+        Commentary_ringWrite(w, w.ball.possessor, 9); // 0x5371EF
         if (!aiRun) {
             const int poss = w.ball.possessor;
             w.ball.dribbler = poss;
@@ -943,9 +946,11 @@ void State183(World& w, int pid) {
         nextSub(p);
         [[fallthrough]];
     }
-    case 6: { // 0x537A33 (0x4D539C / 0x4D458C: commentary)
+    case 6: { // 0x537A33
         const int poss = w.ball.possessor;
-        w.emit(EventType::ActionKind, -1, poss, m.phase == 2 ? 5 : 6); // 0x537A45 0x4D539C / 0x537F8C 0x4D458C
+        w.emit(EventType::ActionKind, -1, poss, m.phase == 2 ? 5 : 6);
+        if (m.phase == 2) Commentary_4D539C(w, poss); // 0x537A45
+        else Commentary_4D458C(w, poss);              // 0x537F8C
         if (m.phase == 2) w.time.timer65f1f8 = 0x12c;
         if (P(w, poss).slot == 0) Keeper_release_4BF29C(w, poss);
         m.blockUntil = w.time.totalFrames + 0x5a;
@@ -1187,8 +1192,8 @@ void State188(World& w, int pid) {
                 return;
             }
         }
-        // 0x538687 (0x505084: audio)
-        w.emit(EventType::ActionKind, -1, w.ball.possessor, 0xD); // 0x538691
+        w.emit(EventType::ActionKind, -1, w.ball.possessor, 0xD);
+        Commentary_ringWrite(w, w.ball.possessor, 0xd); // 0x538691
         SetPiece_reset(w);
         SeqTrigger_fire(w, 0x19); // 0x5386A0
         const int poss = w.ball.possessor;

@@ -691,6 +691,7 @@ void execSound(World& w, u32 ev) { // 0x463004
     // Callees 0x4A31C0.. (crowd/SFX through the audio callbacks 0x5872C4/0x5872D0/0x5872D8) and
     // 0x46D314 / 0x4D9F10 / 0x4D9F38 / 0x4D53CC..0x4D545C / 0x4D9D20 (commentary) are presentation.
     w.emit(EventType::ScriptSound, -1, -1, static_cast<i32>(id), 0);
+    Commentary_audioCall(w, 0x463004, static_cast<int>(id)); // synchronous: several callees draw rand2
 }
 
 void execCamera(World& w, u32 ev) { // 0x46312C: queued for the presentation's ScriptCam

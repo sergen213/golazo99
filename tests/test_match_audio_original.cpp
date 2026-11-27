@@ -77,6 +77,7 @@ int main() {
         Options opt;
         opt.seed = seed;
         Director d(data, teams, opt);
+        d.intro(); // crowd start 0x433030 (Match_run 0x40A4AB)
         auto ev = [&](std::uint32_t f, T t, int team, int player, int a = 0) {
             MatchEvent e;
             e.ev = {.frame = f, .type = t, .team = std::int8_t(team), .player = std::int8_t(player), .a = a};

@@ -116,12 +116,16 @@ const char* stadiumScreen(GameMode m) {
 }
 
 int g_teamDialog = 0; // 5 IC05 default teams, 100 quit
+// TTEAM edits its widgets only (0x4AE150 reads the 0x66C642 / 0x66C646 picks); the port's widget state is the
+// pick itself, so TTEAM restores the picks when it is left and commits side 0 to 0x66C64A / 0x66C64E (0x4AE330).
+std::array<gameplay::SideSelection, 2> g_tteamPicks;
 bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT: // 0x44E8C4: FTEAM 2, GTEAM 4 (0x4EDCA6), TTEAM 5 (0x4EDF52); then 0x4AE39C, 0x4AE150, 0x4AE1E0 / 0x4AE210
         fe.game().mode = fe.currentName() == "GTEAM" ? GameMode::GoldenGoal : fe.currentName() == "TTEAM" ? GameMode::Training : GameMode::Friendly;
         initSide(fe, 0);
         initSide(fe, 1);
+        if (fe.game().mode == GameMode::Training) g_tteamPicks = fe.game().selection.sides;
         return false;
     case SM_PROCESS_SELECTION: {
         // Only the arrow buttons act (0x4EDA67..0x4EDBBB): BTL1/BTR1 left league -> refill left teams (0x4AE1E0) and
@@ -137,13 +141,16 @@ bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
     case SM_FORWARD: // 0x4EDBF6: commit both sides (0x4AE2E4) and continue; TTEAM 0x4EE0CD commits side 0 by 0x4AE330
         readSide(fe, 0), readSide(fe, 1);
         if (auto& g = fe.game(); g.mode == GameMode::Training && g.selection.sides[0].league >= 0 && std::size_t(g.selection.sides[0].league) < g.data.db.leagues.size())
-            g.selection.sides[0].matchLeague = g.data.db.leagues[std::size_t(g.selection.sides[0].league)].id; // -> 0x66C64E[0]
+            g.selection.sides[0].matchLeague = g.data.db.leagues[std::size_t(g.selection.sides[0].league)].id, // -> 0x66C64E[0]
+            g.selection.sides[0].matchTeam = g.selection.sides[0].team;                                          // -> 0x66C64A[0]
         fe.gotoScreen(fe.game().mode == GameMode::Training ? "TCONTROL" : stadiumScreen(fe.game().mode));
         return true;
     case SM_BACKWARD:
         fe.gotoScreen("MATCHSEL");
         return true;
     case SM_PURGE: // 0x4EDB33 / 0x4EDDF3 / 0x4EE06B: leaving the screen (either way) runs 0x4AE6C4(1)
+        if (auto& g = fe.game(); g.mode == GameMode::Training)
+            for (int s = 0; s < 2; ++s) g.selection.sides[std::size_t(s)].league = g_tteamPicks[std::size_t(s)].league, g.selection.sides[std::size_t(s)].team = g_tteamPicks[std::size_t(s)].team;
         gameplay::startOneOffMatch(fe.game());
         return true;
     case SM_GOTO_SCREEN:
@@ -195,9 +202,10 @@ void stadiumLabels(FrontEnd& fe) {
     fe.screen().setTextId("STAD", rows[std::size_t(g_stadiumRow)].stringIndex);
     fe.screen().setShapeName("PICT", std::format("P{:03d}", g_stadiumRow + 1));
 }
-// The match's sides as 0x48D630 stored them: the competition fixture in Dream League / seasons, else the picks.
+// The match's sides: the competition fixture in Dream League / seasons (0x4EC623 stores it in 0x66C64A), else
+// Game::matchTeam (the picks in modes 2 / 4, 0x66C64A otherwise).
 std::array<int, 2> stadiumTeams(const gameplay::Game& g) {
-    std::array<int, 2> t = {g.selection.sides[0].team, g.selection.sides[1].team};
+    std::array<int, 2> t = {g.matchTeam(0), g.matchTeam(1)};
     if (g.mode == GameMode::DreamLeague || std::uint8_t(g.mode) >= 8)
         if (const auto* m = g.competition.currentMatch()) t = {int(g.data.teamIndex(m->home)), int(g.data.teamIndex(m->away))};
     return t;
@@ -239,8 +247,8 @@ void stadiumSets(FrontEnd& fe) {
     s.setShapeSet("STA1", g_stadiumRow);
 }
 
-// 0x4ECE34 (init 0x4EC667, after a dialog 0x4EC7DB): OM_HIDE IL01..IL04 and OM_UNHILITE IC01..IC04 when present.
-// shortcut: the port delivers OM_UNHILITE's layout triggers only; its hilite follows the focus, which stays.
+// 0x4ECE34 (init 0x4EC667, after a dialog 0x4EC7DB): OM_HIDE IL01..IL04 and OM_UNHILITE IC01..IC04 when present; a
+// focused icon loses its hilite and keeps the focus (Screen::setFocusHilited).
 void stadiumIcons(FrontEnd& fe) {
     for (int n = 1; n <= 4; ++n) {
         const std::string il = std::format("IL0{}", n), ic = std::format("IC0{}", n);
@@ -261,9 +269,11 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
         auto teams = stadiumTeams(g);
         auto valid = [&](int t) { return t >= 0 && std::size_t(t) < g.data.db.teams.size(); };
         // 0x4EC5DE (modes 3, 8..11): 0x66C64E both sides = 0x2D when the fixture's home team is a national side (record
-        // +0x6E = t4 bit 30 clear, 0x4ABD90) else 0 (0x4EC912).
-        if ((g.mode == GameMode::DreamLeague || (std::uint8_t(g.mode) >= 8 && std::uint8_t(g.mode) <= 11)) && valid(teams[0]))
+        // +0x6E = t4 bit 30 clear, 0x4ABD90) else 0 (0x4EC912); the fixture's teams -> 0x66C64A (0x4EC623 / 0x4EC632).
+        if ((g.mode == GameMode::DreamLeague || (std::uint8_t(g.mode) >= 8 && std::uint8_t(g.mode) <= 11)) && valid(teams[0])) {
             for (auto& side : g.selection.sides) side.matchLeague = g.data.db.teams[std::size_t(teams[0])].isClub ? 0 : 0x2D;
+            g.selection.sides[0].matchTeam = teams[0], g.selection.sides[1].matchTeam = teams[1];
+        }
         // 0x4EC637: the row whose code is the home team's stadium (0x48D628 = team +0x71); none -> keep options.
         int want = valid(teams[0]) ? gameplay::homeStadiumCode(g.data, std::size_t(teams[0])) : b[o::Stadium];
         g_stadiumRow = 0;
@@ -344,72 +354,118 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
 }
 
 // ---- x CONTROL 0x465E48: which side each input device controls ---------------------------------
-// The exe tracks up to 8 machines x 4 pads (network aware, SM_CONTROLLER_SELECT); locally: device i moves
-// between home (-1), none (0) and away (+1) with its arrow buttons. IC03 (0x465C08) starts the match load.
-// 0x465D7C: per side column c (0 home, 1 away) and slot row r: the device assigned there shows CN<c><r> with the
-// device's shape (0x4659BC: 1 KEYB, 6 GPAD, else GRAV) and its highlight HL (table 0x580D40: HL00..03 / HL05..08);
-// unassigned slots hide both. 0x465C94 shows TMM1..4 ("Team Mates" counts) only when 0x459B84(0xC) (network) is set.
-// Locally device i occupies row i; device 0 is the keyboard, the others pads.
-void paintControllers(FrontEnd& fe) {
+// The Controller Select table (gameplay::ControllerTable, 0x6648CC) is driven by SM_CONTROLLER_SELECT (0x465EDA) from
+// every machine's slot words; IC03 / the host's start button (0x465C08) go on to the loading screen.
+namespace {
+constexpr const char* kHl[2][4] = {{"HL00", "HL01", "HL02", "HL03"}, {"HL05", "HL06", "HL07", "HL08"}}; // 0x580D40[side*16 + row*4]
+constexpr std::uint32_t kRowTint[4] = {0xFFFFFF00, 0xFF00FF00, 0xFF0000FF, 0xFFFF0000};              // 0x465780
+
+// 0x4659BC: CN<side><row> gets the device shape (msg 0x57: 1 KEYB, 6 GPAD, else GRAV; in game 0x45C224 KEYL / GPDL /
+// GRVL with R for the away side) and is shown / hidden; out of game its HL too (shown: 0x50 + 0x53 row tint).
+void controllerIcon(FrontEnd& fe, int side, int row, bool show, int devType) {
     Screen& s = fe.screen();
-    const auto& sides = fe.game().selection.controllerSides;
-    static constexpr const char* kHl[2][4] = {{"HL00", "HL01", "HL02", "HL03"}, {"HL05", "HL06", "HL07", "HL08"}};
-    for (int c = 0; c < 2; ++c)
-        for (int r = 0; r < 4; ++r) {
-            bool on = r < int(sides.size()) && sides[std::size_t(r)] == (c == 0 ? -1 : 1);
-            std::string cn = std::format("CN{}{}", c, r);
-            if (on) s.setShapeName(cn, r == 0 ? "KEYB" : "GPAD");
-            s.show(cn, on);
-            s.show(kHl[c][r], on);
-        }
-    for (const char* t : {"TMM1", "TMM2", "TMM3", "TMM4"}) s.show(t, false);
-    // FLG1/FLG2 (FCONTROL init 0x46611F): Training hides both; else 0x48DA50 per side (objects 0x58641C), teams = the
-    // selection (friendly / golden goal) or the fixture.
-    const auto& g = fe.game();
-    const auto teams = stadiumTeams(g);
+    const std::string cn = std::format("CN{}{}", side, row);
+    std::string shape = devType == 1 ? "KEYB" : devType == 6 ? "GPAD" : "GRAV";
+    if (fe.inGame()) shape = devType == 1 ? "KEYL" : devType == 6 ? "GPDL" : "GRVL", shape[3] = side ? 'R' : 'L';
+    s.setShapeName(cn, shape);
+    s.show(cn, show);
+    if (fe.inGame()) return;
+    if (show) s.setPaletteTint(kHl[side][row], kRowTint[row]);
+    s.show(kHl[side][row], show);
+}
+
+// 0x465C94: per side TMM1 / TMM3 shown and TMM2 / TMM4 = "%d" (0x570038) of the side's count (0x4663F4 -> 0x6648C2)
+// in a network game (0x459B84(0xC)), else all hidden.
+void teamMates(FrontEnd& fe) {
+    Screen& s = fe.screen();
+    static constexpr const char* kLabel[2] = {"TMM1", "TMM3"};
+    static constexpr const char* kCount[2] = {"TMM2", "TMM4"};
     for (int side = 0; side < 2; ++side) {
-        const char* flg = side == 0 ? "FLG1" : "FLG2";
-        if (g.mode == GameMode::Training) s.show(flg, false);
-        else paintTeamFlag(s, g, flg, teams[std::size_t(side)], side);
+        if (s.find(kLabel[side]) < 0 || s.find(kCount[side]) < 0) return;
+        if (fe.net.gameRunning) {
+            s.show(kLabel[side], true);
+            s.setText(kCount[side], std::to_string(fe.game().selection.controllers.sideCount[std::size_t(side)]));
+        } else s.show(kLabel[side], false), s.show(kCount[side], false);
     }
 }
 
+// 0x465D7C: this machine's entries (0x459B84(9)): row r / side c shows HL (0x46596C 0x35) and the icon when entry r is
+// on side c, else hides both; then 0x465C94.
+void paintControllers(FrontEnd& fe) {
+    const auto& es = fe.game().selection.controllers.entries[std::size_t(std::clamp(fe.ownMachine(), 0, 7))];
+    for (int r = 0; r < 4; ++r)
+        for (int c = 0; c < 2; ++c) {
+            const bool on = es[std::size_t(r)].side == c;
+            fe.screen().show(kHl[c][r], on);
+            controllerIcon(fe, c, r, on, on ? es[std::size_t(r)].devType : -1);
+        }
+    teamMates(fe);
+}
+
+void controlForward(FrontEnd& fe) { // 0x465C08: the mode's loading screen
+    switch (fe.game().mode) {
+    case GameMode::DreamLeague: fe.gotoScreen("ELOAD"); break;
+    case GameMode::GoldenGoal: fe.gotoScreen("GLOAD"); break;
+    case GameMode::Training: fe.gotoScreen("TLOAD"); break;
+    default: fe.gotoScreen(std::uint8_t(fe.game().mode) >= 8 ? "SLOAD" : "FLOAD"); break;
+    }
+}
+} // namespace
+
 bool control(FrontEnd& fe, const ScreenMsg& m) {
     auto& g = fe.game();
-    auto& sides = g.selection.controllerSides;
+    auto& table = g.selection.controllers;
     auto names = [&] { // 0x465AE8: TM01/TM02 = the side's team full name (fixture in competitions); Training FCLG 0x132 / 0x2CD
         const auto teams = stadiumTeams(g);
         for (int s = 0; s < 2; ++s) {
-            int t = g.mode == GameMode::Training ? g.selection.sides[0].team : teams[std::size_t(s)];
+            int t = g.mode == GameMode::Training ? g.matchTeam(0) : teams[std::size_t(s)]; // 0x465B77: 0x48D69C(0)
             if (t < 0) continue;
             fe.screen().setText(s == 0 ? "TM01" : "TM02", g.mode == GameMode::Training ? g.data.string(s == 0 ? 0x132 : 0x2CD) : g.data.teamName(std::size_t(t)));
         }
     };
     switch (m.id) {
-    case SM_INIT:
-        if (sides.empty()) sides = {0};
-        if (std::ranges::all_of(sides, [](auto v) { return v == 0; })) sides[0] = -1; // first device plays the home side
+    case SM_INIT: { // 0x4660E5
+        fe.setInputMode(1); // 0x460E44(7, 1)
+        paintControllers(fe);
+        // FLG1/FLG2 (0x46611F): Training hides both; else 0x48DA50 per side, teams = the selection or the fixture.
+        Screen& s = fe.screen();
+        const auto teams = stadiumTeams(g);
+        for (int side = 0; side < 2; ++side) {
+            const char* flg = side == 0 ? "FLG1" : "FLG2";
+            if (g.mode == GameMode::Training) s.show(flg, false);
+            else paintTeamFlag(s, g, flg, teams[std::size_t(side)], side);
+        }
         names();
-        paintControllers(fe);
+        teamMates(fe);
         return false;
-    case SM_PROCESS_SELECTION:
-        // ARR0/ARR1: device 0 left/right; ARR2/ARR3: device 1 (when present)
-        for (int d = 0; d < 2 && d < int(sides.size()); ++d) {
-            if (m.from("ARR" + std::to_string(d * 2))) sides[std::size_t(d)] = std::int8_t(std::max(-1, sides[std::size_t(d)] - 1));
-            if (m.from("ARR" + std::to_string(d * 2 + 1))) sides[std::size_t(d)] = std::int8_t(std::min(1, sides[std::size_t(d)] + 1));
-        }
-        paintControllers(fe);
-        return true;
-    case SM_GOTO_SCREEN:
-        if (m.from("IC03")) {
-            switch (g.mode) {
-            case GameMode::DreamLeague: fe.gotoScreen("ELOAD"); break;
-            case GameMode::GoldenGoal: fe.gotoScreen("GLOAD"); break;
-            case GameMode::Training: fe.gotoScreen("TLOAD"); break;
-            default: fe.gotoScreen(std::uint8_t(g.mode) >= 8 ? "SLOAD" : "FLOAD"); break;
+    }
+    case SM_PURGE: // 0x465E75: input mode 0, repaint flag 0x6648C1 cleared
+        fe.setInputMode(0);
+        table.repaint = false;
+        return false;
+    case SM_CONTROLLER_SELECT: { // 0x465EDA: every machine's 4 slot words
+        const net::Frame& f = fe.inputFrame();
+        for (int mc = 0; mc < int(std::min<std::size_t>(f.size(), 8)); ++mc)
+            for (int d = 0; d < 4; ++d) {
+                const std::size_t i = std::size_t(net::kPadWord + d);
+                const auto w = std::uint16_t(i < f[std::size_t(mc)].size() ? f[std::size_t(mc)][i] : 0);
+                // 0x465F51: start released on a device of the host machine (0x459B84(8)) that is in the table, out of game
+                if (w & 0x4000 && !fe.inGame() && mc == 0 && table.find(mc, w >> 5 & 0x1F) >= 0) {
+                    controlForward(fe);
+                    return true;
+                }
+                const auto c = table.apply(mc, w);
+                if (c.kind == gameplay::ControllerTable::Change::None) continue;
+                fe.sfx(FESFX_SELECT); // 0x4AE054(2)
+                teamMates(fe);
+                if (mc == fe.ownMachine()) // 0x480F20 / 0x480FB8 bind the device to the slot; the icon follows
+                    controllerIcon(fe, c.side, c.slot, c.kind == gameplay::ControllerTable::Change::Assigned, c.devType);
             }
-            return true;
-        }
+        if (std::exchange(table.repaint, false)) paintControllers(fe); // 0x6648C1
+        return true;
+    }
+    case SM_GOTO_SCREEN: // jump table 0x465E38
+        if (m.from("IC03")) { controlForward(fe); return true; }
         if (m.from("IC02")) { fe.gotoScreen(g.mode == GameMode::Training ? "TTEAM" : stadiumScreen(g.mode)); return true; } // 0x45B5C8 back
         if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 1); return true; }
         return true;
@@ -429,7 +485,7 @@ bool control(FrontEnd& fe, const ScreenMsg& m) {
 void paintLoad(FrontEnd& fe) {
     auto& g = fe.game();
     Screen& s = fe.screen();
-    std::array<int, 2> teams = {g.selection.sides[0].team, g.selection.sides[1].team};
+    std::array<int, 2> teams = {g.matchTeam(0), g.matchTeam(1)}; // 0x4ED592 picks (2 / 4), 0x4ED784 reel / demo
     const bool trophy = g.trophyState == 2 && g.highlightSlot < 0 && g.mode != GameMode::Friendly && g.mode != GameMode::GoldenGoal &&
                         g.mode != GameMode::Demo && g.mode != GameMode::Training;
     if (g.highlightSlot >= 0 || g.mode == GameMode::Friendly || g.mode == GameMode::GoldenGoal || g.mode == GameMode::Demo) {
@@ -473,21 +529,21 @@ bool load(FrontEnd& fe, const ScreenMsg& m) {
     case SM_HOTKEY: return false;             // 0x4ED51B -> default 0x486370
     case SM_TICK: {
         auto& g = fe.game();
-        if (g.selection.sides[0].team < 0 || g.selection.sides[1].team < 0) { // demo (title timeout) without teams
+        if (g.matchTeam(0) < 0 || (g.mode != GameMode::Training && g.matchTeam(1) < 0)) { // demo (title timeout) without teams
             auto d = gameplay::defaultFriendlyTeams(0);
-            g.selection.sides[0].team = int(g.data.teamIndex(d[1]));
-            g.selection.sides[1].team = int(g.data.teamIndex(d[2]));
+            g.matchTeam(0) = int(g.data.teamIndex(d[1]));
+            if (g.mode != GameMode::Training) g.matchTeam(1) = int(g.data.teamIndex(d[2]));
         }
         std::uint8_t md = std::uint8_t(g.mode);
         const bool trophy = g.competition.active() && g.competition.type() == 0x17;
         if (trophy) { // 0x52DC2F: the trophy team (+0x114E6, 0x4AAAA8) on both sides; no fixture is played
             const auto t = int(g.data.teamIndex(std::uint16_t(g.competition.object[0x114E6] | g.competition.object[0x114E7] << 8)));
-            g.selection.sides[0].team = g.selection.sides[1].team = t;
+            g.matchTeam(0) = g.matchTeam(1) = t;
         }
         const auto* cm = !trophy && g.competition.active() && (md == 3 || (md >= 8 && md <= 11)) ? g.competition.currentMatch() : nullptr;
         if (cm) { // competition: the current human fixture (0x4AAD78), synced first (0x4A9DA4 + 0x52D530 part)
-            g.selection.sides[0].team = int(g.data.teamIndex(cm->home));
-            g.selection.sides[1].team = int(g.data.teamIndex(cm->away));
+            g.matchTeam(0) = int(g.data.teamIndex(cm->home)); // 0x4EC623 / 0x4EC632: 0x48D630
+            g.matchTeam(1) = int(g.data.teamIndex(cm->away));
             g.competition.beforeUserMatch(g);
         }
         auto setup = gameplay::makeMatchSetup(g);

@@ -23,7 +23,7 @@ gameplay::MatchSetup setupOf(const std::filesystem::path& root) {
     gameplay::Game g = gameplay::Game::load(root);
     g.mode = gameplay::GameMode::Friendly;
     g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
-    g.selection.controllerSides = {-1};
+    g.selection.controllers.place(0, 0, 1, 0);
     g.seed = 0x4242; // a goal falls early (with the cut-scene engine running, 0x1234 ends 0-0)
     auto s = gameplay::makeMatchSetup(g);
     s.options.rules |= 0x20; // options +0x25 auto replay on

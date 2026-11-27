@@ -633,8 +633,9 @@ void State301(World& w, int pid) {
         if (pw > 0x780) pw = 0x780;
         std::int32_t rel[4];
         Math_polarRecord(pw, a, rel);
-        // 0x505084 (commentary queue) and 0x4A2BC4 (commentary, audio RNG 0x49715C): presentation only.
-        w.emit(EventType::ActionKind, -1, pid, 3); // 0x53F29B: commentary ring 0x505084(pid, 3) (crowd event 0x4A2BC4(0) follows)
+        w.emit(EventType::ActionKind, -1, pid, 3);
+        Commentary_ringWrite(w, pid, 3); // 0x53F29B
+        if (auto* s = w.commentarySink) s->crowdEvent(0); // 0x53F2A2
         const std::int32_t lift = w.ball.posI.y + static_cast<std::int32_t>(w.rng.next() & 0x3f);
         Kick_planToPoint(w, pid, rel, nullptr, lift, -1, 0, 4, 0x10, 0, 3);
         Player_setState(w, pid, 0x300, 0, 0, false, true);
@@ -846,7 +847,7 @@ void State304(World& w, int pid) {
             Player_moveToward_4BE804(w, pid, w.ball.posI);
             return;
         }
-        // 0x4D6054(possessor): commentary trigger, presentation only.
+        Commentary_firstTouch(w, pid); // 0x53FCA9 (EAX = possessor = pid)
         Player_setState(w, pid, 0x308, 0, 0, false, true);
         return;
     default: return;
@@ -956,7 +957,7 @@ void State307(World& w, int pid) {
                 if (y <= 0x55) {
                     if (y <= 0x20) {
                         // exe calls 0x4A2818 (ball touch sound 0x21): not simulated
-                        Team_noteTouch_4D61BC(w, pid);
+                        Commentary_touch(w, pid); // 0x53FF2F
                         takeBall_W3(w, pid);
                         p.stateTimer = 0;
                         p.stateSub2 = 6;

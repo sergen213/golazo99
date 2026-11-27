@@ -5,8 +5,9 @@
 //   ahead of the executed tick (the tick callback skips sampling once 5 frames are queued, command 0x10);
 // - the host merges the records of all machines into one frame per tick (type 3, FUN_00458AE0) and sends
 //   it to every client; a tick runs only once its frame is there (FUN_0042E618 stall);
-// - controllers are numbered machine-major, device-minor among devices with a side (0x466600), and
-//   controller c reads its pad word from frame[machine][slot] (Input_readPadBits 0x4664F8).
+// - controllers are numbered machine-major in table order among devices with a side (0x466600), and
+//   controller c reads its pad word from frame[machine][kPadWord + slot] (Input_readPadBits 0x4664F8);
+// - a front-end network game runs the whole front end on these frames after the lobby start (docs/NETWORK_PROTOCOL.md).
 // Not in the original: every `hashInterval` ticks each machine reports sim::stateHash and the host
 // compares them (the exe has no sync check, only CRC-16 on bulk transfers, FUN_004994D0).
 // Loss/reorder: every datagram repeats all unacknowledged records/frames/control messages.
@@ -62,7 +63,7 @@ public:
 
     // Lockstep.
     [[nodiscard]] bool canSubmit() const;
-    void submit(Record pads);           // pads.size() == local sides
+    void submit(Record pads);           // resized to kRecordWords
     std::optional<Frame> nextFrame();   // frame of tick executed(), then executed() advances
     [[nodiscard]] std::uint32_t executed() const { return nextExec_; }
     [[nodiscard]] std::uint32_t submitted() const { return local_; }

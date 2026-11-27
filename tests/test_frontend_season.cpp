@@ -62,7 +62,6 @@ int main() {
     auto root = gameDirOrSkip();
     setenv("XDG_DATA_HOME", "/tmp/f99_test_frontend_season", 1);
     auto game = gameplay::Game::load(root);
-    game.selection.controllerSides = {0};
     game.seed = 1234;
     ui::Resources res(root, ui::Language::English);
     ui::FrontEnd fe(res, game);

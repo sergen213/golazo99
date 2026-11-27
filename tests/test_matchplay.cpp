@@ -135,7 +135,7 @@ void determinism(const std::filesystem::path& root) {
     gameplay::Game g = gameplay::Game::load(root);
     g.mode = gameplay::GameMode::Friendly;
     g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
-    g.selection.controllerSides = {-1};
+    g.selection.controllers.place(0, 0, 1, 0);
     g.seed = 0x1234;
     const auto setup = gameplay::makeMatchSetup(g);
     constexpr long kTicks = 1800; // 60 s of game time
@@ -178,7 +178,7 @@ void fullMatch(const std::filesystem::path& root) {
     g.mode = gameplay::GameMode::Friendly;
     g.selection.sides[0].team = std::int32_t(g.data.teamIndex(cm->home));
     g.selection.sides[1].team = std::int32_t(g.data.teamIndex(cm->away));
-    g.selection.controllerSides = {-1};
+    g.selection.controllers.place(0, 0, 1, 0);
     g.seed = 0x1234;
     auto setup = gameplay::makeMatchSetup(g);
     setup.competitionFixture = idx;
@@ -214,8 +214,8 @@ void trophyMatch(const std::filesystem::path& root) {
         if (!g.competition.trophyCheck(g)) continue;
         CHECK(g.competition.type() == 0x17 && g.trophyState == 2);
         const auto t = std::int32_t(g.data.teamIndex(g.trophyTeam));
-        g.selection.sides[0].team = g.selection.sides[1].team = t; // SFLOAD 0x52DC2F
-        g.selection.controllerSides = {-1};
+        g.selection.sides[0].matchTeam = g.selection.sides[1].matchTeam = t; // SFLOAD 0x52DC2F
+        g.selection.controllers.place(0, 0, 1, 0);
         g.seed = 0x1234;
         const auto setup = gameplay::makeMatchSetup(g);
         CHECK(setup.options.presentationMode == 1 && setup.options.presentationResult == 2 && setup.competitionFixture < 0);

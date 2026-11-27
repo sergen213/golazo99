@@ -7,6 +7,7 @@
 #include "f99/gameplay/options.hpp"
 #include "f99/gameplay/team_management.hpp"
 #include "f99/sim/rng.hpp"
+#include "f99/gameplay/match_setup.hpp"
 
 #include <array>
 #include <cstdint>
@@ -63,14 +64,46 @@ struct SideSelection {
     std::int32_t matchLeague = 0;
 };
 
+// Controller Select device table 0x6648CC (initialised once by 0x466798): 8 machine blocks of 0x68 bytes, each with
+// 4 entries of 0xC bytes at +0x38 (+4 machine, +8 slot = entry index, +9 side 0 home / 1 away / 2 none, +0xA device
+// key 0..31 / 0xFF, +0xB device type: 1 keyboard, 6 gamepad, else Gravis), a used list +0 and a free list +0x1C both
+// kept sorted by slot (insert 0x499CD0, comparator 0x465938), so "used" == side != 2 and the free-list head is the
+// lowest free slot. Side counts 0x6648C2[0..2], total 0x6648C8.
+struct ControllerEntry {
+    std::uint8_t machine = 0, slot = 0, side = 2, key = 0xFF, devType = 0;
+};
+struct ControllerTable {
+    std::array<std::array<ControllerEntry, 4>, 8> entries{};
+    std::array<std::uint8_t, 3> sideCount{};
+    std::int32_t total = 0;
+    bool repaint = true; // 0x6648C1: set by reset, Controller Select repaints at its next SM 0x20 (0x4662C5)
+    ControllerTable() { reset(); }
+    // 0x4666CC (start-up via 0x466798, network connect / leave 0x477E87 / 0x4782B6 / 0x4784B7): every entry back to
+    // the free list with side 2, counts 0. Keys stay.
+    void reset();
+    // Used entry of machine `m` with device key `key` (0x49A020 / 0x49A1D0 with 0x465940): its slot, or -1.
+    [[nodiscard]] int find(int m, int key) const;
+    // One slot word of machine `m` (record +0xA + 2*device slot, built by 0x480D24: bits 0..4 device type, 5..9 key,
+    // 10..13 the released direction nibble, 14 start released), the FCONTROL SM 0x20 loop body 0x465F9B..0x4662C5:
+    // left (8) picks home, else right (4) away; a device already on that side stays; on the other side it is
+    // removed (side 2, key 0xFF); a new one takes the lowest free slot unless 20 are in (0x14) or the side has 11.
+    struct Change {
+        enum Kind : std::uint8_t { None, Assigned, Removed } kind = None;
+        int slot = 0, side = 0, devType = 0;
+    };
+    Change apply(int m, std::uint16_t word);
+    // Tests / --scene match: put device `key` of machine `m` on `side` as left/right presses would.
+    void place(int m, int key, int devType, int side);
+    [[nodiscard]] std::vector<ControllerRef> bindings() const; // 0x466600
+};
+
 struct Selection {
     std::array<SideSelection, 2> sides{}; // 0 home, 1 away
     std::int32_t stadium = 0;             // xSTADIUM choice (index as the exe stores it)
     std::int32_t timeOfDay = 0;           // xSTADIUM: 0 day ... (see FRONTEND.md)
     std::int32_t weather = 0;
-    // Controller screen: per device the side it controls (-1 left/home, 0 centre = not playing, 1 right/away),
-    // in the exe's device order.
-    std::vector<std::int8_t> controllerSides;
+    // Controller Select device table (FCONTROL 0x465E48; persists between visits like the exe's globals).
+    ControllerTable controllers;
     std::int32_t goldenGoalTarget = 1; // Golden Goal mode: goals to win (1..10)
     std::int32_t trainingDrill = 0;    // Training mode drill
 };

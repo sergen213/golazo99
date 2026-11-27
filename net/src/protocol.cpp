@@ -74,7 +74,7 @@ Frame getFrame(R& r) {
     if (f.size() > std::size_t(kMaxMachines)) r.ok = false;
     for (std::size_t m = 0; r.ok && m < f.size(); ++m) {
         f[m].resize(r.u8());
-        if (f[m].size() > std::size_t(kMaxPads)) r.ok = false;
+        if (f[m].size() > std::size_t(kRecordWords)) r.ok = false;
         for (std::size_t i = 0; r.ok && i < f[m].size(); ++i) f[m][i] = r.u32();
     }
     return f;

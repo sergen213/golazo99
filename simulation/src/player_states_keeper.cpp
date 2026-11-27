@@ -1167,8 +1167,8 @@ void State201(World& w, int pid) {
     }
     case 6: { // 0x53991C: distribute
         Player_moveToward_4BE804(w, pid, p.posI);
-        // 0x505084(pid, 0xE): commentary, not simulated
-        w.emit(EventType::ActionKind, -1, pid, 0xE); // 0x53992F
+        w.emit(EventType::ActionKind, -1, pid, 0xE);
+        Commentary_ringWrite(w, pid, 0xe); // 0x53992F
         if (p.ctrl == 0) {
             TeamAI_onBallWon_4DC614(w, pid, 8);
             break;
@@ -1377,7 +1377,5 @@ namespace f99::sim {
 // 0x4D7218: commentary event chain (0x667150 counter, 0x4D7B84, 0x4A2D68, 0x50510C...); commentary is
 // not simulated, no match state touched.
 void Team_keeperTouch_4D7218(World&, int, int, int) {}
-// 0x4D61BC: commentary event memory (0x667294/0x666FE8); not simulated.
-void Team_noteTouch_4D61BC(World&, int) {}
 
 } // namespace f99::sim

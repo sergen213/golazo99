@@ -34,6 +34,8 @@ std::uint64_t stateHash(const World& w) {
     hashBytes(h, w.anim);
     hashBytes(h, w.script);
     hashBytes(h, w.triggers);
+    hashBytes(h, w.commentary);
+    hashBytes(h, w.rand2);
     for (std::uint8_t c : w.scriptArena) h = (h ^ c) * 0x100000001b3ull;
     return h;
 }

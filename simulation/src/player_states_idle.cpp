@@ -360,7 +360,7 @@ void State082(World& w, int pid) {
                 }
             }
             Anim_start(w, pid, 0xa, 0, p.facingDesired); // 0x53438B
-            // 0x4A2E20: speech, not simulated.
+            Commentary_audioCall(w, 0x4A2E20, pid); // 0x5343A6 (rand2: speech/sound)
         }
         t.f1e0 = -1; // 0x5342B4
         Opp(w, p).f1e0 = -1;
@@ -381,7 +381,7 @@ void State082(World& w, int pid) {
 void State083(World& w, int pid) {
     PlayerState& p = P(w, pid);
     if (p.stateSub2 == 0) {
-        // 0x4A2E20: speech, not simulated.
+        Commentary_audioCall(w, 0x4A2E20, pid); // 0x5344BD
         nextSub(p);
     }
     if (p.stateSub2 != 1 || !(p.anim.flags() & 2)) return;
@@ -413,7 +413,7 @@ void State084(World& w, int pid) {
     const int v = w.match.victim;
     switch (p.stateSub2) { // jump table 0x5344D4
     case 0:
-        // 0x4A2E20: speech, not simulated.
+        Commentary_audioCall(w, 0x4A2E20, pid); // 0x534507
         nextSub(p);
         [[fallthrough]];
     case 1: // 0x53451A
@@ -462,7 +462,7 @@ void State085(World& w, int pid) {
     case 1: { // 0x534701
         if (SeqTrigger_busy(w, 0x1b)) return;
         if (Player_animId(w, pid) == p.stateArg0) return;
-        // 0x4A2E20: speech, not simulated.
+        Commentary_audioCall(w, 0x4A2E20, pid); // 0x534726
         const std::int32_t a = p.stateArg0;
         const int id = (a == 0x1e || a == 0x10 || a == 0x2f || a == 0x37 || a == 0x11 || a == 0x12) ? 0x1c3 : 0x25;
         Anim_start(w, pid, id, 0, p.facing);
@@ -614,7 +614,7 @@ void knockDown_53547C(World& w, int pid, int o, const Vec3& pos) {
     Player_setState(w, o, state, fall, knock, false, false);
     const int off = w.match.offender;
     if (off >= 0 && o == w.match.victim) Match_dispatchEvent(w, 7, T(w, P(w, off)).opponent);
-    // 0x4A2DB0: audio, not simulated.
+    Commentary_audioCall(w, 0x4A2DB0, pid); // 0x535725 foul thud (rand2)
 }
 
 } // namespace
@@ -732,7 +732,10 @@ void State100(World& w, int pid) {
         Anim_start(w, pid, anim, 0, wrapDiff(h - cang));
         Sim_scheduleSplit(w, frames);
         Anim_setDrift(w, pid, step.x - p.posI.x, step.z - p.posI.z, frames);
-        // row bit 1 (0x4D2378): 0x4D6AE4 commentary + 0x4A2EA8 audio, not simulated.
+        if (Tackle_flag_4D22E4(w, p.stateSub, 1)) { // 0x534D6F
+            Commentary_audioCall(w, 0x4D6AE4, pid); // sets the Director's 0x6672D8
+            Commentary_audioCall(w, 0x4A2EA8, pid); // 0x534D89
+        }
         p.stateTimer = 0;
         p.stateSub2 = 2;
         return;

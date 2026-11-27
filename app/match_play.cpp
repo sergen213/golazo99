@@ -252,37 +252,49 @@ gameplay::MatchResult resultOf(const sim::World& w) {
     return r;
 }
 
-audio::match::MatchEvent audioEvent(const sim::World& w, const sim::SimEvent& e) {
-    audio::match::MatchEvent m;
-    m.ev = e;
-    m.ballX = w.ball.posI.x, m.ballY = w.ball.posI.y, m.ballZ = w.ball.posI.z;
-    m.ballSpeed = w.ball.speed;       // 0x668460
-    m.apexHeight = w.ball.apexHeight; // 0x668470
-    if (e.player >= 0 && e.player < sim::kPlayers) m.slot = w.players[std::size_t(e.player)].slot; // +0x008
-    using T = sim::EventType;
-    if ((e.type == T::Goal || e.type == T::OwnGoal) && e.player >= 0 && e.player < sim::kPlayers) {
-        // 0x4D7FE8 measures from the scorer's posI (+0xD4) when he is not the remembered commentary
-        // kicker 0x667294 (that memory, 0x4D61BC, is not simulated) to the goal the ball entered.
-        const sim::Vec3 goal{0, 0, w.pitch.goalLineZ[w.ball.posI.z > 0 ? 1 : 0]};
-        const sim::OctDist d = sim::octDistance(w.players[std::size_t(e.player)].posI, goal);
-        m.shotDistance = d.dist;
-        m.shotLateral = sim::iabs(d.dx);
-    }
-    if (e.type == T::Pass || e.type == T::Cross || e.type == T::Shot || e.type == T::Header || e.type == T::Clearance) {
-        if (e.player >= 0 && e.player < sim::kPlayers) m.kickPower = w.players[std::size_t(e.player)].kick.vec.dist; // player +0x198
-    }
-    return m;
-}
-
 // ------------------------------------------------------------------------------------------ MatchPlay
 
-MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup, std::vector<sim::HumanBinding> humans)
+MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup, std::vector<sim::HumanBinding> humans,
+                     std::optional<audio::Rand49715c::State> rand)
     : gameDir_(gameDir), setup_(setup), humans_(std::move(humans)) {
     data_ = std::make_unique<sim::MatchData>(gameplay::makeMatchData(setup_, gameDir_));
     if (!sim::loadMatchAnimData(*data_, gameDir_)) throw std::runtime_error("AISEQS.TBI / MOAI.VIV not found under " + gameDir_.string());
     sim::Options opt = setup_.options;
     opt.rules |= 0x10; // match loader 0x41085F
-    runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_);
+    // Audio loader 0x40A5D4 (Match_run 0x40A3B6, before Match_init). rand 0x49715C: the front end's stream when
+    // given, else seeded like 0x466FA0 (seed << 25) without history. 0x433D0C: GAME00 for pitch surface 0x65EED4
+    // 0/1 (else GAME01), then one draw: even -> PLRS01.
+    audio::Rand49715c rng = rand ? audio::Rand49715c(*rand) : audio::Rand49715c(setup_.seed << 25);
+    const int gameSet = opt.surfaceColumn > 1 ? 1 : 0, plrsSet = (rng.next() & 1) ? 0 : 1;
+    audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_, gameSet, plrsSet));
+    audio::match::Teams teams;
+    for (int t = 0; t < 2; ++t) teams.team[std::size_t(t)] = data_->sheets[t].team.id;
+    // Chant league patterns (0x431F78): the league each team was picked from (0x48D610, team select 0x4AE2E4).
+    // Setups without one (-1: scripted / demo matches) fall back to the first FCDB league listing the team.
+    std::optional<formats::FcdbDatabase> db;
+    for (int t = 0; t < 2; ++t) {
+        if (setup_.leagues[std::size_t(t)] >= 0) { teams.league[std::size_t(t)] = std::uint32_t(setup_.leagues[std::size_t(t)]); continue; }
+        if (!db) db = formats::FcdbDatabase::parse(readFile(gameDir_ / "DATA" / "CMN" / "FE" / "FCDB.DBI"));
+        for (const auto& l : db->leagues)
+            if (std::ranges::contains(l.teamIds, teams.team[std::size_t(t)])) { teams.league[std::size_t(t)] = l.id; break; }
+    }
+    audio::match::Options o;
+    o.seed = setup_.seed;
+    o.rand = rng.state();
+    o.chants = opt.gameMode != 1; // 0x40A600: training skips the speech and chant init
+    o.gameMode = opt.gameMode;
+    o.intro.presentationMode = opt.presentationMode, o.intro.competitionKind = opt.competitionKind; // 0x46B0BC inputs
+    o.intro.leagueResult = opt.leagueResult, o.intro.stage = opt.competitionStage;
+    director_ = std::make_unique<audio::match::Director>(*audioData_, teams, o);
+    // The sim runs the commentary detectors and calls the Director in exe order on one rand stream (w.rand2).
+    sink_ = std::make_unique<audio::match::DirectorSink>(*director_);
+    sim::Rand49715c rand2;
+    rand2.s = director_->randState();
+    runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_, sink_.get(), rand2);
+    for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
+    director_->setTeams(teams);
+    director_->intro(); // Match_run 0x40A4AB, after Match_init and the second 0x46A4F4
+    sink_->drain();
     // Presentation triggers reach the camera director 0x467268 the moment SeqTrigger_fire runs them.
     runner_->world().triggerUser = this;
     runner_->world().triggerHook = [](void* u, const sim::World& w, int id) {
@@ -312,31 +324,7 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     scene_->prewarm(cur_); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
 }
 
-void MatchPlay::attachAudio(audio::Mixer* mixer, std::optional<audio::Rand49715c::State> rand) {
-    // rand 0x49715C: the front end's stream when given, else seeded like 0x466FA0 (seed << 25) without history.
-    audio::Rand49715c rng = rand ? audio::Rand49715c(*rand) : audio::Rand49715c(setup_.seed << 25);
-    // 0x433D0C: GAME00 for pitch surface 0x65EED4 0/1 (else GAME01), then one draw: even -> PLRS01.
-    const int gameSet = world().opt.surfaceColumn > 1 ? 1 : 0, plrsSet = (rng.next() & 1) ? 0 : 1;
-    audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_, gameSet, plrsSet));
-    audio::match::Teams teams;
-    for (int t = 0; t < 2; ++t) teams.team[std::size_t(t)] = data_->sheets[t].team.id;
-    // Chant league patterns (0x431F78): the league each team was picked from (0x48D610, team select 0x4AE2E4).
-    // Setups without one (-1: scripted / demo matches) fall back to the first FCDB league listing the team.
-    std::optional<formats::FcdbDatabase> db;
-    for (int t = 0; t < 2; ++t) {
-        if (setup_.leagues[std::size_t(t)] >= 0) { teams.league[std::size_t(t)] = std::uint32_t(setup_.leagues[std::size_t(t)]); continue; }
-        if (!db) db = formats::FcdbDatabase::parse(readFile(gameDir_ / "DATA" / "CMN" / "FE" / "FCDB.DBI"));
-        for (const auto& l : db->leagues)
-            if (std::ranges::contains(l.teamIds, teams.team[std::size_t(t)])) { teams.league[std::size_t(t)] = l.id; break; }
-    }
-    for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
-    audio::match::Options o;
-    o.seed = setup_.seed;
-    o.rand = rng.state();
-    o.chants = world().opt.gameMode != 1; // 0x40A600: training skips the speech and chant init
-    o.gameMode = world().opt.gameMode;
-    o.halfWidth = world().pitch.halfWidth, o.halfLength = world().pitch.halfLength;
-    director_ = std::make_unique<audio::match::Director>(*audioData_, teams, o);
+void MatchPlay::attachAudio(audio::Mixer* mixer) {
     if (mixer) audioPlayer_ = std::make_unique<audio::match::Player>(*mixer, *audioData_);
 }
 
@@ -420,6 +408,8 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
         if (replay_.holding()) return {}; // the tick-mode switch back to play runs nothing (0x41B95D, mode 3)
     }
     bool more;
+    // Ball-sound listener for the sim's audio calls: the camera as last presented ([0x5A3E4C] eye +0x9C, yaw +0x94).
+    sink_->setListener(camera.eye().x, camera.eye().z, camera.yaw());
     {
         perf::Scope t(perf, perf::M::Sim);
         more = runner_->tick();
@@ -427,22 +417,12 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
     if (perf) perf->add(perf::M::Ticks, 1);
     ++steps_;
     const sim::World& w = world();
-    if (director_) {
+    {
         perf::Scope t(perf, perf::M::Audio);
-        for (; eventsSeen_ < w.events.size(); ++eventsSeen_) director_->onEvent(audioEvent(w, w.events[eventsSeen_]));
-        audio::match::Director::Live live;
-        live.phase = w.match.phase, live.ballX = w.ball.posI.x, live.ballZ = w.ball.posI.z;
-        live.ballFlags = w.ball.flags, live.periodType = w.match.periodType;
-        live.possessor = w.ball.possessor, live.prevPossessor = w.ball.prevPossessor;
-        if (live.possessor >= 0) {
-            const auto& p = w.players[std::size_t(live.possessor)];
-            live.possKeeper = p.slot == 0;
-            live.possSide = (p.posI.z >= 0 ? 1 : 0) == w.teams[std::size_t(p.team)].side; // 0x4A1B29
-        }
-        live.goalAhead = sim::Ball_markerInForecast(w, 0); // stamp[6] 0x669070 in the forecast (0x4A1F5D)
-        director_->update(std::uint32_t(w.time.totalFrames), live);
+        sink_->drain(); // events after the tick's last sink call
+        director_->update(std::uint32_t(w.time.totalFrames), sink_->live());
         if (audioPlayer_) audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
-    } else eventsSeen_ = w.events.size();
+    }
     if (replayEnabled_) {
         // Presentation triggers fired in this tick (PTR 0x581BB0) -> recorder / auto replay, the ticked
         // handlers' busy polls, then the tick's record (MatchLoop_stepTick 0x41B904 -> 0x44DD44).
@@ -685,45 +665,49 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
 
 // ------------------------------------------------------------------------------------- bindings
 
-std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const std::int8_t> sides, std::vector<std::uint32_t>& deviceIds) {
+std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const gameplay::ControllerRef> controllers, std::vector<std::uint32_t>& deviceIds) {
     const auto& devs = in.devices();
-    for (std::size_t i = 0; i < devs.size(); ++i) {
-        const int s = i < sides.size() ? sides[i] : 0;
-        in.assign(devs[i].id, s < 0 ? input::Side::Home : s > 0 ? input::Side::Away : input::Side::None);
-    }
+    for (const input::Device& d : devs) in.assign(d.id, input::Side::None);
     std::vector<sim::HumanBinding> out;
     deviceIds.clear();
-    for (const input::Device* d : in.humans()) {
+    for (const gameplay::ControllerRef& c : controllers) {
         if (int(out.size()) >= sim::kMaxControllers) break;
-        out.push_back({int(out.size()), d->side == input::Side::Home ? 0 : 1, 0});
-        deviceIds.push_back(d->id);
+        if (c.machine != 0 || c.key < 0 || std::size_t(c.key) >= devs.size() || !devs[std::size_t(c.key)].connected) continue;
+        in.assign(devs[std::size_t(c.key)].id, c.side ? input::Side::Away : input::Side::Home);
+        out.push_back({int(out.size()), c.side, 0});
+        deviceIds.push_back(devs[std::size_t(c.key)].id);
     }
     return out;
 }
 
 // ------------------------------------------------------------------------------------- network match
-std::vector<sim::HumanBinding> netBindings(const std::vector<net::RosterEntry>& roster) {
+std::vector<sim::HumanBinding> netBindings(std::span<const gameplay::ControllerRef> controllers) {
     std::vector<sim::HumanBinding> out;
-    for (const net::PadRef& p : net::controllerMap(roster)) {
+    for (const gameplay::ControllerRef& c : controllers) {
         if (int(out.size()) >= sim::kMaxControllers) break; // 20 controller slots, as the exe's 0x664C5C
-        out.push_back({int(out.size()), p.side, 0});
+        out.push_back({int(out.size()), c.side, 0});
     }
     return out;
 }
 
-int netAdvance(MatchPlay& m, net::Session& s, const net::Record* local, std::uint64_t nowMs) {
+std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::RosterEntry>& roster) {
+    std::vector<gameplay::ControllerRef> out;
+    for (const net::PadRef& p : net::controllerMap(roster)) out.push_back({p.machine, p.slot, p.slot, p.side, std::uint8_t(p.slot ? 6 : 1)});
+    return out;
+}
+
+int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs) {
     s.poll(nowMs);
     if (local && s.canSubmit()) {
         s.submit(*local);
         s.poll(nowMs); // sends it now
     }
-    const auto map = net::controllerMap(s.roster());
     int n = 0;
     while (!m.finished()) {
         const auto f = s.nextFrame();
         if (!f) break; // FUN_0042E618: no frame -> the pending ticks wait
-        for (std::size_t c = 0; c < map.size() && c < std::size_t(sim::kMaxControllers); ++c) {
-            const std::size_t mi = std::size_t(map[c].machine), si = std::size_t(map[c].slot);
+        for (std::size_t c = 0; c < controllers.size() && c < std::size_t(sim::kMaxControllers); ++c) {
+            const std::size_t mi = std::size_t(controllers[c].machine), si = std::size_t(net::kPadWord + controllers[c].slot);
             m.setPad(int(c), mi < f->size() && si < (*f)[mi].size() ? (*f)[mi][si] : 0);
         }
         const std::uint32_t tick = s.executed() - 1;
@@ -734,11 +718,10 @@ int netAdvance(MatchPlay& m, net::Session& s, const net::Record* local, std::uin
     return n;
 }
 
-std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const std::filesystem::path& gameDir, long maxTicks, const std::string& inputScript) {
+std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay::MatchSetup& setup, const std::filesystem::path& gameDir, long maxTicks,
+                                                 const std::string& inputScript) {
     auto now = [] { return net::nowMs(); }; // the session clock (the lobby and the front end use it too)
-    const auto recipe = gameplay::decodeNetRecipe(s.setup());
-    if (!recipe) throw std::runtime_error("net: malformed match setup from host");
-    MatchPlay match(gameDir, gameplay::netRecipeSetup(gameplay::Game::load(gameDir), *recipe), netBindings(s.roster()));
+    MatchPlay match(gameDir, setup, netBindings(setup.controllers));
     std::multimap<long, std::pair<std::size_t, std::uint32_t>> script; // "<tick> <slot> <bits hex>"
     if (!inputScript.empty()) {
         std::ifstream f(inputScript);
@@ -754,15 +737,18 @@ std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const std::fil
             if (ls) script.emplace(t, std::pair{slot, bits});
         }
     }
-    net::Record pads(s.roster()[std::size_t(s.machine())].sides.size());
+    net::Record pads(net::kRecordWords);
+    // The session may already be running (a front-end network game hands over mid-stream): ticks count from here.
+    const std::uint32_t base = s.executed();
     // Batch mode: records are submitted as fast as the lead allows (the sim never sees wall time).
-    const auto done = [&] { return match.finished() || (maxTicks > 0 && long(s.executed()) >= maxTicks); };
+    const auto done = [&] { return match.finished() || (maxTicks > 0 && long(s.executed() - base) >= maxTicks); };
     while (!done()) {
-        const bool more = maxTicks <= 0 || long(s.submitted()) < maxTicks;
+        const long sub = long(s.submitted()) - long(base);
+        const bool more = maxTicks <= 0 || sub < maxTicks;
         if (more && s.canSubmit())
-            for (auto [it, end] = script.equal_range(long(s.submitted())); it != end; ++it)
-                if (it->second.first < pads.size()) pads[it->second.first] = it->second.second;
-        if (netAdvance(match, s, more ? &pads : nullptr, now()) == 0 && !done()) {
+            for (auto [it, end] = script.equal_range(sub); it != end; ++it)
+                if (it->second.first < std::size_t(net::kRecordWords - net::kPadWord)) pads[net::kPadWord + it->second.first] = it->second.second;
+        if (netAdvance(match, s, setup.controllers, more ? &pads : nullptr, now()) == 0 && !done()) {
             if (s.state() == net::State::Ended || s.state() == net::State::Desynced) break;
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
@@ -1004,11 +990,18 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         return std::nullopt;
     }
     std::vector<std::uint32_t> devices;
+    std::vector<int> netSlots; // network: the entry slot of devices[i] (0x480F20 binds the device to it)
     std::vector<sim::HumanBinding> humans;
-    if (opt.net) { // this machine's devices with a side, in device order = its roster entry (0x466600)
-        for (const input::Device* d : in.humans()) devices.push_back(d->id);
-        humans = netBindings(opt.net->roster());
-    } else humans = bindHumans(in, setup.controllerSides, devices);
+    if (opt.net) { // every machine's controllers (0x466600); this machine's devices fill their slots' words
+        humans = netBindings(setup.controllers);
+        const auto& devs = in.devices();
+        for (const input::Device& d : devs) in.assign(d.id, input::Side::None);
+        for (const gameplay::ControllerRef& c : setup.controllers)
+            if (c.machine == opt.net->machine() && c.key >= 0 && std::size_t(c.key) < devs.size()) {
+                in.assign(devs[std::size_t(c.key)].id, c.side ? input::Side::Away : input::Side::Home);
+                devices.push_back(devs[std::size_t(c.key)].id), netSlots.push_back(c.slot);
+            }
+    } else humans = bindHumans(in, setup.controllers, devices);
     std::unique_ptr<gameplay::Game> ownGame;
     gameplay::Game* game = opt.game;
     if (!game) ownGame = std::make_unique<gameplay::Game>(gameplay::Game::load(gameDir)), game = ownGame.get();
@@ -1021,13 +1014,13 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     auto start = [&] { // kick-off; again on Restart (0x57C604 = 7, MatchLoop re-entered)
         keepRand();
         match.reset();
-        match = std::make_unique<MatchPlay>(gameDir, setup, humans);
+        match = std::make_unique<MatchPlay>(gameDir, setup, humans, opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
         match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
         match->attachRenderer(r, opt.camera, opt.radar, opt.numbers);
         if (opt.audio) {
             try {
                 if (!mixer) mixer = std::make_unique<audio::Mixer>();
-                match->attachAudio(mixer.get(), opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
+                match->attachAudio(mixer.get());
             } catch (const std::exception& e) {
                 log::warn("match audio disabled: {}", e.what());
             }
@@ -1162,15 +1155,15 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             // One sample per 30 Hz tick (tick timer callback 0x41B704 -> command 0x18); every complete frame
             // runs. A pause screen only overlays: the other machines keep playing, local pads go idle.
             const int n = clock.advance(dt);
-            net::Record pads(devices.size());
+            net::Record pads(net::kRecordWords);
             for (int k = 0; k < n; ++k) {
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
-                    pads[c] = pause.open ? 0 : bits;
+                    pads[std::size_t(net::kPadWord + netSlots[c])] = pause.open ? 0 : bits;
                 }
-                netAdvance(*match, *opt.net, &pads, now);
+                netAdvance(*match, *opt.net, setup.controllers, &pads, now);
             }
-            if (n == 0) netAdvance(*match, *opt.net, nullptr, now);
+            if (n == 0) netAdvance(*match, *opt.net, setup.controllers, nullptr, now);
             for (const net::ChatLine& l : opt.net->takeChat())
                 log::info("chat [{}]: {}", std::size_t(l.machine) < opt.net->roster().size() ? opt.net->roster()[std::size_t(l.machine)].name : "?", l.text);
             if (opt.net->state() == net::State::Ended || opt.net->state() == net::State::Desynced) {
@@ -1257,8 +1250,8 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
         }
     }
     std::vector<sim::HumanBinding> humans;
-    for (std::size_t i = 0; i < setup.controllerSides.size() && humans.size() < std::size_t(sim::kMaxControllers); ++i)
-        if (setup.controllerSides[i]) humans.push_back({int(humans.size()), setup.controllerSides[i] < 0 ? 0 : 1, 0});
+    for (const gameplay::ControllerRef& c : setup.controllers) // offscreen: every controller reads the script
+        if (humans.size() < std::size_t(sim::kMaxControllers)) humans.push_back({int(humans.size()), c.side, 0});
     if (setup.highlightSlot >= 0) { // highlight reel: play it to the end (or maxTicks), shots as usual, empty result
         const auto f = MatchPlay::loadHighlight(setup.highlightSlot);
         if (!f) throw std::runtime_error("highlight slot " + std::to_string(setup.highlightSlot) + " not loadable");
@@ -1401,7 +1394,11 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     if (!run.windowed) {
         net::Session s(transport, sc, parseSides(run.netSides, run.netHost), hostAddr ? &*hostAddr : nullptr, id);
         if (!netLobby(s, run, {})) return 4;
-        return runNetMatchHeadless(s, run.gameDir, run.offscreen.maxTicks, run.offscreen.inputScript) ? 0 : 4;
+        const auto recipe = gameplay::decodeNetRecipe(s.setup());
+        if (!recipe) throw std::runtime_error("net: malformed match setup from host");
+        gameplay::MatchSetup setup = gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
+        setup.controllers = rosterControllers(s.roster());
+        return runNetMatchHeadless(s, setup, run.gameDir, run.offscreen.maxTicks, run.offscreen.inputScript) ? 0 : 4;
     }
     platform::Window window("FIFA 99", int(run.offscreen.width), int(run.offscreen.height), run.fullscreen);
     cfg.instanceExtensions = platform::Window::vulkanInstanceExtensions();
@@ -1437,7 +1434,9 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     mo.audio = run.audio;
     mo.maxTicks = run.offscreen.maxTicks;
     mo.net = &s;
-    playMatch(*renderer, window, in, run.gameDir, gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe), mo);
+    gameplay::MatchSetup setup = gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
+    setup.controllers = rosterControllers(s.roster());
+    playMatch(*renderer, window, in, run.gameDir, setup, mo);
     if (s.state() == net::State::Running) s.hangUp(net::nowMs());
     renderer.reset();
     return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
@@ -1456,7 +1455,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     g.selection.sides[0].team = run.home;
     g.selection.sides[1].team = run.away;
     g.selection.sides[1].kit = 1;
-    g.selection.controllerSides = {-1}; // keyboard on the home side
+    g.selection.controllers.place(0, 0, 1, 0); // keyboard (device 0, type 1) on the home side
     g.seed = run.seed ? run.seed : std::uint32_t(SDL_GetTicksNS());
     const gameplay::MatchSetup setup = gameplay::makeMatchSetup(g);
     log::info("match: {} v {}, seed {:#x}, {} min halves", g.data.teamName(std::size_t(run.home)), g.data.teamName(std::size_t(run.away)), setup.seed,

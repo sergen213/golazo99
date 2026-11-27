@@ -1073,7 +1073,8 @@ void Ball_consumeTrajectory(World& w, int n) {
                 b.vel.y >>= 2;
                 Ball_kick(w, b.vel.x, b.vel.y, b.vel.z, b.spin, -1);
             } else {
-                // bounce sound 0x4A2ED4 skipped.
+                Commentary_audioCall(w, 0x4A2ED4); // 0x475F0C bounce thud (plays when maxApex > 4)
+                w.commentary.maxApex = 0;          // both 0x4A2ED4 paths clear 0x667018
                 if (b.apexCount > 0) {
                     --b.apexCount;
                     for (int j = 0; j < b.apexCount; ++j) b.apexAt[j] = b.apexAt[j + 1];
@@ -1139,8 +1140,11 @@ void Ball_takePossession(World& w, int pid, int edx) {
     BallState& b = w.ball;
     b.flags = (b.flags & ~0x20u) | (static_cast<std::uint32_t>(edx & 1) << 5);
     b.flags &= ~8u;
-    if (pid == b.possessor) w.emit(EventType::ActionKind, -1, pid, 0); // 0x475333: commentary ring 0x505084(pid, 0)
-    if (pid == b.possessor) return; // + commentary 0x505084 (skipped)
+    if (pid == b.possessor) {
+        w.emit(EventType::ActionKind, -1, pid, 0);
+        Commentary_ringWrite(w, pid, 0); // 0x475333
+        return;
+    }
     b.possTime = w.time.totalFrames;
     possessionMarks(w, pid);
     w.match.f26c = 0;
@@ -1169,7 +1173,8 @@ void Ball_takePossession(World& w, int pid, int edx) {
     o.f1b8 = -1;
     if (pid == t.f1b8) t.f1b8 = -1;
     possessionFlags(w, pid, 1);
-    w.emit(EventType::ActionKind, -1, pid, -1); // 0x4752AC: commentary ring append 0x505188(pid)
+    w.emit(EventType::ActionKind, -1, pid, -1);
+    Commentary_ringAppend(w, pid); // 0x4752AC
     w.emit(EventType::Possession, t.index, pid, pid, old);
 }
 

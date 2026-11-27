@@ -172,11 +172,32 @@ section 2; none transmits state).
 
 ## 7. Local multiplayer: controllers, machines, sides
 
-- Machine table 0x6648CC: 8 machine blocks × 0x68 bytes; each has two queues and **4 device entries
-  of 0xC bytes at +0x38** (0x466798 initialises entry +8 = slot 0..3). Device entry: +4 machine index
-  (dword), +8 local slot (byte), **+9 side (0 home, 1 away, 2 none)**, +0xB device type. Side counters
-  0x6648C2[0..2] (0x46639C). Controller Select (FCONTROL, 0x465E48) edits these entries; on a network
-  game the table is shared (0x465D7C reads it per machine). Confirmed.
+- Machine table 0x6648CC: 8 machine blocks × 0x68 bytes; each has a used list (+0) and a free list (+0x1C),
+  both sorted by slot (insert 0x499CD0, comparator 0x465938; pop head 0x499B90, find 0x49A020, find + unlink
+  0x49A1D0), and **4 device entries of 0xC bytes at +0x38** (0x466798 initialises entry +8 = slot 0..3,
+  once, flag 0x6648C0). Device entry: +4 machine index (dword), +8 slot (byte), **+9 side (0 home, 1 away,
+  2 none)**, +0xA device key (registry index, 0xFF none), +0xB device type (1 keyboard, 6 gamepad, else
+  Gravis). Side counters 0x6648C2[0..2], total 0x6648C8, repaint flag 0x6648C1. Reset 0x4666CC (start-up,
+  network connect / remote close 0x477E87 / 0x4782B6 / 0x4784B7): all entries to the free list with side 2,
+  counts 0, 0x481050 (local device bindings), flag set. Confirmed.
+- Controller Select (FCONTROL, 0x465E48). SM_INIT 0x4660E5 sets input mode 1 (pad command 7, byte 0x6605E9;
+  SM_PURGE 0x465E75 sets 0 and clears 0x6648C1); in mode 1 the FE loop 0x45B88E sends SM 0x20 every input
+  frame and the record builder 0x481264 writes per local device (0x480D24) the slot word at record +0xA +
+  2·key: bits 0..4 device type, 5..9 key, 10..13 the direction nibble, 14 start (pad 0x2000). The device
+  read 0x480B40 latches: in mode 1 left (8) / right (4) through 0x480AD4, always 0x2000 / 0x1000 through
+  0x480A40 — a held bit reads 0 and is reported once, on the first read after its release. SM 0x20
+  (0x465EDA..0x4662EC) reads the frame (pad command 5) and for machine m = 0..7, slot word d = 0..3: start
+  on a host-machine (cmd 8) device that is in the table, out of game (0x45C224 = 0) → 0x465C08 (the loading
+  screen); direction 8 → side 0, else 4 → side 1, else nothing. A used entry with that key on the same side
+  goes back; on the other side it is removed (sound 2, count−−, 0x465C94, own machine: 0x480FB8 unbind and
+  icon hidden, total−−, side 2, key 0xFF, to the free list). A new key takes the free-list head unless
+  total ≥ 0x14 or the side's count ≥ 0xB (then back to the free list): machine, slot, side, key, type =
+  word & 0x1F, sound 2, count++, 0x465C94, own machine (cmd 9): 0x480F20 bind device → slot and icon shown,
+  total++. Finally 0x6648C1 → repaint 0x465D7C (own machine's entries: HL + CN<side><row>). Icon 0x4659BC:
+  shape KEYB / GPAD / GRAV (in game KEYL / GPDL / GRVL, R for away), out of game the HL gets image msgs 0x50
+  (palette restored) and 0x53 (0x44A058: palette × row colour 0x465780 = yellow / green / blue / red).
+  TMM 0x465C94: network (cmd 0xC) TMM1/TMM3 shown, TMM2/TMM4 = "%d" side count. Confirmed. Because every
+  machine applies the same frames, the table needs no separate sync.
 - Binding at kick-off `FUN_00466600(Input_assignController 0x4554C0)` (Match_run 0x40A6ED):
   unbinds the 20 controller slots (team 2), then for machine m = 0..7, entry d = 0..3 with side ≠ 2:
   `Input_assignController(controller = running index, team = {0,1,2}[side] (table 0x4657C4),
@@ -225,6 +246,6 @@ section 2; none transmits state).
 ## Not traced
 
 The IPX service's slot implementations (gathering wire format of `NET_sendbroadcast`, the reliable
-layer's packet header and window/ack algorithm in `cmn\packet.c`), the FCONTROL network sync of the
-machine table, and the in-match network pause handling. The modern protocol does not depend on them:
+layer's packet header and window/ack algorithm in `cmn\packet.c`) and the in-match network pause
+handling. The modern protocol does not depend on them:
 it reproduces the game-layer semantics above, not the IPX wire format (no IPX on current systems).

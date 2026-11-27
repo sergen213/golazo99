@@ -25,6 +25,7 @@ TARGETS = [
     ('world.hpp', 'Territory', 'territory', 'abs'),
     ('ball.hpp', 'BallState', 'ball', ('bt', 0x668430, 0x668494)),
     ('rules.hpp', 'MatchState', 'match', 'abs'),
+    ('commentary.hpp', 'CommentaryState', 'commentary', 'abs'),
 ]
 # Player references stored as exe pointers (identified from the field comments; checked by hand).
 PLAYER_REFS = {
@@ -34,6 +35,8 @@ PLAYER_REFS = {
     'match.offBallControl', 'match.player2a0', 'match.shootoutKicker', 'match.restartTaker',
     'match.penaltyTaker', 'match.setPieceTaker', 'match.setPiecePartner', 'match.offender', 'match.victim',
     'match.injuredPlayer', 'match.skillPlayer',
+    'commentary.trackHolder', 'commentary.lastDribbler', 'commentary.kicker', 'commentary.prevKicker',
+    'commentary.contestDefender',
 }
 # Fields that are not exe state at that address (port bookkeeping or different representation).
 # Controller references stored as exe pointers 0x664C5C + c*0x1A4 (port: c + 1, 0 = none): kind 4.
@@ -43,12 +46,13 @@ EXCLUDE = {
     'match.periods',         # 16-byte records match, but kept out until the period table is verified
     'match.dispatcher',      # exe: function pointer; port: index
     'match.nextPeriod',      # DAT_005AAB98 belongs to Match_run, not the sim globals block
-    'match.skillPlayer',     # cleared by the possession-stats tracker 0x46A9C4 (presentation, not ported); no sim reader
     'opt.winTarget', 'opt.firstLegGoals', 'opt.teamPlayers',  # strided per-team blocks (+t*0x134)
     'match.stats', 'match.so', 'match.kickOrder',  # nested structs mapped separately when needed
     'ball.net',              # four separate globals DAT_0066BA2C..38 (contiguous: kept below explicitly)
     'ball.stadiumWalls',     # exe: handler pointer 0x41DF38 (port: flag); the oracle installs it
     'pitch.penSpot',         # two non-adjacent globals 0x65F3A0 / 0x65F3AC (explicit rows below)
+    'commentary.ring',       # {u16 kind, u16 unused, player ptr} entries (explicit rows below)
+    'commentary.aim',        # aim[1] is a never-written exe stack word (explicit rows for [0] / [2] below)
 }
 EXTRA = [  # explicit rows the comment parser cannot express
     ('rng.s', 0x589038, 0), ('rng.last', 0x65F2E0, 0), ('ball.net', 0x66BA2C, 0),
@@ -59,7 +63,9 @@ EXTRA = [  # explicit rows the comment parser cannot express
     # anim engine: struct *(0x580A18) and its heap pool (reservememadr), compared by simoracle.diff_anim
     ('anim.clock', 0, 14), ('anim.freeCount', 0, 14), ('anim.freeHead', 0, 14), ('anim.inst', 0, 14),
     ('match.seqE0', 0x6675E0, 0), ('match.seqE4', 0x6675E4, 0), ('match.seqE8', 0x6675E8, 0),
-]
+    ('rand2.s', 0x586860, 0), ('commentary.aim[0]', 0x66729C, 0), ('commentary.aim[2]', 0x6672A4, 0),
+] + [r for i in range(5) for r in (('commentary.ring[%d].kind' % i, 0x666FE8 + 8 * i, 0),
+                                   ('commentary.ring[%d].player' % i, 0x666FEC + 8 * i, 1))]
 
 decl_re = re.compile(r'^\s*(?:const\s+)?(?:std::)?([A-Za-z_][\w:]*(?:<[^>]*>)?)\s+(.+?);\s*//\s*(.*)$')
 

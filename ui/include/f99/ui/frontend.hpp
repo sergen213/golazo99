@@ -7,6 +7,8 @@
 #include "f99/net/session.hpp"
 #include "f99/ui/ui.hpp"
 
+#include <array>
+#include <deque>
 #include <cstdint>
 #include <functional>
 #include <map>
@@ -136,6 +138,8 @@ public:
         std::unique_ptr<net::Session> session;
         bool started = false;        // start event 0x20000 seen (net command 0xC: network game running)
         bool matchRequested = false; // the session's match was handed to the app
+        bool lockstep = false;       // the session runs: the front end steps on its frames (beginLockstep)
+        std::uint32_t frames = 0;    // front-end frames run on the session
         [[nodiscard]] static std::uint64_t now(); // ms, steady clock (session time-outs run on wall time)
     };
     struct NetConfig {
@@ -150,9 +154,8 @@ public:
     // F11/F12 0xC/0xD, 1..0 0xE..0x17, T 0x18, Y 0x19, KP+ 0x1A, '-' 0x1B, '=' 0x1C, KP- 0x1D, ScrLk 0x1E, Tab 0x1F).
     [[nodiscard]] static int hotkeyIndex(int scan);
 
-    // Match hand-off.
-    // In a running network game the host's request becomes the session's Start (gameplay::NetRecipe) and every
-    // machine plays the setup rebuilt from it (gameplay::netRecipeSetup on a freshly loaded Game).
+    // Match hand-off. In a front-end network game every machine reaches the loading screen on the same session frame
+    // and requests its own (identical) setup; the app continues the frame stream into the match.
     void requestMatch(gameplay::MatchSetup s);
     std::optional<gameplay::MatchSetup> takeMatchRequest() { return std::exchange(match_, std::nullopt); }
     [[nodiscard]] bool hasMatchRequest() const { return match_.has_value(); }
@@ -173,8 +176,22 @@ public:
     // physical key): the FEJ bit goes through the held-button repeat (UP on keyboardKeyUp / when due) instead of key().
     void keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt, bool hold = false);
     void keyboardKeyUp(int scan);
-    // Advances the front end by `ms` milliseconds: FE clock, pending screen switch, SM_TICK.
+    // Advances the front end by `ms` milliseconds: FE clock, pending screen switch, SM_TICK. In a running network game
+    // (lockstep()) it instead submits this machine's input records (30 Hz) and runs one 1/30 s frame per session
+    // frame with the merged input.
     void tick(std::uint32_t ms = 20);
+    [[nodiscard]] bool lockstep() const { return netGame && netGame->lockstep; }
+    // Input mode 0x6605E9 (net command 7, read by command 8): 1 while Controller Select is up (FCONTROL SM_INIT 0x4660E5
+    // / SM_PURGE 0x465E75); the FE loop 0x45B88E then sends SM_CONTROLLER_SELECT each input frame and the record
+    // carries the device slot words (0x481264 -> 0x480D24).
+    void setInputMode(int mode);
+    [[nodiscard]] int inputMode() const { return inputMode_; }
+    // The frame SM_CONTROLLER_SELECT reads (0x460E44(5)): one net::Record per machine; ownMachine() = 0x459B84(9).
+    [[nodiscard]] const net::Frame& inputFrame() const { return frame_; }
+    [[nodiscard]] int ownMachine() const { return ownMachine_; }
+    // Local devices (registry 0x66B8FC; key = index): 0 the keyboard (type 1), fed by this front end's own key input;
+    // the app passes the gamepads' pad words (keys 1.., type 6) every frame.
+    void setGamepadPads(std::vector<std::uint32_t> pads) { padLevels_ = std::move(pads); }
     // 0x45C22C: FE clock in 1/100 s; 0x45C23C: clock value of the last input.
     [[nodiscard]] std::uint32_t clock() const { return clock_; }
     [[nodiscard]] std::uint32_t lastInput() const { return lastInput_; }
@@ -208,6 +225,11 @@ private:
     void hotkeyDefault(int index);              // SM_HOTKEY default 0x4870B8
     std::uint32_t messageDeadline_ = 0;
     int pressed_ = -1;
+    // 0x66C160 == 1 once the pointer moved (0x486CAD; 0x48739C sets the input source, 2 = keyboard) and its position
+    // 0x66C158 / 0x66C154: screen entry then hilites the object under the pointer or nothing (0x486D74).
+    bool pointerMode_ = false;
+    int pointerX_ = 0, pointerY_ = 0;
+    void pointerHilite(int object); // 0x486D74
     std::map<std::string, ScreenRef> refs_;
     void switchNow(const std::string& name, bool popup);
     std::map<std::string, int> groupFocus_; // GROUPID -> last hilited member
@@ -234,6 +256,7 @@ private:
         std::uint32_t next = 0;
     } held_;
     int repeatDelay_ = 6; // 0x65F9D4 (0x45B3DC; list AUTOREPEATRATE via 0x45B574)
+    std::uint32_t heldWord_ = 0; // 0x65FA00: character word whose key is down (UP sent on release, 0x45BDAD)
     void pumpVideoAudio(Screen& s);
     // 0x4AE054: one sound per frame, the highest priority (ties: the latest) wins; object sounds need a
     // visible, enabled object of a class with sounds on (ctor flag 0x2000) whose `Sound` mask allows `fesfx`.
@@ -241,6 +264,35 @@ private:
     void flushSfx(); // 0x4AE0A8 (per frame from 0x45B7CA)
     int sfxQueued_ = -1, sfxPriority_ = 0; // 0x58792C, 0x587930
     void popScreen(); // SM_PURGE + SM_DESTROY, stops its videos (0x486B30)
+    void logicTick(std::uint32_t ms); // one front-end frame: clock, held repeat, screen switch, SM_TICK, sounds
+    // Network game: this machine's input until its next record (presses / clicks / taps latched until sampled so a
+    // press and release between two records still reach the frames), the merged input last applied.
+    struct Capture {
+        std::uint32_t fej = 0, fejPressed = 0, word = 0, wordTap = 0;
+        int x = 0, y = 0;
+        bool btn = false, btnPressed = false, ptrDirty = false;
+        std::deque<int> hotkeys;
+    } cap_;
+    bool applying_ = false; // applyFrame drives the public input entry points
+    [[nodiscard]] bool capturing() const { return lockstep() && !applying_; }
+    std::uint32_t sample3_ = 0; // record clock in 1/3 ms (one record per 100)
+    std::uint32_t mergedFej_ = 0, mergedWord_ = 0;
+    bool mergedBtn_ = false;
+    int mergedX_ = -1, mergedY_ = -1;
+    void beginLockstep();
+    void lockstepTick(std::uint32_t ms);
+    net::Record buildRecord();
+    void applyFrame();
+    // Devices: keyboard pad word from the FE keys (FEJ >> 26 d-pad, >> 12 buttons), taps latched until read; per device
+    // the 0x480AD4 direction latch (+5) and 0x480A40 button latch (+6): a latched bit is reported once, on release.
+    std::uint32_t kbPad_ = 0, kbTap_ = 0;
+    std::vector<std::uint32_t> padLevels_;
+    std::array<std::uint8_t, 4> dirLatch_{};
+    std::array<std::uint16_t, 4> btnLatch_{};
+    void deviceWords(net::Record& r);
+    int inputMode_ = 0; // 0x6605E9
+    net::Frame frame_;
+    int ownMachine_ = 0;
 
 public:
     // OM_HILITE on an object: moves focus, fires OM_UNHILITE on the old and OM_HILITE on the new object.

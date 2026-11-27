@@ -84,7 +84,7 @@ int main() {
     setenv("XDG_DATA_HOME", "/tmp/f99_test_pause_screens", 1);
     auto game = gameplay::Game::load(root);
     // 0x52E280 (table 0x52E220): the sim mode 0x65EEC8 follows the one-off competition type.
-    game.selection.sides[0].team = 0, game.selection.sides[1].team = 1;
+    game.selection.sides[0].team = game.selection.sides[0].matchTeam = 0, game.selection.sides[1].team = game.selection.sides[1].matchTeam = 1; // 0x66C642 / 0x66C64A
     for (auto [mode, sim] : {std::pair{gameplay::GameMode::Friendly, 0}, {gameplay::GameMode::Training, 1}, {gameplay::GameMode::GoldenGoal, 6}}) {
         game.mode = mode;
         gameplay::startOneOffMatch(game);

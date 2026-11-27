@@ -59,7 +59,6 @@ int main() {
     std::filesystem::remove_all("/tmp/f99_test_frontend_teamsave");
     setenv("XDG_DATA_HOME", "/tmp/f99_test_frontend_teamsave", 1);
     auto game = gameplay::Game::load(root);
-    game.selection.controllerSides = {0};
     game.seed = 99;
     ui::Resources res(root, ui::Language::English);
     ui::FrontEnd fe(res, game);

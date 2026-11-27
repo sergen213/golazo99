@@ -147,7 +147,6 @@ int Math_closestApproach(const Vec3& p0, const Vec3& d0, const Vec3& p1, const V
 int Kick_setAnimParams(World& w, int pid, int animId, std::int32_t frames, std::int32_t dist, std::int32_t angle);
 void TeamAI_planAirKick_4DCAC8(World& w, int pid); // 0x4DCAC8 (team_ai_ball.cpp) — AI header/volley kick plan
 
-void Team_noteTouch_4D61BC(World& w, int pid); // 0x4D61BC owner: Simulation.SimTeamAI (pending) — EAX player: DAT_00667298 = DAT_00667294, DAT_00667294 = 0, then event-chain checks (0x50510C / 0x4D6364 / 0x4D66BC / 0x505188)
 int TeamAI_onBallAct_4DD324(World& w, int pid); // 0x4DD324 (team_ai_ball.cpp) — AI on-ball decision; nonzero = acted
 void Player_dribbleVector(World& w, int pid, std::int32_t dist, Angle a, std::int32_t out[4]); // 0x4BDCAC owner: Simulation.SimPlayers (pending) — EDX dist (<= 0x20, x2 if attr+0x10 && !(attr+0x40 & 0x40)), EBX angle, ECX out -> Math_polarRecord
 

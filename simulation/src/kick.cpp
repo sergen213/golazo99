@@ -318,7 +318,8 @@ int Kick_execute(World& w, int pid) { // 0x4D07B0 (EAX = player+0x190)
             else Player_assignControlToReceiver(w, r, p);                                  // 0x4528C4
         }
     }
-    // kick sound 0x4A2F20 and commentary 0x4D54F8 are presentation
+    Commentary_audioCall(w, 0x4A2F20, p); // 0x4D0A09 kick sound (rand2)
+    Commentary_kick(w, p, k.kind); // 0x4D0A17 -> 0x4D54F8
     w.emit(kickEvent(k.kind), P.team, p, k.kind, k.mode);
     if (p == w.pl.g6731f4) w.time.timer673210 = 0x14; // 0x4D0A20 (pointer never set: never true)
     Kick_clearPending(w, pid);

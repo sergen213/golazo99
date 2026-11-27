@@ -75,10 +75,18 @@ struct LocalRun {
     std::array<int, 2> firstPlayer{-1, -1};
 };
 
+// Controller Select table with `sides[i]` (-1 home, 0 none, 1 away) for device i (0 keyboard, then pads).
+std::vector<gameplay::ControllerRef> table(std::span<const std::int8_t> sides) {
+    gameplay::ControllerTable t;
+    for (std::size_t i = 0; i < sides.size(); ++i)
+        if (sides[i]) t.place(0, int(i), i ? 6 : 1, sides[i] > 0);
+    return t.bindings();
+}
+
 LocalRun localMatch(input::Input& in, std::span<const std::int8_t> sides, std::span<SDL_Joystick* const> pads, bool withInput, long ticks) {
     const gameplay::MatchSetup s = setup();
     std::vector<std::uint32_t> ids;
-    const auto humans = bindHumans(in, sides, ids);
+    const auto humans = bindHumans(in, table(sides), ids);
     MatchPlay m(gGame, s, humans);
     LocalRun out;
     for (std::size_t c = 0; c < humans.size() && c < 2; ++c) out.firstPlayer[c] = m.world().controllers[c].player - 1;
@@ -161,15 +169,17 @@ void lockstepMatch() {
     while (client.state() != net::State::Running) host.poll(ms()), client.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
     const auto recipe = gameplay::decodeNetRecipe(client.setup());
     CHECK(recipe && recipe->seed == 11);
-    const auto humans = netBindings(client.roster());
+    const auto controllers = rosterControllers(client.roster());
+    const auto humans = netBindings(controllers);
     CHECK(humans.size() == 2 && humans[0].team == 0 && humans[1].team == 1);
     const gameplay::MatchSetup rs = gameplay::netRecipeSetup(gameplay::Game::load(gGame), *recipe);
     MatchPlay hm(gGame, rs, humans), cm(gGame, rs, humans);
     const std::uint64_t end = ms() + 60000;
     while ((host.executed() < kTicks || client.executed() < kTicks) && ms() < end) {
         for (auto [s, m] : {std::pair{&host, &hm}, std::pair{&client, &cm}}) {
-            const net::Record rec{scriptPad(s->machine(), s->submitted())};
-            netAdvance(*m, *s, s->submitted() < kTicks ? &rec : nullptr, ms());
+            net::Record rec(net::kRecordWords);
+            rec[net::kPadWord] = scriptPad(s->machine(), s->submitted());
+            netAdvance(*m, *s, controllers, s->submitted() < kTicks ? &rec : nullptr, ms());
         }
         CHECK(host.state() == net::State::Running && client.state() == net::State::Running); // no desync reported
     }

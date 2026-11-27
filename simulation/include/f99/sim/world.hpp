@@ -12,6 +12,7 @@
 
 #include "f99/sim/aiscript.hpp"
 #include "f99/sim/anim.hpp"
+#include "f99/sim/commentary.hpp"
 #include "f99/sim/ball.hpp"
 #include "f99/sim/events.hpp"
 #include "f99/sim/fixed.hpp"
@@ -94,6 +95,10 @@ struct World {
     AnimShared anim{};                              // anim engine 0x65FFAC pool + clock (SpAnim, anim.hpp)
     ScriptEngine script{};                          // cut-scene engine 0x6632EC.. (aiscript.hpp)
     SeqTriggerState triggers{};                     // presentation-trigger table 0x66772C (aiscript.hpp)
+    CommentaryState commentary{};                   // sim-side commentary detectors (commentary.hpp)
+    Rand49715c rand2{};                             // front-end/audio rand stream 0x586860 (commentary.hpp)
+    // Speech/crowd engine the detectors call (commentary.hpp); null = silent. Not hashed.
+    CommentarySink* commentarySink = nullptr;
     std::vector<std::uint8_t> scriptArena;          // loaded .sci scripts, patched in place (hashed)
     std::vector<ScriptCamEvent> scriptCam;          // camera script events for the presentation (not hashed)
     std::vector<SimEvent> events; // not hashed

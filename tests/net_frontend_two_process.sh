@@ -1,11 +1,13 @@
 #!/bin/sh
 # Two fifa99 front ends on one machine go through the MLTIPLYR lobby (0x4FBA58): the host picks Network and INIT,
-# the client finds the game and JOINs, the host presses IC03 (start event 0x20000 -> both on MATCHSEL), then plays
-# Friendly -> FTEAM -> FSTADIUM -> FCONTROL -> FLOAD; its request becomes the session's Start and both run the
-# lockstep match headless. The final state hashes must match.
+# the client finds the game and JOINs, the host presses IC03 (start event 0x20000 -> the host starts the session and
+# both front ends run lockstep on its frames from Match Select on). The host plays Friendly -> FTEAM -> FSTADIUM ->
+# FCONTROL, where each machine's keyboard picks a side through the Controller Select table (host left = home, client
+# right = away, SM_CONTROLLER_SELECT 0x465EDA), then IC03 -> FLOAD: both request the same match on the same frame and
+# run it lockstep headless. Controller bindings, seed and the final state hashes must match.
 # Usage: net_frontend_two_process.sh <fifa99> <game dir> [direct|lan]
 #   direct: the client asks 127.0.0.1:PORT by unicast (--net-join); lan: LAN broadcast discovery only.
-# Every step waits for a state (log line, list rows, screen), not for a fixed time.
+# Every step waits for a state (log line, list rows, screen, table), not for a fixed time.
 exe=$1 game=$2 mode=${3:-direct}
 [ -n "$game" ] && [ -d "$game" ] || { echo "F99_GAME_DIR unset: skipping"; exit 77; }
 port=$((20000 + $$ % 20000))
@@ -15,8 +17,8 @@ mkdir -p "$dir/h" "$dir/c"
 common="--scene frontend --fe-start MLTIPLYR --game-dir $game --match-ticks 300 --net-port $port --width 320 --height 240"
 # GAML lists the games found (0x4FB3C4), NAM2 the machines of the joined game (0x4FB598); IC03 is enabled once two
 # machines are in and 0x32 cs passed.
-host='click:BTR1;wait:2;click:INIT;waitrows:NAM2,2,60000;sleep:700;click:IC03;waitscreen:MATCHSEL,10000;click:FRBN;wait:5;click:IC03;wait:5;click:IC03;wait:5;click:IC03;wait:10'
-client='click:BTR1;waitrows:GAML,1,60000;clickxy:160,228;wait:2;click:JOIN;waitscreen:MATCHSEL,60000;waitmatch:60000'
+host='click:BTR1;wait:2;click:INIT;waitrows:NAM2,2,60000;sleep:700;click:IC03;waitscreen:MATCHSEL,10000;sleep:300;click:FRBN;waitscreen:FTEAM,30000;click:IC03;waitscreen:FSTADIUM,30000;click:IC03;waitscreen:FCONTROL,30000;key:FEJ_LEFT;waitpicks:2,30000;click:IC03;waitmatch:60000'
+client='click:BTR1;waitrows:GAML,1,60000;clickxy:160,228;wait:2;click:JOIN;waitscreen:MATCHSEL,60000;waitscreen:FCONTROL,60000;key:FEJ_RIGHT;waitmatch:60000'
 join=
 [ "$mode" = direct ] && join="--net-join 127.0.0.1:$port"
 XDG_DATA_HOME="$dir/h" F99_CONFIG=/nonexistent "$exe" $common --fe-script "$host" --screenshot "$dir/host.png" > "$dir/host.log" 2>&1 &
@@ -34,8 +36,11 @@ wait $hpid
 hrc=$?
 h=$(grep -o 'state hash [0-9a-f]*' "$dir/host.log" | tail -1)
 c=$(grep -o 'state hash [0-9a-f]*' "$dir/client.log" | tail -1)
-echo "$mode: host ($hrc): $h; client ($crc): $c"
-if [ $hrc -ne 0 ] || [ $crc -ne 0 ] || [ -z "$h" ] || [ "$h" != "$c" ] ||
+hc=$(grep -o 'controllers .*' "$dir/host.log" | tail -1)
+cc=$(grep -o 'controllers .*' "$dir/client.log" | tail -1)
+echo "$mode: host ($hrc): $h, $hc; client ($crc): $c, $cc"
+if [ $hrc -ne 0 ] || [ $crc -ne 0 ] || [ -z "$h" ] || [ "$h" != "$c" ] || [ "$hc" != "$cc" ] ||
+   ! echo "$hc" | grep -q '^controllers m0s0hk0t1 m1s0ak0t1 seed' ||
    ! grep -q 'ran 300 ticks' "$dir/host.log" || ! grep -q 'ran 300 ticks' "$dir/client.log"; then
   echo "--- host"; cat "$dir/host.log"; echo "--- client"; cat "$dir/client.log"
   exit 1

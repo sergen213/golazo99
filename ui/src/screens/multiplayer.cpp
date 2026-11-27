@@ -267,6 +267,12 @@ void events(FrontEnd& fe) {
         case kEventStart: // 0x4E606C, then Match Select with the network game running
             fe.netGame->started = true;
             fe.net.gameRunning = true;
+            if (ss->isHost() && ss->state() == net::State::Lobby) { // the session runs from here: the front end goes lockstep
+                gameplay::NetRecipe r; // start setup: the host's input seed and options (FrontEnd::beginLockstep)
+                r.seed = fe.game().seed;
+                r.options.assign(fe.game().options.raw.begin(), fe.game().options.raw.end());
+                ss->start(gameplay::encodeNetRecipe(r));
+            }
             fe.gotoScreen("MATCHSEL");
             return;
         case kEventGone: break; // server: 0x4E5A30(1) [a machine lost its game; nothing for the UDP session to do]

@@ -69,7 +69,7 @@ bool Session::canSubmit() const {
 
 void Session::submit(Record pads) {
     if (!canSubmit()) return;
-    pads.resize(roster_[std::size_t(machine_)].sides.size());
+    pads.resize(kRecordWords);
     if (host_) {
         peers_[0].records[local_] = std::move(pads);
         ++local_;
@@ -337,7 +337,7 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
         }
     peer.remoteAck = std::max(peer.remoteAck, s->ack);
     if (host_) {
-        const std::size_t want = roster_[std::size_t(m)].sides.size();
+        const std::size_t want = kRecordWords;
         for (std::size_t i = 0; i < s->ticks.size(); ++i) {
             const std::uint32_t tick = s->first + std::uint32_t(i);
             if (tick < peer.ack || s->ticks[i].size() != 1 || s->ticks[i][0].size() != want) continue;

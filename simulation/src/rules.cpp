@@ -387,7 +387,7 @@ void Match_init(World& w, std::uint32_t seed) {
     w.teams[1].flags &= ~0x400u;
     Match_handicap(w, w.opt.skillLevel);
     m.f27c = 0x8e;
-    (void)w.rng.next(); // FUN_0046A704: commentary timer DAT_0058F864 = rand & 0xF (presentation)
+    Commentary_matchInit(w); // 0x454847 -> 0x46A704 (draws Rng for 0x58F864)
     // Match_run 0x40A414: period table mode from the game mode.
     int mode = 0;
     const u32 gm = static_cast<u32>(w.opt.gameMode);
@@ -443,6 +443,7 @@ void Match_startPeriodIndex(World& w, int index) {
     Match_selectEventDispatcher(w, p.type);
     w.emit(EventType::PeriodStart, p.kickoffTeam, -1, index, p.type);
     Match_dispatchEvent(w, 0, p.kickoffTeam);
+    Commentary_periodInit(w); // 0x454CC2 -> 0x46A760
 }
 
 void Match_resetPhase(World& w) {
@@ -1656,6 +1657,7 @@ int seqSubstitution(World& w) {
     m.flags278 |= 4;
     const int p = w.teams[t].players[idx];
     m.subPlayer = p;
+    Commentary_audioCall(w, 0x480570, p); // 0x472052 substitution line
     Player_setState(w, p, 0x186, 0, 0, false, true); // 0x4BDCD8(EDX 0x186, EBX 1, ECX 0, 0, 0)
     return 1;
 }
@@ -1735,7 +1737,8 @@ void seq9PeriodEnd(World& w) { // 0x4723F8
         keepersReleaseAll(w); // 0x470188
         Referee_onPhase_470C80(w, m.nextPhase);
         Match_setPhase(w, m.nextPhase, m.endTeam);
-        SeqTrigger_fire(w, 9); // 0x47248C
+        Commentary_periodEnd(w); // 0x472482 -> 0x46A7D4
+        SeqTrigger_fire(w, 9);   // 0x47248C
         w.emit(EventType::PeriodEnd, m.endTeam, -1, m.nextPhase, m.periodType);
         if (m.nextPhase == 0x10 || m.nextPhase == 0x11) w.emit(EventType::MatchEnd, m.endTeam, -1, m.score[0], m.score[1]);
         if (w.opt.gameMode != 0 && w.opt.gameMode != 6 && (m.phase == 0x10 || m.phase == 0x11))
@@ -2097,6 +2100,7 @@ void seq5FoulAndBooking(World& w) { // 0x4732A8
             return;
         }
         Team_sendOff(w, t, w.players[p].index);
+        Commentary_ringClear(w); // 0x47361F
         if (w.opt.gameMode != 1 && Team_tooFewPlayers(w, t)) {
             m.flags278 &= ~0x4000u;
             ffOff(w, 3);
@@ -2124,6 +2128,7 @@ void seq6Offside(World& w) { // 0x4736F8
     if (m.seqStep == 0) {
         Match_setPhase(w, 0xb, m.phaseTeam);
         if (m.offender >= 0) w.emit(EventType::ActionKind, -1, m.offender, 8); // 0x473730 0x4D45A0 -> 0x505084(offender, 8)
+        Commentary_foul(w, m.offender); // 0x473730
         m.f294 = m.offender;
         refApproachFoulSpot(w);
         SeqTrigger_fire(w, 8); // 0x47379A

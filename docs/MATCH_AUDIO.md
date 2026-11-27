@@ -105,23 +105,31 @@ Player name clip = `(flags & 0x80) >> 7`. If any part is missing the whole phras
 Name-only API 0x434A04 (`sayName`): kind 0/1 = PLAYERS clip 0/1 in mode 0, kind 2 = STITCHED name
 in mode 2 (tables 0x433DF0 / 0x433DFC / 0x433E00).
 
-**Crowd duck** before every phrase (0x4A38F8 -> 0x43506C): cut = `40 + (L - c0) * 20 / (c1 - c0)`
-with the crowd level L clamped to [c0, c1] = AUDSFX[0xC2], [0xC3] (20, 100), i.e. 40..60 %; 40
-with the ball in a penalty area (0x455D98 *[inferred: penalty-area test]*). Fade down 0x24 frames,
-back 0x5A frames after the speech. The extra cases for flags 0x667308/0x667334/0x667368/0x66730C
-(10, 15, 30 %) are not modelled.
+**Crowd duck** before every phrase (0x4A38F8 -> 0x43506C, traced): cut = `trunc(40 + (L - c0) * float(20 /
+(c1 - c0)))` with the crowd level L clamped to [c0, c1] = AUDSFX[0xC2], [0xC3] (20, 100), i.e. 40..60 %; 40
+with the ball in a penalty area (0x455D98: |z| > penalty line && |x| < penalty half width, strict). The
+commentary flags override it: 0x667308 or 0x667334 -> cut 10 and speech +30 %, 0x667368 -> 15 / +15 %,
+0x66730C -> 30 / +0 % (sim `CommentaryState` f308 / f334 / f368 / f30c). The commentary stream volume becomes
+`min(127, v + v * boost / 100)` with v = 0x4354D0(3, 100). Fade down 0x24 frames, back 0x5A frames (SND ticks
+= 100 * frames / 60) through the global channel-volume factor 0x62C514 (0x43577C ramp, 0x4356CC service;
+0x4350E4 starts the down ramp with the first queued fragment, 0x435124 the release when nothing plays):
+crowd bed (`CrowdVolume` = 0x4354D0(0, base)), crowd sequences, chants and ball / player SFX are all scaled
+by it (channel 0 uses the current factor, channels 1 / 2 the target, table 0x4354B8). Nothing in training.
 
 ## Detectors
 
 | Sim event | Exe routine | Behaviour |
 |---|---|---|
 | goal | 0x4D7FE8, 0x4A2CD4, 0x4D8BC8, 0x4D9000 | crowd jump 0x4A2CD4: 100 + event 2; own goal 80 + events 2, 4; away scorer (team index 1) 90 + events 2, 0xC. Open-play branch 0x4D8AB7: speed < 8.0 and height < 0x30 -> candidate 0x1F8 (+0x25) and pick; speed >= 27.0 -> 0x1EE (+0x1B); speed >= 15.0, lateral >= 0x1C8+0x20, not a keeper -> 0x1F3 (+0x20); distance >= 0x4B0 or speed >= 25.0 -> 0x1ED (+0x1A); always 0x1EC (+0x1A). Shot distance >= 0x690 -> 0x1F7 (+0x24) *[inferred: branch not decoded]*. Then 48 % (`rand%100 < 0x30`): stitched scorer name (mode 2) followed by "Nth goal" 0x3E0..0x3E5 (table 0x4D549C) unless the scorer's side now leads/trails by more than one, then group 0xF (second goal) or 0x1A; otherwise pick. The cup/score special cases (`DAT_0065F284`, mode 6, 0x667015 branches) are not modelled. |
-| save / catch | 0x4D7218 | keeper SFX by outcome (0x4D7B84: 0x1B/3/0x21/4), crowd set to 80 (0x4A2D68), jump table 0x4D71EC: 0/1/3 -> [0x34 long range], crowd event 6, 0x3EF (+0x37), 0x3F2 (+0x38); 2/4 -> 0x3EE (+0x33); 5 -> crowd event 6, [0x430], 0x3EE; 6 -> 0x3F8 (+0x3C); 7 -> 0x3F4; 8 -> 0x3EB; 9 -> 0x3F9; pick; crowd event 0xE/5. The outcome code comes from the keeper state (callers 0x5390D9 10, 0x53A59B 8, 0x53AE24 4, 0x53C0B4 6, 0x53C45C 7); without one, save = 0 and catch = 4 *[inferred]*. History-ring (0x50510C) conditions are not modelled. |
+| save / catch | 0x4D7218 | keeper SFX by outcome (0x4D7B84: 0x1B/3/0x21/4), crowd set to 80 (0x4A2D68), jump table 0x4D71EC: 0/1/3 -> [0x34 long range], crowd event 6, 0x3EF (+0x37), 0x3F2 (+0x38); 2/4 -> 0x3EE (+0x33); 5 -> crowd event 6, [0x430], 0x3EE; 6 -> 0x3F8 (+0x3C); 7 -> 0x3F4; 8 -> 0x3EB; 9 -> 0x3F9; pick; crowd event 0xE/5. Event-driven: the detector is called by the keeper states with (EAX keeper, EDX kind, EBX flag): 0x5390D9 (0xA, 0), 0x53A59B (0, 2), 0x53AE24 (4, ?), 0x53B49A (1, ?), 0x53C0B4 (6, 2), 0x53C45C (7, 0); the sim does not raise it synchronously yet (docs/SIMULATION_STATUS.md "Commentary detectors"), so `MatchEvent::outcome` defaults to save 0 / catch 4 and its 0x50510C conditions are not read. |
 | foul | 0x4D9D20 | class 2 -> 0x19F (+0x3D); else [0x19C on a keeper] 0x19E; pick. Whistle 0x22 (seq 0x47334C). |
 | yellow / red card | 0x4D9D20 card branch | second booking -> say 0x3E9; else 0x1A1 / 0x1A0 (both mode 2 in the table). |
 | post / crossbar | 0x4D930C / 0x4D9564 (from ball-out check 0x47576C) | thud kind 0x1A; in open play crowd event 6, post 0x383 + 0x29, bar 0x37F; pick. |
-| possession | 0x505268 | name the new carrier (`sayName` kind 0) when >= 300 frames since the last speech, outfield player, and the attacking-half flag changed or a new player, with 180-frame name gap, 85 % for a carrier in his own half; success sets 0x6673F4. *[inferred: kind 0, keeper exclusion for `[p+8]`, half side]* |
-| pass, cross, shot, header, clearance, keeper kick/throw | 0x4A2F20 | ball sound: header 0x2B; strong kicks (power >= 0x1E0) kinds 25+level, others 20+level (0x13 -> 50 % 0x2C); level = 0x4A3140 over AUDSFX 0x134 rows. Power = player +0x198 (`MatchEvent::kickPower`). |
+| carrier naming | 0x505268 (called by the sim's possession tracker 0x46A9C4 / run detector 0x4D9968 through `CommentarySink::nameCarrier`) | a new player resets the attack flag 0x6673F8 and the last player 0x6673FC. Nothing for a keeper (+0x008 == 0), with 0x667308 set, in the first 5 of 0xA8C period-time units (`elapsed * 0xA8C / duration`), or < 300 frames after the last speech. Flag 1: same player and `(z + 0x65F3EC[side] >= 0) != side`, or `(z - 0x65F3EC[side] >= 0) != side` inside a penalty area; otherwise none inside a penalty area, flag 0 outside. Same flag and same player as 0x667400: nothing; flag 0 needs 180 frames since the last name; the same player within 180 frames: flag restored; a new player with flag 0 at `rand % 100 < 0x55`. Duck 0x4A38F8, `sayName(kind = flag)`; success sets 0x6673FC / 0x667400 / 0x6673F4, failure restores the flag. |
+| kick | 0x4A2F20 (Kick_execute 0x4D0A09, `CommentarySink::call`) | kick request +0x190: header animation 0xB8 / 0xBA / 0xBB (+0x40) or kind 9 / 10 (+0x50) -> 0x2B. Kind 4 -> 0x4A12C6[0x4A3140(0x72, 9)]; kind 2 or power (+0x198) < 0x1E0 -> 0x4A12C0[0x4A3140(power, 0)]; power > 0x240 in a penalty area with ball flag 4 -> sound 0 and 0x4A3128 (sound 0x24) queued 20 frames later; else 0x4A12CA[0x4A3140(power, 3)]. 0x13 -> 0x2C at `rand & 1`. Kind 3 with `(z + 0x65F3EC[side] >= 0) != side`: crowd event 9. Sounds 0x13 / 0x2C add 0x4A12A6[rand % 7] at `rand % 100 <` AUDSFX u16 0x166 (0x168 when the newest ring entry is the kicker's kind 0xD). Without a world (tools, tests) the event-driven approximation 0x2B / 20+level / 25+level remains. |
+| player thuds | 0x4A2DB0 (0x535725), 0x4A2E20 (0x5343A6 ...), 0x4A2EA8 (0x534D89) | at the player's posI: 0x4A129E[rand % 3] then 0x4A12A6[rand % 7] at `rand % 100 <` AUDSFX u16 0x164; 0x4A2E20 adds 0x25; 0x4A2EA8: 0x4A12B6[rand % 5]. |
+| bounce | 0x4A2ED4 (Ball code) | apex 0x667018 > 4 -> 0x4A1298[0x4A3140(apex, 6)] at the ball; the sim clears the apex. |
+| substitution | 0x480570 (0x472052) | team block 0x66714C + team * 0x114 += 1; with none pending (0x66731C) queue 0x4805B0 in 0xB4 frames: unless the last group is 0x434..0x438, candidates 0x48033E[n] = {0, 0x435, 0x437, 0x438} for an outfield player (n < 3, or n == 3 with 3 allowed substitutions 0x65EEE8) or 0x436 for a keeper, then 0x434; pick. |
 | kick-off / period end / offside | rules sequences | whistle 0x22 (0x4731CB), 0x23 (0x47226B), 0x22 (0x4736F8). |
 
 Phrase semantics (what is said) are not transcribed; group numbers are the exe's.
@@ -148,13 +156,13 @@ next one); C 0x4A1DB4 (shoot-out, unreachable: no period selects mode 2); D only
 end in the possession jump 0x4A19D8 (ported): level > 20, not yet jumped (0x66739C), holder 0x669254 (else
 the previous holder 0x669258), phase 9, and ball flags & 4 or goal marker 0x669070 in the ball forecast
 (0x4760B4) or ring kind 5 for the holder → level 100 (ring kind 7) else 30 %, crowd state 1.
-**Action-history ring** 0x505084 (5 × {u16 kind, pid}, index 0x666FE8 area; lookup 0x50510C with n = 1):
-the sim emits `EventType::ActionKind` at its writer sites (0x475333 kind 0 possessor, 0x4752AC append,
-0x53F29B 3 (+ crowd event 0), 0x53992F 0xE, 0x4D4400 7, 0x5371EF 9, 0x537A45 / 0x537F8C 5 / 6, 0x538691
-0xD, 0x4D45A0 offside 8); a new pid with player slot != 0 clears 0x66739C (0x505188), kind 0xF is sticky.
-Not ported (commentary detectors, not modelled): writers in the 0x4D54F8 tree (kinds 4, 2, 1, 0xC, 0xB via
-0x4D55A0 / 0x4D5754), 0x4D6054 / 0x4D61BC / 0x4D6364 (0xF, 0; from sim 0x53F75C) and 0x4D9968 (0xA, from
-0x46A9C4). The goal jump 0x4A2CD4 sets 100, own goal (0x65F284) 80 + events 2, 4; its argument is the
+**Action-history ring** 0x505084 (5 × {u16 kind, pid}, index 0x667010; lookup 0x50510C with n = 1): with the
+commentary sink (below) the ring and the latch 0x66739C live in the sim's `CommentaryState` (ring, f39c),
+written by its own sites and the 0x4D54F8 / 0x4D6054 / 0x4D61BC / 0x4D9968 detectors; the Director only
+reads them. Without a world (tools, tests) it keeps a copy fed by `EventType::ActionKind` (0x475333 kind 0
+possessor, 0x4752AC append, 0x53F29B 3 (+ crowd event 0), 0x53992F 0xE, 0x4D4400 7, 0x5371EF 9, 0x537A45 /
+0x537F8C 5 / 6, 0x538691 0xD, 0x4D45A0 offside 8); a new pid with player slot != 0 clears 0x66739C (0x505188),
+kind 0xF is sticky. The goal jump 0x4A2CD4 sets 100, own goal (0x65F284) 80 + events 2, 4; its argument is the
 scorer's team index ([[0x65F288 + 0x20]]): 1 (away) gives 90 + events 2, 0xC; crowd state 1.
 
 **Crowd events** 0x4A2BC4(e): skipped inside the per-event class gap (class AUDSFX u8 0xEA + e, gaps
@@ -185,10 +193,9 @@ wander between the CRD groups, docs/formats/CRD.md); c = (ambience · 154 + cont
 level = level curve[c] · master >> 23 (SNDvoicevol 0x52A030 → voice level · patch volume / 127), bend =
 bend curve[c] (0x52A160 → 0x54FE30: cents = fine + (bend − 64) · range >> 6). The ambience's random draws
 (0x52A840, rand 0x49715C on the sound thread) use a separate stream: the original interleaving with the game
-thread is timing-dependent. The speech duck (0x43577C ramps the channel-volume factor 0x62C514) is still a
-gain ramp on the layers *[approximation]*. Output: the exe's mixer saturates to ±32767 (0x5511D5..0x551289),
-as `renderOffline` does; with the master volume the seed-1 match has 24 clipped samples (was 300 when the
-loops ran at curve / 127), where crowd sequences, bed and speech peak together. Chants: below.
+thread is timing-dependent. The speech duck reaches the bed through the channel-volume factor: `CrowdVolume`
+(0x432EE0 = SNDcrowdvol(0x4354D0(0, base))) sets the master at once (state 2, 0x49D3AA), as traced. Output:
+the exe's mixer saturates to ±32767 (0x5511D5..0x551289), as `renderOffline` does.
 
 ## Chants (ported)
 
@@ -241,11 +248,19 @@ FX-bus send (· SNDfxmasterlevel 0x6828D0 / 127², 0x52994B), and the game sets 
 0x55C170: L = R = level; pan < 64 → R = pan · level >> 6; pan > 64 → L = (127 − pan) · level >> 6 (centre =
 full level on both sides). The software mixer (0x552DDE, flag 0x57F3C0 clear) multiplies samples by L / 127
 and R / 127 (float 0x5A0310 = 1/127; mix loop 0x552E6E). The Player plays each voice as two hard-panned
-sources (left / right sample channel) with exactly these gains; pitch via `Mixer::setPitch` *[equal-tempered
-cents → rate inferred]*. The level slide of ±1 per mixer block (0x52BEB3) is not modelled.
+sources (left / right sample channel) with exactly these gains. Pitch: cents → rate 0x54FDC0 = table 0x5A01AB
+(258 entries, 0x1000 = unity) `pitchRate`, applied as `Mixer::setPitch(rate / 4096)`. The level slide 0x52BEB3
+(mixer channel 0x687C40 + v * 0xDE4: 0x52C064 sets L / R targets [+4] / [+5] with steps ±1 [+6] / [+7], one
+step per output block of 1 << [0x6829E3] frames) is not reproducible: OpenAL applies its own gain smoothing to
+every gain change; level jumps of up to 127 steps (≤ 5.8 ms at 22 kHz) are therefore OpenAL's ramp, not the
+exe's.
 
-**Crowd mode machine**: init 0x4A1498 at the period-0 start only (0x454CC2, `0x65F224 == 0`) → mode table
-0x4A12D0[0] = 0 (the table is {0, 1, 1, 1, 2}, but later periods never re-init, so mode C is unreachable);
+**Crowd mode machine**: init 0x4A1498 at every period start (0x46A760 from 0x454CC2) → mode table
+0x4A12D0[0x65F224] = {0, 1, 1, 1, 2} through the setters 0x4A12D8, shout timers 0x6673CC / 0x6673D0 = 0,
+0x667394 = 0, pre-roar 0x667399 = 2, then 0x4A24A0: chant callback A's second wait (AUDSFX u32 0x08 / 0x0C)
+becomes (a + 15) * 60 / (b + 15) * 60 frames by competition (0x4A2570): game mode 5 with competition 0 / 2 →
+(10, 18) when a team's setup flags 0x65F070 + t * 0x134 have bit 0x40 or 1, else (12, 20); mode 4 or 5 with
+competition 1 / 3 → stage 0x65EF34 6 / 7 (12, 18), 8 (10, 15), else (12, 20); other modes (12, 25);
 crowd state 0x667398 = 1. Per frame 0x4A18F8: mode 0 → 1 when phase 0x65F22C = 9, modes 1/2 → 3 at phase
 0x10/0x11. Setters: 0x4A1508 (A) callback state 0x6673B8 = 0, chant state 0, next type 2, one-shot handlers
 for presentation triggers 0x23 / 0x24 (0x474B04; they set 0x6673D9 bit 0 / 1); 0x4A1598 (B) 0x6673BC = now,
@@ -254,10 +269,11 @@ for presentation triggers 0x23 / 0x24 (0x474B04; they set 0x6673D9 bit 0 / 1); 0
 
 **Chant callbacks** (0x6673B4, timers in frames 0x6673AC, AUDSFX offsets = address − 0x58F688):
 A 0x4A2048: st0 → st2 after rand[0x00, 0x04] (0x4A22B4); st1 → st2 after rand[0x08, 0x0C] (0x4A22F0);
-st2 → chant hold rand[0x38, 0x3C] when the timer expired and !(0x6673D9 & 2). B 0x4A20BC: ball in play
-(0x455D98: |z| ≤ halfLength and |x| < halfWidth) outside phase 3 accumulates frames 0x65F1E0; above 0xF0
-once → fade(0x1A4) (flag 0x5872E8, reset when the ball is out or phase 3); st1 → 0x4A22F0; st2 → chant
-hold rand[0x18, 0x1C] once the timer expired while the ball is out or phase 3; st3 → st4 after rand[0x28,
+st2 → chant hold rand[0x38, 0x3C] when the timer expired and !(0x6673D9 & 2). B 0x4A20BC: ball in a
+penalty area (0x455D98(0x669148): |z| > penalty line and |x| < penalty half width, strict) outside
+phase 3 accumulates frames 0x65F1E0; above 0xF0 once → fade(0x1A4) (flag 0x5872E8, reset outside the areas or
+in phase 3); st1 → 0x4A22F0; st2 → chant hold rand[0x18, 0x1C] once the timer expired while the ball is outside
+the areas or phase 3; st3 → st4 after rand[0x28,
 0x2C]; st4 → chant. D 0x4A21EC: st0 → st2 after rand[0x30, 0x34], type = leader (0x46D2C8, draw → home);
 st2 → chant hold rand[0x40, 0x44]. Trigger 0x4A2374(hold): fade-in rand[0x10, 0x14], fade-out
 rand[0x20, 0x24], volume u16 0x48 (= 45; a +20/+10 boost for state 4 is computed and discarded at
@@ -274,12 +290,35 @@ after; COMO RMS 1897. Differences: bank loads take no time.
 
 ## Ball sounds (traced)
 
-0x4A2818(position, kind): per-kind minimum gap from the class AUDSFX[0xFC + kind] (gaps 0x4A1230:
-0, 15, 20, 30, ... frames); volume = `vmax - (vmax - vmin) * distance / 0x9C0` clamped
-(AUDSFX 0x160/0x162; listener at the centre spot instead of the camera *[inferred]*), x 70..100 %
-by ball height for kinds 0-2/0x11/0x12 (0x4A2B70 *[interpolation inferred]*), x per-kind gain
-AUDSFX[0x16A + 2*kind] %, x master AUDSFX[0x1D8] %; pan from ball x *[inferred]*. The Mixer has no
-panning, so pan is reported but not rendered.
+0x4A2818(position, kind): per-kind gap `now - last >= 0x4A1230[AUDSFX u8 0xFC + kind]` (0, 15, 20, 30, ...
+frames; times zeroed by 0x4A1418); listener = camera [0x5A3E4C] eye (+0x9C, 0x45A400) and yaw (+0x94).
+Volume 0x4A2A7C: `u16(vmax - (vmax - vmin) * Math_length(dx, dz) / 0x9C0)` (0x479570), then below vmin → vmin,
+above vmax → vmax (a negative value wraps to vmax), AUDSFX 0x160 / 0x162. Kinds 0-2 / 0x11 / 0x12: ×
+0x4A2B70(70, 100, lo, hi, h) % = `70 + round((min(h, hi) - lo) * ((30 << 16) / (hi - lo)) >> 16)` (16.16, no
+lower clamp), h = max(apex 0x668470, ball y), (lo, hi) = 0: ([0x14C], 0x140), 1: ([0x150], [0x14C]), 2:
+([0x154], [0x150]), 0x11: ([0x158], 0xA0), 0x12: ([0x15C], [0x158]). Then × AUDSFX u16 [0x16A + 2 * kind] %, ×
+[0x1D8] %. Pan 0x4A2AD8: `a = (atan2_16(dz, dx) + 0x4000 - yaw) & 0xFFFF`, signed, folded to ±0x4000 (a >
+0x4000 → 0x8000 − a, a < −0x4000 → −(a + 0x8000)); ±0x2000 and beyond → ±60, else `(a + 0x2000) * 120 / 0x4000
+- 60`. Callback 0x5872C0 = 0x433C30(GAME, kind, vol, pan): vol' = 0x4354D0(0, vol) (duck factor), nothing when
+≤ 0, pan byte `(pan + 100) * 127 / 200`. Whistles 0x4A273C: vol = AUDSFX [0x16A + 2 * patch] * [0x1D8] / 100,
+pan 0, through 0x433C18. Player shouts (PLRS, 0x4A171C): 0x433C30 draws the patch again (`rand % 17`) and after
+the play gives the voice a 3D angle 0x49E870(0x433CDC = {0x2000, 0x6000, 0xA000, 0xE000}[rand & 3] + rand %
+0x1001 − 0x800). Player (one-shot 0x49A760): level = vol · patch volume · velocity 0x7F … / 127³ (as the SND
+voices), pitch cents = fine − (root − 0x3C) · 100, balance 0x55C170 of patch pan + pan byte − 64; with an angle
+0x55C200: s = sin table 0x582EB4[quarter index of angle >> 6] (negative for bit 9), L = (0x10000 − s) · level
+>> 16, R = (0x10000 + s) · level >> 16, each ≤ 127.
+
+## Commentary sink (sim ↔ audio)
+
+`DirectorSink` (match_audio.hpp) implements `sim::CommentarySink`: SimRunner calls it synchronously in exe
+order and the Director draws rand 0x49715C from `World::rand2` (seeded with the stream after the audio loader
+0x40A5D4). Before every call the events the sim raised since the previous call go to the Director, so event
+handlers and sink calls keep the exe's interleaving of draws; the rest are handed over after the tick.
+MatchPlay always runs it (sim state depends on rand2), so every lockstep peer / replay needs the same seed.
+Calls: 0x46A4F4 (`loadReset`: 0x4A1114, 0x503F2C, 0x4A1418, 0x505240), 0x46A704 (0x4A1114), 0x46A760
+(`periodStart`), 0x4A16E0 (`frame` → `simFrame`), 0x505268, 0x4A2F20, 0x4A2DB0 / 0x4A2E20 / 0x4A2EA8,
+0x4A2ED4, 0x480570 + queue callback 0x4805B0, queue callback 0x4A3128; candidates / pick / say / crowd event
+/ last group. The match intro 0x46B0BC runs after SimRunner (Match_run 0x40A4AB, after the second 0x46A4F4).
 
 ## Tool
 
@@ -296,7 +335,9 @@ fragments is ~9000 against ~5000 for crowd-only stretches.
 
 ## Not modelled
 
-Speech deferral while `DAT_00667368` is set (0x5043BC / 0x504348), the score-line fallback
-0x46CAA0, pre-match/half-time summaries (0x46B7F4, 0x46C4E4..0x46CC44), set-piece/dribble/chance
-detectors (0x4803E0, 0x48082C, 0x4D444C..0x4D7116, 0x4D9968), the action-history ring 0x505084
-conditions.
+Speech deferral while `DAT_00667368` is set (0x5043BC / 0x504348), the score-line fallback 0x46CAA0,
+pre-match/half-time summaries (0x46B7F4, 0x46C4E4..0x46CC44, period-end table 0x46C704..0x46B2E6), the
+score-line / clock speech 0x4806EC / 0x48082C, the shoot-out line 0x4803E0 and the AI-script sound executor
+0x463004 (table 0x462F8C → 0x4A316C..0x4A38C8, 0x46D314, 0x4D9F10 / 0x4D9F38, 0x4D53CC..0x4D545C, 0x4D9D20):
+`DirectorSink::call` returns 1 for them without drawing rand2, so the exe's draws there are missing from the
+shared stream. The save / catch detector 0x4D7218 is still event-driven (see the table).

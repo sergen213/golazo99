@@ -39,8 +39,11 @@ struct HumanBinding {
 
 class SimRunner {
 public:
+    // sink / rand2: the commentary engine and the 0x49715C stream state at match load (commentary.hpp); both
+    // are in place before Match_init (0x46A704) and the match load 0x46A4F4 run.
     SimRunner(const MatchData& data, const Options& opt, std::uint32_t seed,
-              std::span<const HumanBinding> humans = {});
+              std::span<const HumanBinding> humans = {}, CommentarySink* sink = nullptr,
+              const Rand49715c& rand2 = Rand49715c{});
     World& world() { return w_; }
     const World& world() const { return w_; }
     // Set the pad state a controller presents from the next tick on (Input_readPadBits source).

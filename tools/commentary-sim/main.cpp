@@ -165,6 +165,7 @@ int main(int argc, char** argv) {
         opt.cupFinalAltClips = script.num("altClips", 0) != 0;
         opt.cupFinalAltGroups = script.num("altGroups", 0) != 0;
         Director dir(data, teams, opt);
+        dir.intro(); // Match_run 0x40A4AB
 
         std::uint32_t end = std::uint32_t(script.num("end", 0)), frame = 0;
         auto* ev = script.get("events");
@@ -213,12 +214,14 @@ int main(int argc, char** argv) {
             std::printf("%02u:%05.2f %6u %-11s ", e.frame / 3600, double(e.frame % 3600) / 60.0, e.frame, cueName(e.cue));
             switch (e.cue) {
             case Cue::Speech: std::printf("%s len %u%s", label(e.frag).c_str(), e.frames, e.cancelled ? " CANCELLED" : ""); break;
-            case Cue::Sfx: std::printf("%s patch %d gain %.2f pan %.2f", e.bank ? "PLRS" : "GAME", e.value, double(e.gain), double(e.pan)); break;
+            case Cue::Sfx: std::printf("%s patch %d vol %d pan %d angle %d", e.bank ? "PLRS" : "GAME", e.value, e.vol, e.panByte, e.angle); break;
             case Cue::Whistle: std::printf("GAME patch %#x", unsigned(e.value)); break;
             case Cue::Crowd: std::printf("level %d (controller %d)", e.value, e.value * 511 / 100); break;
             case Cue::CrowdEvent: std::printf("event %d", e.value); break;
-            case Cue::Duck: std::printf("crowd -%d%%", e.value); break;
+            case Cue::CrowdVolume: std::printf("crowd volume %d", e.value); break;
+            case Cue::SpeechVolume: std::printf("speech volume %d", e.value); break;
             case Cue::SpeechStop: break;
+            default: std::printf("value %d", e.value); break;
             }
             std::printf("  [%s]\n", e.why.c_str());
         }

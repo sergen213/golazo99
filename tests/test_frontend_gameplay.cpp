@@ -95,7 +95,7 @@ static void original() {
             CHECK(t.trophyState == (isHuman ? 2 : 0));
             if (isHuman) CHECK(t.competition.type() == 0x17 && t.trophyTeam == champion && t.simCompetitionStage == 8 && t.competition.object[4 + 0x34E] == 7);
             if (isHuman) { // 0x52DB27: presentation match options; type 0x17 keeps game mode 5 (type 19, 0x52E280)
-                t.selection.sides[0].team = t.selection.sides[1].team = int(t.data.teamIndex(champion));
+                t.selection.sides[0].matchTeam = t.selection.sides[1].matchTeam = int(t.data.teamIndex(champion));
                 const auto o = makeMatchSetup(t).options;
                 CHECK(o.presentationMode == 1 && o.presentationResult == 2 && o.gameMode == 5 && o.competitionStage == 8 && o.competitionKind == 3);
             }

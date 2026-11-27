@@ -196,9 +196,13 @@ int main() {
         Director e(data, teams(), q);
         CHECK(e.remap(0x275) == 0x276 - 99 && e.remap(0x207) == 0x203 && e.remap(0x10) == 0x10);
     }
-    // Events: a goal raises the crowd to 100 and requests commentary; a foul whistles (0x22).
+    // Events: a goal raises the crowd to 100 and requests commentary; a foul whistles (0x22). The whistle volume is
+    // AUDSFX 0x16A + 2 * 0x22 * master 0x1D8 / 100 (0x4A273C); a zero volume plays nothing (0x433C30).
     {
-        Director d(data, teams());
+        auto wd = data;
+        wd.audsfx.assign(0x200, 0);
+        wd.audsfx[0x16A + 2 * 0x22] = 100, wd.audsfx[0x1D8] = 100;
+        Director d(wd, teams());
         MatchEvent k;
         k.ev = {.frame = 100, .type = f99::sim::EventType::KickOff, .team = 0};
         d.onEvent(k);
@@ -209,12 +213,16 @@ int main() {
         d.onEvent(goal);
         auto crowd = std::find_if(d.timeline().begin(), d.timeline().end(), [](auto& e) { return e.cue == Cue::Crowd && e.value == 100; });
         CHECK(crowd != d.timeline().end() && crowd->frame == 4000);
-        CHECK(!speech(d).empty() && speech(d).front().frame == 4000);
+        auto sp = speech(d);
+        CHECK(std::any_of(sp.begin(), sp.end(), [](auto& e) { return e.frame == 4000; }));
         MatchEvent f;
         f.ev = {.frame = 9000, .type = f99::sim::EventType::Foul, .team = 1, .player = 15, .a = 2, .b = 9};
         d.onEvent(f);
         CHECK(std::any_of(d.timeline().begin(), d.timeline().end(), [](auto& e) { return e.cue == Cue::Whistle && e.value == 0x22 && e.frame == 9000; }));
     }
+    // Cents -> rate 0x54FDC0 (table 0x5A01AB, 0x1000 = unity): an octave doubles / halves.
+    CHECK(f99::audio::match::pitchRate(0) == 0x1000 && f99::audio::match::pitchRate(1200) == 0x2000 &&
+          f99::audio::match::pitchRate(-1200) == 0x800);
     std::puts("test_match_audio: ok");
     return 0;
 }

@@ -20,7 +20,13 @@ inline constexpr int kMaxPads = 4;         // devices per machine (machine block
 inline constexpr std::size_t kMaxPacket = 1200; // stays below common path MTUs
 inline constexpr std::uint8_t kNoMachine = 0xFF;
 
-using Record = std::vector<std::uint32_t>; // one machine's pad words (one per local device with a side) for one tick
+// One machine's record for one tick (the exe's 0x12-byte record 0x6605F4, built per input mode by 0x48110C /
+// 0x481264 / 0x48135C): [0] front-end button word (FEJ bits), [1] pointer, [2] character word, [3] hotkey index,
+// [4 + s] the word of device slot s (s 0..3: in Controller Select the 0x480D24 slot words, in a match the pad word
+// of the device bound to entry s, Input_readPadBits 0x4664F8). Always kRecordWords long.
+inline constexpr int kRecordWords = 8;
+inline constexpr int kPadWord = 4; // index of slot 0's word
+using Record = std::vector<std::uint32_t>;
 using Frame = std::vector<Record>;         // the records of all machines for one tick, in machine order
 
 // Event: the 4-byte event word of net commands 0x1A / 0x1C (type 2, 0x458518): MLTIPLYR lobby signals

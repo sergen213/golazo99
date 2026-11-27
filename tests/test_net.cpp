@@ -60,7 +60,7 @@ void protocol() {
     auto hb = encode(p);
     hb.back() = 5; // side 5
     CHECK(!decode(hb));
-    p.body = Sync{0, {}, 0, 0, {Frame{Record(5, 1)}}, {}}; // 5 pads > kMaxPads
+    p.body = Sync{0, {}, 0, 0, {Frame{Record(kRecordWords + 1, 1)}}, {}}; // longer than a record
     CHECK(!decode(encode(p)));
 
     const std::vector<RosterEntry> roster{{"A", {0}}, {"B", {1, 0}}};
@@ -104,9 +104,8 @@ void run(std::vector<Peer*> peers, std::uint32_t ticks, std::uint64_t limitMs = 
         for (Peer* p : peers) {
             p->s.poll(ms());
             if (p->s.submitted() < ticks && p->s.canSubmit()) {
-                Record r;
-                for (std::size_t k = 0; k < p->s.roster()[std::size_t(p->s.machine())].sides.size(); ++k)
-                    r.push_back(padOf(p->s.machine(), p->s.submitted(), int(k)));
+                Record r(kRecordWords);
+                for (std::size_t k = 0; k < r.size(); ++k) r[k] = padOf(p->s.machine(), p->s.submitted(), int(k));
                 p->s.submit(r);
             }
             while (auto f = p->s.nextFrame()) {
@@ -201,7 +200,11 @@ void stallAndDesync() {
     // Stall: without the client's records the host submits `lead` records and then stops; no frame runs.
     for (int i = 0; i < 20; ++i) {
         host.s.poll(ms());
-        if (host.s.canSubmit()) host.s.submit({padOf(0, host.s.submitted(), 0)});
+        if (host.s.canSubmit()) {
+            Record r(kRecordWords);
+            for (std::size_t k = 0; k < r.size(); ++k) r[k] = padOf(0, host.s.submitted(), int(k));
+            host.s.submit(r);
+        }
     }
     CHECK(host.s.submitted() == 5 && !host.s.canSubmit() && !host.s.nextFrame() && host.s.executed() == 0);
     run({&host, &client}, 120);

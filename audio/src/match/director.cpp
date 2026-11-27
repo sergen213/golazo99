@@ -1,6 +1,9 @@
 // Match audio director: see match_audio.hpp and docs/MATCH_AUDIO.md (addresses refer to FIFA99.EXE v1.1).
 #include "f99/audio/match_audio.hpp"
 #include "f99/formats/big.hpp"
+#include "f99/sim/ball.hpp"
+#include "f99/sim/rules.hpp"
+#include "f99/sim/world.hpp"
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -25,15 +28,10 @@ std::uint32_t sfxU8(const std::vector<std::uint8_t>& a, std::size_t o) { return 
 std::uint32_t sfxU16(const std::vector<std::uint8_t>& a, std::size_t o) { return sfxU8(a, o) | sfxU8(a, o + 1) << 8; }
 std::uint32_t sfxU32(const std::vector<std::uint8_t>& a, std::size_t o) { return sfxU16(a, o) | sfxU16(a, o + 2) << 16; }
 
-Entry mk(Cue c, std::int32_t value, const char* why, std::uint32_t frames = 0, float gain = 1, float pan = 0, std::uint8_t bank = 0) {
+Entry mk(Cue c, std::int32_t value, const char* why, std::uint32_t frames = 0) {
     Entry e;
-    e.cue = c, e.value = value, e.why = why, e.frames = frames, e.gain = gain, e.pan = pan, e.bank = bank;
+    e.cue = c, e.value = value, e.why = why, e.frames = frames;
     return e;
-}
-
-std::int32_t octDist(std::int32_t x, std::int32_t z) { // 0x479570 octagonal length
-    x = std::abs(x), z = std::abs(z);
-    return x > z ? x + z / 2 : z + x / 2;
 }
 } // namespace
 
@@ -42,8 +40,9 @@ const char* srcName(Src s) {
     return k[int(s)];
 }
 const char* cueName(Cue c) {
-    constexpr const char* k[] = {"speech", "speech_stop", "crowd", "crowd_event", "duck", "sfx", "whistle",
-                                 "chant_start", "chant_volume", "chant_stop", "crowd_seq", "crowd_start"};
+    constexpr const char* k[] = {"speech", "speech_stop", "crowd", "crowd_event", "crowd_volume", "sfx", "whistle",
+                                 "chant_start", "chant_volume", "chant_stop", "crowd_seq", "crowd_start",
+                                 "speech_volume", "crowd_seq_volume"};
     return k[int(c)];
 }
 
@@ -126,23 +125,341 @@ std::span<const int> requestedGroups() {
 Director::Director(const AudioData& data, Teams teams, Options opt)
     : data_(data), teams_(teams), opt_(opt), rng_(opt.rand ? Rand49715c(*opt.rand) : Rand49715c(opt.seed << 25)) {
     // Match load 0x40A5D4 order of rand draws (after 0x433D0C's PLRS draw, done by the caller): chants
-    // 0x431E68 (patterns 0x431F78, bank sort 0x4320B8; skipped in training), then 0x46A4F4: 0x46A534 draws the
-    // commentary timers 0x66733C = 0xF0 + rand % 0x169 and 0x667340 = 0xB4 + rand % 0xB5 (their users are not
-    // ported), 0x4A115C shuffles the variant permutation (largest variant count, 0x4A10EC), 0x4A111C puts every
-    // group's cursor at a random position.
+    // 0x431E68 (patterns 0x431F78, bank sort 0x4320B8; skipped in training), then the loader's 0x46A4F4: 0x46A534
+    // draws the commentary timers 0x66733C = 0xF0 + rand % 0x169 and 0x667340 = 0xB4 + rand % 0xB5 (sim
+    // CommentaryState f33c / f340, redrawn by the second 0x46A4F4 at 0x40A4A1), then 0x4A1114.
     if (opt_.chants) initChants();
     rnd(0x169), rnd(0xB5);
+    shuffleVariants();
+    // The commentary stream opens at speech init (0x433EAA) with volume 0x435450(3).
+    if (opt_.chants) emit(mk(Cue::SpeechVolume, speechVol_ = chan(3, 100, false), "0x433EAA speech stream"));
+    setCrowdMode(0); // 0x4A1498 at the period-0 start (0x454CC2): mode table 0x4A12D0[0x65F224 = 0] = 0
+}
+
+void Director::shuffleVariants() {
+    // 0x4A1114: 0x4A115C shuffles the variant permutation (largest variant count, 0x4A10EC), 0x4A111C puts every
+    // group's cursor at a random position.
     std::uint8_t maxV = 0;
     for (int g = 0; g < kGroups; ++g) maxV = std::max<std::uint8_t>(maxV, std::uint8_t(data_.variants(g)));
     perm_.resize(maxV);
     for (std::uint8_t i = 0; i < maxV; ++i) perm_[i] = i;
     for (std::size_t i = 0; i < perm_.size(); ++i) std::swap(perm_[i], perm_[rnd(maxV)]);
     for (auto& g : groups_) g.cursor = maxV ? std::uint8_t(rnd(maxV)) : 0;
-    // Match intro 0x46B0BC (from the loader 0x40A4AB): crowd start callback 0x433030(AUDSFX u16 0xC0) ->
-    // SNDcrowdstart(0x4354D0(2, v)); the intro's speech (0x433, 0x276 / 0x2B2, 0x20C) is not ported.
-    if (!data_.audsfx.empty())
-        emit(mk(Cue::CrowdStart, int(sfxU16(data_.audsfx, 0xC0)) * opt_.sfxVolume * 100 * 127 / 1000000, "0x46B0FE crowd start"));
-    setCrowdMode(0); // 0x4A1498 at the period-0 start (0x454CC2): mode table 0x4A12D0[0x65F224 = 0] = 0
+}
+
+void Director::intro() {
+    // Match intro 0x46B0BC (Match_run 0x40A4AB): with 0x65F1C4 (seconds played) = 0 and a side short of
+    // players (0x4D03A4) nothing at all; else crowd start callback 0x433030(AUDSFX u16 0xC0) ->
+    // SNDcrowdstart(0x4354D0(2, v)), base kept in 0x62BF88; say(0x433) (0x5042F8); with presentation mode
+    // 0x65EF00 crowd event 0xD and done; else the intro group (introGroup) via 0x50459C, 0x2B2 when that fails,
+    // then 0x20C, the duck 0x4A38F8 and callback 0x5872B8 (no-op 0x4A10E8).
+    // Sink mode: 0x4D03A4 on the world; else Options::Intro::tooFewPlayers.
+    const bool few = world_ ? sim::Team_tooFewPlayers(*world_, 0) || sim::Team_tooFewPlayers(*world_, 1) : opt_.intro.tooFewPlayers;
+    if (data_.audsfx.empty() || few) return;
+    crowdBase_ = int(sfxU16(data_.audsfx, 0xC0));
+    emit(mk(Cue::CrowdStart, chan(2, crowdBase_, true), "0x46B0FE crowd start"));
+    say(0x433);
+    if (opt_.intro.presentationMode) {
+        crowdEvent(0xD);
+    } else if (int g = introGroup(opt_, int(data_.inf.languageIndex)); g != kIntroNone) {
+        bool ok = g == kIntroSkip;
+        if (g >= 0) ok = sayFallback(g);
+        if (!ok) sayFallback(0x2B2);
+        sayFallback(0x20C);
+        duck();
+    }
+}
+
+std::uint32_t Director::draw() { return world_ ? world_->rand2.next() : rng_.next(); }
+const Rand49715c::State& Director::randState() const { return world_ ? world_->rand2.s : rng_.state(); }
+
+void Director::attachWorld(sim::World& w) {
+    // SimRunner seeds w.rand2 with the stream after the loader (randState() before this call).
+    world_ = &w;
+}
+
+void Director::loadReset() {
+    // 0x46A4F4 after the sim's 0x46A534 / 0x504FBC: 0x4A1114; 0x503F2C: last group 0x667354 = 0xFFFF, last
+    // speech 0x667358 = 0 (0x66736C / 0x667374 = 0xFFFF, 0x667356 = 0x8000, 0x667360..0x667378 = 0: deferral
+    // globals not ported); 0x4A1418: crowd level / target 0x667388 / 0x667384 = 20 %, step 0, 0x66739C = 0,
+    // 0x6673D9 = 0, last level 0x667390 = 0xFFFF, ball-sound times 0x667380[0x35] and crowd-event times
+    // 0x6673D4[16] = 0; 0x505240: carrier naming 0x6673F8 / 0x6673FC / 0x667400 / 0x6673F4 = 0.
+    shuffleVariants();
+    if (world_) opt_.halfWidth = world_->pitch.halfWidth, opt_.halfLength = world_->pitch.halfLength; // 0x65F368 / 0x65F36C (Match_init)
+    lastGroup_ = 0xFFFF, lastSpeech_ = 0;
+    if (world_) world_->commentary.f368 = 0;
+    level_ = target_ = 0x140000, step_ = 0;
+    setJumped(false);
+    chantFlags_ = 0;
+    levelOut_ = 0xFFFF;
+    hitLast_.fill(0);
+    eventLast_.fill(0);
+    nameAttack_ = false, namePid_ = nameLast_ = -1, lastName_ = 0;
+}
+
+void Director::initReset() { shuffleVariants(); } // 0x46A704 -> 0x4A1114
+
+void Director::periodStart(int index) {
+    // 0x46A760 -> 0x4A1498: crowd mode = table 0x4A12D0[0x65F224] = {0, 1, 1, 1, 2} via the setter table
+    // 0x4A12D8, 0x6673CC / 0x6673D0 (shout timer) = 0, 0x667394 = 0, pre-roar 0x667399 = 2, crowd state
+    // 0x667398 = 1, then 0x4A24A0. 0x504F54 (globals 0x667370 / 0x667378 / 0x667368 / 0x667334 ...) is the
+    // sim's CommentaryState plus deferral globals not ported.
+    static constexpr int kMode[] = {0, 1, 1, 1, 2};
+    int m = index >= 0 && index < 5 ? kMode[index] : 0;
+    setCrowdMode(m);
+    nextAmbient_ = ambientWindow_ = 0;
+    preRoarAt_ = 0;
+    preRoar_ = 2;
+    crowdState_ = 1;
+    chantWaits();
+}
+
+void Director::chantWaits() {
+    // 0x4A24A0: chant callback A's second wait (AUDSFX u32 0x08 / 0x0C) = (a + 15) * 60 / (b + 15) * 60 frames
+    // by 0x4A2570(a, b): game mode 5 with competition 0x65EF28 0 / 2 -> (10, 18) when either team's setup flags
+    // 0x65F070 have bit 0x40 or bit 0, else (12, 20); mode 4, or 5 with competition 1 / 3 -> by stage 0x65EF34:
+    // 6 or 7 -> (12, 18), 8 -> (10, 15), else (12, 20); other modes (12, 25).
+    auto set = [&](int a, int b) { wait08_ = std::array<std::uint32_t, 2>{std::uint32_t((a + 15) * 60), std::uint32_t((b + 15) * 60)}; };
+    const int gm = opt_.gameMode, ck = opt_.intro.competitionKind, st = opt_.intro.stage;
+    auto byStage = [&] { st == 6 || st == 7 ? set(0xC, 0x12) : st == 8 ? set(0xA, 0xF) : set(0xC, 0x14); };
+    if (gm == 5 && (ck == 0 || ck == 2)) {
+        const auto f0 = opt_.setupFlags[0], f1 = opt_.setupFlags[1];
+        if ((f0 & 0x40) || (f1 & 0x40) || (f0 & 1) || (f1 & 1)) set(0xA, 0x12);
+        else set(0xC, 0x14);
+    } else if (gm == 4 || (gm == 5 && (ck == 1 || ck == 3))) {
+        byStage();
+    } else {
+        set(0xC, 0x19);
+    }
+}
+
+void Director::simFrame(const Live& l) {
+    // 0x4A16E0 from 0x46A7DC (Sim_frame): mode transition 0x4A18F8, crowd function 0x6673A4, chant function
+    // 0x6673B4, callback 0x6673C4, player shouts 0x4A171C.
+    phase_ = l.phase, ballX_ = l.ballX, ballZ_ = l.ballZ, ballFlags_ = l.ballFlags, periodType_ = l.periodType;
+    possessor_ = l.possessor;
+    live_ = l;
+    setFrame(std::uint32_t(world_->time.totalFrames));
+    if (data_.audsfx.empty()) return;
+    if (crowdMode_ == 0 && phase_ == 9) setCrowdMode(1);
+    else if ((crowdMode_ == 1 || crowdMode_ == 2) && (phase_ == 0x10 || phase_ == 0x11)) setCrowdMode(3);
+    crowdFn();
+    chantUpdate(l);
+    crowdCallback();
+    shout();
+}
+
+int Director::levelOf(std::int32_t v, std::size_t row) const {
+    // 0x4A3140: 0 above AUDSFX u32 [0x134 + 4 * row], else count the following thresholds v stays <= (max 3).
+    int l = 0;
+    if (v > std::int32_t(sfxU32(data_.audsfx, 0x134 + row * 4))) return 0;
+    do ++l; while (l < 3 && v <= std::int32_t(sfxU32(data_.audsfx, 0x134 + (row + std::size_t(l)) * 4)));
+    return l;
+}
+
+void Director::thud(const MatchEvent& at, std::int32_t maxApex) {
+    // 0x4A2ED4 (Ball code 0x475xxx): apex 0x667018 above 4 -> ball sound table 0x4A1298[0x4A3140(apex, 6)] at the
+    // ball (0x669148); the sim clears 0x667018.
+    if (std::uint32_t(maxApex) <= 4) return;
+    ballSound(kBallKinds[levelOf(maxApex, 6)], at);
+}
+
+void Director::kickSound(int pid) {
+    // 0x4A2F20(player): kick request +0x190: header animations 0xB8 / 0xBA / 0xBB (+0x40) or kinds 9 / 10 (+0x50)
+    // -> 0x2B. Kind 4 -> 0x4A12C6[0x4A3140(0x72, 9)]; kind 2, or power (+0x198) < 0x1E0 -> 0x4A12C0[0x4A3140(power,
+    // 0)]; else inside a penalty area (0x455D98) with ball flag 4 and power > 0x240 -> sound 0 plus 0x4A3128 (0x24)
+    // 20 frames later (0x46AC74), else 0x4A12CA[0x4A3140(power, 3)]. 0x13 -> 0x2C at rand & 1. Kind 3 (cross)
+    // with (z + third line 0x65F3EC[side] >= 0) != side: crowd event 9. Sounds 0x13 / 0x2C: rand % 100 <
+    // AUDSFX u16 [0x164 + 2 * (ring 0x50510C(1, kicker, 0xD) ? 2 : 1)] adds 0x4A12A6[rand % 7].
+    if (!world_ || pid < 0 || pid >= sim::kPlayers) return;
+    sim::World& w = *world_;
+    const auto& p = w.players[std::size_t(pid)];
+    const int kind = p.kick.kind, anim = p.kick.animId, power = p.kick.vec.dist;
+    MatchEvent at = matchEvent(w, sim::SimEvent{});
+    if (anim == 0xB8 || anim == 0xBA || anim == 0xBB || kind == 9 || kind == 10) {
+        ballSound(0x2B, at);
+        return;
+    }
+    int s = 0;
+    if (kind == 4) s = kBallKinds[23 + levelOf(0x72, 9)];
+    else if (kind == 2 || power < 0x1E0) s = kBallKinds[20 + levelOf(power, 0)];
+    else if (sim::Pitch_inPenaltyArea(w, p.posI) && (w.ball.flags & 4) && power > 0x240) sim::Commentary_schedule(w, 0x4A3128, 0x14);
+    else s = kBallKinds[25 + levelOf(power, 3)];
+    if (s == 0x13 && (draw() & 1)) s = 0x2C;
+    ballSound(s, at);
+    if (kind == 3) {
+        const int side = w.teams[std::size_t(p.team)].side;
+        if (int(p.posI.z + w.pitch.thirdLineZ[side] >= 0) != side) crowdEvent(9);
+    }
+    if (s != 0x13 && s != 0x2C) return;
+    const int si = ringHas(pid, 0xD) ? 2 : 1;
+    if (rnd(100) < sfxU16(data_.audsfx, 0x164 + 2 * std::size_t(si))) ballSound(kBallKinds[7 + rnd(7)], at);
+}
+
+void Director::playerThud(std::uint32_t fn, int pid) {
+    // At the player's posI (+0xD4); the height factor still reads the ball. 0x4A2DB0: 0x4A129E[rand % 3], then at
+    // rand % 100 < AUDSFX u16 0x164 0x4A12A6[rand % 7]. 0x4A2E20: the same, then 0x25 either way. 0x4A2EA8:
+    // 0x4A12B6[rand % 5].
+    if (!world_ || pid < 0 || pid >= sim::kPlayers) return;
+    MatchEvent at = matchEvent(*world_, sim::SimEvent{});
+    const auto& q = world_->players[std::size_t(pid)].posI;
+    at.ballX = q.x, at.ballZ = q.z;
+    if (fn == 0x4A2EA8) {
+        ballSound(kBallKinds[15 + rnd(5)], at); // 0x4A12B6 = 0x4A1298 + 2 * 15
+        return;
+    }
+    ballSound(kBallKinds[3 + rnd(3)], at); // 0x4A129E = 0x4A1298 + 2 * 3
+    if (rnd(100) < sfxU16(data_.audsfx, 0x164)) ballSound(kBallKinds[7 + rnd(7)], at);
+    if (fn == 0x4A2E20) ballSound(0x25, at);
+}
+
+void Director::substitution(int pid) {
+    // 0x480570(player): team block 0x66714C + team * 0x114 (stats row 22, field 0) += 1; with no pending
+    // substitution (0x66731C) it becomes this player and 0x4805B0 is queued 0xB4 frames later (0x46AC74).
+    if (!world_ || pid < 0 || pid >= sim::kPlayers) return;
+    sim::World& w = *world_;
+    ++w.commentary.stats[w.players[std::size_t(pid)].team][22][0];
+    if (subPid_ >= 0) return;
+    subPid_ = pid;
+    sim::Commentary_schedule(w, 0x4805B0, 0xB4);
+}
+
+int Director::subSpeech() {
+    // 0x4805B0: nothing while the last group 0x667354 is 0x434..0x438. Candidates: an outfield player with n =
+    // team substitutions < 3, or n == 3 == 0x65EEE8 (allowed), gets group 0x48033E[n] = {0, 0x435, 0x437, 0x438};
+    // a keeper 0x436; then 0x434 for everyone, pick (0x504128); 0x66731C = null. Returns 1 (node done).
+    if (subPid_ < 0 || !world_) return 1;
+    const int g = lastGroup();
+    if (g >= 0x434 && g <= 0x438) return 1;
+    const sim::World& w = *world_;
+    const auto& p = w.players[std::size_t(subPid_)];
+    clearCandidates();
+    static constexpr int kSubGroup[4] = {0, 0x435, 0x437, 0x438}; // 0x48033E
+    if (p.slot == 0) {
+        candidate(0x436, 0x8000, subPid_);
+    } else {
+        const int n = w.commentary.stats[p.team][22][0];
+        if (n < 3 || (n == 3 && w.opt.maxSubs == 3)) candidate(kSubGroup[n], 0x8000, subPid_);
+    }
+    candidate(0x434, 0x8000, subPid_);
+    pick();
+    subPid_ = -1;
+    return 1;
+}
+void Director::nameCarrier(int pid) {
+    // 0x505268(player): a new player resets the attack flag 0x6673F8 and the last player 0x6673FC. Nothing for a
+    // keeper (+0x008 == 0), with 0x667308 set, in the first 5 of 2700 (0xA8C) period-time units (0x65F1C8 *
+    // 0xA8C / 0x65F1C0, when the duration is set), or < 300 frames after the last speech 0x667358. Flag: for the
+    // same player (posI.z + third line 0x65F3EC[side] >= 0) != side; else (z - third line >= 0) != side inside a
+    // penalty area (0x455D98); else none when in a penalty area, flag 0 otherwise. Same flag and the same
+    // player as 0x667400: nothing; flag 0 needs 180 frames since the last name 0x6673F4; the same player too
+    // (flag restored); a new player with flag 0 only at rand % 100 < 0x55. Then duck 0x4A38F8 and name kind =
+    // flag (0x5872A4 -> 0x434A04); on success 0x6673FC = 0x667400 = player, 0x6673F4 = now; else flag restored.
+    if (!world_ || pid < 0 || pid >= sim::kPlayers) return;
+    const sim::World& w = *world_;
+    setFrame(std::uint32_t(w.time.totalFrames));
+    if (pid != namePid_) nameAttack_ = false, namePid_ = -1;
+    const auto& p = w.players[std::size_t(pid)];
+    if (p.slot == 0 || w.commentary.f308) return;
+    if (w.match.durationSec && std::uint32_t(w.match.elapsedSec * 0xA8C) / std::uint32_t(w.match.durationSec) < 5) return;
+    if (frame_ - lastSpeech_ < 300) return;
+    const bool prev = nameAttack_;
+    const int side = w.teams[std::size_t(p.team)].side, third = w.pitch.thirdLineZ[side];
+    const bool inArea = sim::Pitch_inPenaltyArea(w, p.posI);
+    bool flag;
+    if (pid == namePid_ && int(p.posI.z + third >= 0) != side) flag = true;
+    else if (int(p.posI.z - third >= 0) != side && inArea) flag = true;
+    else if (inArea) return;
+    else flag = false;
+    nameAttack_ = flag;
+    if (prev == flag && pid == nameLast_) return;
+    if (!flag && frame_ - lastName_ < 0xB4) return;
+    if (pid == namePid_ && frame_ - lastName_ < 0xB4) { nameAttack_ = prev; return; }
+    if (pid != namePid_ && !flag && rnd(100) >= 0x55) return;
+    duck();
+    if (!sayName(pid, flag ? 1 : 0)) { nameAttack_ = prev; return; }
+    namePid_ = nameLast_ = pid;
+    lastName_ = frame_;
+}
+
+int Director::introGroup(const Options& o, int lang) {
+    // 0x46B10E..0x46B772 (jump tables 0x46B024 / 0x46B044 / 0x46B060 / 0x46B07C / 0x46B098, group table 0x46AE80).
+    const auto& c = o.intro;
+    const int s = c.stage, r = c.ef38, l = c.ef3c;
+    const bool l3 = lang == 3;
+    const int m = o.gameMode;
+    if (m == 0 || m == 2) return 0x276;
+    if (m == 4) {
+        if (s < 7) {
+            if (s != 1) return kIntroSkip;
+            if (l3) return 0x277;
+            return l == 0 ? 0x2A8 : l == 1 ? 0x2AA : l == 2 ? 0x2A9 : kIntroSkip;
+        }
+        if (s == 7) return r == 1 ? (l3 ? 0x2B8 : 0x2AC) : (l3 ? 0x2B7 : 0x2AB);
+        return s == 8 ? (l3 ? 0x2B0 : 0x2A7) : kIntroSkip;
+    }
+    if (m == 5 && c.competitionKind == 0) return l == 0 ? 0x275 : l == 1 ? 0x277 : l == 2 ? 0x274 : kIntroSkip;
+    if (m == 5 && c.competitionKind == 1) {
+        if (s == c.ef48 && s != 1 && s != 8) return 0x276;
+        switch (s) {
+        case 1: return l == 0 ? 0x276 : l == 1 || l == 2 ? 0x277 : kIntroSkip;
+        case 2: case 4: return l3 ? 0x276 : 0x2B5;
+        case 3: case 5: return lang == 1 ? 0x276 : 0x2B6;
+        case 6: return r == 1 ? 0x2B4 : 0x2B3;
+        case 7: return r == 1 ? 0x2B8 : 0x2B7;
+        case 8: return 0x2B0;
+        default: return kIntroSkip;
+        }
+    }
+    if (m == 5 && c.competitionKind == 2) { // 0x46B3DE: u16 table [ef2c * 3 + ef3c]
+        static constexpr std::uint16_t t[30] = {675, 677, 676, 697, 699, 698, 712, 714, 713, 703, 705, 704, 685, 687, 686,
+                                                709, 711, 710, 700, 702, 701, 715, 717, 716, 625, 627, 626, 635, 637, 636};
+        int i = c.ef2c * 3 + l;
+        return i >= 0 && i < 30 ? t[i] : kIntroSkip; // indices outside the table only on corrupt competition state
+    }
+    if (m == 5 && c.competitionKind == 3 && c.leagueResult == 1) {
+        if (lang == 1 || lang == 4) {
+            switch (s) {
+            case 2: case 4: return 0x2B5;
+            case 3: case 5: return 0x276;
+            case 6: return r == 1 ? 0x2B4 : 0x2B3;
+            case 7: return r == 1 ? 0x2B8 : 0x2B7;
+            case 8: return 0x2B0;
+            default: return kIntroSkip;
+            }
+        }
+        switch (s) {
+        case 2: case 4: return r == 1 ? 0x28F : 0x28E;
+        case 3: case 5: return r == 1 ? 0x291 : 0x290;
+        case 6: return r == 1 ? 0x28B : 0x28A;
+        case 7: return r == 1 ? 0x293 : 0x292;
+        case 8: return 0x289;
+        default: return kIntroSkip;
+        }
+    }
+    if (m == 5 && c.competitionKind == 3 && c.leagueResult == 2) {
+        switch (s) {
+        case 2: case 4: return r == 1 ? 0x29C : r == 0 && lang == 2 ? 0x276 : 0x29B;
+        case 3: case 5: return r == 1 ? 0x29E : lang == 1 ? 0x276 : 0x2B6;
+        case 6: return r == 1 ? (lang == 2 ? 0x2B4 : 0x298) : 0x2B3;
+        case 7: return r == 1 ? 0x2B8 : 0x2B7;
+        case 8: return 0x2B0;
+        default: return kIntroSkip;
+        }
+    }
+    if (m == 5 && c.competitionKind == 3 && c.leagueResult == 0) {
+        if (s == c.ef48 && s != 0) return 0x276;
+        switch (s) {
+        case 0: return l3 ? 0x276 : r == 1 ? 0x286 : 0x285;
+        case 1: return l3 ? 0x277 : 0x280;
+        case 6: return r == 1 ? (l3 ? 0x2B4 : 0x284) : (l3 ? 0x2B3 : 0x283);
+        case 7: return r == 1 ? (l3 ? 0x2B8 : 0x288) : (l3 ? 0x2B7 : 0x287);
+        case 8: return l3 ? 0x2B0 : 0x27E;
+        default: return kIntroSkip;
+        }
+    }
+    if (m == 6) return kIntroNone;
+    return kIntroGeneric;
 }
 
 void Director::setFrame(std::uint32_t frame) {
@@ -249,6 +566,7 @@ bool Director::enqueue(const std::vector<Fragment>& frags, std::uint8_t mode, co
             if (e.cue == Cue::Speech && e.frame > frame_) e.cancelled = true;
         emit(mk(Cue::SpeechStop, 0, "0x434D1C flush"));
         speechEnd_ = frame_;
+        speechQ_.clear(), speechPlaying_.clear();
     }
     if (frags.empty()) return false;
     std::uint32_t t = std::max(frame_, speechEnd_);
@@ -256,6 +574,7 @@ bool Director::enqueue(const std::vector<Fragment>& frags, std::uint8_t mode, co
         Entry e = mk(Cue::Speech, 0, why, fragmentFrames(f));
         e.frame = t, e.frag = f;
         t += e.frames;
+        speechQ_.push_back({t}); // finished at its end frame (stream status 0x49E660)
         timeline_.push_back(std::move(e));
     }
     speechEnd_ = t;
@@ -302,16 +621,124 @@ bool Director::playGroup(int g, int v, int pid, std::uint8_t mode) {
     return enqueue(f, mode, "0x434980 phrase");
 }
 
+int Director::chan(int ch, int v, bool target) const {
+    // 0x4354D0 (channel volumes 0x62C4F0 from the options, 0x43AF58): channel 0 x current factor 0x62C514,
+    // channels 1 / 2 x target factor 0x62C518, 3.. without; channels 0..2 = game SFX option, 3 = commentary.
+    if (ch > 2) return v * opt_.speechVolume * 127 / 10000;
+    return v * opt_.sfxVolume * (ch == 0 && !target ? fac_ : facTarget_) * 127 / 1000000;
+}
+
 void Director::duck() {
-    // 0x4A38F8 -> callback 0x43506C: crowd cut = 40 + (level - c0) * 20 / (c1 - c0), level clamped to
-    // [c0, c1] (AUDSFX.W 0xC2/0xC3); 40 with the ball in a penalty area (0x455D98 [inferred]).
-    // Fade 0x24 frames down, 0x5A frames back up.
+    // 0x4A38F8: cut = trunc(40 + (L - c0) * float(20 / (c1 - c0))) with the crowd level L clamped to [c0, c1]
+    // (AUDSFX 0xC2 / 0xC3; 0x44B996 rounds toward zero); 40 with the ball in a penalty area (0x455D98); the
+    // commentary flags override it: 0x667308 / 0x667334 -> 10 and speech +30 %, 0x667368 -> 15 / +15 %,
+    // 0x66730C -> 30 / +0 %. Callback 0x43506C: stores them, fade times 0x24 / 0x5A frames in SND ticks
+    // (0x57F3E4 = 100 * frames / 60) and sets the commentary stream to 0x4348C8(0x435450(3)).
     int c0 = int(sfxU8(data_.audsfx, 0xC2)), c1 = int(sfxU8(data_.audsfx, 0xC3));
-    int l = std::clamp(level_ >> 16, c0, std::max(c0, c1));
-    float k = c1 > c0 ? 20.0f / float(c1 - c0) : 0.0f;
-    int cut = int(std::lround(float(l - c0) * k + 40.0f));
-    if (std::abs(ballZ_) >= opt_.halfLength - 0x360 && std::abs(ballX_) <= 0x420) cut = 0x28;
-    emit(mk(Cue::Duck, cut, "0x4A38F8 duck", 0x24));
+    int l = (level_ >> 16) & 0xFFFF;
+    l = l < c0 ? c0 : l > c1 ? c1 : l;
+    float k = 20.0f / float(c1 - c0);
+    int cut = int(std::trunc(double(l - c0) * double(k) + 40.0)), boost = 0;
+    if (live_.ballInPenaltyArea) cut = 0x28;
+    const auto& f = live_.duckFlags;
+    if (f[0] || f[1]) cut = 10, boost = 0x1E;
+    else if (f[2]) cut = 15, boost = 15;
+    else if (f[3]) cut = 0x1E, boost = 0;
+    if (!opt_.chants) return; // 0x43506C: nothing without the speech init (0x62C1CC; training, 0x40A600)
+    duckCut_ = cut, duckBoost_ = boost;
+    duckDown_ = 100 * 0x24 / 60, duckUp_ = 100 * 0x5A / 60;
+    int v = chan(3, 100, false);
+    v = std::min(0x7F, boost * v / 100 + v);
+    if (v != speechVol_) speechVol_ = v, emit(mk(Cue::SpeechVolume, v, "0x43506C speech volume"));
+}
+
+void Director::speechService() {
+    // 0x434744 per frame (0x435554): 0x4347A0 moves queued items into the playing list while it holds < 5 (the
+    // first start without the duck on runs 0x4350E4); 0x434754 drops finished items and, with the duck on and
+    // an empty list at entry, runs 0x435124.
+    while (!speechQ_.empty() && speechPlaying_.size() < 5) {
+        speechPlaying_.push_back(speechQ_.front());
+        speechQ_.erase(speechQ_.begin());
+        if (!duckOn_) duckStart();
+    }
+    bool empty = speechPlaying_.empty();
+    std::erase_if(speechPlaying_, [&](const Playing& p) { return p.end <= frame_; });
+    if (duckOn_ && empty) duckEnd();
+}
+
+void Director::duckStart() {
+    // 0x4350E4: factor to 100 - cut (0x43577C), crowd sequences 0x432EA0 and chants 0x432A30 over the down time.
+    facRamp(100 - duckCut_, duckDown_);
+    crowdSeqVolume(duckDown_);
+    chantDuck(duckDown_, true);
+    duckOn_ = true;
+}
+
+void Director::duckEnd() {
+    // 0x435124: factor back to 100, crowd sequences, chants 0x432B24 over the up time.
+    facRamp(100, duckUp_);
+    crowdSeqVolume(duckUp_);
+    chantDuck(duckUp_, false);
+    duckOn_ = false;
+}
+
+void Director::facRamp(std::int32_t target, std::uint32_t ticks) {
+    // 0x43577C: step = ((target - cur) << 17) / ticks per two timer ticks (0x4356CC halves the elapsed time).
+    facStep_ = std::int32_t((std::int64_t(target - fac_) << 17) / std::max<std::int64_t>(1, ticks));
+    facTarget_ = target, facPrev_ = fac_, fac16_ = fac_ << 16;
+    facLast_ = sndTick(frame_);
+    facRamp_ = true;
+}
+
+void Director::facService() {
+    // 0x4356CC: factor += (elapsed / 2) * step (elapsed truncated toward zero; the timer stamp moves on, so an
+    // odd tick is dropped), clamped at the target; every integer change re-sends the crowd volume 0x432EE0
+    // (SNDcrowdvol(0x4354D0(0, base)) while the crowd runs).
+    if (!facRamp_) return;
+    auto now = sndTick(frame_);
+    std::int32_t d = std::int32_t(now - facLast_) / 2;
+    fac16_ += d * facStep_;
+    facLast_ = now;
+    fac_ = fac16_ >> 16;
+    if (fac_ == facPrev_) return;
+    facPrev_ = fac_;
+    if (facStep_ >= 0 ? fac_ >= facTarget_ : fac_ <= facTarget_) fac_ = facTarget_, facRamp_ = false;
+    if (crowdBase_ >= 0) emit(mk(Cue::CrowdVolume, chan(0, crowdBase_, false), "0x432EE0 crowd volume"));
+}
+
+void Director::crowdSeqVolume(std::uint32_t ticks) {
+    // 0x432EA0 (crowd started, CMIDI sequences loaded): 0x432C00 per playing crowd sequence =
+    // SNDseqautovol(0x4354D0(2, raw), ticks).
+    if (crowdBase_ < 0 || data_.crowdSeqs.empty()) return;
+    Entry e = mk(Cue::CrowdSeqVolume, opt_.sfxVolume * facTarget_, "0x432EA0 crowd sequence volume", ticks);
+    e.tick = sndTick(frame_);
+    emit(std::move(e));
+}
+
+void Director::chantDuck(std::uint32_t ticks, bool down) {
+    // 0x432A30 (down): playing chants (state 2) -> SNDseqautovol(0x4354D0(1, vol), remaining fade-in while one
+    // runs (seq status 6), else ticks); fading chants (3) whose volume is >= that are taken back to playing with
+    // the remaining fade-out kept (+0x1C = end - now - 200) and the hold ending now + ticks; one below it ends
+    // the walk. 0x432B24 (up): playing chants only.
+    auto now = std::int64_t(sndTick(frame_));
+    for (auto& q : chantActive_) {
+        if (q.state < 2) continue;
+        auto v = std::int32_t(chan(1, int(q.vol), true));
+        std::int64_t t = ticks;
+        if (q.state == 3) {
+            if (!down) continue;
+            if ((q.seq.cur >> 16) < v) return;
+            q.fadeOut = q.end - now - 200, q.end = now + std::int64_t(ticks), q.state = 2;
+        } else if (q.state == 2) {
+            if (q.seq.step) t = q.end - q.hold - now;
+        } else {
+            continue;
+        }
+        q.seq.autovol(std::int32_t(t), v);
+        Entry e = mk(Cue::ChantVolume, v, down ? "0x432A30 chant duck" : "0x432B24 chant unduck", std::uint32_t(t));
+        e.chant = q.id, e.tick = std::uint32_t(now);
+        emit(std::move(e));
+    }
 }
 
 bool Director::say(int g, int pid) {
@@ -412,7 +839,7 @@ void Director::crowdEvent(int code) {
     if (code == 4) v = v * 75 / 100;
     // 0x432F14: needs the crowd sequences and channel-2 volume 0x4354D0(2, v) > 0; random sequence of the event's
     // group (0x461F60 / 0x462040), SNDcrowdevent 0x49D000 swell, sequence start 0x432D9C.
-    if (data_.crowdSeqs.size() <= std::size_t(code) || v * opt_.sfxVolume * 100 * 127 / 1000000 <= 0) return;
+    if (data_.crowdSeqs.size() <= std::size_t(code) || chan(2, v, true) <= 0) return;
     auto& g = data_.crowdSeqs[std::size_t(code)];
     auto pick = rnd(std::uint32_t(g.size()));
     emit(mk(Cue::CrowdEvent, code, "0x49D000 crowd event"));
@@ -421,43 +848,90 @@ void Director::crowdEvent(int code) {
 
 void Director::crowdSeq(int sel, int raw) {
     // 0x432D9C: SNDseqplayPVB 0x49C5D8 at volume 0, SNDseqautovol 0x49AC60(0x10 ticks, 0x4354D0(2, raw)).
-    Entry e = mk(Cue::CrowdSeq, raw * opt_.sfxVolume * 100 * 127 / 1000000, "0x432D9C crowd sequence", 0x10);
+    Entry e = mk(Cue::CrowdSeq, chan(2, raw, true), "0x432D9C crowd sequence", 0x10);
+    e.raw = raw;
     e.bank = std::uint8_t(sel >> 8), e.chant = sel & 0xFF, e.tick = sndTick(frame_);
     emit(std::move(e));
 }
 
 void Director::crowdSfx(int raw) {
     // p4 0x432F88: channel-2 volume > 0, then a random COMO.BIG sequence.
-    if (data_.crowdSeqs.size() < 17 || raw * opt_.sfxVolume * 100 * 127 / 1000000 <= 0) return;
+    if (data_.crowdSeqs.size() < 17 || chan(2, raw, true) <= 0) return;
     auto pick = rnd(std::uint32_t(data_.crowdSeqs[16].size()));
     crowdSeq(16 << 8 | int(pick), raw);
 }
 
 void Director::ballSound(int kind, const MatchEvent& e) {
-    // 0x4A2818: per-kind class gap (0x4A2A24), distance volume (0x4A2A7C, listener at the centre
-    // spot), height factor for kinds 0-2/0x11/0x12, per-kind gain (AUDSFX 0x16A) and master (0x1D8).
+    // 0x4A2818: per-kind class gap 0x4A2A24 ((now - last) >= gap, table zeroed by 0x4A1498), listener = camera
+    // eye (0x45A400 on [0x5A3E4C]); distance volume 0x4A2A7C, height factor 0x4A2B70 for kinds 0-2/0x11/0x12,
+    // per-kind gain (AUDSFX 0x16A) and master (0x1D8), pan 0x4A2AD8, then callback 0x5872C0 = 0x433C30(GAME, kind).
     if (kind < 0 || kind >= int(hitLast_.size()) || data_.audsfx.empty()) return;
-    auto cls = sfxU8(data_.audsfx, 0xFC + std::size_t(kind)) & 15;
-    if (hitLast_[std::size_t(kind)] && frame_ - hitLast_[std::size_t(kind)] < kHitClassGap[cls]) return;
-    hitLast_[std::size_t(kind)] = frame_ ? frame_ : 1;
-    int vmin = int(sfxU16(data_.audsfx, 0x160)), vmax = int(sfxU16(data_.audsfx, 0x162));
-    int v = std::clamp(vmax - (vmax - vmin) * octDist(e.ballX, e.ballZ) / 0x9C0, std::min(vmin, vmax), std::max(vmin, vmax));
+    const auto& a = data_.audsfx;
+    auto cls = sfxU8(a, 0xFC + std::size_t(kind)) & 15;
+    if (frame_ - hitLast_[std::size_t(kind)] < kHitClassGap[cls]) return;
+    hitLast_[std::size_t(kind)] = frame_;
+    const std::int32_t dx = e.ballX - live_.camX, dz = e.ballZ - live_.camZ;
+    // 0x4A2A7C: v = vmax - (vmax - vmin) * Math_length(dx, dz) / 0x9C0 as u16, then clamped to [vmin, vmax]
+    // (a negative value wraps above vmax).
+    int vmin = int(sfxU16(a, 0x160)), vmax = int(sfxU16(a, 0x162));
+    int v = (vmax - (vmax - vmin) * sim::Math_length(dx, dz) / 0x9C0) & 0xFFFF;
+    v = v < vmin ? vmin : v > vmax ? vmax : v;
     if (kind <= 2 || kind == 0x11 || kind == 0x12) {
-        // 0x4A2B70(0x46, 100, lo, hi, height): 70..100 % between the AUDSFX height bounds [interpolation inferred].
-        static constexpr std::size_t lohi[][2] = {{0x14C, 0x150}, {0x14C, 0x150}, {0x150, 0x154}, {0x158, 0x15C}, {0x158, 0x15C}};
-        auto row = kind <= 2 ? kind : kind - 0x11 + 3;
-        int lo = int(sfxU32(data_.audsfx, lohi[row][0])), hi = int(sfxU32(data_.audsfx, lohi[row][1]));
-        int h = std::max(e.apexHeight, e.ballY);
-        int pct = hi > lo ? 70 + 30 * std::clamp(h - lo, 0, hi - lo) / (hi - lo) : 100;
-        v = v * pct / 100;
+        // 0x4A2B70(70, 100, lo, hi, h): 70 + round((min(h, hi) - lo) * ((30 << 16) / (hi - lo)) >> 16), h =
+        // max(0x668470, ball y); no lower clamp. Bounds: 0 [0x14C]..0x140, 1 [0x150]..[0x14C], 2 [0x154]..[0x150],
+        // 0x11 [0x158]..0xA0, 0x12 [0x15C]..[0x158].
+        int lo = 0, hi = 0;
+        switch (kind) {
+        case 0: lo = int(sfxU32(a, 0x14C)), hi = 0x140; break;
+        case 1: lo = int(sfxU32(a, 0x150)), hi = int(sfxU32(a, 0x14C)); break;
+        case 2: lo = int(sfxU32(a, 0x154)), hi = int(sfxU32(a, 0x150)); break;
+        case 0x11: lo = int(sfxU32(a, 0x158)), hi = 0xA0; break;
+        default: lo = int(sfxU32(a, 0x15C)), hi = int(sfxU32(a, 0x158)); break;
+        }
+        int h = std::min(std::max(e.apexHeight, e.ballY), hi);
+        auto slope = std::int32_t((std::int64_t(30) << 16) / std::max(1, hi - lo));
+        std::int64_t prod = std::int64_t(h - lo) * slope;
+        int pct = (std::int32_t(prod >> 16) + std::int32_t((prod >> 15) & 1) + 70) & 0xFFFF;
+        v = pct * v / 100;
     }
-    v = v * int(sfxU16(data_.audsfx, 0x16A + 2 * std::size_t(kind))) / 100;
-    v = v * int(sfxU16(data_.audsfx, 0x1D8)) / 100;
-    float pan = std::clamp(float(e.ballX) / float(opt_.halfWidth), -1.0f, 1.0f); // 0x4A2AD8 [inferred]
-    emit(mk(Cue::Sfx, kind, "0x4A2818 ball sound", 0, std::clamp(float(v) / 127.0f, 0.0f, 1.0f), pan));
+    v = int(sfxU16(a, 0x16A + 2 * std::size_t(kind))) * (v & 0xFFFF) / 100;
+    v = (v & 0xFFFF) * int(sfxU16(a, 0x1D8)) / 100;
+    // 0x4A2AD8: angle of the sound relative to the camera yaw, folded to the front half (+-0x4000), mapped to
+    // -60..60 over +-0x2000 (signed division by 0x4000 rounding toward zero).
+    int ang = ((sim::Math_atan2_16(dz, dx) + 0x4000) & 0xFFFF) - live_.camYaw;
+    ang &= 0xFFFF;
+    if (ang > 0x8000) ang -= 0x10000;
+    if (ang > 0x4000) ang = 0x8000 - ang;
+    else if (ang < -0x4000) ang = -(ang + 0x8000);
+    int pan = ang <= -0x2000 ? -60 : ang >= 0x2000 ? 60 : (ang + 0x2000) * 120 / 0x4000 - 60;
+    sfx(0, kind, v & 0xFFFF, pan, "0x4A2818 ball sound");
 }
 
-void Director::whistle(int patch, const char* why) { emit(mk(Cue::Whistle, patch, why)); }
+void Director::whistle(int patch, const char* why) {
+    // 0x4A273C: volume AUDSFX u16 0x16A + 2 * patch * AUDSFX u16 0x1D8 / 100 -> callback 0x5872BC = 0x433C18 ->
+    // 0x433C30(GAME, patch, volume, pan 0).
+    const auto& a = data_.audsfx;
+    int v = int(sfxU16(a, 0x16A + 2 * std::size_t(patch))) * 100 / 100;
+    v = int(sfxU16(a, 0x1D8)) * (v & 0xFFFF) / 100;
+    sfx(0, patch, v & 0xFFFF, 0, why, Cue::Whistle);
+}
+
+void Director::sfx(int bank, int patch, int vol, int pan, const char* why, Cue cue) {
+    // 0x433C30: volume 0x4354D0(0, vol) (current duck factor), nothing when <= 0; PLRS (bank 1): patch = rand % 17;
+    // param block 0x49A720 with pan byte (pan + 100) * 127 / 200, play 0x49A760; PLRS then 0x49E870(voice,
+    // 0x433CDC) = 3D angle {0x2000, 0x6000, 0xA000, 0xE000}[rand & 3] + rand % 0x1001 - 0x800.
+    int v = chan(0, vol, false);
+    if (v <= 0) return;
+    if (bank == 1) patch = int(rnd(0x11));
+    Entry e = mk(cue, patch, why);
+    e.bank = std::uint8_t(bank), e.vol = v, e.panByte = (pan + 100) * 127 / 200;
+    if (bank == 1) {
+        constexpr int kAng[] = {0x2000, 0x6000, 0xA000, 0xE000}; // 0x57E740
+        int base = kAng[draw() & 3];
+        e.angle = (base - 0x800 + int(rnd(0x1001))) & 0xFFFF;
+    }
+    emit(std::move(e));
+}
 
 void Director::crowdExcitement() {
     // 0x4A1AF8: excitement = bilinear over |x| (0..halfWidth) and |z| (0..halfLength) of the ball
@@ -481,9 +955,9 @@ void Director::crowdExcitement() {
     case CrowdAction::InPlay: // 0x4A1BAB
         if (exc <= 20 || !(ballFlags_ & 4)) {
             if (holder < 0 || !live_.possKeeper) crowdRamp(exc << 16, 0x1E); // keeper holding: hold (0x4A1C52)
-        } else if (!jumped_) { // one jump per possession: 100 when the ring's current entry is kind 7, else 30 %
+        } else if (!jumped()) { // one jump per possession: 100 when the ring's current entry is kind 7, else 30 %
             int who = holder >= 0 ? holder : live_.prevPossessor;
-            jumped_ = true;
+            setJumped(true);
             crowdRamp(ringHas(who, 7) ? 0x640000 : ((level_ >> 16) * 30 / 100 & 0xFFFF) << 16, 0xF);
         }
         break;
@@ -513,10 +987,10 @@ void Director::crowdJump() {
     // the ball heading in (flag 4, or the goal marker still in the forecast, or the holder's ring entry is kind
     // 5) sets the crowd at once to 100 (ring kind 7) or 30 % of the level, crowd state 1.
     int who = live_.possessor >= 0 ? live_.possessor : live_.prevPossessor;
-    if ((level_ >> 16) <= 20 || jumped_ || who < 0 || phase_ != 9) return;
+    if ((level_ >> 16) <= 20 || jumped() || who < 0 || phase_ != 9) return;
     if (!(ballFlags_ & 4) && !live_.goalAhead && !ringHas(who, 5)) return;
     int v = ringHas(who, 7) ? 100 : (level_ >> 16) * 30 / 100;
-    jumped_ = true;
+    setJumped(true);
     crowdState_ = 1;
     level_ = target_ = v << 16;
     step_ = 0;
@@ -541,7 +1015,19 @@ void Director::ringWrite(int pid, int kind, int slot) {
     if (kind >= 0) ring_[ringIdx_] = {std::uint16_t(kind), pid};
 }
 
-bool Director::ringHas(int pid, int kind) const { return ring_[ringIdx_].kind == kind && ring_[ringIdx_].pid == pid; }
+bool Director::ringHas(int pid, int kind) const {
+    if (world_) { // 0x50510C(1, pid, kind): the newest entry
+        const auto& c = world_->commentary;
+        const auto& e = c.ring[c.ringIndex];
+        return e.kind == kind && (pid < 0 || e.player == pid);
+    }
+    return ring_[ringIdx_].kind == kind && (pid < 0 || ring_[ringIdx_].pid == pid);
+}
+bool Director::jumped() const { return world_ ? world_->commentary.f39c != 0 : jumped_; }
+void Director::setJumped(bool v) {
+    if (world_) world_->commentary.f39c = v;
+    else jumped_ = v;
+}
 
 void Director::crowdFn() {
     // 0x6673A4 by crowd mode, then 0x4A19D8 (its level integration is setFrame).
@@ -610,8 +1096,8 @@ void Director::shout() {
     std::int64_t lo = sfxU16(a, 0xB0) + (std::int64_t(sfxU16(a, 0xB4)) - sfxU16(a, 0xB0)) * vz / opt_.halfLength;
     std::int64_t hi = sfxU16(a, 0xB2) + (std::int64_t(sfxU16(a, 0xB6)) - sfxU16(a, 0xB2)) * vz / opt_.halfLength;
     auto v = std::int32_t(lo + rnd(std::uint32_t(std::max<std::int64_t>(0, hi - lo) + 1))) * std::int32_t(sfxU16(a, 0xB8)) / 100;
-    emit(mk(Cue::Sfx, std::int32_t(rnd(0x11)), "0x4A171C player shout", 0, std::clamp(float(v) / 127.0f, 0.0f, 1.0f),
-            float(pan) / 127.0f, 1));
+    int patch = int(rnd(0x11)); // 0x4A18C0, replaced inside 0x433C30's PLRS path
+    sfx(1, patch, v & 0xFFFF, pan, "0x4A171C player shout");
 }
 
 void Director::update(std::uint32_t frame) {
@@ -622,24 +1108,32 @@ void Director::update(std::uint32_t frame) {
 
 void Director::update(std::uint32_t frame, const Live& live) {
     // 0x4A16E0 per frame: mode transition 0x4A18F8, crowd function 0x6673A4, chant function 0x6673B4,
-    // callback 0x6673C4, player shouts 0x4A171C; the chant service runs after (0x435554).
-    phase_ = live.phase, ballX_ = live.ballX, ballZ_ = live.ballZ, ballFlags_ = live.ballFlags, periodType_ = live.periodType;
-    live_ = live;
+    // callback 0x6673C4, player shouts 0x4A171C (sink mode: simFrame inside Sim_frame); the speech and chant
+    // services run after (0x435554).
+    if (!world_) {
+        phase_ = live.phase, ballX_ = live.ballX, ballZ_ = live.ballZ, ballFlags_ = live.ballFlags, periodType_ = live.periodType;
+        live_ = live;
+    }
     setFrame(frame);
     if (data_.audsfx.empty()) return; // synthetic data without AUDSFX.W: no crowd machine
-    if (crowdMode_ == 0 && phase_ == 9) setCrowdMode(1);
-    else if ((crowdMode_ == 1 || crowdMode_ == 2) && (phase_ == 0x10 || phase_ == 0x11)) setCrowdMode(3);
-    crowdFn();
-    chantUpdate(live);
-    crowdCallback();
-    shout();
-    if (!data_.chantBanks.empty()) chantService();
+    if (!world_) {
+        if (crowdMode_ == 0 && phase_ == 9) setCrowdMode(1);
+        else if ((crowdMode_ == 1 || crowdMode_ == 2) && (phase_ == 0x10 || phase_ == 0x11)) setCrowdMode(3);
+        crowdFn();
+        chantUpdate(live);
+        crowdCallback();
+        shout();
+    }
+    speechService();                                    // 0x435554: 0x434744
+    if (!data_.chantBanks.empty()) chantService();      // 0x4326A0
+    facService();                                       // 0x4356CC
 }
 
 // ---- chants -------------------------------------------------------------------------------------
 
 std::uint32_t Director::sfxRange(std::size_t lo) {
     auto a = sfxU32(data_.audsfx, lo), b = sfxU32(data_.audsfx, lo + 4);
+    if (lo == 0x08 && wait08_) a = (*wait08_)[0], b = (*wait08_)[1]; // 0x4A2570
     return a + rnd(b - a + 1);
 }
 
@@ -654,13 +1148,13 @@ void Director::initChants() {
     if (teams_.league[0] != teams_.league[1]) {
         pat[1] = fmt("cl%04.4u", teams_.league[0]), pat[2] = fmt("cl%04.4u", teams_.league[1]);
     } else {
-        auto r = rng_.next() & 1;
+        auto r = draw() & 1;
         pat[1 + r] = fmt("cl%04.4u", teams_.league[0]), pat[2 - r] = "cl000000";
     }
     if (teams_.team[0] != teams_.team[1]) {
         pat[3] = fmt("c0%4.4u", teams_.team[0]), pat[4] = fmt("c0%4.4u", teams_.team[1]);
     } else {
-        auto r = rng_.next() & 1;
+        auto r = draw() & 1;
         pat[3 + r] = fmt("c0%4.4u", teams_.team[0]), pat[4 - r] = "c0000000";
     }
     // 0x4320B8: first pattern contained in the name (strstr 0x497567) types the bank; then 0x4321E5 empties the
@@ -785,7 +1279,7 @@ void Director::chantService() {
             Entry s = mk(Cue::ChantStart, 0, "0x43272F chant start");
             s.chant = q.id, s.tick = now, s.name = b.name;
             emit(std::move(s));
-            auto v = std::int32_t(q.vol * opt_.sfxVolume * 100 * 127 / 1000000);
+            auto v = std::int32_t(chan(1, int(q.vol), true));
             q.seq = {};
             q.seq.autovol(std::int32_t(q.fadeIn), v);
             Entry e = mk(Cue::ChantVolume, v, "0x432756 chant fade in", std::uint32_t(q.fadeIn));
@@ -821,7 +1315,7 @@ void Director::chantUpdate(const Live& l) {
         else if (chantState_ == 2 && now >= chantTimer_ && !(chantFlags_ & 2)) chantTrigger(sfxRange(0x38)); // 0x4A2064
         break;
     case 1: { // 0x4A20BC, table 0x4A20AC
-        bool in = std::abs(l.ballZ) <= opt_.halfLength && std::abs(l.ballX) < opt_.halfWidth; // 0x455D98
+        bool in = l.ballInPenaltyArea; // 0x455D98(ball posI 0x669148): |z| > penalty line && |x| < penalty half width
         if (!in || l.phase == 3) {
             fadeSent_ = false, fadeAcc_ = 0;
         } else if (!fadeSent_ && (fadeAcc_ += frames) > 0xF0) {
@@ -969,44 +1463,18 @@ void Director::woodwork(const MatchEvent& e, bool bar) {
     pick();
 }
 
-void Director::possession(const MatchEvent& e) {
-    // 0x505268: name the new ball carrier.
-    int p = e.ev.a;
-    if (p < 0 || p >= 22) return;
-    if (p != namePid_) { nameAttack_ = false; namePid_ = -1; }
-    bool prev = nameAttack_;
-    if (p % 11 == 0 || frame_ - lastSpeech_ < 300) return; // [p+8]: keepers excluded [inferred]
-    bool attack = (teamOf(p) == 0) == (e.ballZ > 0);       // opposition half [side inferred]
-    nameAttack_ = attack;
-    if (attack == prev && p == nameLast_) return;
-    if (!attack && frame_ - lastName_ < 0xB4) return;
-    if (p == namePid_ && frame_ - lastName_ < 0xB4) { nameAttack_ = prev; return; }
-    if (p == namePid_ || attack || rnd(100) < 0x55) {
-        duck();
-        if (!sayName(p, 0)) { nameAttack_ = prev; return; }
-        lastName_ = frame_;
-        namePid_ = nameLast_ = p;
-    }
-}
-
 void Director::kick(const MatchEvent& e) {
     // 0x4A2F20: headers 0x2B; passes by power level (kinds 20..23, 0x13 -> 50 % 0x2C); powerful
     // kicks (power >= 0x1E0) by level (kinds 25..28). Level = 0x4A3140 over AUDSFX 0x134 rows.
     using T = sim::EventType;
-    auto level = [&](std::int32_t v, std::size_t row) {
-        int l = 0;
-        if (v > std::int32_t(sfxU32(data_.audsfx, 0x134 + row * 4))) return 0;
-        do ++l; while (l < 3 && v <= std::int32_t(sfxU32(data_.audsfx, 0x134 + (row + std::size_t(l)) * 4)));
-        return l;
-    };
     int kind;
     if (e.ev.type == T::Header) {
         kind = 0x2B;
     } else if (e.kickPower >= 0x1E0 && e.ev.type != T::Pass && e.ev.type != T::Cross) {
-        kind = kBallKinds[25 + level(e.kickPower, 3)];
+        kind = kBallKinds[25 + levelOf(e.kickPower, 3)];
     } else {
-        kind = kBallKinds[20 + level(e.kickPower, 0)];
-        if (kind == 0x13 && (rng_.next() & 1)) kind = 0x2C;
+        kind = kBallKinds[20 + levelOf(e.kickPower, 0)];
+        if (kind == 0x13 && (draw() & 1)) kind = 0x2C;
     }
     ballSound(kind, e);
 }
@@ -1049,7 +1517,7 @@ void Director::onEvent(const MatchEvent& e) {
     case T::BarHit: woodwork(e, true); break;
     case T::Pass: case T::Cross: case T::Shot: case T::Header: case T::Clearance: case T::KeeperThrow: case T::KeeperKick:
         open();
-        kick(e);
+        if (!world_) kick(e); // sink mode: 0x4A2F20 is called by Kick_execute (DirectorSink::call)
         break;
     case T::Trigger: // one-shot handlers 0x4A1698 / 0x4A16BC set 0x6673D9 bit 0 / 1 and unregister (0x474B54)
         for (int k = 0; k < 2; ++k)
@@ -1058,13 +1526,105 @@ void Director::onEvent(const MatchEvent& e) {
     case T::Possession:
         open();
         possessor_ = e.ev.a;
-        possession(e);
-        break;
+        break; // carrier naming 0x505268 comes from the sim's tracker 0x46A9C4 / 0x4D9968 (nameCarrier)
     case T::ActionKind: // commentary ring 0x505084 / 0x505188 from the sim sites; 0x53F29B is followed by crowd event 0
+        if (world_) break; // sink mode: the sim keeps the ring and raises the crowd event itself
         ringWrite(e.ev.player, e.ev.a, e.slot);
         if (e.ev.a == 3) crowdEvent(0); // 0x53F2A2
         break;
     default: break;
+    }
+}
+
+// ---- sim commentary sink ---------------------------------------------------------------------------
+
+MatchEvent matchEvent(const sim::World& w, const sim::SimEvent& e) {
+    MatchEvent m;
+    m.ev = e;
+    m.ballX = w.ball.posI.x, m.ballY = w.ball.posI.y, m.ballZ = w.ball.posI.z;
+    m.ballSpeed = w.ball.speed;       // 0x668460
+    m.apexHeight = w.ball.apexHeight; // 0x668470
+    if (e.player >= 0 && e.player < sim::kPlayers) m.slot = w.players[std::size_t(e.player)].slot; // +0x008
+    using T = sim::EventType;
+    if ((e.type == T::Goal || e.type == T::OwnGoal) && e.player >= 0 && e.player < sim::kPlayers) {
+        // 0x4D7FE8 measures from the scorer's posI (+0xD4) when he is not the remembered commentary
+        // kicker 0x667294 (CommentaryState::kicker) to the goal the ball entered.
+        const sim::Vec3 goal{0, 0, w.pitch.goalLineZ[w.ball.posI.z > 0 ? 1 : 0]};
+        const sim::OctDist d = sim::octDistance(w.players[std::size_t(e.player)].posI, goal);
+        m.shotDistance = d.dist;
+        m.shotLateral = std::abs(d.dx);
+    }
+    if (e.type == T::Pass || e.type == T::Cross || e.type == T::Shot || e.type == T::Header || e.type == T::Clearance) {
+        if (e.player >= 0 && e.player < sim::kPlayers) m.kickPower = w.players[std::size_t(e.player)].kick.vec.dist; // player +0x198
+    }
+    return m;
+}
+
+Director::Live DirectorSink::live() const {
+    const sim::World& w = *w_;
+    Director::Live l;
+    l.phase = w.match.phase, l.ballX = w.ball.posI.x, l.ballZ = w.ball.posI.z;
+    l.ballFlags = w.ball.flags, l.periodType = w.match.periodType;
+    l.possessor = w.ball.possessor, l.prevPossessor = w.ball.prevPossessor;
+    if (l.possessor >= 0) {
+        const auto& p = w.players[std::size_t(l.possessor)];
+        l.possKeeper = p.slot == 0;
+        l.possSide = (p.posI.z >= 0 ? 1 : 0) == w.teams[std::size_t(p.team)].side; // 0x4A1B29
+    }
+    l.goalAhead = sim::Ball_markerInForecast(w, 0); // stamp[6] 0x669070 in the forecast (0x4A1F5D)
+    l.ballInPenaltyArea = sim::Pitch_inPenaltyArea(w, w.ball.posI); // 0x455D98
+    const auto& c = w.commentary;
+    l.duckFlags = {c.f308 != 0, c.f334 != 0, c.f368 != 0, c.f30c != 0};
+    l.camX = camX_, l.camZ = camZ_, l.camYaw = camYaw_;
+    return l;
+}
+
+void DirectorSink::drain() {
+    if (!w_) return;
+    d_.setLive(live());
+    for (; seen_ < w_->events.size(); ++seen_) d_.onEvent(matchEvent(*w_, w_->events[seen_]));
+}
+
+void DirectorSink::attach(sim::World& w) {
+    w_ = &w;
+    seen_ = w.events.size();
+    d_.attachWorld(w);
+}
+void DirectorSink::clear() { drain(), d_.clearCandidates(); }
+void DirectorSink::candidate(int group, int follow, int player) { drain(), d_.candidate(group, std::uint16_t(follow), player); }
+void DirectorSink::pick() { drain(), d_.pick(); }
+void DirectorSink::say(int group, int player) { drain(), d_.say(group, player); }
+void DirectorSink::crowdEvent(int e) { drain(), d_.crowdEvent(e); }
+void DirectorSink::nameCarrier(int player) { drain(), d_.nameCarrier(player); }
+int DirectorSink::lastGroup() { drain(); return d_.lastGroup(); }
+void DirectorSink::frame() { drain(), d_.simFrame(live()); }
+int DirectorSink::call(std::uint32_t fn, int player) {
+    drain();
+    switch (fn) {
+    case 0x46A4F4: d_.loadReset(); return 0;
+    case 0x46A704: d_.initReset(); return 0;
+    case 0x46A760: d_.periodStart(w_->match.periodIndex); return 0;
+    case 0x4A2F20: d_.kickSound(player); return 0;
+    case 0x4A2DB0: case 0x4A2E20: case 0x4A2EA8: d_.playerThud(fn, player); return 0;
+    case 0x480570: d_.substitution(player); return 0;
+    case 0x4805B0: return d_.subSpeech();
+    case 0x4A3128: { // queued by 0x4A2F20: ball sound 0x24 at the ball, done
+        sim::SimEvent e{};
+        e.frame = std::uint32_t(w_->time.totalFrames);
+        d_.ballSound(0x24, matchEvent(*w_, e));
+        return 1;
+    }
+    case 0x4A2ED4: { // Ball code: thud at the ball for the apex 0x667018
+        sim::SimEvent e{};
+        e.frame = std::uint32_t(w_->time.totalFrames);
+        d_.thud(matchEvent(*w_, e), w_->commentary.maxApex);
+        return 0;
+    }
+    default:
+        // Not ported (docs/MATCH_AUDIO.md "Not modelled"): score-line / clock speech 0x4806EC / 0x48082C,
+        // shoot-out line 0x4803E0, early-period line 0x46C4E4, period-end table 0x46C704..0x46B2E6 and their
+        // queue callbacks. They speak nothing here; a queue callback is dropped (1).
+        return 1;
     }
 }
 

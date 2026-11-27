@@ -120,7 +120,7 @@ void Sim_frame(World& w, Fixed simDt, Fixed clockDt) {
     else if (w.match.player2a0 >= 0) possTeam = w.match.player2a0 / kPlayersPerTeam;
     possessionByThird(w, possTeam, w.ball.posI.z);
     territory(w);
-    // FUN_0046A7DC (timed presentation callbacks) skipped.
+    Commentary_frame(w); // 0x4552F8 -> 0x46A7DC
     // 0x4552F9..0x455327 / 0x4553D4..0x4553FC: focus follows a low-ball possessor, else the ball; every frame
     // ends with SeqTrigger 0x1F (0x455331 / 0x45540B, also outside phase 9).
     if (w.match.phase == 9) {
@@ -256,10 +256,14 @@ void Sim_advance(World& w, Fixed simDt, Fixed clockDt) {
 }
 
 SimRunner::SimRunner(const MatchData& data, const Options& opt, std::uint32_t seed,
-                     std::span<const HumanBinding> humans) {
+                     std::span<const HumanBinding> humans, CommentarySink* sink, const Rand49715c& rand2) {
     w_.data = &data;
     w_.opt = opt;
+    w_.commentarySink = sink;
+    w_.rand2 = rand2;
+    if (sink) sink->attach(w_);
     Match_init(w_, seed);
+    Commentary_matchLoad(w_); // Match_run 0x40A4A1 (after Match_buildPeriodTable)
     Script_loadAll(w_); // 0x40A240 (match loader, after the match objects are set up)
     if (w_.opt.gameMode != 2) // 0x40A6D3
         for (const HumanBinding& h : humans) Input_assignController(w_, h.controller, h.team, h.devType);

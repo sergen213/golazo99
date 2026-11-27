@@ -9,6 +9,7 @@
 #include "f99/formats/crd.hpp"
 #include "f99/formats/schl.hpp"
 #include "f99/formats/speech.hpp"
+#include "f99/sim/commentary.hpp"
 #include "f99/sim/events.hpp"
 #include <algorithm>
 #include <array>
@@ -72,18 +73,23 @@ struct Fragment {
 };
 
 // CrowdStart: SNDcrowdstart volume `value` (0..127) of the crowd mixer (0x433030 -> 0x49CEBC).
-enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, Duck, Sfx, Whistle, ChantStart, ChantVolume, ChantStop, CrowdSeq, CrowdStart };
+// CrowdVolume: SNDcrowdvol `value` (0x432EE0, re-sent on every channel-factor step of the speech duck).
+// SpeechVolume: commentary stream volume `value` 0..127 (0x433EAA open, 0x43506C boost via 0x4348C8).
+// CrowdSeqVolume: every playing crowd sequence SNDseqautovol'd to raw * `value` * 127 / 10^6 over `frames`
+// ticks (0x432EA0 -> 0x432C00; value = channel-2 option * factor 0x62C518).
+enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, CrowdVolume, Sfx, Whistle, ChantStart, ChantVolume, ChantStop, CrowdSeq, CrowdStart, SpeechVolume, CrowdSeqVolume };
 const char* cueName(Cue c);
 
 struct Entry {
     std::uint32_t frame = 0;    // start, sim frames
     Cue cue = Cue::Speech;
-    std::uint32_t frames = 0;   // duration (Speech; Duck: fade-in frames)
+    std::uint32_t frames = 0;   // duration (Speech; ChantVolume / CrowdSeq / CrowdSeqVolume: SND ticks)
     Fragment frag;              // Speech
-    std::int32_t value = 0;     // Crowd: level 0..100; CrowdEvent: event 0..15; Duck: crowd cut %;
-                                // Sfx/Whistle: bank patch
+    std::int32_t value = 0;     // Crowd: level 0..100; CrowdEvent: event 0..15; Sfx/Whistle: bank patch
     std::uint8_t bank = 0;      // Sfx: 0 GAME0x, 1 PLRS0x
-    float gain = 1, pan = 0;    // Sfx
+    // Sfx / Whistle (0x433C30 play): voice volume (param +8, after 0x4354D0(0, v)), pan byte (param +7) and,
+    // for PLRS shouts, the 3D angle of 0x49E870 (-1 none).
+    std::int32_t vol = 0, panByte = 64, angle = -1;
     std::string why;            // exe routine that produced the cue
     bool cancelled = false;     // Speech flushed by an interrupting phrase before it started
     // Chant cues (0x4326B0): `chant` = request id, `tick` = SND timer 0x65FAA4 (100 Hz) of the call;
@@ -93,11 +99,13 @@ struct Entry {
     std::uint32_t tick = 0;
     std::string name;
     // CrowdSeq (0x432D9C): sequence `chant` of AudioData::crowdSeqs[bank] on CMIDI.BNK, started at SND tick `tick`
-    // at volume 0 and SNDseqautovol'd to `value` over `frames` (0x10) ticks.
+    // at volume 0 and SNDseqautovol'd to `value` over `frames` (0x10) ticks; `raw` = the 0x432D9C volume argument.
+    std::int32_t raw = 0;
 };
 
 inline constexpr std::uint32_t kSndHz = 100; // SND timer 0x65FAA4 and MIDx sequencer tick (0x45D510(100))
 inline constexpr std::uint32_t sndTick(std::uint32_t frame) { return frame * kSndHz / kFps; }
+int pitchRate(int cents); // SND cents -> 4.12 playback rate (0x54FDC0)
 
 // Sequence volume of the SND sequencer: seq slot +0x10 (16.16 current), +0x14 step, +0x18 target.
 struct SeqVolume {
@@ -150,12 +158,27 @@ struct Options {
     bool cupFinalAltClips = false;  // DAT_0065EF40 (0x52D530): TEAMS.OFF clips 2/3 and group remap
     bool cupFinalAltGroups = false; // DAT_0065EF44 (0x52D530): alternate group set (0x504648)
     std::int32_t sfxVolume = 80;    // options +0x1E (default 0x50) -> audio channels 0, 1, 2 via 0x43AFA4
+    std::int32_t speechVolume = 70; // options +0x1C (default 0x46) -> audio channel 3 via 0x43AF98 (commentary)
+    // Match intro 0x46B0BC inputs (front-end / competition globals; defaults = friendly).
+    struct Intro {
+        std::int32_t presentationMode = 0; // 0x65EF00 (!= 0: crowd event 0xD instead of the intro phrases)
+        std::int32_t competitionKind = 0;  // 0x65EF28
+        std::int32_t ef2c = 0;             // 0x65EF2C (competition kind 2: row of the group table 0x46AE80)
+        std::int32_t leagueResult = 0;     // 0x65EF30
+        std::int32_t stage = 0;            // 0x65EF34
+        std::int32_t ef38 = 0;             // 0x65EF38
+        std::int32_t ef3c = 0;             // 0x65EF3C
+        std::int32_t ef48 = 0;             // 0x65EF48
+        bool tooFewPlayers = false;        // 0x4D03A4(0) || 0x4D03A4(1) (with 0x65F1C4 == 0: no intro at all)
+    } intro;
     std::int32_t gameMode = 0;      // 0x65EEC8 (player shouts 0x4A171C skip modes 1 and 3)
+    std::array<std::uint8_t, 2> setupFlags{}; // 0x65F070 + t * 0x134 (team setup block +0x118), bits 0x40 / 1 read by 0x4A24A0
 };
 
 // The commentary state machine of the AIAUD library (0x5042F8 .. 0x505268) plus the game-side
 // speech player (0x434980). Pure: produces timeline entries, no audio API.
 class Director {
+    friend class DirectorSink;
 public:
     Director(const AudioData& data, Teams teams, Options opt = {});
 
@@ -169,17 +192,45 @@ public:
     struct Live {
         int phase = 0; std::int32_t ballX = 0, ballZ = 0; std::uint32_t ballFlags = 0; std::int32_t periodType = 0;
         int possessor = -1, prevPossessor = -1; bool possKeeper = false, possSide = false, goalAhead = false;
+        bool ballInPenaltyArea = false;              // 0x455D98(ball posI), sim Pitch_inPenaltyArea
+        std::array<bool, 4> duckFlags{};             // commentary globals 0x667308, 0x667334, 0x667368, 0x66730C
+        std::int32_t camX = 0, camZ = 0, camYaw = 0; // listener: camera [0x5A3E4C] eye +0x9C x / z, yaw +0x94 (0x45A400)
     };
     // Per-tick update (crowd ramps, chants, ambience, deferred speech); call at least once per sim tick.
     // Without `live` the phase / ball tracked from events are used.
     void update(std::uint32_t frame);
+    // World values of the current tick before its events (the speech duck 0x4A38F8 reads them inside detectors).
+    void setLive(const Live& l) { live_ = l; }
     void update(std::uint32_t frame, const Live& live);
 
     [[nodiscard]] const std::vector<Entry>& timeline() const { return timeline_; }
     [[nodiscard]] std::uint32_t speechBusyUntil() const { return speechEnd_; }
     [[nodiscard]] int crowdLevel() const { return level_ >> 16; }
     // The rand 0x49715C stream after the match audio (the front end continues from it).
-    [[nodiscard]] const Rand49715c::State& randState() const { return rng_.state(); }
+    [[nodiscard]] const Rand49715c::State& randState() const;
+
+    // ---- match flow (Match_run 0x40A3B6..0x40A4AB) ----
+    // The constructor is the loader 0x40A5D4 (chants 0x431E68, first 0x46A4F4). Match intro 0x46B0BC (0x40A4AB,
+    // after Match_init and the second 0x46A4F4): call once the match is set up.
+    void intro();
+    void setTeams(const Teams& t) { teams_ = t; } // FCDB player ids once the sim has placed the squads
+    // ---- commentary sink mode (simulation/include/f99/sim/commentary.hpp, see DirectorSink) ----
+    // Rand 0x49715C becomes w.rand2; the action ring 0x666FE8, 0x66739C and the duck flags come from
+    // w.commentary; ActionKind events and the 0x53F2A2 crowd event are the sim's; the 0x4A16E0 part of update()
+    // runs from simFrame inside Sim_frame.
+    void attachWorld(sim::World& w);
+    void loadReset();               // 0x46A4F4 audio part: 0x4A1114, 0x503F2C, 0x4A1418, 0x505240
+    void initReset();               // 0x46A704 audio part: 0x4A1114
+    void periodStart(int index);    // 0x46A760 audio part: 0x4A1498 (period index 0x65F224), 0x504F54 globals
+    void simFrame(const Live& l);   // 0x4A16E0
+    void nameCarrier(int pid);      // 0x505268
+    void thud(const MatchEvent& at, std::int32_t maxApex); // 0x4A2ED4 (the sim clears 0x667018)
+    void kickSound(int pid);        // 0x4A2F20 (Kick_execute 0x4D0A09)
+    void playerThud(std::uint32_t fn, int pid); // 0x4A2DB0 / 0x4A2E20 / 0x4A2EA8 at the player's posI
+    void substitution(int pid);     // 0x480570 (0x472052)
+    int subSpeech();                // queue callback 0x4805B0 (1 = done)
+    void crowdEvent(int code);      // 0x4A2BC4
+    [[nodiscard]] int lastGroup() const { return lastGroup_ & 0xFFFF; } // u16 0x667354
 
     // ---- AIAUD primitives (public for rule tests) ----
     enum class Check : std::uint8_t { Ok = 0, NoVariants = 1, Refused = 3 };
@@ -190,6 +241,10 @@ public:
     void clearCandidates() { cand_.clear(); }           // 0x503FB8
     bool sayFallback(int group);                        // 0x50459C
     bool sayName(int pid, int kind);                    // 0x434A04: 0/1 name clip, 2 stitched
+    // Match intro 0x46B0BC group choice: a group, or kIntroSkip (0x46B12D: only 0x20C), kIntroGeneric
+    // (0x46B131: 0x2B2 then 0x20C), kIntroNone (game mode 6: nothing).
+    static constexpr int kIntroSkip = -1, kIntroGeneric = -2, kIntroNone = -3;
+    static int introGroup(const Options& o, int language); // language = 0x65EF08 = SPEECH.INF +0x10 (0x435D5F)
     [[nodiscard]] int remap(int group) const;           // 0x504648
     [[nodiscard]] std::uint32_t lastPlayed(int group) const { return groups_[group].last; }
     [[nodiscard]] std::uint16_t playCount(int group) const { return groups_[group].count; }
@@ -199,17 +254,30 @@ private:
     struct GroupState { std::uint32_t last = 0; std::uint16_t count = 0; std::uint8_t cursor = 0; };
     struct Cand { std::uint16_t group, follow; int pid; };
 
-    std::uint32_t rnd(std::uint32_t n) { return n ? rng_.next() % n : 0; } // rand 0x49715C (unsigned div)
+    std::uint32_t draw();                               // rand 0x49715C: w.rand2 in sink mode, else the own stream
+    std::uint32_t rnd(std::uint32_t n) { return n ? draw() % n : 0; } // (unsigned div)
+    void shuffleVariants();                             // 0x4A1114: 0x4A115C permutation + 0x4A111C cursors
+    void chantWaits();                                  // 0x4A24A0 -> 0x4A2570: AUDSFX 0x08 / 0x0C by competition
+    [[nodiscard]] bool jumped() const;                  // 0x66739C
+    void setJumped(bool v);
     int variant(int group);                             // 0x4A11C0 permutation walk
     bool playGroup(int group, int variant, int pid, std::uint8_t mode); // Speech_playGroup 0x434980
     bool enqueue(const std::vector<Fragment>& frags, std::uint8_t mode, const char* why);
     void playCandidate(const Cand& c);                  // 0x504234
     std::uint32_t fragmentFrames(const Fragment& f) const;
     void duck();                                        // 0x4A38F8 -> 0x43506C
+    void speechService();                               // 0x434744: 0x4347A0 start + 0x434754 playing list
+    void duckStart();                                   // 0x4350E4
+    void duckEnd();                                     // 0x435124
+    void facRamp(std::int32_t target, std::uint32_t ticks); // 0x43577C
+    void facService();                                  // 0x4356CC
+    void crowdSeqVolume(std::uint32_t ticks);           // 0x432EA0
+    void chantDuck(std::uint32_t ticks, bool down);     // 0x432A30 (down) / 0x432B24
+    [[nodiscard]] int chan(int ch, int v, bool target) const; // 0x4354D0: v * option * factor * 127 / 10^6
     void crowdRamp(std::int32_t target16, std::int32_t frames); // 0x4A1F00
-    void crowdEvent(int code);                          // 0x4A2BC4
     void ballSound(int kind, const MatchEvent& e);      // 0x4A2818
     void whistle(int patch, const char* why);           // 0x4A273C
+    void sfx(int bank, int patch, int vol, int pan, const char* why, Cue cue = Cue::Sfx); // 0x433C30 (callback 0x5872C0)
     void crowdFn();                                     // 0x6673A4: 0x4A1954 / 0x4A19A4 / 0x4A19D8 per mode
     void crowdExcitement();                             // 0x4A1AF8
     void crowdCallback();                               // 0x6673C4: 0x4A2598 / 0x4A2624 / 0x4A2680 per mode
@@ -229,6 +297,7 @@ private:
     void chantFade(std::uint32_t frames);               // 0x432580
     void chantService();                                // 0x4326A0 (0x43279C load + 0x4326B0)
     std::uint32_t sfxRange(std::size_t lo);             // AUDSFX u32 [lo], [lo+4]: lo + rand % (hi - lo + 1)
+    [[nodiscard]] int levelOf(std::int32_t v, std::size_t row) const; // 0x4A3140: level 0..3 over AUDSFX u32 0x134 + 4 * row
     void emit(Entry e) { e.frame = frame_; timeline_.push_back(std::move(e)); }
     [[nodiscard]] int teamOf(int pid) const { return pid < 0 ? -1 : pid / 11; }
     [[nodiscard]] std::uint32_t fcdb(int pid) const { return pid >= 0 && pid < 22 ? teams_.player[std::size_t(pid)] : 0; }
@@ -239,13 +308,14 @@ private:
     void keeper(const MatchEvent& e, int code);         // 0x4D7218
     void foul(const MatchEvent& e);                     // 0x4D9D20
     void woodwork(const MatchEvent& e, bool bar);       // 0x4D930C / 0x4D9564
-    void possession(const MatchEvent& e);               // 0x505268
     void kick(const MatchEvent& e);                     // 0x4A2F20
 
     const AudioData& data_;
     Teams teams_;
     Options opt_;
     Rand49715c rng_;
+    sim::World* world_ = nullptr;                       // sink mode (attachWorld)
+    std::optional<std::array<std::uint32_t, 2>> wait08_; // AUDSFX u32 0x08 / 0x0C as rewritten by 0x4A2570
     std::uint32_t frame_ = 0;
     std::vector<Entry> timeline_;
 
@@ -277,6 +347,17 @@ private:
     std::uint32_t ballFlags_ = 0;                       // 0x669250
     std::int32_t periodType_ = 0;                       // 0x65F220
     Live live_;                                         // last per-frame world values
+    // speech duck: 0x43506C params, 0x4350E4 / 0x435124 hooks, channel factor 0x62C510..0x62C528 (0x43577C, 0x4356CC)
+    struct Playing { std::uint32_t end; };
+    std::vector<Playing> speechQ_, speechPlaying_;      // 0x62C210 queue / 0x62C22C playing (<= 5)
+    int duckCut_ = 0, duckBoost_ = 0;                   // 0x62C1DC / 0x62C1D8
+    std::uint32_t duckDown_ = 0, duckUp_ = 0;           // 0x62C1E0 / 0x62C1E4 (SND ticks)
+    bool duckOn_ = false;                               // 0x62C1D4
+    std::int32_t fac_ = 100, facTarget_ = 100, facPrev_ = 100, fac16_ = 100 << 16, facStep_ = 0; // 0x62C514/518/51C/520/524
+    std::uint32_t facLast_ = 0;                         // 0x62C528
+    bool facRamp_ = false;                              // 0x62C510
+    int crowdBase_ = -1;                                // 0x62BF88 after the crowd start (0x433030)
+    int speechVol_ = -1;                                // last commentary stream volume sent
     struct RingEntry { std::uint16_t kind = 0; int pid = -1; };
     std::array<RingEntry, 5> ring_{};                   // 0x666FE8 action history, index 0x667010
     std::uint16_t ringIdx_ = 0;
@@ -300,6 +381,7 @@ private:
     int nextChant_ = 0;
     std::uint32_t chantNow_ = 0;                        // last SND tick the sequencer was stepped to
     int crowdMode_ = 0;                                 // 0x6673D8
+    int subPid_ = -1;                                   // 0x66731C substituted player awaiting 0x4805B0
     std::uint16_t chantState_ = 0, chantType_ = 2;      // 0x6673A8 / 0x6673AA
     std::uint32_t chantTimer_ = 0;                      // 0x6673AC
     std::uint8_t chantFlags_ = 0;                       // 0x6673D9 (bit 0 trigger 0x23, bit 1 trigger 0x24)
@@ -307,6 +389,39 @@ private:
     std::uint32_t fadeAcc_ = 0;                         // 0x5872E4
     bool fadeSent_ = false;                             // 0x5872E8
     std::uint32_t lastUpdate_ = 0;
+};
+
+// A MatchEvent for the audio from a sim event and the world it was raised in.
+MatchEvent matchEvent(const sim::World& w, const sim::SimEvent& e);
+
+// Director as the sim's CommentarySink (simulation/include/f99/sim/commentary.hpp). The sim calls it
+// synchronously in exe order; before each call the events the sim raised since the previous call are handed
+// to the Director, so event handlers and sink calls draw w.rand2 in the exe's order.
+class DirectorSink final : public sim::CommentarySink {
+public:
+    explicit DirectorSink(Director& d) : d_(d) {}
+    // Listener of the ball sounds (camera [0x5A3E4C] eye x / z, yaw), as of the last presented frame.
+    void setListener(std::int32_t x, std::int32_t z, std::int32_t yaw) { camX_ = x, camZ_ = z, camYaw_ = yaw; }
+    // Hands the remaining events of the tick to the Director (call after each sim tick).
+    void drain();
+    [[nodiscard]] Director::Live live() const;
+
+    void attach(sim::World& w) override;
+    void clear() override;
+    void candidate(int group, int follow, int player) override;
+    void pick() override;
+    void say(int group, int player) override;
+    void crowdEvent(int e) override;
+    void nameCarrier(int player) override;
+    int lastGroup() override;
+    void frame() override;
+    int call(std::uint32_t fn, int player) override;
+
+private:
+    Director& d_;
+    sim::World* w_ = nullptr;
+    std::size_t seen_ = 0;
+    std::int32_t camX_ = 0, camZ_ = 0, camYaw_ = 0;
 };
 
 // Turns timeline entries into f99_audio voices (commentary streamed block by block from the .STR

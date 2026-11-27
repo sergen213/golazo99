@@ -25,11 +25,41 @@ listed; **untraced** = isolated behind a named `untraced_*` function (or absent)
 | 0x4BB0D0 / 0x4BB11C offset by angle | `offsetInDirection` | exact |
 | 0x4BB000 RNG, 0x4BAFD8 seed ("ArCaDe" + seed<<25) | `Rng::next/seed` | exact (the exe's match seed comes from the input module's generator 0x466FD0; replays re-seed with seed+12) |
 | 0x455930 pitch sizes + derived globals | `Pitch::make` | exact |
-| 0x4550C0 Sim_frame | `Sim_frame` | partial: commentary (0x453E58) and the timed presentation callback list (0x46A7DC) are skipped; the cut-scene engine (Script_tick 0x463DD4, Script_runActors 0x462824 when 0x6633D8 & 8) runs (aiscript.cpp, docs/formats/AISCRIPT.md) |
+| 0x4550C0 Sim_frame | `Sim_frame` | exact; the commentary service 0x46A7DC runs as `Commentary_frame` (section below); the cut-scene engine (Script_tick 0x463DD4, Script_runActors 0x462824 when 0x6633D8 & 8) runs (aiscript.cpp, docs/formats/AISCRIPT.md) |
 | 0x4DFED4 time-slice dispatch + 0x4DFE80/0x4DFFB8 split list | `Sim_dispatchTimeSlice`, `Sim_initSplitList`, `Sim_scheduleSplit` | exact |
 | 0x454ED8 Sim_advance (game speed, low-byte clear, fast-forward bits 0x40/0x80) | `Sim_advance` | exact except presentation triggers |
 | 0x454E94 frame stamp, 0x4D02AC possession by third, 0x4560D8 territory | sim.cpp | exact |
 | Match_run 0x40A664 / MatchLoop_runPeriod 0x41B480 | `SimRunner` | partial: the caller feeds 30 Hz ticks (dt 0x20000); render interpolation is `renderInterpolation(ms)` |
+
+## Commentary detectors (src/commentary.cpp, include/f99/sim/commentary.hpp)
+
+The exe runs its commentary detectors inside the simulation and they feed back into it: the kick reach draw
+(0x49715C) decides ring writes, and the ring decides whether 0x4D66BC calls Player_cachedDistance (cache 0x676604).
+So `World` owns the action ring, the detector globals, the statistics table 0x667044, the delayed-callback
+queue 0x6673E4 and the rand stream 0x49715C (`rand2`). Speech, crowd and audio are reached synchronously in exe
+order through `CommentarySink` (null = silent, oracle-equivalent to stubbing the exe's audio entry points).
+`SimRunner` takes the sink and the rand2 state before Match_init.
+
+Ported (exact, oracle-checked; `F99_ORACLE_*` match runs compare `commentary.*` and `rand2.s`):
+- Ring 0x505084 / 0x505188 / 0x50510C / clear 0x504FBC, with every sim-side writer: 0x475333, 0x4752AC, 0x5371EF,
+  0x538691, 0x53992F, 0x53F29B, 0x4D4400 (0x53694A), 0x4D458C, 0x4D539C, 0x4D45A0 (0x473730), clears 0x535E29 / 0x47361F.
+- Kick tree 0x4D54F8: shot 0x4D55A0, pass 0x4D5754, lane 0x4D5DF0, deferred check 0x50503C / 0x504FF0 and the
+  callbacks 0x4D5870 / 0x4D58EC / 0x4D59A8 / 0x4D5A64 / 0x4D5B8C (with 0x4D5D80, 0x4D5ED8).
+- Touch detectors 0x4D6054, 0x4D61BC → 0x4D6364 / 0x4D66BC (0x4D68BC) / 0x4D9790, goal area 0x46AE30.
+- Per-frame service 0x46A7DC: period class 0x46A850, ball zone 0x46A8D0 / 0x46A914, tracker 0x46A9C4 → run
+  detector 0x4D9968 / 0x4D9C48, queue runner (0x46AC08 / 0x46AC74 / 0x46ACFC) with 0x4D5FB0 and 0x46C544.
+- Inits 0x46A4F4 / 0x46A534 / 0x46A6B4, 0x46A704 / 0x46A728, 0x46A760 / 0x46A790 / 0x504F54; period end 0x46A7D4 /
+  0x46C5B8 with the match-over bonus 0x46C60C; stats 0x46AB24; bounce thud reset of 0x667018 (0x4A2ED4).
+- Audio-side calls from sim code go through `CommentarySink::call`: 0x4806EC, 0x48082C, 0x4803E0, period-end
+  table 0x46B010, 0x46C4E4, 0x4A2DB0, 0x4A2E20, 0x4A2EA8, 0x4D6AE4, 0x4A2F20, 0x480570, script sounds 0x463004.
+
+Not ported yet (the oracle stubs them on the exe side, so it checks the rest given the state these leave alone):
+detectors 0x4D444C, 0x4D4624, 0x4D5250, 0x4D53B0, 0x4D6A40, 0x4D6AAC, 0x4D6AD0, 0x4D6ADC, 0x4D6AF0, 0x4D6B00,
+0x4D6BA0, 0x4D71E0, 0x4D7218, 0x4D7FE8, 0x4D90D8, 0x4D9150, 0x4D930C, 0x4D9564, 0x4D9D14, 0x4D9F70 (they write
+kicker / f27c..f284 / f278 / stats and read Director flags 0x6672D8..), and 0x504348 at 0x463E16 / 0x463EDA.
+Untraced: the exe runs 0x46A4F4 twice (Match_run 0x40A4A1 and the audio loader 0x40A5CD); the order of those
+loader stages is not traced, the port runs it once after Match_init. Queue nodes are heap pointers in the exe
+and are not oracle-mapped.
 
 ## Ball and kicks (src/ball.cpp, flight.cpp, ball_tables.inc)
 
@@ -45,7 +75,7 @@ Ported by SimBall. All entries are exact unless noted:
 - Flight-time, spin and lob tables, built at init with the ported code.
 
 Untraced or presentation:
-- Commentary and sounds.
+- Sounds (0x4A2818 ball sounds are presentation; the bounce thud 0x4A2ED4 goes through the commentary sink).
 - Trigger `[0x581BB0](0x11)` after a cross hits the woodwork.
 - Whether the stand walls are enabled: the stadium setup 0x41CEDF is untraced, and `stadiumWalls = 1`.
 - An uninitialised stack read in 0x4BA524 when the root finder fails; it is set to 0.
@@ -181,7 +211,7 @@ player_states_run.cpp, player_states_mark.cpp, player_states_keeper.cpp. Done:
     values and chooser out-writes checked), so `Player_animChooser` has no untraced default any more.
   - Exe faults kept out: where the exe dereferences a null ball winner / chaser / nearest team-mate (0x4BE33C,
     0x4BFC7C, 0x4C182C, 0x4DF2CC), the port skips that test (marked `ponytail:` in the source).
-- Commentary-only, deliberately empty: Team_noteTouch_4D61BC (+ 0x504FBC chain), Team_keeperTouch_4D7218.
+- Commentary detectors: src/commentary.cpp (Core section). Team_keeperTouch_4D7218 (save detector) is still empty.
 
 ## Referee, squad, motion (SimPorter3)
 
@@ -209,7 +239,7 @@ Untraced / deviations in this block:
 - `untraced_FeTagConvert_49E970`: the front-end conversion from DB id to squad index is skipped; the tags are already squad indices.
 - 0x4A0AA0's man-marking lookup `Team_playerBySquad(opp, 0xFF)` can never match (squad indices are < 22), so f1e8/f1ec stay -1.
 - 0x4CF0AC with slot -1 (tag missing from a record) would read 0x58B024 in the exe; the port skips it.
-- Commentary-only, not modelled: 0x480570, 0x504FBC, SeqTrigger 0x581050.
+- SeqTrigger 0x581050 is presentation; 0x480570 and 0x504FBC are commentary (src/commentary.cpp).
 
 ## Remaining work (precise list)
 
@@ -263,7 +293,9 @@ Verified identical:
   random pad words from `gen_pads.py`. Binds go through 0x4554C0 before kick-off on both sides; the exe's pad
   reader [0x580D60] = 0x4664F8 returns the scripted word (with its Space remap). Identical to full time: the
   pass/shoot script of test_sim_scripted (15644 ticks); random pads with one controller, with one per team, and
-  with two on one team; drills 0..3 with a human on team 0 (including the seq 10 aiming path).
+  with two on one team; drills 0..3 with a human on team 0 (including the seq 10 aiming path); 45-minute
+  halves with random pads (teams 0/1 seed 12: 94764 ticks; 5/6 seed 70, two humans: 34464 ticks, ended after
+  one period). ctest: test_sim_oracle_input1..3 and test_sim_oracle_inputdrill.
   Byte-identical from kick-off to full time (every tick, both sides driving the period changes):
   - teams 0/1, seed 1, 4-minute halves: 14782 ticks;
   - teams 0/1, seed 1, 4-minute halves, tieBreak 1: 21770 ticks (two halves, two extra-time halves, shoot-out);

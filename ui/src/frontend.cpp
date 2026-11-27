@@ -85,6 +85,9 @@ bool modeMatches(std::string_view flag, int mode) {
     return true;
 }
 
+// Keyboard device pad word of FEJ bits (Input_readKeyboard 0x42E2D0 tables: d-pad nibble << 26, buttons << 12).
+std::uint32_t padOf(std::uint32_t fej) { return (fej >> 26 & 0xF) | (fej >> 12 & 0x3FF0); }
+
 } // namespace
 
 std::uint32_t fejBit(std::string_view name) {
@@ -294,8 +297,11 @@ void FrontEnd::switchNow(const std::string& name, bool popup) {
     stack_.push_back({std::make_unique<Screen>(Screen::load(*res_, it->second))});
     Screen& s = screen();
     send(ScreenMsg{.id = SM_INIT});
-    // HILITEPANE object receives OM_HILITE on entry (fires its OM_HILITE message lines).
+    // HILITEPANE object receives OM_HILITE on entry (fires its OM_HILITE message lines): 0x486EC8 after SM_INIT.
     if (int f = s.focus(); f >= 0) deliver(f, "OM_HILITE", 0);
+    // 0x486D74: in pointer mode (0x66C160 == 1, no edit box typing 0x66C198) the object under the pointer gets
+    // OM_HILITE; with none under it the hilited object gets OM_UNHILITE and nothing stays hilited (0x486E12).
+    if (pointerMode_ && !stack_.empty() && &screen() == &s) pointerHilite(s.hitTest(pointerX_, pointerY_));
     if (!stack_.empty()) pumpVideoAudio(screen());
 }
 
@@ -420,6 +426,7 @@ void FrontEnd::deliver(int object, std::string_view trigger, std::uint32_t key) 
     if (iequals(trigger, "OM_HILITE")) queueSfx(object, FESFX_CURSOR, 0);
     else if (iequals(trigger, "OM_BUTTON_DOWN") && (key == FEJ_BUTC || key == FEJ_MOUSEL))
         if (int d = defaultSfx(s.layout().objects[std::size_t(object)]); d >= 0) queueSfx(object, d, 0);
+    if (object == s.focus() && (iequals(trigger, "OM_HILITE") || iequals(trigger, "OM_UNHILITE"))) s.setFocusHilited(iequals(trigger, "OM_HILITE"));
     // Checkbox class 0x50EC20: OM_BUTTON_UP with FEJ_BUTC / FEJ_MOUSEL on a visible, enabled box toggles its status
     // (+0x90 ^= 1, 0x50EE44) before the layout messages run.
     if (iequals(trigger, "OM_BUTTON_UP") && (key == FEJ_BUTC || key == FEJ_MOUSEL) &&
@@ -746,6 +753,7 @@ void FrontEnd::scrollBarRelease(int t) {
 }
 
 void FrontEnd::pointerMove(int x, int y) {
+    if (capturing()) { cap_.x = x, cap_.y = y, cap_.ptrDirty = true; return; }
     if (stack_.empty()) return;
     Screen& s = screen();
     if (sbDrag_ >= 0 && sbDrag_ < int(s.layout().objects.size()) && s.layout().objects[std::size_t(sbDrag_)].type == int(LayoutObjectType::ScrollBar)) {
@@ -761,12 +769,30 @@ void FrontEnd::pointerMove(int x, int y) {
         for (int t : g.targets) s.scrollSet(t, g.vertical, value);
         return;
     }
-    int t = s.hitTest(x, y);
-    if (t >= 0) setFocus(t);
+    if (x == pointerX_ && y == pointerY_ && pointerMode_) return listPointer(s.hitTest(x, y), x, y);
+    pointerMode_ = true, pointerX_ = x, pointerY_ = y; // 0x486C94: a moved pointer
+    const int t = s.hitTest(x, y);
+    if (pressed_ >= 0 && pressed_ < int(s.layout().objects.size())) { // button held (0x66C140): only the pressed look follows (+0x1C 0x12), not for a scroll bar / slider (0x486CE4)
+        const int pt = s.layout().objects[std::size_t(pressed_)].type;
+        if (pt != int(LayoutObjectType::ScrollBar) && pt != int(LayoutObjectType::Slider)) s.setPressed(t == pressed_ ? pressed_ : -1);
+    } else pointerHilite(t); // 0x486D50 -> 0x486D74
     if (!stack_.empty()) listPointer(t, x, y);
 }
 
+// 0x486D74: the object under the pointer gets OM_HILITE; with none, the hilited object gets OM_UNHILITE and nothing
+// stays hilited (0x486E12).
+void FrontEnd::pointerHilite(int t) {
+    Screen& s = screen();
+    if (t >= 0) return setFocus(t);
+    const int f = s.focus();
+    if (f < 0) return;
+    if (f == sbRegionObj_) sbRegion_ = 0;
+    deliver(f, "OM_UNHILITE", 0);
+    if (!stack_.empty() && &screen() == &s) s.setFocus(-1);
+}
+
 void FrontEnd::pointerDown(int x, int y) {
+    if (capturing()) { cap_.x = x, cap_.y = y, cap_.btn = cap_.btnPressed = cap_.ptrDirty = true; return; }
     lastInput_ = clock_;
     if (stack_.empty()) return;
     pressed_ = screen().hitTest(x, y);
@@ -784,6 +810,7 @@ void FrontEnd::pointerDown(int x, int y) {
 }
 
 void FrontEnd::pointerUp(int x, int y) {
+    if (capturing()) { cap_.x = x, cap_.y = y, cap_.btn = false, cap_.ptrDirty = true; return; }
     if (stack_.empty()) return;
     if (sbDrag_ >= 0 && sbDrag_ < int(screen().layout().objects.size())) screen().setScrollThumb(sbDrag_, std::nullopt); // 0x519430
     sbDrag_ = -1;
@@ -797,10 +824,15 @@ void FrontEnd::pointerUp(int x, int y) {
     if (!stack_.empty() && &screen() == origin && !pending_) send(ScreenMsg{.id = SM_BUTTON_UP, .sender = t, .key = FEJ_MOUSEL, .param1 = x, .param2 = y});
 }
 
-void FrontEnd::key(std::uint32_t fej) { keyDown(fej), keyUp(fej); }
+void FrontEnd::key(std::uint32_t fej) {
+    kbTap_ |= padOf(fej);
+    if (capturing()) { cap_.fejPressed |= fej; return; }
+    keyDown(fej), keyUp(fej);
+}
 
 void FrontEnd::keyDown(std::uint32_t fej) {
     lastInput_ = clock_;
+    pointerMode_ = false; // 0x48739C(2): keyboard
     if (stack_.empty()) return;
     Screen& s = screen();
     if (s.focus() < 0) s.navigate("FEJ_DOWN"); // first interactive object
@@ -858,19 +890,175 @@ void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt,
         const int f = s.focus();
         typing = f >= 0 && s.layout().objects[std::size_t(f)].type == int(formats::LayoutObjectType::Edit) && s.inputMode(f) == 1;
     }
-    if (int hk = hotkeyIndex(scan); hk && !typing && !stack_.empty()) {
+    hold ? kbPad_ |= padOf(k.fej) : kbTap_ |= padOf(k.fej); // the keyboard device (Controller Select)
+    const int hk = hotkeyIndex(scan);
+    if (capturing()) { // network game: into this machine's next record
+        if (hk && !typing) cap_.hotkeys.push_back(hk);
+        if (k.fej && !typing) cap_.fejPressed |= k.fej, cap_.fej |= hold ? k.fej : 0u;
+        if (k.word) (hold ? cap_.word : cap_.wordTap) = k.word;
+        return;
+    }
+    if (hk && !typing && !stack_.empty()) {
         lastInput_ = clock_;
         if (!send(ScreenMsg{.id = SM_HOTKEY, .param1 = hk})) hotkeyDefault(hk);
     }
     if (k.fej && !typing) hold ? holdPress(k.fej) : key(k.fej);
-    if (k.word) key(k.word); // shortcut: character words send DOWN / UP at once (exe: UP on release, 0x45BDAD), no repeat either way
+    // 0x45BDAD: a character word goes DOWN on the press and UP when the key comes up (0x65FA00 held word, 0x65FA0A
+    // released); `hold == false` (scripts, tests) sends both at once.
+    if (k.word && !hold) key(k.word);
+    else if (k.word && !heldWord_) keyDown(k.word), heldWord_ = k.word;
 }
 
 void FrontEnd::keyboardKeyUp(int scan) {
-    if (const KeyboardInput k = keyboardInput(scan, false, false, false, false); k.fej) holdRelease(k.fej);
+    const KeyboardInput k = keyboardInput(scan, false, false, false, false);
+    const std::uint32_t shifted = keyboardInput(scan, true, false, false, false).word;
+    kbPad_ &= ~padOf(k.fej);
+    if (capturing()) {
+        cap_.fej &= ~k.fej;
+        if (cap_.word && (cap_.word == k.word || cap_.word == shifted)) cap_.word = 0;
+        return;
+    }
+    if (k.fej) holdRelease(k.fej);
+    if (heldWord_ && (k.word || shifted)) keyUp(std::exchange(heldWord_, 0u));
+}
+
+void FrontEnd::setInputMode(int mode) {
+    inputMode_ = mode;
+    kbTap_ = 0, dirLatch_ = {}, btnLatch_ = {};
+}
+
+// 0x481264 -> 0x480D24 per local device (key k = registry index; at most the 4 record slots): the device word after
+// the 0x480B40 latches (mode 1: 0x480AD4 on left 8 / right 4; always 0x480A40 on 0x2000 / 0x1000) gives the slot word
+// type | key << 5 | direction nibble << 10 | 0x4000 when 0x2000 (start) comes up.
+void FrontEnd::deviceWords(net::Record& r) {
+    const std::size_t n = std::min<std::size_t>(net::kRecordWords - net::kPadWord, 1 + padLevels_.size());
+    for (std::size_t k = 0; k < n; ++k) {
+        std::uint32_t w = k == 0 ? (kbPad_ | std::exchange(kbTap_, 0u)) : padLevels_[k - 1];
+        for (const std::uint32_t b : {8u, 4u}) {
+            if (w & b) dirLatch_[k] = std::uint8_t(dirLatch_[k] | b), w &= ~b;
+            else if (dirLatch_[k] & b) dirLatch_[k] = std::uint8_t(dirLatch_[k] & ~b), w |= b;
+        }
+        for (const std::uint32_t b : {0x2000u, 0x1000u}) {
+            if (w & b) btnLatch_[k] = std::uint16_t(btnLatch_[k] | b), w &= ~b;
+            else if (btnLatch_[k] & b) btnLatch_[k] = std::uint16_t(btnLatch_[k] & ~b), w |= b;
+        }
+        if (k == 0) w &= 0xC00F; // 0x480D7D: device class 1 keeps only the d-pad [INFERENCE: class 1 = the keyboard]
+        r[std::size_t(net::kPadWord) + k] = (k ? 6u : 1u) | std::uint32_t(k) << 5 | (w & 0xF) << 10 | (w & 0x2000 ? 0x4000u : 0u);
+    }
+}
+
+net::Record FrontEnd::buildRecord() {
+    net::Record r(net::kRecordWords);
+    r[0] = cap_.fej | std::exchange(cap_.fejPressed, 0u);
+    if (cap_.ptrDirty || cap_.btnPressed) {
+        const bool btn = cap_.btn || cap_.btnPressed;
+        r[1] = std::uint32_t(cap_.x & 0x3FF) | std::uint32_t(cap_.y & 0x3FF) << 10 | std::uint32_t(btn) << 20 | 1u << 21;
+        cap_.ptrDirty = cap_.btnPressed && !cap_.btn; // clicked within one record: the release goes in the next
+        cap_.btnPressed = false;
+    }
+    r[2] = cap_.word ? cap_.word : std::exchange(cap_.wordTap, 0u);
+    if (!cap_.hotkeys.empty()) r[3] = std::uint32_t(cap_.hotkeys.front()), cap_.hotkeys.pop_front();
+    if (inputMode_ == 1) deviceWords(r);
+    else kbTap_ = 0;
+    return r;
+}
+
+// One session frame: [INFERENCE] every input field is merged like the button word (0x460DDA: the first machine with a
+// non-zero word); the exe takes pointer / keys from the own record only (0x460E44(4)), which would let the machines'
+// screens diverge. Controller Select first (0x45B88E), then the hotkey, buttons (held repeat 0x45B860), pointer, key word.
+void FrontEnd::applyFrame() {
+    std::uint32_t fej = 0, ptr = 0, word = 0, hk = 0;
+    for (const net::Record& r : frame_) {
+        if (r.size() < std::size_t(net::kRecordWords)) continue;
+        if (!fej) fej = r[0];
+        if (!(ptr >> 21 & 1)) ptr = r[1];
+        if (!word) word = r[2];
+        if (!hk) hk = r[3];
+    }
+    applying_ = true;
+    if (inputMode_ == 1 && !stack_.empty()) send(ScreenMsg{.id = SM_CONTROLLER_SELECT});
+    if (hk && !stack_.empty()) {
+        lastInput_ = clock_;
+        if (!send(ScreenMsg{.id = SM_HOTKEY, .param1 = int(hk)})) hotkeyDefault(int(hk));
+    }
+    const std::uint32_t up = mergedFej_ & ~fej, down = fej & ~mergedFej_;
+    mergedFej_ = fej;
+    if (up) holdRelease(up);
+    if (down) holdPress(down & (~down + 1)); // one held button at a time (lowest new bit)
+    if (ptr >> 21 & 1) {
+        const int x = int(ptr & 0x3FF), y = int(ptr >> 10 & 0x3FF);
+        const bool b = ptr >> 20 & 1;
+        if (x != mergedX_ || y != mergedY_) mergedX_ = x, mergedY_ = y, pointerMove(x, y);
+        if (b != mergedBtn_) b ? pointerDown(x, y) : pointerUp(x, y);
+        mergedBtn_ = b;
+    }
+    if (word != mergedWord_) {
+        if (mergedWord_) keyUp(mergedWord_);
+        if (word) keyDown(word);
+        mergedWord_ = word;
+    }
+    applying_ = false;
+}
+
+// Session running (host after the lobby start, client on the Start): every machine starts from the same state — the
+// host's seed and options (the Start setup), an empty Controller Select table (0x4666CC on connect), FE clock 0, Match
+// Select entered afresh from MLTIPLYR.
+void FrontEnd::beginLockstep() {
+    net::Session& s = *netGame->session;
+    netGame->lockstep = netGame->started = true, net.gameRunning = true, netGame->frames = 0;
+    if (const auto r = gameplay::decodeNetRecipe(s.setup())) {
+        if (r->options.size() == game_->options.raw.size()) std::copy(r->options.begin(), r->options.end(), game_->options.raw.begin());
+        game_->useMatchOptions = false;
+        game_->seed = r->seed, game_->inputRng_.seed(game_->inputSeed_ = r->seed);
+    } else log::error("net: malformed start setup from host");
+    game_->selection.controllers.reset();
+    clock_ = clockMs_ = lastInput_ = 0;
+    held_ = {}, heldWord_ = 0, cap_ = {}, sample3_ = 0, pressed_ = -1, pointerMode_ = false;
+    mergedFej_ = mergedWord_ = 0, mergedBtn_ = false, mergedX_ = mergedY_ = -1;
+    setInputMode(0);
+    pending_.reset();
+    switchNow("MATCHSEL", false);
+    previous_ = "MLTIPLYR";
+}
+
+void FrontEnd::lockstepTick(std::uint32_t ms) {
+    net::Session& s = *netGame->session;
+    s.poll(NetGame::now());
+    sample3_ += ms * 3; // one record per 1/30 s (tick callback 0x41B704 -> command 0x18), none banked while stalled
+    while (sample3_ >= 100 && s.canSubmit()) s.submit(buildRecord()), sample3_ -= 100;
+    sample3_ = std::min(sample3_, 100u);
+    s.poll(NetGame::now());
+    while (!match_ && netGame) {
+        auto f = s.nextFrame();
+        if (!f) break;
+        frame_ = std::move(*f), ownMachine_ = s.machine();
+        const std::uint32_t k = netGame->frames++;
+        applyFrame();
+        logicTick((k + 1) * 100 / 3 - k * 100 / 3);
+    }
 }
 
 void FrontEnd::tick(std::uint32_t ms) {
+    if (netGame && netGame->session) {
+        net::Session& s = *netGame->session;
+        if (netGame->started || netGame->lockstep) s.poll(NetGame::now());
+        if (!netGame->lockstep && s.state() == net::State::Running) beginLockstep();
+        if (s.state() == net::State::Ended && (netGame->started || netGame->lockstep) && !netGame->matchRequested) {
+            log::info("net: {}", s.endReason());
+            endNetGame();
+            gotoScreen("MATCHSEL");
+        } else if (netGame->lockstep) return lockstepTick(ms);
+    }
+    if (inputMode_ == 1 && !stack_.empty()) { // this machine alone: its record is the frame
+        net::Record r(net::kRecordWords);
+        deviceWords(r);
+        frame_ = {std::move(r)}, ownMachine_ = 0;
+        send(ScreenMsg{.id = SM_CONTROLLER_SELECT});
+    } else kbTap_ = 0;
+    logicTick(ms);
+}
+
+void FrontEnd::logicTick(std::uint32_t ms) {
     clockMs_ += ms;
     clock_ += clockMs_ / 10;
     clockMs_ %= 10;
@@ -885,41 +1073,21 @@ void FrontEnd::tick(std::uint32_t ms) {
         std::string n = *std::exchange(pending_, std::nullopt);
         switchNow(n, false);
     }
-    if (netGame && netGame->started && netGame->session) {
-        net::Session& s = *netGame->session;
-        s.poll(NetGame::now());
-        if (s.state() == net::State::Running && !s.isHost() && !netGame->matchRequested) { // the host's Start arrived
-            if (auto r = gameplay::decodeNetRecipe(s.setup())) {
-                netGame->matchRequested = true;
-                match_ = gameplay::netRecipeSetup(gameplay::Game::load(game_->gameDir), *r);
-            } else {
-                log::error("net: malformed match setup from host");
-                endNetGame();
-            }
-        } else if (s.state() == net::State::Ended && !netGame->matchRequested) {
-            log::info("net: {}", s.endReason());
-            endNetGame();
-            gotoScreen("MATCHSEL");
-        }
-    }
     flushSfx();
 }
 
 std::uint64_t FrontEnd::NetGame::now() { return net::nowMs(); }
 
 void FrontEnd::requestMatch(gameplay::MatchSetup s) {
-    if (netGame && netGame->started && netGame->session && netGame->session->isHost() && netGame->session->state() == net::State::Lobby) {
-        const gameplay::NetRecipe r = gameplay::netRecipeFrom(*game_, s);
-        netGame->session->start(gameplay::encodeNetRecipe(r));
-        netGame->matchRequested = true;
-        s = gameplay::netRecipeSetup(gameplay::Game::load(game_->gameDir), r); // what every machine plays
-    }
+    if (lockstep()) netGame->matchRequested = true; // the app continues the session's frames into the match
     match_ = std::move(s);
 }
 
 void FrontEnd::endNetGame() {
     if (netGame && netGame->session && netGame->session->state() != net::State::Ended) netGame->session->hangUp(NetGame::now());
     netGame.reset();
+    game_->selection.controllers.reset(); // 0x4666CC on leaving the network game (0x4782B6)
+    ownMachine_ = 0;
     net = {};
 }
 

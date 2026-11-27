@@ -20,11 +20,12 @@ Default port **1106 = 0x452**, the original IPX socket number.
 | Original (address) | Modern |
 |---|---|
 | machines 0..7, server = machine 0 assigns ids (type-4 sub-code 1, 0x457EC7) | host = machine 0, assigns ids in the Welcome |
-| one 0x12-byte record per machine per 30 Hz tick (cmd 0x18, 0x4583C4) | one `Record` per machine per tick: a u32 pad word per playing device |
+| one 0x12-byte record per machine per 30 Hz tick (cmd 0x18, 0x4583C4; built per input mode by 0x48110C / 0x481264 / 0x48135C) | one `Record` of `kRecordWords` = 8 u32 per machine per tick: [0] FE button word, [1] pointer (x \| y<<10 \| button<<20 \| valid<<21), [2] character word, [3] hotkey index, [4+s] the word of device slot s (Controller Select slot words, match pad words) |
 | the server merges records into a frame and sends it to all (type 3, 0x458AE0) | host builds `Frame` = records of all machines, sends it to every client |
 | sampling stops when 5 frames are queued (cmd 0x10) | `lead` = 5: a machine submits at most 5 ticks ahead of the last executed tick |
 | missing frame → `FUN_0042E618` returns 0, pending ticks wait | `Session::nextFrame()` returns nullopt; the caller runs nothing |
-| controller c = c-th device with a side, machine-major (0x466600); pad word from `record[machine] + 4 + 2·slot` (0x4664F8) | `controllerMap(roster)`; `app::netAdvance` sets controller c from `frame[machine][slot]` |
+| controller c = c-th table entry with a side, machine-major (0x466600); pad word from `record[machine] + 4 + 2·slot` (0x4664F8) | `MatchSetup::controllers` (`gameplay::ControllerTable::bindings`; `--scene match` uses the roster, `app::rosterControllers`); `app::netAdvance` sets controller c from `frame[machine][kPadWord + slot]` |
+| the whole front end runs on the session after the lobby start: the first non-zero button word of the frame drives every machine (0x460DDA / 0x460E44(4)); Controller Select reads every machine's slot words (0x465EDA) | `FrontEnd` lockstep: one 1/30 s front-end frame per session frame, every input field merged (first machine with a non-zero word / a valid pointer) **[INFERENCE: the exe takes pointer and keys from the own record, which would let screens diverge]** |
 | no state check | **added**: state-hash comparison every 30 ticks, desync reported to every machine |
 | F9 chat blob `[machine] + text` (0x51E5A8) | Chat control message `[machine] + text` (≤ 200 bytes), relayed by the host |
 | hang-up (cmd 6, TAPI lineDrop) | Bye control message; silence for 10 s = connection lost |
@@ -85,10 +86,10 @@ They are delivered in order per peer: seq starts at 1, a message is taken only
 when its seq equals the receiver's expected seq, and it is dropped from the sender's queue once
 `ctlAck` passes it. Start is preceded by the final Roster.
 
-Malformed datagrams (bad magic/version, truncation, trailing bytes, counts above 8 machines / 4
-pads, sides other than 0/1) are dropped; Sync packets are accepted only from the address that
-joined as that machine id, with the right session id. Frames whose records do not match the
-roster's device counts are dropped.
+Malformed datagrams (bad magic/version, truncation, trailing bytes, counts above 8 machines / 8
+record words, sides other than 0/1) are dropped; Sync packets are accepted only from the address that
+joined as that machine id, with the right session id. Records that are not `kRecordWords` long are
+dropped.
 
 ## Match setup (Start payload, `gameplay::encodeNetRecipe`)
 
@@ -98,18 +99,30 @@ weather, u32 seed, i32 half-length index (-1 = options), u32 n`, then n bytes op
 n = 0 → defaults). Kits must be 0/1 and the half index -1..6, else the payload is rejected. Every
 machine rebuilds the `gameplay::MatchSetup` through the same path (`Game::load` + options +
 `makeMatchSetup`, `gameplay::netRecipeSetup`), so the line-ups and the seed are identical; any
-difference shows up in the first hash comparison (tick 0). From the front end the recipe is built
-from the host's FLOAD request (`gameplay::netRecipeFrom`).
+difference shows up in the first hash comparison (tick 0). `--scene match --net-*` uses it as the
+Start payload. A front-end game uses the same encoding for its Start (seed + options only, see below)
+and builds the match setup on every machine from the lockstepped front end.
 
 ## Front end (MLTIPLYR, `ui/src/screens/multiplayer.cpp`)
 
 Network type: INIT opens a hosted `Session` on `--net-port` (default 1106; when another local
 instance holds it the screen falls back to an ephemeral port: it can browse and join but is not found
 by broadcast), JOIN joins the selected GAML row. Host IC03 sends event 0x20000: every machine goes to
-MATCHSEL with the session kept open. The host's next kick-off request (FLOAD) becomes `Session::start`
-with its recipe; clients start the match when Start arrives. `fifa99 --scene frontend` plays it
-windowed (this machine's devices bound from its roster entry) or, scripted with `--match-ticks`,
-headless (`net: ran N ticks, state hash H`); afterwards the session is closed.
+MATCHSEL and the host starts the session with its input seed and options (`NetRecipe`). From the Start
+on the front end is lockstep (`FrontEnd::beginLockstep`): every machine takes the host's seed (input
+RNG reseeded) and options, empties the Controller Select table (0x4666CC on connect), resets the FE
+clock and enters MATCHSEL afresh (back = MLTIPLYR). `FrontEnd::tick` then submits one record per
+1/30 s (presses, clicks and taps latched until sampled; none banked while the lead is full) and runs one
+frame per session frame: SM_CONTROLLER_SELECT while FCONTROL is up (input mode 0x6605E9 = 1), the
+hotkey, the merged button word through the held-button repeat, pointer moves / presses and the key word,
+then a 33/33/34 ms logic tick. In FCONTROL each machine's keyboard (device 0, type 1) and gamepads
+(devices 1.., type 6) send slot words; left / right are reported on release (latch 0x480AD4) and the
+table (`gameplay::ControllerTable`, 0x6648CC) is updated identically everywhere; TMM1..4 show the side
+counts. Every machine reaches FLOAD on the same frame and requests its own (identical) match; the app
+continues the frame stream into it (`runNetMatchHeadless(session, setup, …)` counts ticks from the
+handover; windowed `playMatch` puts this machine's devices into their table slots' words).
+`fifa99 --scene frontend` plays it windowed or, scripted with `--match-ticks`, headless (`net: machine
+M ran N ticks, state hash H`); afterwards the session is closed and the table emptied.
 
 ## Desync detection
 
@@ -128,8 +141,8 @@ an error naming the tick and the machine, the headless run returns no hash.
 - `gameplay/include/f99/gameplay/match_setup.hpp`: `NetRecipe`, `encodeNetRecipe`/`decodeNetRecipe`,
   `netRecipeSetup`, `netRecipeFrom`.
 - `ui/src/screens/multiplayer.cpp`: the MLTIPLYR lobby; `app/frontend.cpp` plays the started match.
-- `app/match_play.*`: `netBindings`, `netAdvance` (submit, poll, run complete frames), headless
-  `runNetMatchHeadless`, windowed `playMatch` with `MatchPlayOptions::net`, `--net-*` in `fifa99`.
+- `app/match_play.*`: `netBindings`, `rosterControllers`, `netAdvance` (submit, poll, run complete
+  frames), headless `runNetMatchHeadless`, windowed `playMatch` with `MatchPlayOptions::net`, `--net-*`.
 
 Limits (shortcuts): humans are bound up to the exe's 20 controller slots (0x664C5C); there is no in-game
 chat entry box yet (received lines go to the log); the pause menu does not pause a network match (the
@@ -151,4 +164,6 @@ other machines keep playing, local pads go idle).
   pads; their final state hashes must match.
 - `net_frontend_two_process`: two scripted `fifa99 --scene frontend --fe-start MLTIPLYR` processes:
   host picks Network and INIT, client (`--net-join 127.0.0.1:PORT`) clicks the game row and JOIN,
-  host IC03 then Friendly → FTEAM → FSTADIUM → FCONTROL → FLOAD; both log 300 ticks and equal hashes.
+  host IC03; lockstep from MATCHSEL: host Friendly → FTEAM → FSTADIUM → FCONTROL; there the host's
+  keyboard picks home and the client's away (`waitpicks:2`), host IC03 → FLOAD; both log the same
+  controllers (`m0s0hk0t1 m1s0ak0t1`) and seed, 300 match ticks and equal hashes.

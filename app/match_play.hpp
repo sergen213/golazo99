@@ -58,8 +58,6 @@ using ClipMap = std::vector<std::uint16_t>;
 // Result of a finished (or abandoned) match from the sim state and its event stream. Player ids are
 // FCDB player ids (what gameplay::ingestResult expects).
 [[nodiscard]] gameplay::MatchResult resultOf(const sim::World& w);
-// Director input for a sim event (the world values the exe's audio detectors read at that point).
-[[nodiscard]] audio::match::MatchEvent audioEvent(const sim::World& w, const sim::SimEvent& e);
 
 // Wall clock -> 30 Hz game ticks (MatchLoop_tickTimerCallback 0x41B704 feeds the loop from a timer);
 // alpha() = fraction of the next tick elapsed (render interpolation, DAT_0057F5E4 in 16.16).
@@ -79,8 +77,11 @@ struct TickClock {
 class MatchPlay {
 public:
     // Loads the sim inputs (sheets, GEN4TBLS.T, AISEQS.TBI + MOAI.VIV), binds the human controllers
-    // and kicks off.
-    MatchPlay(const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup, std::vector<sim::HumanBinding> humans);
+    // and kicks off. The match audio logic (Director) is the sim's commentary sink, so it always runs: `rand` is
+    // the front end's rand 0x49715C state (one stream in the exe; w.rand2 during the match), the match's final
+    // state is director()->randState().
+    MatchPlay(const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup, std::vector<sim::HumanBinding> humans,
+              std::optional<audio::Rand49715c::State> rand = std::nullopt);
     ~MatchPlay();
     MatchPlay(const MatchPlay&) = delete;
     MatchPlay& operator=(const MatchPlay&) = delete;
@@ -88,9 +89,8 @@ public:
     // Rendering: loads the stadium/players/HUD art. Without it tick() only simulates. `radar` / `numbers`:
     // options block +0x2A Radar / +0x2B PlayerNumbers (HUD radar, shirt number above the ball holder).
     void attachRenderer(render::Renderer& r, presentation::CameraMode mode, bool radar = false, bool numbers = false);
-    // Audio: loads DATA/AUDIO and starts the director; `mixer` null keeps the cue timeline only. `rand`: the
-    // front end's rand 0x49715C state (one stream in the exe); the match's final state is director()->randState().
-    void attachAudio(audio::Mixer* mixer, std::optional<audio::Rand49715c::State> rand = std::nullopt);
+    // Audio output: voices for the director's cue timeline on `mixer`.
+    void attachAudio(audio::Mixer* mixer);
 
     void setPad(int controller, std::uint32_t bits) { runner_->setPadBits(controller, bits); }
     // Instant replay (docs/REPLAY_CUTSCENES.md): recording + auto replay after goals (options +0x25).
@@ -147,7 +147,6 @@ private:
     std::unique_ptr<sim::MatchData> data_;
     std::unique_ptr<sim::SimRunner> runner_;
     long ticks_ = 0;
-    std::size_t eventsSeen_ = 0;
     // presentation
     std::unique_ptr<presentation::GameData> gameData_;
     std::unique_ptr<presentation::MatchScene> scene_;
@@ -196,12 +195,13 @@ private:
     std::unique_ptr<audio::match::AudioData> audioData_;
     std::unique_ptr<audio::match::Director> director_;
     std::unique_ptr<audio::match::Player> audioPlayer_;
+    std::unique_ptr<audio::match::DirectorSink> sink_;
 };
 
-// Human bindings for MatchSetup::controllerSides (index i = input device i; -1 home, 0 none, 1 away):
-// assigns the devices' sides in `in` and returns one binding per human (controller c = c-th human,
-// device type 0 as f99_input reports the keyboard layout). `deviceIds[c]` = the device of controller c.
-std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const std::int8_t> sides, std::vector<std::uint32_t>& deviceIds);
+// Human bindings for MatchSetup::controllers of machine 0 (local play; key = index into in.devices()): assigns the
+// devices' sides in `in` and returns one binding per human in table order (controller c = c-th human, device type 0
+// as f99_input reports the keyboard layout). `deviceIds[c]` = the device of controller c.
+std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const gameplay::ControllerRef> controllers, std::vector<std::uint32_t>& deviceIds);
 
 struct MatchPlayOptions {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
@@ -266,16 +266,20 @@ struct MatchSceneRun {
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config);
 
 // ------------------------------------------------------------------------------------- network match
-// The Start message carries a gameplay::NetRecipe (encodeNetRecipe / netRecipeSetup in f99/gameplay/match_setup.hpp).
-// Human bindings for a roster (0x466600: controller c = c-th device with a side, machine-major).
-std::vector<sim::HumanBinding> netBindings(const std::vector<net::RosterEntry>& roster);
+// --scene match --net-*: the Start message carries a gameplay::NetRecipe (encodeNetRecipe / netRecipeSetup in
+// f99/gameplay/match_setup.hpp) and the controllers are the roster's devices (rosterControllers). A front-end network
+// game builds the setup on every machine from the lockstepped front end (Controller Select table).
+std::vector<sim::HumanBinding> netBindings(std::span<const gameplay::ControllerRef> controllers); // controller c = c-th entry
+// Roster devices with a side as controllers (machine-major, slot = key = device index; 0x466600 order).
+std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::RosterEntry>& roster);
 // Lockstep step: submit `local` (if non-null and the lead allows), poll, then run every complete frame
-// (pads of controller c from frame[machine][slot], Input_readPadBits 0x4664F8) and report state hashes.
+// (pad of controller c from frame[machine][kPadWord + slot], Input_readPadBits 0x4664F8) and report state hashes.
 // Returns the number of ticks run.
-int netAdvance(MatchPlay& m, net::Session& s, const net::Record* local, std::uint64_t nowMs);
-// Headless lockstep match on a Running session: local pads from `inputScript` ("<tick> <slot> <bits hex>"),
-// `maxTicks` ticks (0 = full time). Returns the final sim::stateHash (nullopt on hang-up / desync).
-std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const std::filesystem::path& gameDir, long maxTicks,
-                                                 const std::string& inputScript);
+int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs);
+// Headless lockstep match on a Running session (from its current tick): local pads from `inputScript`
+// ("<tick> <slot> <bits hex>"), `maxTicks` ticks (0 = full time). Returns the final sim::stateHash (nullopt on
+// hang-up / desync).
+std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay::MatchSetup& setup, const std::filesystem::path& gameDir,
+                                                 long maxTicks, const std::string& inputScript);
 
 } // namespace f99::app

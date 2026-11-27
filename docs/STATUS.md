@@ -29,11 +29,11 @@ skips). Details per area live in the linked docs.
 - Front end: results/charts layouts, TM row formatters, bracket scrolling; see `docs/FRONTEND.md`.
 - Simulation: one long-match divergence vs exe (teams 0/1, seed 9, 45-min halves, tick 84107)
   (`docs/SIMULATION_STATUS.md`).
-- Crowd chants, crowd functions / callbacks, crowd-event and COMO crowd sequences (CMIDI.BNK on the 100 Hz
-  SND sequencer, traced SND voice level / balance) ported on the exe's rand stream shared with the front end
-  (`docs/MATCH_AUDIO.md`). The 0x4A19D8 possession jump and goal jump run on the action-history ring
-  (sim `ActionKind` events; commentary-detector writers not ported); the SND crowd mixer 0x49D45C / 0x49D860
-  (master volume, ambience, CRD level / bend curves) is ported.
+- Match audio is the sim's commentary sink (`DirectorSink`, `docs/MATCH_AUDIO.md` "Commentary sink"): one rand
+  stream (w.rand2) shared with the sim detectors, exact speech duck / channel factor, cents → rate table, camera
+  listener / pan for ball sounds, kick / thud / bounce / substitution sounds, carrier naming 0x505268, chants,
+  crowd functions and the SND crowd mixer. Not ported: the AI-script sound executor 0x463004, score-line /
+  clock / shoot-out / period-end speech, the speech deferral 0x667368; the SND ±1 level slide is OpenAL's.
 - Grass/kit colours in 3D are bluer than the Wine capture although every traced step matches
   (`docs/MATCH_RENDERING.md` "Grass tint").
 - Fade-cut 0x41BC50, weather particles 0x421F70/0x4221A4 and shadow levels 0/1 are ported; night floodlights

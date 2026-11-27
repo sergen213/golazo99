@@ -1,5 +1,6 @@
 // Crowd chants on the original data (docs/MATCH_AUDIO.md "Chants"): the crowd mode machine 0x4A12D8 and the chant
-// callbacks start chants in the pre-match, in stoppages and at the end, fade them once play has run 240 frames,
+// callbacks start chants in the pre-match, in stoppages and at the end, fade them once the ball has stayed 240
+// frames in a penalty area (0x455D98) during play,
 // pick banks of the playing teams / leagues / generic set (0x4320B8 patterns), and the 100 Hz CHANT.EAM sequence
 // renders the bank with the SNDseqautovol envelope (offline mixdown, RMS per window).
 // F99_CHANT_WAV=<path> also writes the rendered chant as a WAV.
@@ -41,7 +42,7 @@ int main() {
         if (f < 1500) l.phase = 0;
         else if (f >= 90000) l.phase = 0x10;
         else if (f % 3000 >= 2400) l.phase = 1, l.ballX = hw + 20;
-        else l.phase = 9, l.ballX = 100, l.ballZ = 200;
+        else l.phase = 9, l.ballX = 100, l.ballZ = 200, l.ballInPenaltyArea = true; // pressure play (0x455D98)
         d.update(f, l);
     }
 
@@ -85,7 +86,7 @@ int main() {
         if (c.start >= 1500 && c.start < 90000) CHECK(c.start % 3000 >= 2400);
     }
     CHECK(kinds.size() == 3);
-    // Play resumed 240 frames (0x5872E4 > 0xF0) -> 0x432580(0x1A4) on chants still running.
+    // 240 frames in a penalty area (0x5872E4 > 0xF0) -> 0x432580(0x1A4) on chants still running.
     bool fadeSeen = false;
     for (const auto& [id, c] : ch) fadeSeen |= c.faded;
     CHECK(fadeSeen);

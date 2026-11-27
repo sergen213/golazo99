@@ -343,7 +343,7 @@ bool loadHigh(FrontEnd& fe, const ScreenMsg& m) {
         auto h = slot < gameplay::kHighlightSlots ? gameplay::highlightHeader(slot, true) : std::nullopt;
         auto home = h ? g.data.teamIndex(std::uint16_t((*h)[6])) : std::size_t(-1), away = h ? g.data.teamIndex(std::uint16_t((*h)[6] >> 16)) : std::size_t(-1);
         if (home == std::size_t(-1) || away == std::size_t(-1)) { fe.messageBox(g.data.string(0x33C), 1); return true; }
-        g.selection.sides[0].team = int(home), g.selection.sides[1].team = int(away);
+        g.selection.sides[0].matchTeam = int(home), g.selection.sides[1].matchTeam = int(away); // 0x4FE6B5 / 0x4FE6C8: 0x48D630
         for (int s = 0; s < 2; ++s) // 0x4FE681 / 0x4FE694: 0x48D690 -> 0x66C64E[side], the raw id
             g.selection.sides[std::size_t(s)].matchLeague = int(std::uint16_t((*h)[5] >> (16 * s)));
         gameplay::startOneOffMatch(g);

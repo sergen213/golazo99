@@ -60,4 +60,54 @@ Game Game::load(const std::filesystem::path& gameDir, std::string_view lang) {
     return g;
 }
 
+void ControllerTable::reset() {
+    for (auto& block : entries) // 0x4666FD: side 2; slots 0..3 as 0x466798 set them
+        for (std::size_t d = 0; d < block.size(); ++d) block[d].side = 2;
+    for (auto& block : entries)
+        for (std::size_t d = 0; d < block.size(); ++d) block[d].slot = std::uint8_t(d);
+    sideCount = {}, total = 0, repaint = true; // 0x466730
+}
+
+int ControllerTable::find(int m, int key) const {
+    for (int d = 0; d < 4; ++d)
+        if (entries[std::size_t(m)][std::size_t(d)].side != 2 && entries[std::size_t(m)][std::size_t(d)].key == key) return d;
+    return -1;
+}
+
+ControllerTable::Change ControllerTable::apply(int m, std::uint16_t w) {
+    const int dir = w >> 10 & 0xF;
+    const int t = dir & 8 ? 0 : dir & 4 ? 1 : -1; // 0x465FA9 / 0x465FB0
+    if (t < 0 || m < 0 || m >= int(entries.size())) return {};
+    const int key = w >> 5 & 0x1F;
+    auto& es = entries[std::size_t(m)];
+    if (const int d = find(m, key); d >= 0) {
+        ControllerEntry& e = es[std::size_t(d)];
+        if (e.side == t) return {}; // 0x4661B6: back into the used list
+        const Change c{Change::Removed, d, e.side, e.devType};
+        --sideCount[e.side], --total; // 0x4661E9 .. 0x46624C
+        e.side = 2, e.key = 0xFF;
+        return c;
+    }
+    int d = 0;
+    while (d < 4 && es[std::size_t(d)].side != 2) ++d; // 0x499B90: free-list head
+    if (d == 4 || total >= 0x14 || sideCount[std::size_t(t)] >= 0xB) return {}; // 0x466035 / 0x466044
+    ControllerEntry& e = es[std::size_t(d)];
+    e.machine = std::uint8_t(m), e.side = std::uint8_t(t), e.key = std::uint8_t(key), e.devType = std::uint8_t(w & 0x1F);
+    ++sideCount[std::size_t(t)], ++total;
+    return {Change::Assigned, d, t, e.devType};
+}
+
+void ControllerTable::place(int m, int key, int devType, int side) {
+    const auto w = std::uint16_t((devType & 0x1F) | (key & 0x1F) << 5 | (side ? 4 : 8) << 10);
+    if (apply(m, w).kind == Change::Removed) apply(m, w);
+}
+
+std::vector<ControllerRef> ControllerTable::bindings() const {
+    std::vector<ControllerRef> out;
+    for (std::size_t m = 0; m < entries.size(); ++m)
+        for (const ControllerEntry& e : entries[m])
+            if (e.side != 2) out.push_back({int(m), e.slot, e.key, std::int8_t(e.side), e.devType});
+    return out;
+}
+
 } // namespace f99::gameplay

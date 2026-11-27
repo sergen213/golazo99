@@ -34,7 +34,7 @@ int main() {
     gameplay::Game g = gameplay::Game::load(root);
     g.mode = gameplay::GameMode::Friendly;
     g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
-    g.selection.controllerSides = {-1};
+    g.selection.controllers.place(0, 0, 1, 0);
     g.seed = 0x4242;
     app::MatchPlay m(root, gameplay::makeMatchSetup(g), {{0, 0, 0}});
 

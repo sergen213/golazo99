@@ -150,7 +150,10 @@ public:
 
     // Interaction.
     [[nodiscard]] int focus() const { return focus_; } // object index or -1
-    void setFocus(int object) { focus_ = object; }
+    void setFocus(int object) { focus_ = object, focusHilited_ = true; }
+    // OM_UNHILITE to the focused object clears its own hilite while 0x66C278 keeps it (0x4ECE34 after a dialog);
+    // OM_HILITE / a focus move sets it again.
+    void setFocusHilited(bool on) { focusHilited_ = on; }
     [[nodiscard]] int hitTest(int x, int y) const; // topmost interactive object at the point, -1 if none
     // FEJ_UP/DOWN/LEFT/RIGHT (or any FEJ_* name): follows "OM_BUTTON_UP, 0, <key>, <target>, OM_HILITE".
     bool navigate(std::string_view key);
@@ -279,6 +282,9 @@ public:
     // OMPICT_SETSHAPE 0x5B (screen code hands the picture another loaded shape): draw `tag` of FSH `file` instead.
     void setShapeFile(std::string_view name, std::string file, std::string tag);
     void setPaletteEntry(std::string_view name, int entry, std::uint32_t argb); // image msg 0x4F (0x517868)
+    // Image msg 0x50 (0x5179A4: palette back to the shape's) then 0x53 (0x517A30 -> 0x44A058) with strength 0x100: every
+    // palette channel times 0x100 - ((0x100 - colour channel) * 0x100 >> 8), >> 8. nullopt = only the 0x50 restore.
+    void setPaletteTint(std::string_view name, std::optional<std::uint32_t> argb);
     void setShapeSet(std::string_view name, int set); // button shape set (OMBUT_NEXTSET 0x50E1D1 steps, wraps at count)
     void setCheck(std::string_view name, bool on);         // OMCHECK_SETSTATUS
     [[nodiscard]] bool check(std::string_view name) const; // OMCHECK_GETSTATUS
@@ -300,6 +306,7 @@ private:
         int textColour = -1; // text object colour id written at +0x96 (e.g. 0x4FDB9C); -1 = layout TEXTCOLOURID
         std::optional<std::string> shapeTag, shapeFile;
         std::vector<std::pair<int, std::uint32_t>> palette; // replaced palette entries of a paletted shape
+        std::optional<std::uint32_t> tint;                   // 0x53 palette tint colour (strength 0x100)
         std::optional<bool> checked;
         ListModel list;
         FieldModel field;
@@ -322,6 +329,7 @@ private:
     std::vector<UnresolvedRef> unresolved_;
     int resolved_ = 0;
     int focus_ = -1;
+    bool focusHilited_ = true;
     int pressed_ = -1;
     std::shared_ptr<const formats::FshFile> resolveFsh(const std::string& fname);
     const formats::FshBitmap* shape(const formats::FshFile& f, const std::string& tag, int index) const;

@@ -14,6 +14,12 @@ namespace f99::gameplay {
 
 struct Game;
 
+struct ControllerRef { // one human controller (0x466600: entries with side != 2)
+    std::int32_t machine = 0, slot = 0, key = 0;
+    std::int8_t side = 0; // 0 home, 1 away
+    std::uint8_t devType = 0; // 1 keyboard, 6 gamepad
+};
+
 struct MatchSetup {
     std::uint8_t mode = 0;               // GameMode value (options block +8 / DAT_0065EEC8 source)
     std::array<std::int32_t, 2> teams{-1, -1}; // db.teams indices: 0 home, 1 away
@@ -21,7 +27,9 @@ struct MatchSetup {
     std::array<std::int32_t, 2> leagues{-1, -1};
     std::array<std::int32_t, 2> kits{0, 0};    // 0 home kit, 1 away kit
     std::int32_t stadium = 0, timeOfDay = 0, weather = 0;
-    std::vector<std::int8_t> controllerSides;  // per input device: -1 home, 0 not playing, 1 away
+    // Human controllers from the Controller Select table (0x466600): machine-major, entry (slot) order; `key` is the
+    // device on that machine (app: index into input::Input::devices()), its pad word is record word 4 + slot.
+    std::vector<ControllerRef> controllers;
     sim::Options options;                // match options derived from the options block + mode
     std::array<sim::TeamSheet, 2> sheets; // squads in line-up order (team management applied)
     std::uint32_t seed = 0;

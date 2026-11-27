@@ -15,7 +15,6 @@ FrontEndScene::FrontEndScene(const std::filesystem::path& gameDir, std::string_v
     : gameDir_(gameDir), game_(gameplay::Game::load(gameDir)), res_(std::make_unique<ui::Resources>(gameDir, ui::Language::English)) {
     if (auto o = gameplay::loadOptions()) game_.options = *o, gameplay::loadDefaultTeams(game_); // 0x43B0D0: after Options_load
     gameplay::loadUserTables(game_);
-    game_.selection.controllerSides = {0}; // keyboard/mouse; gamepads are appended by the windowed app
     fe_ = std::make_unique<ui::FrontEnd>(*res_, game_);
     fe_->gotoScreen(startScreen);
     fe_->tick(0);
@@ -77,7 +76,7 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
         std::string_view cmd = step.substr(0, colon), arg = colon == std::string_view::npos ? std::string_view{} : step.substr(colon + 1);
         if (cmd == "click" || cmd == "clickxy" || cmd == "move") {
             std::pair<int, int> p;
-            if (cmd == "clickxy") {
+            if (cmd == "clickxy" || (cmd == "move" && arg.find(',') != std::string_view::npos)) { // move:X,Y or move:OBJECT
                 auto comma = arg.find(',');
                 std::from_chars(arg.data(), arg.data() + comma, p.first);
                 std::from_chars(arg.data() + comma + 1, arg.data() + arg.size(), p.second);
@@ -116,14 +115,18 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
                 frame();
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
-        } else if (cmd == "waitrows" || cmd == "waitscreen") { // real time: waitrows:LIST,N,MS until LIST has N rows;
-            const auto c1 = arg.find(',');                     // waitscreen:NAME,MS until NAME is current. Timeout throws.
-            const auto c2 = cmd == "waitrows" ? arg.find(',', c1 + 1) : c1;
-            const std::string_view what = arg.substr(0, c1);
+        } else if (cmd == "waitrows" || cmd == "waitscreen" || cmd == "waitpicks") { // real time: waitrows:LIST,N,MS until LIST
+            const auto c1 = arg.find(',');                     // has N rows; waitscreen:NAME,MS until NAME is current;
+            const auto c2 = cmd == "waitrows" ? arg.find(',', c1 + 1) : c1; // waitpicks:N,MS until the Controller Select
+            const std::string_view what = arg.substr(0, c1);   // table holds N devices. Timeout throws.
             int rows = 0, ms = 0;
             if (cmd == "waitrows") std::from_chars(arg.data() + c1 + 1, arg.data() + c2, rows);
+            if (cmd == "waitpicks") std::from_chars(what.data(), what.data() + what.size(), rows);
             std::from_chars(arg.data() + c2 + 1, arg.data() + arg.size(), ms);
-            auto ready = [&] { return cmd == "waitrows" ? fe.screen().find(what) >= 0 && fe.screen().list(what).size() >= rows : fe.currentName() == what; };
+            auto ready = [&] {
+                if (cmd == "waitpicks") return s.game().selection.controllers.total >= rows;
+                return cmd == "waitrows" ? fe.screen().find(what) >= 0 && fe.screen().list(what).size() >= rows : fe.currentName() == what;
+            };
             for (int t = 0; !ready(); t += 20) {
                 if (t >= ms) throw std::runtime_error("fe-script: '" + std::string(step) + "' timed out on " + fe.currentName());
                 frame();
@@ -160,6 +163,9 @@ namespace {
 void logMatch(const gameplay::MatchSetup& m, const gameplay::Game& g) {
     log::info("front end: kick-off requested: mode {} {} (kit {}) v {} (kit {}), stadium {}", m.mode,
               g.data.teamName(std::size_t(m.teams[0])), m.kits[0], g.data.teamName(std::size_t(m.teams[1])), m.kits[1], m.stadium);
+    std::string c; // Controller Select bindings, 0x466600 order: machine, slot, side, device key/type
+    for (const auto& r : m.controllers) c += std::format(" m{}s{}{}k{}t{}", r.machine, r.slot, r.side ? 'a' : 'h', r.key, r.devType);
+    log::info("front end: controllers{} seed {:08x}", c.empty() ? " none" : c, m.seed);
 }
 
 } // namespace
@@ -182,8 +188,8 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             if (auto* ng = scene.fe().netGame.get(); ng && ng->session && ng->session->state() == net::State::Running) {
                 // network game: the lockstep match headless with idle local pads; both machines log the final hash
                 const long ticks = run.matchTicks > 0 ? run.matchTicks : 0;
-                const auto h = runNetMatchHeadless(*ng->session, run.gameDir, ticks, "");
-                if (h) log::info("net: ran {} ticks, state hash {:016x}", ng->session->executed(), *h);
+                const auto h = runNetMatchHeadless(*ng->session, *m, run.gameDir, ticks, "");
+                if (h) log::info("net: match done, state hash {:016x}", *h);
                 else log::error("net: match ended: {}", ng->session->endReason());
                 const std::uint64_t until = net::nowMs() + 1000; // let the peer get our last records
                 while (!ng->session->settled() && net::nowMs() < until) ng->session->poll(net::nowMs()), std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -262,6 +268,12 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         }
         if (quit) break;
         std::uint64_t now = SDL_GetTicks();
+        { // gamepads as Controller Select devices (keys 1..: input device order after the keyboard)
+            std::vector<std::uint32_t> pads;
+            for (std::size_t i = 1; i < input.devices().size(); ++i)
+                pads.push_back(input.devices()[i].connected ? input.sample(input.devices()[i].id) : 0);
+            scene.fe().setGamepadPads(std::move(pads));
+        }
         scene.fe().tick(std::uint32_t(now - last));
         if (feAudio) feAudio->update(std::uint32_t(now - last));
         last = now;
@@ -277,12 +289,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             if (feAudio) rand = feAudio->randState(), mo.audioRand = &*rand;
             net::Session* ns = scene.fe().netGame && scene.fe().netGame->session && scene.fe().netGame->session->state() == net::State::Running
                                    ? scene.fe().netGame->session.get() : nullptr;
-            if (ns) { // network game: this machine's devices are its roster entry (keyboard, then gamepads)
-                mo.net = ns;
-                const auto& mine = ns->roster()[std::size_t(ns->machine())].sides;
-                for (std::size_t i = 0; i < input.devices().size(); ++i)
-                    input.assign(input.devices()[i].id, i < mine.size() ? (mine[i] ? input::Side::Away : input::Side::Home) : input::Side::None);
-            }
+            if (ns) mo.net = ns; // playMatch binds this machine's devices from the Controller Select table
             const auto r = playMatch(*renderer, window, input, run.gameDir, *m, mo);
             if (ns) scene.fe().endNetGame();
             if (feAudio) {

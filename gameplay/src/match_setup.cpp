@@ -33,25 +33,29 @@ MatchSetup makeMatchSetup(Game& g) {
     s.mode = std::uint8_t(g.mode);
     for (int side = 0; side < 2; ++side) {
         const auto& sel = g.selection.sides[std::size_t(side)];
-        if (sel.team < 0 || std::size_t(sel.team) >= g.data.db.teams.size()) throw std::invalid_argument("match setup: side without a team");
-        s.teams[std::size_t(side)] = sel.team;
+        // shortcut: Training's one-off record carries only the home team (0x4AE79C) and the away sheet's source in
+        // 0x52D530 is not traced; an unset 0x66C64A[1] takes the home team. Upgrade when 0x52D530 is traced.
+        const bool trainingAway = g.mode == GameMode::Training && side == 1 && g.matchTeam(1) < 0;
+        const std::int32_t team = trainingAway ? g.matchTeam(0) : g.matchTeam(side);
+        if (team < 0 || std::size_t(team) >= g.data.db.teams.size()) throw std::invalid_argument("match setup: side without a team");
+        s.teams[std::size_t(side)] = team;
         s.kits[std::size_t(side)] = sel.kit;
         if (sel.league >= 0 && std::size_t(sel.league) < g.data.db.leagues.size()) s.leagues[std::size_t(side)] = g.data.db.leagues[std::size_t(sel.league)].id;
         // 0x52D530: FE team buffer (0x4ABD90 squad, transfers applied) + tactics block (0x52168C). Only squad
         // players passing 0x524454 are copied (0x52DC60 loop, FE squad order) into the match records.
-        auto& sh = s.sheets[std::size_t(side)] = sim::makeTeamSheet(g.data.db, std::size_t(sel.team));
+        auto& sh = s.sheets[std::size_t(side)] = sim::makeTeamSheet(g.data.db, std::size_t(team));
         // 0x52D530 copies the FE block to team+0x0C: DB player ids, +2 = 0 (the match converts them, 0x49E970).
-        const TacticsBlock block = buildTacticsBlock(g, std::size_t(sel.team));
+        const TacticsBlock block = buildTacticsBlock(g, std::size_t(team));
         sh.tactics = block;
         sh.squad.clear();
-        for (auto id : squad(g, std::size_t(sel.team)))
+        for (auto id : squad(g, std::size_t(team)))
             if (inMatchSquad(g, block, id))
                 if (auto p = playerRecord(g, id)) sh.squad.push_back(*p); // 0x5202B0: cusplyr.db overrides
     }
     s.stadium = g.selection.stadium;
     s.timeOfDay = g.selection.timeOfDay;
     s.weather = g.selection.weather;
-    s.controllerSides = g.selection.controllerSides;
+    s.controllers = g.selection.controllers.bindings(); // 0x466600 at kick-off
     // FLOAD 0x4ED52E -> 0x4A9A24: options (0x44E908) first, then the attract-mode draws, and the match seed is
     // the next draw at Match start (0x40A3A2 -> 0x5AA8D8 -> Rng_seed).
     s.options = toSimOptions(g.useMatchOptions ? g.matchOptions : g.options, s.mode, &g.input());
@@ -108,7 +112,6 @@ MatchSetup netRecipeSetup(Game g, const NetRecipe& r) {
     g.selection.sides[0].team = r.home, g.selection.sides[0].kit = r.kitHome;
     g.selection.sides[1].team = r.away, g.selection.sides[1].kit = r.kitAway;
     g.selection.stadium = r.stadium, g.selection.timeOfDay = r.timeOfDay, g.selection.weather = r.weather;
-    g.selection.controllerSides = {-1}; // bindings come from the roster (app::netBindings), not from this
     g.seed = r.seed;
     return makeMatchSetup(g);
 }
@@ -141,12 +144,12 @@ void pickDemoTeams(Game& g) {
     auto a = g.random() % n;
     auto b = g.random() % n;
     while (b == a) b = g.random() % n; // 0x4AE5B4: redraw until different
-    g.selection.sides[0].team = int(list[a]), g.selection.sides[1].team = int(list[b]); // 0x48D630
+    g.selection.sides[0].matchTeam = int(list[a]), g.selection.sides[1].matchTeam = int(list[b]); // 0x48D630
 }
 
 void startOneOffMatch(Game& g) {
     auto id = [&](int side) -> std::uint16_t {
-        auto t = g.selection.sides[std::size_t(side)].team;
+        auto t = g.matchTeam(side); // 0x48D604 in modes 2 / 4, else 0x48D69C (0x4AE6C4)
         return t >= 0 && std::size_t(t) < g.data.db.teams.size() ? g.data.db.teams[std::size_t(t)].id : 0;
     };
     std::uint8_t type = 0;

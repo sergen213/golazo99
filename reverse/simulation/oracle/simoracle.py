@@ -558,6 +558,19 @@ def match_setup(o, home, away, seed):
     if drill:
         p.load('opt.gameMode', struct.pack('<i', 1))  # training
     o.to_exe([n for n in p.rows if n.startswith('opt.')])
+    # Commentary (simulation/src/commentary.cpp): the exe's audio side is the port's CommentarySink; stub it the
+    # way the port's null sink behaves (speech, crowd 0x4A2BC4, carrier naming 0x505268, audio frame 0x4A16E0,
+    # score/clock speech 0x4806EC / 0x48082C, shoot-out line 0x4803E0, period-end table 0x46B010, audio inits).
+    for a in (0x503FB8, 0x503FEC, 0x504128, 0x5042F8, 0x4A2BC4, 0x505268, 0x4A16E0, 0x4806EC, 0x48082C, 0x4803E0,
+              0x46C704, 0x46C81C, 0x46C874, 0x46C8B4, 0x46C8F4, 0x46B2E6, 0x4A1114, 0x503F2C, 0x4A1418, 0x505240,
+              0x4A1498, 0x46C4E4, 0x4A2DB0, 0x4A2E20, 0x4A2EA8, 0x4A2F20, 0x480570, 0x4D6AE4, 0x504348, 0x463004):
+        e.stubs[a] = lambda e: None
+    # Detectors not ported yet (docs/MATCH_AUDIO.md "Sim-side commentary"): skipped on both sides, so the oracle
+    # covers the ported detectors given the state these leave alone.
+    for a in (0x4D444C, 0x4D4624, 0x4D5250, 0x4D53B0, 0x4D6A40, 0x4D6AAC, 0x4D6AD0, 0x4D6ADC, 0x4D6AF0, 0x4D6B00,
+              0x4D6BA0, 0x4D71E0, 0x4D7218, 0x4D7FE8, 0x4D90D8, 0x4D9150, 0x4D930C, 0x4D9564, 0x4D9D14, 0x4D9F70):
+        e.stubs[a] = lambda e: None
+    o.to_port(['rand2.s'])  # both sides start from the exe's .data state of the 0x49715C stream
     for t in (0, 1):
         b = 0x65EF58 + t * 0x134
         e.w32(b + 0x00, e.halloc(bytes.fromhex(p.cmd('fe_team %d' % t))))
@@ -587,6 +600,12 @@ def match_setup(o, home, away, seed):
         e.stubs[a] = lambda e: None
     e.call(0x454888, eax=0, edx=4 if drill else 0)  # Match_run 0x40A414: table mode 4 for training, else 0
     p.call('match_init', seed)
+    # 0x46A4F4 (Match_run 0x40A4A1; the audio loader 0x40A5B8 runs it again after 0x46A2B0 allocates the
+    # delayed-callback pool 0x6673E4 of 5 x 0x14 bytes and its free stack 0x6673E8): pool allocated first.
+    e.w32(0x6673E4, e.halloc(bytes(5 * 0x14)))
+    e.w32(0x6673E8, e.halloc(bytes(6 * 4)))
+    e.call(0x46A4F4)
+    p.call('comm_load')
     # Script_loadAll 0x40A240 (end of Match_loadAIData 0x40A354): AISCRIPT.VIV as a memory image; 0x40A16C
     # (open VIV file 0x35) only returns the image, the exe then reads it with 0x461F90 like MOAI.VIV.
     viv = e.halloc(game_file(o.game, 'DATA/CMN/AI/AISCRIPT.VIV'))
@@ -639,7 +658,7 @@ def match_setup(o, home, away, seed):
 
 
 SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt.', 'teams[', 'players[', 'anim.',
-                'controllers[')
+                'controllers[', 'commentary.', 'rand2.')
 
 
 def t_match(o, rnd):
