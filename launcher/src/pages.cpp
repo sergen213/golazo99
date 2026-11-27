@@ -559,6 +559,15 @@ QWidget* makeGraphicsPage(Context& c) {
                                                                    {"200 nits", 200},
                                                                    {"250 nits", 250},
                                                                    {"300 nits", 300}}));
+    // Gameplay ball contacts (sim::Options::ballPhysics, docs/PHYSICS.md): applies to enhanced, non-network matches.
+    auto* physBox = new QGroupBox("Physics (enhanced)");
+    auto* pf = new QFormLayout(physBox);
+    v->addWidget(physBox);
+    using config::BallPhysics;
+    auto* ball = enumCombo(c.settings.game.ballPhysics, {{"Jolt (round posts, spin, friction)", int(BallPhysics::Jolt)},
+                                                         {"Original (FIFA 99 bounces)", int(BallPhysics::Original)}});
+    ball->setToolTip("Network games always use the original ball physics, so every machine simulates the same match.");
+    pf->addRow("Ball physics:", ball);
     if (!vk.loader) {
         auto* warn =
             new QLabel("<span style='color:#c02020'>Vulkan is unavailable: " + q(vk.error).toHtmlEscaped() + "</span>");
@@ -567,7 +576,8 @@ QWidget* makeGraphicsPage(Context& c) {
     }
     auto* note = new QLabel(
         "The original presentation always renders at 640×480; its scaling filter only changes how that image is "
-        "enlarged. Every other option here applies to the enhanced presentation and never changes gameplay.");
+        "enlarged. Every other option here applies to the enhanced presentation; only the ball physics changes "
+        "gameplay.");
     note->setWordWrap(true);
     v->addWidget(note);
     v->addStretch();

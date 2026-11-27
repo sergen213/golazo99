@@ -13,6 +13,8 @@
 #include "f99/sim/skeleton.hpp"
 #include "f99/presentation/weather.hpp"
 #include "f99/presentation/lighting.hpp"
+#include "physics_world.hpp"
+#include "weather_physics.hpp"
 
 #include "exe_tables.inc"
 
@@ -23,6 +25,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <format>
+#include <functional>
 #include <numbers>
 #include <numeric>
 #include <stdexcept>
@@ -219,7 +222,15 @@ struct MatchScene::Impl {
     std::vector<Weather::Line> weatherLines;
     std::vector<Weather::Flake> weatherFlakes;
     void loadWeather();
-    void drawWeather(const render::Camera& cam, int camYaw16, bool redraw);
+    void drawWeather(const MatchSnapshot& s, const render::Camera& cam, int camYaw16, bool redraw);
+    // Enhanced lit frames: 3D rain / snow colliding through Jolt (weather_physics.hpp) instead of the screen-space
+    // particles; snow cover map, puddles and the pitch's wetness. Created on the first lit frame of the match.
+    std::unique_ptr<WeatherPhysics> weather3d;
+    float weatherT = -1;              // game time of the last advance (tracks are stamped once per time step)
+    TextureId snowMap = 0, puddleTex = 0, rippleTex = 0, flake3d = 0;
+    render::Image snowImage;
+    std::vector<std::size_t> pitchDraws; // statics of the pitch mesh: darker and glossier as it gets wet
+    void drawWeather3d(const MatchSnapshot& s, const render::Camera& cam, bool redraw);
 
     // per frame
     std::vector<render::DrawItem> draws;
@@ -232,12 +243,49 @@ struct MatchScene::Impl {
     std::size_t shadowCount = 0;
     MeshId ballSphere = 0;
     void setupShadows(); // load time: the ball's shadow-caster sphere
-    // Enhanced lit matches: a real 3D ball (truncated icosahedron panels in the B08_90 colours) rolling
-    // with the ball's travel instead of the 1998 billboard frames.
+    // Enhanced lit matches: a real 3D ball (truncated icosahedron panels in the B08_90 colours) turned by its Jolt
+    // body (PhysicsWorld::trackBall) instead of the 1998 billboard frames.
     MeshId ball3d = 0;
     TextureId ballPanels = 0;
-    glm::mat4 ballSpin{1.0f}, lastBallModel{1.0f};
+    glm::mat4 lastBallModel{1.0f};
     void setupBall3d();
+    // Enhanced lit matches: Jolt world for presentation-only physics (ball spin, nets, flags, player capsules,
+    // weather); created on the first lit frame, stepped by snapshot time (HudView::timer100) after the frame's
+    // targets are set, never on redraws or repeated snapshots; reset to a settled rest state on markCut, time jumps
+    // and creation, so one snapshot always renders the same.
+    std::unique_ptr<PhysicsWorld> physics;
+    std::uint32_t physicsTime = 0; // timer100 of the last step
+    bool physicsReset = true;      // MatchScene::markCut
+    bool clothJump = false;        // this frame reset the cloth: no motion history
+    // Cloth (nets, flags) replaces these net.pc / cflag.pc parts in lit frames; the posts and poles then cast shadow
+    // maps and the planar net / flag shadow decals give way to them.
+    enum class LitRole : std::uint8_t { None, Cloth, Decal, Caster };
+    std::vector<LitRole> litRole; // per static (shorter: None)
+    NetShape netShape;
+    FlagShape flagShape;
+    std::array<glm::mat4, 2> goalXf{};
+    std::array<glm::vec3, 4> flagBase{};
+    struct ClothLook {
+        std::size_t staticIndex; // the replaced part: its material as restyled
+        TextureId texture;
+        std::uint32_t rgba;
+        std::string tag;
+        bool repeat; // net: texture tiled over the cloth
+    };
+    std::vector<ClothLook> clothLooks; // goal 0, goal 1, flags 0..3 = PhysicsWorld cloth order
+    // Cloth renders on the skinning path, one joint per vertex (translation to it, rotation onto its normal): shadows,
+    // RT and motion vectors as for the players. Chunks of <= 256 vertices (SkinVertex joint indices are bytes).
+    struct ClothChunk {
+        MeshId mesh;
+        std::vector<std::uint32_t> verts; // cloth vertex of each chunk joint
+    };
+    std::vector<std::vector<ClothChunk>> clothChunks;
+    std::vector<std::vector<glm::mat4>> clothLast; // per cloth vertex: last frame's joint
+    std::vector<glm::mat4> clothJoint; // per frame scratch: each cloth vertex's joint
+    std::uint64_t clothSeen = 0;
+    void setupPhysics();
+    void stepPhysics(const MatchSnapshot& s);
+    void drawCloth();
     void fitShadows(const render::Camera& cam); // per frame: shadowLights fitted to the visible pitch
     std::array<glm::vec3, render::ShadowLight::kMax> shadowEyes{}; // per frame: where each shadow map looks from
 
@@ -258,7 +306,6 @@ struct MatchScene::Impl {
     std::array<std::array<glm::mat4, PlayerRig::kJoints>, 26> lastPal{};
     std::array<glm::vec3, 26> lastPos{};
     std::array<std::uint64_t, 26> lastSeen{}; // frameNo a slot was last drawn in
-    glm::vec3 lastBall{};
     std::uint64_t lastBallSeen = 0;
     std::vector<glm::mat4> prevJoints;
     void addStatic(const render::DrawItem& d, std::string tex, std::string mesh, bool glow = false) {
@@ -667,7 +714,10 @@ void MatchScene::Impl::loadProps() {
             for (const auto& v : n.vertices) lo = std::min(lo, v[1]), hi = std::max(hi, v[1]);
         return std::pair{lo, hi};
     };
-    auto place = [&](const PcmdModel& m, const glm::mat4& xf, std::uint32_t rgba, bool shadowTex, const std::string& key) {
+    // Lit frames: `role` marks what the scene physics takes over (litRole); `behind` picks those parts by shape.
+    auto place = [&](const PcmdModel& m, const glm::mat4& xf, std::uint32_t rgba, bool shadowTex, const std::string& key,
+                     const std::function<bool(const render::MeshData&)>& behind = {}, LitRole role = LitRole::None) {
+        bool looked = false; // one look per cloth (PhysicsWorld cloth order)
         for (auto& part : buildStaticParts(m)) {
             for (auto& v : part.mesh.vertices) v.rgba = rgba;
             const std::string tag = trimTag(m.materials[part.material].texture);
@@ -675,8 +725,17 @@ void MatchScene::Impl::loadProps() {
             mm.alphaCutoff = kAlphaTest;
             mm.doubleSided = true;
             mm.lit = !shadowTex; // planar shadow decal: its colour is final
+            const bool cloth = behind && behind(part.mesh);
+            if (cloth && !std::exchange(looked, true)) clothLooks.push_back({statics.size(), mm.texture, rgba, tag, key == "net.pc"});
+            litRole.resize(statics.size() + 1);
+            litRole.back() = cloth ? LitRole::Cloth : behind ? LitRole::Caster : role;
             addStatic({r.createMesh(part.mesh, std::format("{}#{}#{:08x}", key, part.material, rgba)), mm, xf, 0}, tag, key.substr(0, key.find('.')));
         }
+    };
+    auto maxOf = [](const render::MeshData& m, int axis) {
+        float hi = -1e30f;
+        for (const auto& v : m.vertices) hi = std::max(hi, v.pos[axis]);
+        return hi;
     };
     const std::uint32_t shadowCol = argbToRgba(rp.u32(0x1C));
     // Goals (FUN_0040B88C): net.pc scaled to the goal height 152 (DAT_0065F340); end 0 at +L/2, end 1 at
@@ -686,24 +745,58 @@ void MatchScene::Impl::loadProps() {
     PcmdModel netShadow = PcmdModel::parse(data.member(pak, "netshado.pc"));
     auto [slo, shi] = yRange(netShadow);
     netShadowTex = texture(toImage(*FshFile::parse(data.file("DATA/BE/NETSHADO.FSH")).entries.at(0).bitmap), render::Wrap::Clamp, "be/netshado");
+    const float ns = 152.0f / (nhi - nlo);
+    {
+        // Cloth profile from net.pc's corners: the net part is the one reaching behind the goal line (z > 0).
+        netShape = {.halfWidth = 0, .height = 0, .roofDepth = 0, .midY = 0, .midZ = 0, .baseZ = 0, .tile = ns};
+        for (const auto& n : net.nodes)
+            for (const auto& v : n.vertices) netShape.halfWidth = std::max(netShape.halfWidth, std::abs(v[0]) * ns), netShape.height = std::max(netShape.height, (v[1] - nlo) * ns);
+        for (const auto& n : net.nodes)
+            for (const auto& v : n.vertices) {
+                const float y = (v[1] - nlo) * ns, z = v[2] * ns;
+                if (y > netShape.height - 1) netShape.roofDepth = std::max(netShape.roofDepth, z);
+                else if (y < 1) netShape.baseZ = std::max(netShape.baseZ, z);
+                else if (z > netShape.midZ) netShape.midZ = z, netShape.midY = y;
+            }
+    }
     for (int end = 0; end < 2; ++end) {
         float z = (end ? -1.0f : 1.0f) * dims.y / 2;
         glm::mat4 xf = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, z)) * glm::rotate(glm::mat4(1.0f), end ? std::numbers::pi_v<float> : 0.0f, glm::vec3(0, 1, 0));
-        place(net, xf * glm::scale(glm::mat4(1.0f), glm::vec3(152.0f / (nhi - nlo))), argbToRgba(rp.lerp(0x9C, brightness({0, z}))), false, "net.pc");
+        goalXf[std::size_t(end)] = xf;
+        place(net, xf * glm::scale(glm::mat4(1.0f), glm::vec3(ns)), argbToRgba(rp.lerp(0x9C, brightness({0, z}))), false, "net.pc",
+              [&](const render::MeshData& m) { return maxOf(m, 2) > 0.01f; });
         // Net shadow (FUN_0040CA70): netshado.pc with NETSHADO.FSH, sheared onto the ground per light.
         for (const Light& l : lights)
             place(netShadow, shadowMatrix(glm::vec3(0, 0, z), l, 0.3f) * xf * glm::scale(glm::mat4(1.0f), glm::vec3(152.0f / (shi - slo))), 0xFFFFFFFFu, true,
-                  "netshado.pc");
+                  "netshado.pc", {}, LitRole::Decal);
     }
     // Corner flags (FUN_00406F70): 384 render units tall at (+-W/2, +-L/2), colour rparms +0xC0; planar
     // shadows (FUN_00407344) in the flat colour +0x1C.
     PcmdModel flag = PcmdModel::parse(data.member(pak, "cflag.pc"));
     auto [flo, fhi] = yRange(flag);
     const float fs = 96.0f / (fhi - flo);
+    {
+        // Cloth over the flag part's extent (the part reaching away from the pole), pole axis from the pole part.
+        flagShape = {.x0 = 1e30f, .x1 = -1e30f, .y0 = 1e30f, .y1 = -1e30f, .poleX = 0, .poleRadius = 0, .poleHeight = 96};
+        float px0 = 1e30f, px1 = -1e30f;
+        for (const auto& part : buildStaticParts(flag)) {
+            const bool cloth = maxOf(part.mesh, 0) > 10;
+            for (const auto& v : part.mesh.vertices) {
+                if (!cloth) px0 = std::min(px0, v.pos.x * fs), px1 = std::max(px1, v.pos.x * fs);
+                else flagShape.x0 = std::min(flagShape.x0, v.pos.x * fs), flagShape.x1 = std::max(flagShape.x1, v.pos.x * fs),
+                     flagShape.y1 = std::max(flagShape.y1, (v.pos.y - flo) * fs);
+            }
+            if (cloth)
+                for (const auto& v : part.mesh.vertices)
+                    if (v.pos.x * fs < flagShape.x0 + 1) flagShape.y0 = std::min(flagShape.y0, (v.pos.y - flo) * fs);
+        }
+        flagShape.poleX = (px0 + px1) / 2, flagShape.poleRadius = (px1 - px0) / 2 * 0.75f; // inside the pole quads
+    }
     for (int i = 0; i < 4; ++i) {
         glm::vec3 pos{(i & 1 ? -1.0f : 1.0f) * dims.x / 2, -flo * fs, (i & 2 ? -1.0f : 1.0f) * dims.y / 2};
+        flagBase[std::size_t(i)] = {pos.x, 0, pos.z};
         glm::mat4 xf = glm::translate(glm::mat4(1.0f), pos) * glm::scale(glm::mat4(1.0f), glm::vec3(fs));
-        place(flag, xf, argbToRgba(rp.lerp(0xC0, brightness({pos.x, pos.z}))), false, "cflag.pc");
+        place(flag, xf, argbToRgba(rp.lerp(0xC0, brightness({pos.x, pos.z}))), false, "cflag.pc", [&](const render::MeshData& m) { return maxOf(m, 0) > 10; });
         if (shadowCol >> 24)
             for (const Light& l : lights) {
                 for (auto& part : buildStaticParts(flag)) {
@@ -711,12 +804,18 @@ void MatchScene::Impl::loadProps() {
                     Material sm{white, render::Blend::Alpha};
                     sm.doubleSided = true;
                     sm.lit = false; // planar shadow decal
+                    litRole.resize(statics.size() + 1);
+                    litRole.back() = LitRole::Decal;
                     addStatic({r.createMesh(part.mesh, std::format("cflag.shadow#{}#{:08x}", part.material, shadowCol)), sm,
                                shadowMatrix(glm::vec3(pos.x, 0, pos.z), l, 0.3f) * xf, 0},
                               "", "shadow");
                 }
             }
     }
+    // The cloth samples the net texture repeated (net.pc maps it once per panel); clamped copies stay for the statics.
+    for (ClothLook& c : clothLooks)
+        if (const auto it = std::ranges::find_if(m16.entries, [&](const auto& e) { return e.bitmap && trimTag(e.tag) == c.tag; }); c.repeat && it != m16.entries.end())
+            c.texture = texture(toImage(*it->bitmap), render::Wrap::Repeat, "be/misc16:" + c.tag + ":repeat");
 }
 
 void MatchScene::Impl::loadAim() {
@@ -1247,24 +1346,19 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
     glm::vec4 uv = (fr & 0x80) ? glm::vec4{1, 0, 0, 1} : glm::vec4{0, 0, 1, 1};
     std::uint32_t col = argbToRgba(rp.lerp(0x24, brightness({b.pos.x, b.pos.z})));
     if (litFrame) {
-        // 3D ball, sized like the 1998 sprite (which grows with distance to stay readable); spins about the
-        // horizontal axis across its travel by the distance rolled.
+        // 3D ball, sized like the 1998 sprite (which grows with distance to stay readable); oriented by its Jolt body:
+        // rolling on the turf, spin kept in flight and changed by contacts, still in a keeper's hands.
         const float radius = half * 0.75f;
         const glm::vec3 c = b.pos + glm::vec3(0, radius, 0);
-        const bool keep = keepHistory(lastBallSeen);
-        if (keep) {
-            const glm::vec2 d{c.x - lastBall.x, c.z - lastBall.z};
-            const float dist = glm::length(d);
-            if (dist > 1e-4f && dist < 200.0f) // larger jumps are teleports (restarts), not rolling
-                ballSpin = glm::rotate(glm::mat4(1.0f), dist / radius, glm::cross(glm::vec3(0, 1, 0), glm::vec3(d.x, 0, d.y) / dist)) * ballSpin;
-        }
+        const bool keep = keepHistory(lastBallSeen) && !clothJump;
+        const glm::mat4 spin = physics ? glm::mat4_cast(physics->ballRotation()) : glm::mat4(1.0f);
         Material bm{ballPanels};
         bm.roughness = ballLook.roughness, bm.specular = ballLook.specular, bm.emissive = ballLook.emissive, bm.lit = ballLook.lit;
         bm.receiveShadow = true;
-        render::DrawItem d{.mesh = ball3d, .material = bm, .model = glm::scale(glm::translate(glm::mat4(1.0f), c), glm::vec3(radius)) * ballSpin};
+        render::DrawItem d{.mesh = ball3d, .material = bm, .model = glm::scale(glm::translate(glm::mat4(1.0f), c), glm::vec3(radius)) * spin};
         d.prevModel = keep ? lastBallModel : d.model;
         d.shadow = render::DrawItem::kCastShadow;
-        lastBall = c, lastBallSeen = frameNo, lastBallModel = d.model;
+        lastBallSeen = frameNo, lastBallModel = d.model;
         draws.push_back(d);
         return;
     }
@@ -1293,6 +1387,106 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
     bm.alphaCutoff = kAlphaTest;
     bm.doubleSided = true;
     world.billboard(bm, b.pos + glm::vec3(0, lift, 0), {half, half}, right, up, uv, col);
+}
+
+void MatchScene::Impl::setupPhysics() {
+    physics = std::make_unique<PhysicsWorld>();
+    for (const glm::mat4& xf : goalXf) physics->addGoal(netShape, xf);
+    for (const glm::vec3& b : flagBase) physics->addCornerFlag(flagShape, b);
+    // Light air on a dry day, stronger with rain (R) and snow (S); along the pitch's width, slightly skewed.
+    const float wind = setup.pitch == Pitch::R ? 5.5f : setup.pitch == Pitch::S ? 3.5f : 2.5f;
+    physics->setWind(glm::normalize(glm::vec3(0.8f, 0, 0.6f)) * wind);
+    physicsReset = true;
+    clothChunks.assign(physics->cloths().size(), {});
+    clothLast.assign(physics->cloths().size(), {});
+    for (std::size_t ci = 0; ci < physics->cloths().size(); ++ci) {
+        const ClothMesh& cm = physics->cloths()[ci].rest;
+        const std::uint32_t rgba = ci < clothLooks.size() ? clothLooks[ci].rgba : 0xFFFFFFFFu;
+        std::vector<int> local(cm.pos.size(), -1);
+        render::MeshData md;
+        ClothChunk chunk;
+        auto flush = [&] {
+            if (md.indices.empty()) return;
+            chunk.mesh = r.createMesh(md, std::format("enhanced:cloth:{}:{}:{:08x}", ci, clothChunks[ci].size(), rgba));
+            for (std::uint32_t v : chunk.verts) local[v] = -1;
+            clothChunks[ci].push_back(std::move(chunk));
+            md = {}, chunk = {};
+        };
+        for (std::size_t t = 0; t + 2 < cm.tris.size(); t += 3) {
+            int fresh = 0;
+            for (std::size_t k = 0; k < 3; ++k) fresh += local[cm.tris[t + k]] < 0;
+            if (chunk.verts.size() + std::size_t(fresh) > 256) flush();
+            for (std::size_t k = 0; k < 3; ++k) {
+                const std::uint32_t v = cm.tris[t + k];
+                if (local[v] < 0) {
+                    local[v] = int(chunk.verts.size());
+                    chunk.verts.push_back(v);
+                    md.vertices.push_back({.uv = cm.uv[v], .rgba = rgba});
+                    render::SkinVertex sv;
+                    sv.weight = {1, 0, 0};
+                    sv.joints = std::uint32_t(local[v]);
+                    sv.normal[0] = {0, 1, 0}; // the joint turns +y onto the cloth normal
+                    md.skin.push_back(sv);
+                }
+                md.indices.push_back(std::uint32_t(local[v]));
+            }
+        }
+        flush();
+    }
+}
+
+void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
+    // Snapshot time drives it: a pause, a menu or renderStill's repeated builds of one snapshot never step; a jump
+    // (replay switch or scrub, the next offscreen shot) resets to the settled rest state.
+    const std::int32_t adv = std::int32_t(s.hud.timer100 - physicsTime);
+    const bool reset = physicsReset || adv < 0 || adv > 25;
+    const float dt = reset ? 0 : physics->stepTime(float(adv) * 0.01f);
+    for (std::size_t i = 0; i < s.players.size(); ++i) physics->trackPlayer(i, s.players[i].pos, s.players[i].visible, dt, reset);
+    for (std::size_t i = 0; i < s.officials.size(); ++i)
+        physics->trackPlayer(22 + i, s.officials[i].pos, i < s.officialCount && s.officials[i].visible, dt, reset);
+    if (s.ball.visible) {
+        float yaw = 0, best = 1e30f; // the holder: the goalkeeper nearest the ball
+        for (const PlayerView& p : s.players)
+            if (const float d = glm::length(glm::vec2(p.pos.x - s.ball.pos.x, p.pos.z - s.ball.pos.z)); p.visible && p.role == Role::Goalkeeper && d < best)
+                best = d, yaw = p.facing * (2 * std::numbers::pi_v<float> / 1024);
+        physics->trackBall(s.ball.pos + glm::vec3(0, PhysicsWorld::kBallRadius, 0), s.ball.held, yaw, dt, reset);
+    }
+    physics->setClock(float(s.hud.timer100) * 0.01f);
+    if (reset) physics->reset(90); // 1.5 s: the nets sag and the flags fall into the wind
+    else if (adv > 0) physics->step(float(adv) * 0.01f);
+    physicsTime = s.hud.timer100, physicsReset = false, clothJump = reset;
+}
+
+void MatchScene::Impl::drawCloth() {
+    const bool keep = keepHistory(clothSeen) && !clothJump;
+    clothSeen = frameNo;
+    for (std::size_t ci = 0; ci < physics->cloths().size() && ci < clothLooks.size(); ++ci) {
+        const PhysicsWorld::Cloth& c = physics->cloths()[ci];
+        const ClothLook& look = clothLooks[ci];
+        Material m = statics[look.staticIndex].material; // the replaced part as the rig styled it
+        m.texture = look.texture;
+        // The net texture is all translucent (alpha 17..102): blended as in 1998, its faint holes cut away so the
+        // strands alone cast (shadow maps and RT shadows alpha-test against the cutoff). Flags are opaque: G-buffer.
+        m.blend = look.repeat ? render::Blend::Alpha : render::Blend::Opaque;
+        m.alphaCutoff = look.repeat ? 64.0f / 255.0f * float(look.rgba >> 24) / 255.0f : kAlphaTest; // test runs on texture * vertex alpha
+        m.doubleSided = true;
+        m.receiveShadow = true;
+        clothJoint.resize(c.pos.size());
+        for (std::size_t v = 0; v < c.pos.size(); ++v) {
+            const glm::vec3 n = c.normal[v];
+            const glm::vec3 t = glm::normalize(glm::cross(n, std::abs(n.y) < 0.9f ? glm::vec3(0, 1, 0) : glm::vec3(1, 0, 0)));
+            clothJoint[v] = glm::mat4(glm::vec4(t, 0), glm::vec4(n, 0), glm::vec4(glm::cross(t, n), 0), glm::vec4(c.pos[v], 1));
+        }
+        std::vector<glm::mat4>& last = clothLast[ci];
+        const std::vector<glm::mat4>& prev = keep && last.size() == clothJoint.size() ? last : clothJoint;
+        for (const ClothChunk& ch : clothChunks[ci]) {
+            render::DrawItem d{.mesh = ch.mesh, .material = m, .jointOffset = std::uint32_t(joints.size())};
+            d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
+            for (std::uint32_t v : ch.verts) joints.push_back(clothJoint[v]), prevJoints.push_back(prev[v]);
+            draws.push_back(d);
+        }
+        last = clothJoint;
+    }
 }
 
 void MatchScene::Impl::drawLines(const render::Camera& cam, float focal) {
@@ -1578,12 +1772,132 @@ void MatchScene::Impl::loadWeather() {
         flakeSize[L] = {float(img.width), float(img.height)};
     }
     weatherFx.init(weather, {}); // 0x421F70 at match load (0x403541); the camera is taken from the first frame
+    // Enhanced: the pitch mesh is the only opaque static drawn without depth writes (loadStadium).
+    for (std::size_t i = 0; i < statics.size(); ++i)
+        if (!statics[i].material.depthWrite && statics[i].material.blend == render::Blend::Opaque) pitchDraws.push_back(i);
+    // Radial alpha sprites for the 3D weather: a ripple ring (rain) or a soft round flake (snow).
+    auto radial = [&](auto alpha, const char* key) {
+        Image img{64, 64, std::vector<std::uint8_t>(64 * 64 * 4, 255)};
+        for (std::uint32_t y = 0; y < 64; ++y)
+            for (std::uint32_t x = 0; x < 64; ++x)
+                img.rgba[(y * 64 + x) * 4 + 3] = std::uint8_t(std::lround(255 * alpha(glm::length(glm::vec2(float(x) + 0.5f, float(y) + 0.5f) / 32.0f - 1.0f))));
+        return texture(img, render::Wrap::Clamp, key);
+    };
+    if (weather == 2 || weather == 3) {
+        rippleTex = radial([](float r) { const float d = (r - 0.8f) / 0.12f; return r < 1 ? std::exp(-d * d) : 0.0f; }, "weather3d:ripple");
+        puddleTex = texture(WeatherPhysics::puddles(dims), render::Wrap::Clamp, "weather3d:puddles");
+    } else if (weather == 4)
+        flake3d = radial([](float r) { return glm::smoothstep(1.0f, 0.35f, r); }, "weather3d:flake");
+}
+
+void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camera& cam, bool redraw) {
+    const bool snow = weather == 4;
+    if (!weather3d) {
+        WeatherPhysics::Config c;
+        c.kind = snow ? WeatherPhysics::Kind::Snow : WeatherPhysics::Kind::Rain;
+        c.pitch = dims;
+        c.count = snow ? 4000 : 6000;
+        c.seed ^= std::uint32_t(weather); // fixed: the same match time looks the same in every render
+        weather3d = std::make_unique<WeatherPhysics>(c);
+        weather3d->keepVisible(fineLines);
+    }
+    WeatherPhysics& W = *weather3d;
+    // Game time (constant while paused or a still is rendered again): nothing advances unless it moves.
+    const float t = float(s.hud.timer100) / 100.0f;
+    const glm::vec2 eye(cam.eye.x, cam.eye.z), look(cam.target.x, cam.target.z);
+    const float dist = glm::length(look - eye);
+    if (!redraw && t != weatherT) {
+        // The volume spans the near part of the view, where drops and flakes are big enough to see.
+        W.advance(t, glm::mix(eye, look, 0.4f), std::clamp(dist * 0.55f, 500.0f, 1400.0f), std::max(cam.eye.y, 300.0f) + 150.0f, physics.get());
+        for (const PlayerView& p : s.players)
+            if (p.visible && p.pos.y < 20) W.stamp({p.pos.x, p.pos.z}, 9);
+        for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i)
+            if (s.officials[i].visible && s.officials[i].pos.y < 20) W.stamp({s.officials[i].pos.x, s.officials[i].pos.z}, 9);
+        if (s.ball.visible && s.ball.pos.y < 8) W.stamp({s.ball.pos.x, s.ball.pos.z}, 6);
+        weatherT = t;
+    }
+    if (snow && W.map(snowImage)) {
+        // Keyed, so every match reuses the one texture (the cache hands back last match's texels: always upload).
+        if (!snowMap) snowMap = r.createTexture(snowImage, render::Wrap::Clamp, "weather3d:snowmap");
+        r.updateTexture(snowMap, snowImage);
+    }
+
+    const glm::vec2 lo = W.mapMin(), hi = W.mapMax();
+    auto ground = [&](float y) { return std::array<glm::vec3, 4>{glm::vec3(lo.x, y, lo.y), {lo.x, y, hi.y}, {hi.x, y, hi.y}, {hi.x, y, lo.y}}; };
+    const glm::vec3 fwd = glm::normalize(cam.target - cam.eye);
+    const auto [right, up] = cam.axes();
+    auto visible = [&](glm::vec3 p) { return glm::dot(p - cam.eye, fwd) > cam.nearZ * 2; };
+    // Particles right at the lens would be huge smears: they fade in over the first few metres, and stay thin.
+    auto nearFade = [&](glm::vec3 p) { return glm::smoothstep(60.0f, 250.0f, glm::length(p - cam.eye)); };
+    auto thin = [&](glm::vec3 p, float size) { return std::min(size, glm::length(p - cam.eye) * 0.0015f); };
+    if (!snow) {
+        // Soaking pitch: darker grass with a wetter, sharper highlight; standing water in the low spots.
+        const float w = W.wetness();
+        for (std::size_t i : pitchDraws) {
+            Material& mt = draws[i].material;
+            mt.roughness = glm::mix(mt.roughness, 0.3f, w), mt.specular = glm::mix(mt.specular, 0.08f, w), mt.colorScale *= 1 - 0.28f * w;
+        }
+        const float pool = glm::smoothstep(0.25f, 0.9f, w);
+        if (pool > 0) {
+            Material pm{puddleTex, render::Blend::Alpha};
+            pm.doubleSided = true, pm.receiveShadow = true, pm.roughness = 0.1f, pm.specular = 0.02f; // water's F0
+            world.quad(pm, ground(0.3f), {0, 0, 1, 1}, render::packRgba(255, 255, 255, std::uint8_t(std::lround(150 * pool))));
+        }
+        Material rm{rippleTex, render::Blend::Alpha};
+        rm.doubleSided = true, rm.roughness = 0.1f, rm.specular = 0.3f;
+        Material bm{white, render::Blend::Alpha};
+        bm.doubleSided = true, bm.roughness = 0.3f, bm.specular = 0.1f, bm.emissive = 0.05f;
+        for (const WeatherPhysics::Splash& sp : W.splashes()) {
+            if (!visible(sp.pos)) continue;
+            const float a = sp.age / WeatherPhysics::kSplashLife;
+            const std::uint8_t alpha = std::uint8_t(std::lround(170 * (1 - a)));
+            if (sp.surface == Surface::Ground) { // ripple ring spreading on the wet grass
+                const float rr = 1.5f + 7 * a;
+                const glm::vec3 c(sp.pos.x, 0.6f, sp.pos.z);
+                world.quad(rm, {c + glm::vec3(-rr, 0, -rr), c + glm::vec3(-rr, 0, rr), c + glm::vec3(rr, 0, rr), c + glm::vec3(rr, 0, -rr)}, {0, 0, 1, 1},
+                           render::packRgba(220, 228, 235, alpha));
+            } else
+                world.billboard(bm, sp.pos, glm::vec2(0.8f + 1.5f * a), right, up, {0, 0, 1, 1}, render::packRgba(220, 228, 240, alpha));
+        }
+        // Streaks along each drop's velocity over a film exposure: motion-blurred rain.
+        constexpr float kExposure = 1.0f / 25.0f;
+        for (auto span : {W.particles(), W.secondaries()})
+            for (const WeatherPhysics::Particle& p : span) {
+                if (!visible(p.pos)) continue;
+                glm::vec3 d = p.vel * kExposure;
+                if (const float len = glm::length(d); len > 30) d *= 30 / len;
+                const glm::vec3 side = glm::cross(d, p.pos - cam.eye);
+                if (glm::dot(side, side) <= 0) continue;
+                const glm::vec3 sw = glm::normalize(side) * thin(p.pos, p.size);
+                const float a = (p.life < 0 ? 28.0f : 60.0f) * nearFade(p.pos);
+                if (a < 1) continue;
+                const std::uint32_t head = render::packRgba(255, 255, 255, std::uint8_t(a)), tail = render::packRgba(200, 210, 225, 0);
+                world.quad(bm, {p.pos - d - sw, p.pos - sw, p.pos + sw, p.pos - d + sw}, {0, 0, 1, 1}, {tail, head, head, tail});
+            }
+        return;
+    }
+    if (snowMap) {
+        Material sm{snowMap, render::Blend::Alpha};
+        sm.doubleSided = true, sm.receiveShadow = true, sm.roughness = 0.8f, sm.specular = 0.03f;
+        world.quad(sm, ground(0.4f), {0, 0, 1, 1});
+    }
+    Material fm{flake3d, render::Blend::Alpha};
+    fm.doubleSided = true, fm.roughness = 0.9f, fm.emissive = 0.05f;
+    for (const WeatherPhysics::Settled& st : W.settled())
+        if (visible(st.pos)) world.billboard(fm, st.pos, glm::vec2(st.size * 1.3f), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, 255));
+    for (auto span : {W.particles(), W.secondaries()})
+        for (const WeatherPhysics::Particle& p : span)
+            if (visible(p.pos)) world.billboard(fm, p.pos, glm::vec2(p.size), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, std::uint8_t(225 * nearFade(p.pos))));
 }
 
 // 0x4221A4 with the frame's camera globals (yaw 0x5A3E50, eye 0x5A3E64 / 0x5A3E6C, game units); the first
 // frame only records them (no camera exists at load time). `redraw` (a captured frame shown again by the
 // screen transition 0x4051B4) repeats the last particles without stepping them.
-void MatchScene::Impl::drawWeather(const render::Camera& cam, int camYaw16, bool redraw) {
+void MatchScene::Impl::drawWeather(const MatchSnapshot& s, const render::Camera& cam, int camYaw16, bool redraw) {
+    if (litFrame && weather >= 2) {
+        if (physics) drawWeather3d(s, cam, redraw);
+        return;
+    }
     const Weather::View view{camYaw16, 0, int(cam.eye.x), int(cam.eye.z)};
     if (!weatherStarted) {
         weatherFx.setView(view);
@@ -1665,7 +1979,7 @@ void MatchScene::prewarm(const MatchSnapshot& s) {
 
 void MatchScene::setFrameMs(int ms) { impl_->weatherFx.setFrameMs(ms); }
 void MatchScene::setViewAspect(float aspect) { impl_->viewAspect = aspect; }
-void MatchScene::markCut() { impl_->cut = true; }
+void MatchScene::markCut() { impl_->cut = impl_->physicsReset = true; }
 
 const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw) {
     Impl& m = *impl_;
@@ -1680,7 +1994,6 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         if (m.lastLitFrame + 1 != m.frameNo || glm::length(cam.eye - m.lastCam.eye) > 400.0f || !(glm::dot(f0, f1) > std::cos(glm::radians(30.0f))))
             m.cut = true;
     }
-    m.draws = m.statics;
     m.joints.clear();
     m.world.clear();
     m.background.clear();
@@ -1688,6 +2001,16 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     if (m.litFrame) m.setupLighting(); // shadow maps (enhanced only) follow the rig's lights
     else m.shadowCount = 0;
     if (m.shadowCount) m.fitShadows(cam);
+    if (m.litFrame && !m.physics) m.setupPhysics();
+    // Lit frames: the cloth replaces the static net / flag parts, the posts and poles cast, and with shadow maps the
+    // planar net / flag shadows give way to the real ones. Other frames draw the statics as built.
+    m.draws.clear();
+    for (std::size_t i = 0; i < m.statics.size(); ++i) {
+        const Impl::LitRole role = m.litFrame && i < m.litRole.size() ? m.litRole[i] : Impl::LitRole::None;
+        if (role == Impl::LitRole::Cloth || (role == Impl::LitRole::Decal && m.shadowCount)) continue;
+        m.draws.push_back(m.statics[i]);
+        if (role == Impl::LitRole::Caster) m.draws.back().shadow = render::DrawItem::kCastShadow;
+    }
     const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f); // 640x480 reference
 
     // Sky (FUN_0041DCA4): gradient rparms +0xE0 at the viewport top to +0xE4 at the horizon row (ground
@@ -1736,9 +2059,13 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
         m.drawPlayer(*it.p, it.slot, lod, it.metric, s.card);
     }
+    if (m.litFrame) { // after the players: their capsules and the ball follow this frame's snapshot, then the step
+        if (!redraw) m.stepPhysics(s);
+        m.drawCloth();
+    }
     if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 0); // 3darrow after the players (0x412CCC)
     m.drawBall(s.ball, cam, camYaw16);
-    m.drawWeather(cam, camYaw16, redraw); // 0x403ABF / 0x403B5F after Goal_drawForeground 0x41D9E0
+    m.drawWeather(s, cam, camYaw16, redraw); // 0x403ABF / 0x403B5F after Goal_drawForeground 0x41D9E0
     m.redrawing = redraw;
     m.drawHud(s, cam);
     m.draws.insert(m.draws.end(), m.glows.begin(), m.glows.end());

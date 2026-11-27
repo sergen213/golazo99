@@ -91,6 +91,9 @@ struct Pitch {
 // Options_applyHalfLength 0x44E330: settings byte +0x23 index 0..6 -> real minutes per half.
 inline constexpr std::int32_t kHalfLengthMinutes[7] = {4, 6, 8, 10, 20, 45, 120};
 
+// Gameplay ball contacts: the exe's (bit-exact, default) or Jolt Physics (ball_jolt.cpp, docs/PHYSICS.md).
+enum class BallPhysics : std::int32_t { Original, Jolt };
+
 // Match option globals written by the front end / Match_setupOptions 0x4544D0.
 struct Options {
     std::int32_t halfLengthMinutes = 4; // DAT_0065EEE0
@@ -127,6 +130,7 @@ struct Options {
     std::int32_t competitionKind = 0;    // DAT_0065EF28 (gameMode 5: 0 / 1 / 2 / 3 league)
     std::int32_t leagueResult = 0;       // DAT_0065EF30 (competitionKind 3: 0 / 1 / 2)
     std::int32_t competitionStage = 0;   // DAT_0065EF34 (0 none, 1 first, 8 final; >= 6 late rounds)
+    BallPhysics ballPhysics = BallPhysics::Original; // port addition, not an exe global
 };
 
 } // namespace f99::sim

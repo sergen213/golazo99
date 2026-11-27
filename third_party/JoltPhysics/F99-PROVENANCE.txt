@@ -1,0 +1,14 @@
+Golazo99 provenance: Jolt Physics v5.6.0
+=======================================
+
+Upstream     https://github.com/jrouwe/JoltPhysics tag v5.6.0
+             archive https://github.com/jrouwe/JoltPhysics/archive/refs/tags/v5.6.0.tar.gz
+             sha256 6e069ee0172478cc78182047aac87e5310ba14a67a53348ae14cc37801fd3f8e
+License      MIT (LICENSE in this directory; ship it with binary releases)
+
+Copied 2026-11-27 unchanged from that archive (verified with diff -r against a fresh extract): Jolt/,
+Build/CMakeLists.txt, Build/README.md, LICENSE, README.md. Samples, unit tests, viewer and docs are left
+out. Same version and build options as the OpenUnderworld project (deterministic float math, no AVX).
+
+Golazo99-owned files around it
+  physics/CMakeLists.txt   build options and the f99_physics library (one-time Jolt registration)

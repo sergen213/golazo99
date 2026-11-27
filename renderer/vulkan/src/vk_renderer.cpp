@@ -660,37 +660,21 @@ void VulkanRenderer::destroyImage(Img& i) {
 }
 
 
-
-TextureId VulkanRenderer::createTexture(const Image& img, Wrap wrap, std::string_view key) {
-    if (!key.empty())
-        if (auto it = textureCache_.find(std::string(key)); it != textureCache_.end()) return it->second;
-    if (img.width == 0 || img.height == 0 || img.rgba.size() != std::size_t(img.width) * img.height * 4)
-        throw std::invalid_argument("createTexture: RGBA8 size mismatch");
-    if (img.width > props_.limits.maxImageDimension2D || img.height > props_.limits.maxImageDimension2D)
-        throw std::invalid_argument("createTexture: image too large for device");
-
-    Texture t;
-    t.key = key;
-    t.live = true;
-    t.clamp = wrap == Wrap::Clamp;
-    for (std::size_t i = 3; i < img.rgba.size() && !t.cutout; i += 4) t.cutout = img.rgba[i] != 255;
-    auto mips = static_cast<std::uint32_t>(std::bit_width(std::max(img.width, img.height)));
-    t.img = createImage(img.width, img.height, mips, VK_SAMPLE_COUNT_1_BIT, kColorFormat,
-                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+// Level 0 from `img`, the mip chain by successive linear blits; every level ends in shader-read. `replace`: the
+// image is already in use, so the copy first waits for every earlier submission that may still sample it.
+void VulkanRenderer::uploadTexels(VkImage im, const Image& img, std::uint32_t mips, bool replace) {
     Buffer staging = createBuffer(img.rgba.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
     std::memcpy(staging.mapped, img.rgba.data(), img.rgba.size());
-
     immediate([&](VkCommandBuffer cmd) {
         constexpr auto T = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, FS = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
         constexpr auto DST = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, SRC = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, RO = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        VkImage im = t.img.image;
-        VkImageMemoryBarrier2 b = imageBarrier(im, VK_IMAGE_LAYOUT_UNDEFINED, DST, VK_PIPELINE_STAGE_2_NONE, 0, T, VK_ACCESS_2_TRANSFER_WRITE_BIT);
+        VkImageMemoryBarrier2 b = replace ? imageBarrier(im, RO, DST, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, 0, T, VK_ACCESS_2_TRANSFER_WRITE_BIT)
+                                          : imageBarrier(im, VK_IMAGE_LAYOUT_UNDEFINED, DST, VK_PIPELINE_STAGE_2_NONE, 0, T, VK_ACCESS_2_TRANSFER_WRITE_BIT);
         barrier(cmd, {&b, 1});
         VkBufferImageCopy copy{};
         copy.imageSubresource = {VK_IMAGE_ASPECT_COLOR_BIT, 0, 0, 1};
         copy.imageExtent = {img.width, img.height, 1};
         vkCmdCopyBufferToImage(cmd, staging.buf, im, DST, 1, &copy);
-        // Mip chain by successive linear blits; each finished level moves to shader-read.
         auto w = static_cast<std::int32_t>(img.width), h = static_cast<std::int32_t>(img.height);
         for (std::uint32_t m = 1; m < mips; ++m) {
             b = imageBarrier(im, DST, SRC, T, VK_ACCESS_2_TRANSFER_WRITE_BIT, T, VK_ACCESS_2_TRANSFER_READ_BIT, VK_IMAGE_ASPECT_COLOR_BIT, m - 1, 1);
@@ -717,6 +701,33 @@ TextureId VulkanRenderer::createTexture(const Image& img, Wrap wrap, std::string
         barrier(cmd, {&b, 1});
     });
     destroyBuffer(staging);
+}
+
+void VulkanRenderer::updateTexture(TextureId id, const Image& img) {
+    if (id == 0 || id >= textures_.size() || !textures_[id].live) throw std::invalid_argument("updateTexture: no such texture");
+    const Img& im = textures_[id].img;
+    if (img.width != im.extent.width || img.height != im.extent.height || img.rgba.size() != std::size_t(img.width) * img.height * 4)
+        throw std::invalid_argument("updateTexture: size differs from the texture");
+    uploadTexels(im.image, img, im.mips, true);
+}
+
+TextureId VulkanRenderer::createTexture(const Image& img, Wrap wrap, std::string_view key) {
+    if (!key.empty())
+        if (auto it = textureCache_.find(std::string(key)); it != textureCache_.end()) return it->second;
+    if (img.width == 0 || img.height == 0 || img.rgba.size() != std::size_t(img.width) * img.height * 4)
+        throw std::invalid_argument("createTexture: RGBA8 size mismatch");
+    if (img.width > props_.limits.maxImageDimension2D || img.height > props_.limits.maxImageDimension2D)
+        throw std::invalid_argument("createTexture: image too large for device");
+
+    Texture t;
+    t.key = key;
+    t.live = true;
+    t.clamp = wrap == Wrap::Clamp;
+    for (std::size_t i = 3; i < img.rgba.size() && !t.cutout; i += 4) t.cutout = img.rgba[i] != 255;
+    auto mips = static_cast<std::uint32_t>(std::bit_width(std::max(img.width, img.height)));
+    t.img = createImage(img.width, img.height, mips, VK_SAMPLE_COUNT_1_BIT, kColorFormat,
+                        VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    uploadTexels(t.img.image, img, mips, false);
 
     std::array<VkDescriptorSetLayout, 2> layouts{texLayout_, texLayout_};
     VkDescriptorSetAllocateInfo dai{VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO};

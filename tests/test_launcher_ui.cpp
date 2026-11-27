@@ -258,8 +258,10 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "stage 2\n");
     // --- Graphics: presentation combo edits the model.
     w.showPage(1);
-    for (auto* cb : page(1)->findChildren<QComboBox*>())
+    for (auto* cb : page(1)->findChildren<QComboBox*>()) {
         if (cb->itemText(0).startsWith("Original")) cb->setCurrentIndex(1);
+        if (cb->itemText(0).startsWith("Jolt")) cb->setCurrentIndex(1); // ball physics -> original
+    }
     shot("graphics");
 
     std::fprintf(stderr, "stage 3\n");
@@ -349,6 +351,7 @@ int main(int argc, char** argv) {
     CHECK(saved.warnings.empty());
     auto& s = saved.settings;
     CHECK(s.graphics.presentation == config::Presentation::Enhanced);
+    CHECK(s.game.ballPhysics == config::BallPhysics::Original);
     CHECK((s.bindings("keyboard")->actions[size_t(config::Action::Pass)] == config::Binding{"F", "Right Ctrl"}));
     CHECK(s.bindings("keyboard")->actions[size_t(config::Action::TacticPress)].empty());
     CHECK(s.game.data.front() == paths.game && s.game.data.size() == 3);

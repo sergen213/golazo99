@@ -169,6 +169,12 @@ MatchSnapshot snapshotOfRecord(const ReplayRecord& a, const ReplayRecord& b, int
     s.ball.pos = pos(rec::kBall);
     s.ball.rollPhase = a.s16(rec::kBall + 6) & 3;
     s.ball.heading = float(a.s16(rec::kBall + 8) & 0x3FF);
+    // The record has no possession; a ball off the ground within a goalkeeper's reach (hands, chest) is in his hands.
+    s.ball.held = false;
+    for (const PlayerView& p : s.players)
+        if (p.visible && p.role == Role::Goalkeeper && s.ball.pos.y > 12 && s.ball.pos.y < 110 &&
+            glm::length(glm::vec2(s.ball.pos.x - p.pos.x, s.ball.pos.z - p.pos.z)) < 30)
+            s.ball.held = true;
     return s;
 }
 

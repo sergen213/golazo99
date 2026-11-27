@@ -69,6 +69,7 @@ struct FrontEndRun {
     // --perf-report (docs/PERFORMANCE.md): windowed per-frame profile written here; `frames` > 0 stops after that many.
     std::string perfReport;
     std::uint32_t frames = 0;
+    bool joltBall = false; // [game] ball_physics = jolt / --ball-physics: Jolt ball contacts in enhanced, non-network matches
 };
 // `fifa99 --scene frontend`: windowed interactive front end, or scripted offscreen screenshots.
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings);

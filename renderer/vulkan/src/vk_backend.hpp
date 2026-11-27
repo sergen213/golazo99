@@ -151,6 +151,7 @@ public:
     MeshId createMesh(const MeshData& mesh, std::string_view key) override;
     void destroyTexture(TextureId id) override;
     void destroyMesh(MeshId id) override;
+    void updateTexture(TextureId id, const Image& img) override;
     void setSettings(const RenderSettings& s) override {
         stopPresenter(); // samplers / targets may be rebuilt with vkDeviceWaitIdle below
         settings_ = s;
@@ -191,6 +192,7 @@ public:
     Img createImage(std::uint32_t w, std::uint32_t h, std::uint32_t mips, VkSampleCountFlagBits samples, VkFormat fmt,
                     VkImageUsageFlags usage, VkImageAspectFlags viewAspect);
     void destroyImage(Img& i);
+    void uploadTexels(VkImage im, const Image& img, std::uint32_t mips, bool replace); // createTexture / updateTexture
     template <class F> void immediate(F&& record) { // one-shot command buffer, waits for completion
         VkCommandBufferAllocateInfo ai{VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO};
         ai.commandPool = uploadPool_;

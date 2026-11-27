@@ -12,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.4.4)
+## Features (0.5.0)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -30,7 +30,10 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   HDR match renderer: editable per-weather lighting rigs with smooth normals, GTAO/SSAO and contact
   shadows, ray-traced soft shadows and global illumination, TAA or AMD FSR 3.1 upscaling with frame
   generation, auto exposure, bloom, replay depth of field, motion blur, AgX/ACES tone mapping, grading,
-  HDR10 output, and a 3D ball). Gameplay is identical in both.
+  HDR10 output, a 3D ball, and Jolt Physics scene effects: cloth goal nets and corner flags, physical ball
+  spin, 3D rain and snow that wet the pitch and settle in tracks). Gameplay is identical in both unless the
+  optional Jolt ball physics (enhanced only, default on; round posts, crossbar and ground contacts with spin)
+  is enabled; network games always use the original ball.
 * **Setup and launcher** (Qt 6): the AppImage installs Golazo99 for your user from your CD, ISO/ZIP or
   Windows installation, with an application-menu shortcut; the installed launcher updates itself
   (and can roll back). The launcher finds, validates and extracts game files, and has

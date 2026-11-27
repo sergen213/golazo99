@@ -65,6 +65,10 @@ struct BallView {
     int rollPhase = 0; // 0..3, ball+0x94 (DAT_006691DC): (rollAcc >> 16) & 3, Ball_consumeTrajectory 0x47576C
     float heading = 0; // travel direction, game angle units (ball+0x98, DAT_006691E0)
     bool visible = true;
+    // In a goalkeeper's hands (caught, carried, about to be thrown or kicked out): the enhanced 3D ball keeps its
+    // orientation then instead of spinning. Live: the possessor is a keeper in State201 or holding it off the
+    // ground; replays: derived from a keeper's hands being at the ball (no record field).
+    bool held = false;
 };
 
 struct CameraView {

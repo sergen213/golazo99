@@ -197,6 +197,10 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
     s.ball.rollPhase = w.ball.rollPhase & 3;
     s.ball.heading = float(w.ball.heading & 0x3FF);
     s.possessor = w.ball.possessor; // 0x669254 (Cam_getPossessor 0x4C2E50)
+    // Keeper's hands: State201 (0x539280, carrying it to the box edge and distributing) or a catch still in progress
+    // with the ball off the ground; a back pass at his feet keeps rolling.
+    if (const int k = w.ball.possessor; k >= 0 && k < sim::kPlayers && w.players[std::size_t(k)].slot == 0)
+        s.ball.held = w.players[std::size_t(k)].state == 0x201 || w.ball.posI.y > 12;
     s.phase = w.match.phase;        // DAT_0065F22C (camera kick-off lead gate)
     s.card = w.match.card;          // DAT_0065E01C (referee card colour)
     s.dir = directorViewOf(w);
@@ -1207,9 +1211,18 @@ static bool playHighlightReel(render::Renderer& r, platform::Window& window, con
     return true;
 }
 
+// [game] ball_physics: Jolt contacts only with the enhanced presentation (the original one stays the exe's physics,
+// bit for bit) and never in network games: the recipe does not carry the mode and every machine must simulate alike.
+static gameplay::MatchSetup withBallPhysics(gameplay::MatchSetup s, bool jolt) {
+    s.options.ballPhysics = jolt ? sim::BallPhysics::Jolt : sim::BallPhysics::Original;
+    if (jolt) log::info("match: Jolt ball physics (docs/PHYSICS.md)");
+    return s;
+}
+
 std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Window& window, input::Input& in,
-                                               const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup,
+                                               const std::filesystem::path& gameDir, const gameplay::MatchSetup& setupIn,
                                                const MatchPlayOptions& opt) {
+    const gameplay::MatchSetup setup = withBallPhysics(setupIn, opt.joltBall && opt.enhanced && !opt.net);
     if (setup.highlightSlot >= 0) { // highlight reel: nothing to ingest (the FE calls matchFinished(false))
         playHighlightReel(r, window, gameDir, setup, opt);
         return std::nullopt;
@@ -1506,7 +1519,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
 
 // ------------------------------------------------------------------------------------- offscreen
 
-gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setup, const MatchOffscreen& o) {
+gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setupIn, const MatchOffscreen& o) {
+    const gameplay::MatchSetup setup = withBallPhysics(setupIn, o.joltBall && o.enhanced);
     // Script: "<tick> <controller> <bits hex>" sets the pad word from that tick on.
     std::multimap<long, std::pair<int, std::uint32_t>> script;
     if (!o.inputScript.empty()) {
@@ -1761,6 +1775,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     g.seed = run.seed ? run.seed : std::uint32_t(SDL_GetTicksNS());
     gameplay::MatchSetup setup = gameplay::makeMatchSetup(g);
     if (run.tieBreak >= 0) setup.options.tieBreak = run.tieBreak; // 0x65EEEC: != 0 extra time + shoot-out on a draw
+    if (run.surface >= 0) setup.options.surfaceColumn = run.surface; // DAT_0065EED4: pitch, weather and ball surface
     log::info("match: {} v {}, seed {:#x}, {} min halves", g.data.teamName(std::size_t(run.home)), g.data.teamName(std::size_t(run.away)), setup.seed,
               setup.options.halfLengthMinutes);
     std::optional<perf::Report> report;
@@ -1784,6 +1799,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
         o.gameDir = run.gameDir;
         o.camera = run.camera;
         o.enhanced = settings.mode == render::PresentMode::Enhanced;
+        o.joltBall = run.joltBall;
         o.radar = g.options[gameplay::opt::Radar] != 0, o.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
         o.indicators = g.options[gameplay::opt::Indicators] != 0;
         o.perf = report ? &*report : nullptr;
@@ -1807,6 +1823,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     MatchPlayOptions mo;
     mo.camera = run.camera;
     mo.enhanced = settings.mode == render::PresentMode::Enhanced;
+    mo.joltBall = run.joltBall;
     mo.radar = g.options[gameplay::opt::Radar] != 0, mo.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
     mo.indicators = g.options[gameplay::opt::Indicators] != 0;
     mo.audio = run.audio;

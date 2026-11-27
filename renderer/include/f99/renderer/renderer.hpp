@@ -349,6 +349,9 @@ public:
     virtual MeshId createMesh(const MeshData& mesh, std::string_view cacheKey = {}) = 0;
     virtual void destroyTexture(TextureId id) = 0;
     virtual void destroyMesh(MeshId id) = 0;
+    // New texels for a texture of the same size (mips rebuilt). Waits until earlier frames stop sampling it, so
+    // meant for a few updates per second (a slowly changing map), not per-frame streaming.
+    virtual void updateTexture(TextureId id, const Image& img) = 0;
     virtual void setSettings(const RenderSettings& s) = 0;
     [[nodiscard]] virtual const RenderSettings& settings() const = 0;
     // Renders and presents to the window surface. Returns false when no frame was presented

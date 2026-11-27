@@ -22,3 +22,6 @@ endif()
 # AMD FidelityFX SDK (FSR 3.1.4 upscaling / frame generation), statically linked: MIT.
 install(FILES ${PROJECT_SOURCE_DIR}/third_party/FidelityFX-SDK/LICENSE.txt
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native/FidelityFX-SDK)
+# Jolt Physics 5.6.0 (gameplay ball contacts, scene physics), statically linked: MIT.
+install(FILES ${PROJECT_SOURCE_DIR}/third_party/JoltPhysics/LICENSE
+  DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native/JoltPhysics)

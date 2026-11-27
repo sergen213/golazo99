@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.0" date="2026-11-27">
+      <description><p>Jolt Physics in enhanced matches: goal nets and corner flags are real cloth that ripples and sways, the 3D ball spins from real physics and no longer turns while the goalkeeper carries it, rain and snow fall and collide in 3D (the pitch gets wet, snow settles and players leave tracks), and an optional Jolt ball (on by default, enhanced only) bounces off round posts, the crossbar and the ground with spin.</p></description>
+    </release>
     <release version="0.4.4" date="2026-11-27">
       <description><p>Goal celebrations no longer blur the players: depth of field keeps every player and the ball in frame sharp and only blurs the stands and foreground. The replay after a goal follows the action again instead of staying on the celebration shot.</p></description>
     </release>

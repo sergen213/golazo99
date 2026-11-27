@@ -2,6 +2,28 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.5.0 — 2026-11-27
+
+### Added
+- Jolt Physics 5.6.0 (MIT, vendored in `third_party/JoltPhysics`, deterministic float math), see
+  [docs/PHYSICS.md](docs/PHYSICS.md).
+- Optional Jolt ball physics for enhanced matches (`[game] ball_physics = jolt|original`, launcher Graphics page,
+  `--ball-physics`; default `jolt`): ground, round posts, crossbar and walls are resolved with Jolt sphere casts and
+  a spin-aware contact response, so topspin runs on, backspin bites and post hits deflect by the round normal. The
+  air model, nets, goal detection and every event the AI reads stay original; forecasts stay deterministic.
+  Original presentation and network games always use the original bit-exact ball.
+- Enhanced lit matches: goal nets are soft-body cloth pinned to the frame that bulge on goals and ripple when
+  the keeper touches them; corner flags are cloth that blows in a weather-dependent wind; posts and poles cast
+  shadows; player capsules push the cloth.
+- Enhanced lit matches: rain and snow are 3D particles colliding through Jolt with the ground, goal frame, nets,
+  flags, players and ball. Rain splashes, drips off the woodwork and wets the pitch over the match; snow settles
+  on the pitch and the woodwork, and players and the ball clear tracks in it.
+- `--weather` now also applies to `--scene match`.
+
+### Fixed
+- The enhanced 3D ball spun while the goalkeeper carried it; its rotation now comes from a Jolt body that rolls
+  on the ground, keeps its spin in flight and holds still in the keeper's hands.
+
 ## 0.4.4 — 2026-11-27
 
 ### Fixed

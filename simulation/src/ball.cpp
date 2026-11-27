@@ -4,6 +4,8 @@
 // constant cites its exe address. Docs: docs/reverse/SIMULATION.md §4.
 #include "f99/sim/world.hpp"
 
+#include "ball_jolt.hpp"
+
 #include "ball_tables.inc"
 
 namespace f99::sim {
@@ -309,6 +311,14 @@ void sideNetZ(World& w, Fixed pz) {
     else b.netPos.z += fx(b.tvel.z, 0x78000);
 }
 
+// Ball_resolveCollision cases 1/2 bookkeeping: entry flag, first post/bar stamp, event.
+void woodwork(World& w, BallEntry& e, std::uint32_t flag, EventType ev) {
+    BallState& b = w.ball;
+    if (b.stamp[8] == -1) b.stamp[8] = static_cast<std::int16_t>(b.step);
+    e.flags |= flag;
+    w.emit(ev, b.lastToucher >= 0 ? w.players[b.lastToucher].team : -1, b.lastToucher);
+}
+
 void Ball_resolveCollision(World& w, BallEntry& e, int kind, const Vec3& p) { // 0x4832EC
     BallState& b = w.ball;
     const Goal g(w);
@@ -317,22 +327,18 @@ void Ball_resolveCollision(World& w, BallEntry& e, int kind, const Vec3& p) { //
         const Fixed cx = sh(g.post2 + g.ghw), cz = sh(g.hl - g.post2);
         const Fixed nx = b.tpos.x > 0 ? p.x - cx : p.x + cx;
         const Fixed nz = b.tpos.z > 0 ? p.z - cz : p.z + cz;
-        if (b.stamp[8] == -1) b.stamp[8] = static_cast<std::int16_t>(b.step);
-        e.flags |= 0x1000;
+        woodwork(w, e, 0x1000, EventType::PostHit);
         postBounce(b, nx, nz);
         b.tpos = p;
-        w.emit(EventType::PostHit, b.lastToucher >= 0 ? w.players[b.lastToucher].team : -1, b.lastToucher);
         break;
     }
     case 2: { // crossbar
         const Fixed ny = p.y - sh(g.bar2 + g.gh - g.r);
         const Fixed cz = sh(g.hl - g.post2);
         const Fixed nz = b.tpos.z > 0 ? p.z - cz : p.z + cz;
-        if (b.stamp[8] == -1) b.stamp[8] = static_cast<std::int16_t>(b.step);
-        e.flags |= 0x2000;
+        woodwork(w, e, 0x2000, EventType::BarHit);
         barBounce(b, ny, nz);
         b.tpos = p;
-        w.emit(EventType::BarHit, b.lastToucher >= 0 ? w.players[b.lastToucher].team : -1, b.lastToucher);
         break;
     }
     case 3: // fun-mode side walls (DAT_0065EF55 & 1)
@@ -462,36 +468,81 @@ void heightMarker(BallState& b, BallEntry& e, Fixed y, std::uint32_t flag, std::
     }
 }
 
+// First-bounce bookkeeping of the ground bounce in Ball_collideStep (landing point, bounce list).
+void groundMarks(BallState& b) {
+    if (b.bounceCount >= 12) return;
+    if (b.bounceCount == 0) {
+        b.stamp[4] = static_cast<std::int16_t>(b.step);
+        if (!(b.flags & 0x80)) {
+            b.landing = {b.tpos.x >> 16, 0, b.tpos.z >> 16};
+            b.landingFrame = b.step;
+            const OctDist d = octDistance(b.posI, b.landing);
+            b.f04[0] = d.dist;
+            b.f04[1] = d.dx;
+            b.f04[2] = d.dz;
+        }
+    }
+    b.bounceAt[b.bounceCount++] = static_cast<std::int16_t>(b.step);
+}
+
+// Jolt contact at step fraction c.t: impulse response, the rest of the step along the new velocity, and the
+// exe's bookkeeping for the surface (bounce 0x40 + landing, post 0x1000 / bar 0x2000 + stamp 8 + event, fun wall
+// 0x8000, stand wall stamp 7). Materials: the surface's restitution with friction 1 - bounceRetain (the exe's
+// horizontal retain) on the ground, the exe's halving on the woodwork, its 0.6 / 0.75 on the walls.
+void joltResolve(World& w, BallEntry& e, const JoltContact& c) {
+    BallState& b = w.ball;
+    Vec3 p{b.tprev.x + fx(c.t, b.tpos.x - b.tprev.x), b.tprev.y + fx(c.t, b.tpos.y - b.tprev.y),
+           b.tprev.z + fx(c.t, b.tpos.z - b.tprev.z)};
+    switch (c.surface) {
+    case JoltSurface::Ground: p.y = 0; BallJolt_respond(b, c.n, b.restitution, 0x10000 - b.bounceRetain); break;
+    case JoltSurface::Post:
+    case JoltSurface::Bar: BallJolt_respond(b, c.n, 0x8000, 0x4000); break;
+    case JoltSurface::StadiumWall: BallJolt_respond(b, c.n, 0x9999, 0x4000); break;
+    case JoltSurface::FunWall: BallJolt_respond(b, c.n, 0xc000, 0x2000); break;
+    }
+    const Fixed rest = 0x10000 - c.t;
+    b.tpos = {p.x + fx(rest, b.tvel.x), p.y + fx(rest, b.tvel.y), p.z + fx(rest, b.tvel.z)};
+    switch (c.surface) {
+    case JoltSurface::Ground:
+        e.flags |= 0x40;
+        if (b.tvel.y < 0xc000) b.tvel.y = 0, b.tpos.y = 0;
+        groundMarks(b);
+        break;
+    case JoltSurface::Post: woodwork(w, e, 0x1000, EventType::PostHit); break;
+    case JoltSurface::Bar: woodwork(w, e, 0x2000, EventType::BarHit); break;
+    case JoltSurface::StadiumWall: stampOnce(b, 7); break;
+    case JoltSurface::FunWall:
+        e.flags |= 0x8000;
+        if (b.flags & 0x40) // dribble pending: the exe caps the rebound at 5 units per frame
+            for (Fixed* v : {&b.tvel.x, &b.tvel.z}) *v = *v < -0x50000 ? -0x50000 : (*v > 0x50000 ? 0x50000 : *v);
+        break;
+    }
+    if (b.tpos.y < 0) b.tpos.y = 0;
+    b.tspin = b.tomega.y / kSpinToOmega; // contacts change the curve the air model applies
+    absPos(b);
+}
+
 void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
     BallState& b = w.ball;
     const Goal g(w);
     int kind = 0;
     Fixed best = 0x10001;
+    const bool jolt = w.opt.ballPhysics == BallPhysics::Jolt;
+    JoltContact jc;
+    const bool jhit = jolt && BallJolt_sweep(w, &jc); // nets below still win when they come first
+    if (jhit) best = jc.t;
     heightMarker(b, e, 0x8e0000, 0x400, b.cross142Count, b.cross142At, b.cross142Pos, b.cross142Frame);
     heightMarker(b, e, 0x550000, 0x800, b.cross85Count, b.cross85At, b.cross85Pos, b.cross85Frame);
-    if (b.tpos.y < 0) { // ground bounce
+    if (!jolt && b.tpos.y < 0) { // ground bounce
         e.flags |= 0x40;
         b.tpos.y = 0;
-        if (b.bounceCount < 12) {
-            if (b.bounceCount == 0) {
-                b.stamp[4] = static_cast<std::int16_t>(b.step);
-                if (!(b.flags & 0x80)) {
-                    b.landing = {b.tpos.x >> 16, 0, b.tpos.z >> 16};
-                    b.landingFrame = b.step;
-                    const OctDist d = octDistance(b.posI, b.landing);
-                    b.f04[0] = d.dist;
-                    b.f04[1] = d.dx;
-                    b.f04[2] = d.dz;
-                }
-            }
-            b.bounceAt[b.bounceCount++] = static_cast<std::int16_t>(b.step);
-        }
+        groundMarks(b);
         b.tvel.y = -fx(b.tvel.y, b.restitution);
         b.tvel.x = fx(b.tvel.x, b.bounceRetain);
         b.tvel.z = fx(b.tvel.z, b.bounceRetain);
         if (b.tvel.y < 0xc000) b.tvel.y = 0;
     }
-    if (w.opt.funModes & 1) { // side walls
+    if (!jolt && (w.opt.funModes & 1)) { // side walls
         const Fixed lx = sh(g.hw - g.r - 1);
         if (lx < b.absX && b.absX - b.absPrevX != 0) {
             best = fdiv(lx - b.absPrevX, b.absX - b.absPrevX);
@@ -517,7 +568,7 @@ void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
         const Fixed z0 = sh(g.hl - (w.pitch.postThickness + g.r) - 2);
         const Fixed z1 = sh(g.hl + g.r + 2);
         const bool nearLine = (z0 <= b.absZ || z0 <= b.absPrevZ) && !(z1 < b.absZ && z1 < b.absPrevZ);
-        if (nearLine) {
+        if (nearLine && !jolt) {
             const Fixed xo = sh(w.pitch.postThickness + g.r + g.ghw + 2);
             if (!(xo < b.absX && xo < b.absPrevX)) {
                 const Fixed xi = sh(g.ghw - g.r - 2);
@@ -548,12 +599,15 @@ void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
         Ball_resolveCollision(w, e, kind, p);
         b.absX = iabs(b.tpos.x);
         b.absZ = iabs(b.tpos.z);
+    } else if (jhit) {
+        joltResolve(w, e, jc);
     }
+    if (jolt && b.tpos.y < 0) joltResolve(w, e, {0x10000, {0, kOne, 0}, JoltSurface::Ground}); // after a net hit
     if (sh(g.hl + g.r) < b.absZ || sh(g.hw + g.r) < b.absX) { // out of the pitch
         stampOnce(b, 5);
         e.flags |= 0x10;
     }
-    if ((e.flags & 0x10) && b.stadiumWalls) {
+    if (!jolt && (e.flags & 0x10) && b.stadiumWalls) {
         Vec3 n;
         const Fixed t = stadiumWall(b.tprev, b.tpos, &n);
         if (t >= 0 && t <= 0x10000) {
@@ -731,6 +785,9 @@ void Ball_moveToward(World& w, int n) {
         advance(b, idx, e);
         Ball_collideStep(w, *e);
         e->pos = b.tpos;
+        // Jolt: the dribbled ball rolls with its steering velocity on the ground, a carried one does not turn.
+        if (w.opt.ballPhysics == BallPhysics::Jolt) b.tomega = b.tpos.y == 0 ? BallJolt_rollingOmega(b) : Vec3{};
+        b.omegaRing[idx] = b.tomega;
         ++b.step;
     }
     b.writeIdx = idx;
@@ -917,6 +974,7 @@ void Ball_kick(World& w, Fixed vx, Fixed vy, Fixed vz, Fixed spin, int frames) {
     b.tpos = b.kickPos;
     b.vel = b.kickVel = b.tvel = {vx, vy, vz};
     b.spin = b.kickSpin = b.tspin = spin;
+    if (w.opt.ballPhysics == BallPhysics::Jolt) BallJolt_kickSpin(b);
     b.step = 0;
     b.netCase = 0;
     b.contactMode = 0;
@@ -943,6 +1001,7 @@ void Ball_integrateTrajectory(World& w, int n) {
     BallState& b = w.ball;
     if (static_cast<std::uint32_t>(n) > static_cast<std::uint32_t>(b.freeSlots)) n = b.freeSlots;
     int idx = b.writeIdx;
+    const bool jolt = w.opt.ballPhysics == BallPhysics::Jolt;
     int k = 0;
     for (; k < n; ++k) {
         BallEntry* e;
@@ -962,14 +1021,21 @@ void Ball_integrateTrajectory(World& w, int n) {
             if (v.x == 0 && v.z == 0) {
                 b.stamp[2] = static_cast<std::int16_t>(b.step);
                 if (b.contactMode == 0) b.trajFlags |= 1;
+                if (jolt) b.tomega = {}, b.tspin = 0;
             } else {
                 e->flags |= 0x04000000;
                 stampOnce(b, 11);
+                if (jolt) BallJolt_roll(b, 0x10000 - b.bounceRetain);
                 v.x = fx(v.x, b.rollFriction);
                 v.z = fx(v.z, b.rollFriction);
                 if (iabs(v.x) < 0x1999 && iabs(v.z) < 0x1999 &&
                     static_cast<std::int32_t>(static_cast<std::uint32_t>(v.z * v.z) + static_cast<std::uint32_t>(v.x * v.x)) < 0x28f3d71)
                     v.x = v.z = 0;
+                if (jolt) { // the spin follows the rolling decay; the vertical part is the curve parameter
+                    Vec3& o = b.tomega;
+                    o = v.x == 0 && v.z == 0 ? Vec3{} : Vec3{fx(o.x, b.rollFriction), fx(o.y, b.rollFriction), fx(o.z, b.rollFriction)};
+                    b.tspin = o.y / kSpinToOmega;
+                }
             }
         } else { // airborne
             v.x -= fx(0xeb, v.x);
@@ -987,6 +1053,9 @@ void Ball_integrateTrajectory(World& w, int n) {
                 b.tspin = fx(b.tspin, 0xf9db);
             }
             v.y -= 0x2f5c;
+            if (jolt) { // decays like the curve parameter (0xF9DB per frame), which stays the vertical spin
+                b.tomega = {fx(b.tomega.x, 0xf9db), b.tspin * kSpinToOmega, fx(b.tomega.z, 0xf9db)};
+            }
         }
         // first velocity reversal stamps (x then z)
         if ((old.x > 0 && v.x <= 0) || (old.x < 0 && v.x >= 0)) b.stamp[0] = static_cast<std::int16_t>(b.step);
@@ -1001,6 +1070,7 @@ void Ball_integrateTrajectory(World& w, int n) {
                 }
             }
         }
+        b.omegaRing[idx] = b.tomega;
         e->pos = b.tpos;
         ++b.step;
     }
@@ -1016,6 +1086,7 @@ void Ball_consumeTrajectory(World& w, int n) {
         b.prevPos = b.pos;
         b.prevPosI = shr16(b.prevPos);
         b.pos = b.ring[b.readIdx].pos;
+        b.omega = b.omegaRing[b.readIdx];
         b.posI = shr16(b.pos);
         if (i < 6) b.posHist[i] = b.posI;
         b.vel = {b.pos.x - b.prevPos.x, b.pos.y - b.prevPos.y, b.pos.z - b.prevPos.z};

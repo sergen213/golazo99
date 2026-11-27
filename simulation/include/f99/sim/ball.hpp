@@ -140,6 +140,12 @@ struct BallState {
     std::int32_t lob[48] = {};        // DAT_00588F38 lob table rows {vy, range, firstRoll+7, range/9}
     std::uint16_t flightTime[320] = {}; // DAT_00672A24 (Ball_buildFlightTimeTable 0x4BA91C)
     std::uint16_t spinDrift[320] = {};  // DAT_00672CA4 (FUN_004BAA5C)
+    // --- port addition: Jolt ball physics (Options::ballPhysics == Jolt; all zero with the exe's physics).
+    // Angular velocity about the ball centre in radians per sim frame (16.16, world axes): integrator, per ring
+    // entry (written with ring[i].pos), and at the played frame (copied from the ring in Ball_consumeTrajectory).
+    Vec3 tomega;
+    Vec3 omegaRing[kRingSize];
+    Vec3 omega;
 };
 
 // --- Contract used by Sim_frame / rules ---

@@ -40,6 +40,8 @@ enum class Upscaler { Off, Taa, FsrNative, FsrQuality, FsrBalanced, FsrPerforman
 enum class AmbientOcclusion { Off, Ssao, Gtao };
 enum class GlobalIllumination { Off, Ambient, RayTraced };
 enum class Tonemapper { Aces, Agx, Reinhard, Off }; // Off: exposed linear colour, clipped at white
+// Gameplay ball contacts with the enhanced presentation (original presentation: always the exe's physics).
+enum class BallPhysics { Original, Jolt };
 std::string_view name(Presentation v);
 std::string_view name(Aspect v);
 std::string_view name(WindowMode v);
@@ -50,11 +52,13 @@ std::string_view name(Upscaler v);
 std::string_view name(AmbientOcclusion v);
 std::string_view name(GlobalIllumination v);
 std::string_view name(Tonemapper v);
+std::string_view name(BallPhysics v);
 
 struct GameSettings {
     std::vector<std::filesystem::path> data; // game trees/ISOs, first usable one wins
     std::filesystem::path patch;             // unpacked official patch 1.1 (optional)
     Language language = Language::En;
+    BallPhysics ballPhysics = BallPhysics::Jolt; // [game] ball_physics; network games always play the exe's
 };
 
 struct GraphicsSettings {

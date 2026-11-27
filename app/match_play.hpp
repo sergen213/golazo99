@@ -239,6 +239,7 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const game
 struct MatchPlayOptions {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
+    bool joltBall = false; // [game] ball_physics = jolt: Jolt ball contacts (enhanced only, never in network games)
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     bool audio = true;
     long maxTicks = 0; // > 0: stop after this many ticks (window smoke runs; returns the result so far)
@@ -271,6 +272,7 @@ struct MatchOffscreen {
     std::string audioWav;            // non-empty: offline mixdown of the audio timeline
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
+    bool joltBall = false; // [game] ball_physics = jolt (enhanced only)
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     perf::Report* perf = nullptr; // --perf-report: render every tick (renderOffscreen) and profile it
 };
@@ -296,6 +298,8 @@ struct MatchSceneRun {
     std::string netSides;        // local devices' sides in device order, e.g. "h" or "a,h" (default host h, client a)
     std::string machineName = "Machine Name";
     std::string perfReport;      // non-empty: write the profile (Markdown, docs/PERFORMANCE.md) to this file
+    bool joltBall = false;       // [game] ball_physics = jolt / --ball-physics (enhanced, non-network matches)
+    int surface = -1;            // --weather: options surface column 0..4 ("chrsw"); -1 = options value
 };
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config);
 

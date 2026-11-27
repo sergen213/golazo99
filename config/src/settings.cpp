@@ -46,6 +46,7 @@ constexpr std::string_view kUpscaler[] = {"off", "taa", "fsr_native", "fsr_quali
 constexpr std::string_view kAo[] = {"off", "ssao", "gtao"};
 constexpr std::string_view kGi[] = {"off", "ambient", "raytraced"};
 constexpr std::string_view kTonemapper[] = {"aces", "agx", "reinhard", "off"};
+constexpr std::string_view kBallPhysics[] = {"original", "jolt"};
 // [graphics] on/off keys of the enhanced lit pipeline, in file order.
 constexpr std::pair<std::string_view, bool GraphicsSettings::*> kLitBools[] = {
     {"frame_generation", &GraphicsSettings::frameGeneration},
@@ -178,6 +179,7 @@ std::string_view name(Upscaler v) { return kUpscaler[std::size_t(v)]; }
 std::string_view name(AmbientOcclusion v) { return kAo[std::size_t(v)]; }
 std::string_view name(GlobalIllumination v) { return kGi[std::size_t(v)]; }
 std::string_view name(Tonemapper v) { return kTonemapper[std::size_t(v)]; }
+std::string_view name(BallPhysics v) { return kBallPhysics[std::size_t(v)]; }
 
 std::string_view actionKey(Action a) { return kActions[std::size_t(a)].key; }
 std::string_view actionLabel(Action a) { return kActions[std::size_t(a)].label; }
@@ -331,7 +333,9 @@ struct Parser {
                 else
                     warn(sec, k,
                          std::format("unknown language '{}' (expected en|fr|de|es|it|nl|pt|sv), using 'en'", v));
-            } else if (k == "game_dir") { // unversioned (pre-v1) spelling, see migrate()
+            } else if (k == "ball_physics")
+                setEnum(sec, k, v, kBallPhysics, s.game.ballPhysics);
+            else if (k == "game_dir") { // unversioned (pre-v1) spelling, see migrate()
                 s.game.data.insert(s.game.data.begin(), fs::path(v));
                 sawData = true;
             } else
@@ -533,6 +537,7 @@ std::string serialize(const Settings& s) {
     if (s.game.data.empty()) kv("data", "");
     kv("patch", s.game.patch.string());
     kv("language", languageCode(s.game.language));
+    kv("ball_physics", name(s.game.ballPhysics));
     extras("game");
 
     auto& g = s.graphics;

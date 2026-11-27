@@ -1,0 +1,120 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// 3D weather (presentation/src/weather_physics.cpp): rain collides with a body instead of passing through it,
+// snow builds up where flakes land, settles on top of a body, is cleared by a stamped track, and nothing
+// moves while the game time stands still.
+#include "weather_physics.hpp"
+
+#include <Jolt/Physics/Collision/Shape/BoxShape.h>
+
+#include "check.hpp"
+#include <chrono>
+#include <cstdio>
+
+using namespace f99::presentation;
+
+namespace {
+
+// A 80 x 20 x 80 unit slab whose top is at y = 70, over the middle of a 120-unit volume.
+constexpr glm::vec3 kBoxCentre{0, 60, 0}, kBoxHalf{40, 10, 40};
+
+void addBox(PhysicsWorld& w) {
+    w.addStatic(new JPH::BoxShape(JPH::Vec3(kBoxHalf.x, kBoxHalf.y, kBoxHalf.z) * kMetresPerUnit), kBoxCentre, JPH::Quat::sIdentity(), Surface::Crossbar);
+}
+
+bool insideBox(glm::vec3 p) { return glm::all(glm::lessThan(glm::abs(p - kBoxCentre), kBoxHalf)); }
+
+void rainHitsTheBox() {
+    PhysicsWorld world;
+    addBox(world);
+    WeatherPhysics::Config c;
+    c.kind = WeatherPhysics::Kind::Rain, c.count = 2000, c.wind = 0;
+    WeatherPhysics w(c);
+    const glm::vec2 centre{0, 0};
+    float t = 10;
+    for (int i = 0; i < 300; ++i, t += 1.0f / 60) {
+        w.advance(t, centre, 60, 300, &world);
+        for (const WeatherPhysics::Particle& p : w.particles()) {
+            CHECK(i == 0 || !insideBox(p.pos)); // the prefill may start drops inside it
+            // Straight down in still air no falling drop gets under the slab (after the prefilled ones there landed).
+            const bool under = std::abs(p.pos.x) < kBoxHalf.x - 2 && std::abs(p.pos.z) < kBoxHalf.z - 2 && p.pos.y < kBoxCentre.y - kBoxHalf.y;
+            CHECK(i < 60 || !under);
+        }
+    }
+    std::printf("rain: %u box hits, %u ground hits, %zu splashes, %zu droplets\n", w.hits(Surface::Crossbar), w.hits(Surface::Ground), w.splashes().size(),
+                w.secondaries().size());
+    CHECK(w.hits(Surface::Crossbar) > 100);
+    CHECK(w.wetness() > 0 && w.wetness() < 1);
+}
+
+void snowSettlesAndClears() {
+    PhysicsWorld world;
+    addBox(world);
+    WeatherPhysics::Config c;
+    c.kind = WeatherPhysics::Kind::Snow, c.count = 150, c.wind = 0; // sparse, so the open ground does not saturate
+    WeatherPhysics w(c);
+    const glm::vec2 centre{0, 0};
+    const glm::vec2 open{52, 52}, sheltered{0, 0}, far{-1500, 2000};
+    float t = 0;
+    w.advance(t, centre, 60, 200, &world);
+    for (int i = 0; i < 300; ++i) w.advance(t += 1.0f / 60, centre, 60, 200, &world); // the prefilled flakes land
+    const float open0 = w.cover(open), sheltered0 = w.cover(sheltered), far0 = w.cover(far);
+    for (int i = 0; i < 900; ++i) w.advance(t += 1.0f / 60, centre, 60, 200, &world); // 15 s more
+    for (const WeatherPhysics::Particle& p : w.particles()) CHECK(!insideBox(p.pos));
+    // Flakes land in the open part of the volume; the slab shelters the ground under it and far away none fall.
+    const float dOpen = w.cover(open) - open0, dSheltered = w.cover(sheltered) - sheltered0, dFar = w.cover(far) - far0;
+    std::printf("snow: cover growth open %.3f sheltered %.3f far %.3f, %zu settled\n", dOpen, dSheltered, dFar, w.settled().size());
+    CHECK(dOpen > dFar + 0.1f);
+    CHECK(dSheltered < dOpen - 0.1f);
+    CHECK(dFar > 0); // the uniform background fall
+    // Settled flakes lie on the slab's top.
+    std::size_t onTop = 0;
+    for (const WeatherPhysics::Settled& s : w.settled()) onTop += std::abs(s.pos.y - (kBoxCentre.y + kBoxHalf.y)) < 1.5f;
+    CHECK(onTop > 20);
+    // A stamped track clears the cover; the same game time again changes nothing.
+    const float before = w.cover(open);
+    w.stamp(open, 30);
+    const float after = w.cover(open);
+    CHECK(after < before * 0.2f);
+    const std::size_t settled = w.settled().size();
+    const glm::vec3 p0 = w.particles()[0].pos;
+    w.advance(t, centre, 60, 200, &world);
+    CHECK(w.particles()[0].pos == p0 && w.settled().size() == settled && w.cover(open) == after);
+    // The snow map shows it.
+    f99::render::Image img;
+    CHECK(w.map(img) && img.width == WeatherPhysics::kMapW && img.height == WeatherPhysics::kMapH);
+    CHECK(!w.map(img)); // unchanged time: no new map
+}
+
+void sameTimeSameVolume() { // a replay jump / fresh scene at time t fills the volume identically
+    WeatherPhysics::Config c;
+    WeatherPhysics a(c), b(c);
+    a.advance(42, {0, 0}, 500, 600, nullptr);
+    b.advance(1, {0, 0}, 500, 600, nullptr);
+    b.advance(42, {0, 0}, 500, 600, nullptr);
+    for (std::size_t i = 0; i < a.particles().size(); ++i) CHECK(a.particles()[i].pos == b.particles()[i].pos);
+}
+
+void stepCost() { // informational: the match's rain at its volume size, with the goal-sized slab in it
+    PhysicsWorld world;
+    addBox(world);
+    WeatherPhysics::Config c;
+    c.count = 6000;
+    WeatherPhysics w(c);
+    float t = 0;
+    w.advance(t, {0, 0}, 1400, 1200, &world);
+    const auto t0 = std::chrono::steady_clock::now();
+    for (int i = 0; i < 120; ++i) w.advance(t += 1.0f / 60, {0, 0}, 1400, 1200, &world);
+    std::printf("rain step: %.3f ms for %zu drops\n", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count() / 120,
+                w.particles().size());
+}
+
+} // namespace
+
+int main() {
+    rainHitsTheBox();
+    snowSettlesAndClears();
+    sameTimeSameVolume();
+    stepCost();
+    std::puts("weather physics ok");
+    return 0;
+}

@@ -42,6 +42,8 @@ int main() {
     s.game.data = {"/games/fifa99", "/iso/FIFA 99.iso"};
     s.game.patch = "/games/patch";
     s.game.language = Language::Fr;
+    CHECK(s.game.ballPhysics == BallPhysics::Jolt); // default
+    s.game.ballPhysics = BallPhysics::Original;
     s.graphics = {Presentation::Enhanced, 2560,  1080, Aspect::R21x9,
                   WindowMode::Borderless, false, 8,    TextureFilter::Anisotropic,
                   "AMD Radeon RX 7900",   true};
@@ -58,7 +60,8 @@ int main() {
     CHECK(g.width == 2560 && g.height == 1080 && g.aspect == Aspect::R21x9 && g.msaa == 8 &&
           g.device == "AMD Radeon RX 7900" && g.validation && !g.vsync);
     CHECK(r.settings.game.data.size() == 2 && r.settings.game.data[1] == "/iso/FIFA 99.iso" &&
-          r.settings.game.language == Language::Fr);
+          r.settings.game.language == Language::Fr && r.settings.game.ballPhysics == BallPhysics::Original);
+    CHECK(text.find("ball_physics = original") != std::string::npos && name(BallPhysics::Jolt) == "jolt");
     CHECK(r.settings.audio.music == 10 && r.settings.audio.device == "OpenAL Soft");
     CHECK(r.settings.bindings("gamepad.0300abcd")->actions[size_t(Action::Shoot)] == (Binding{"x", "righttrigger"}));
     CHECK(r.settings.bindings("keyboard")->actions[size_t(Action::TacticPress)].empty());
@@ -67,11 +70,12 @@ int main() {
 
     // Invalid values: reported with line numbers, defaults kept, valid neighbours still applied.
     r = parse("[meta]\nversion = 1\n[graphics]\nmsaa = 3\naspect = 5:4\nvsync = maybe\nresolution = 1920x1080\n"
-              "[audio]\nmusic = 150\nsfx = 55\n[game]\nlanguage = klingon\n[controls.keyboard]\npass = NoSuchKey, F\n"
+              "[audio]\nmusic = 150\nsfx = 55\n[game]\nlanguage = klingon\nball_physics = havok\n[controls.keyboard]\npass = NoSuchKey, F\n"
               "shoot = Bogus\ngarbage line\n[broken\n");
     CHECK(hasWarning(r, "line 4: [graphics] msaa") && hasWarning(r, "[graphics] aspect") &&
           hasWarning(r, "[graphics] vsync"));
-    CHECK(hasWarning(r, "[audio] music") && hasWarning(r, "[game] language") &&
+    CHECK(hasWarning(r, "[audio] music") && hasWarning(r, "[game] language") && hasWarning(r, "[game] ball_physics") &&
+          r.settings.game.ballPhysics == BallPhysics::Jolt &&
           hasWarning(r, "unknown key input 'NoSuchKey'"));
     CHECK(hasWarning(r, "no valid input") && hasWarning(r, "garbage line") && hasWarning(r, "malformed section"));
     CHECK(r.settings.graphics.msaa == 4 && r.settings.graphics.aspect == Aspect::Auto && r.settings.graphics.vsync);

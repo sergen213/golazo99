@@ -1,0 +1,153 @@
+# Physics (Jolt)
+
+Golazo99 vendors Jolt Physics 5.6.0 (`third_party/JoltPhysics`, built by `physics/CMakeLists.txt` as target `Jolt`
+with cross-platform determinism; `f99::physics::ensureJolt()` registers it once). The original presentation and the
+original ball simulation never use it; everything below is enhanced-only or opt-in.
+
+## Weather
+
+Enhanced lit matches (enhanced presentation + lit pipeline) replace the 1998 screen-space rain and snow
+(`presentation/src/weather.cpp`, still used unchanged in Original mode and on unlit frames) with 3D particles:
+`presentation/src/weather_physics.{hpp,cpp}` (`WeatherPhysics`), drawn by `MatchScene::Impl::drawWeather3d`.
+The pitch letter picks the weather: R (rain) and S (sleet) rain, W snow; C and H are dry.
+
+**Time.** Everything advances only with the snapshot's game time (`HudView::timer100`): a pause, a still rendered
+eight times (`renderStill`) or a redraw changes nothing. A step backwards or longer than 0.25 s (replay jump)
+re-seeds the particle volume from a fixed seed and that time instead of simulating the gap, so the same game time
+looks the same in every render. Wetness is a function of match time alone; the snow cover regrows per texel from
+the last time something cleared it.
+
+**Particles.** Rain (6000) and snow (4000) fall in a box over the near part of the view (between the eye and the
+look-at point) that wraps round as the camera moves. Gravity, air drag towards the wind velocity (terminal fall
+7.5 m/s for rain, 1 m/s for snow), a slowly veering, gusting wind, and for snow a per-flake flutter. Collision:
+one broad-phase query (`CollectTransformedShapes`) per step gathers the bodies of `PhysicsWorld` overlapping the
+volume (posts, crossbars, cloth nets, flags, player capsules, ball; the ground is the plane y = 0, the ground body is
+skipped); each particle then ray-casts only the bodies whose bounds its step segment touches. Steps are at most
+1/30 s. The body's `Surface` user data decides what a hit does:
+
+- Rain: a splash (a spreading ripple ring on the ground, a small burst elsewhere) and two short-lived droplets
+  (crown on the grass, bounce off bar and players); hits on posts, crossbar and net queue a drip that falls from
+  under the frame a moment later. The pitch darkens and its highlight sharpens with wetness
+  (`1 - exp(-t / 150 s)`; roughness towards 0.3, albedo down to 72 %), and from about a quarter wet standing water
+  (a fixed puddle mask, more in the goal mouths and the centre) shows as a dark, glossy layer.
+- Snow: flakes landing on the ground add to the cover map; on top surfaces (normal up) of the goal frame, flag
+  poles and cloth they settle and stay; snow on a cloth (net, flag) falls off again when the body wakes (ball in
+  the net, gusts). Players and the ball melt what lands on them.
+
+**Snow cover.** A 384 x 512 map over the pitch plus a 700-unit border (the surround), fading out over its last 40 texels: per texel, cover = rate x (t - last
+cleared) + landed flakes, with the rate varied by low-frequency noise (drifts) and the result shown in patches
+while thin. Player feet (radius 9 units) and the ball on the ground (6) stamp tracks each time step; the lines are
+capped at 35 % cover so they stay readable. The map is uploaded at most every 0.15 s of game time through
+`Renderer::updateTexture` (waits for in-flight frames sampling it) and drawn as one alpha-blended, lit, shadow
+receiving quad over the pitch.
+
+**Cost.** About 6000 particles x a handful of AABB tests plus a few dozen narrow-phase ray casts per step; the
+snow map is rebuilt (200 k texels) at most about seven times a second.
+
+**Limits.** Splashes and settled flakes are billboards in `WorldBatch` (no instancing); settled snow on a moving
+cloth is not carried with it, it is shaken off instead; stadium roofs and stands are not in the physics world, so
+nothing settles there.
+
+## Gameplay ball
+
+Opt-in: `[game] ball_physics = jolt|original` in settings.ini (default `jolt`; launcher Graphics page, "Physics
+(enhanced)"), overridden by `fifa99 --ball-physics jolt|original`. It reaches the simulation as
+`sim::Options::ballPhysics` (`gameplay::MatchSetup::options`), set by `playMatch` / `runMatchOffscreen`
+(`app/match_play.cpp`) for every launch path (front end, `--scene match`, offscreen runs). It takes effect only with
+the enhanced presentation: the original presentation always simulates the exe's physics bit for bit, and so does
+every network game (the match recipe does not carry the mode, and lockstep machines must simulate alike). Replays and
+highlights play recorded snapshots and never re-simulate.
+
+**What changes.** `Ball_collideStep` (`simulation/src/ball.cpp`) keeps the exe's air model (drag 0xEB, Magnus from
+`tspin`, gravity 0x2F5C), so the kick solvers in `flight.cpp` still hit their targets, and keeps the exe's net
+surfaces, net contact, goal-line crossing and `Ball_markGoal`, so goals, restarts and commentary work unchanged. The
+ground, posts, crossbars, stand walls (0x41DF38) and fun-mode walls become Jolt contacts (`simulation/src/ball_jolt.cpp`):
+
+- The step's motion of the ball sphere is cast against static shapes: a ground box, round posts and crossbars
+  (`CylinderShape`, at the exe's frame geometry), the slanted stand walls and, with fun mode 1, the side walls and
+  the end walls beside and above each goal mouth. The gates are the exe's (ground below y = 0, the frame only near a
+  goal line and not while a net holds the ball, stand walls outside the pitch, fun walls on). The earliest contact
+  the ball moves into wins; a net surface the exe's routines find earlier still wins over it.
+- Response, in 16.16 fixed point: a hollow sphere (I = 2/3 m r^2) with restitution and Coulomb friction at the
+  contact point, so slip turns into spin and spin into tangential speed. Ground: the surface's restitution, friction
+  1 - bounceRetain (the exe's tables per pitch); posts and bar: 0.5 restitution (the exe's halving), friction 0.25;
+  stand walls 0.6, fun walls 0.75. The rest of the step continues along the new velocity.
+- On the ground the ball skids with sliding friction (friction x g per frame) until its contact point stops
+  slipping, then rolls with the exe's rolling decay and stop threshold: topspin runs on after a bounce, backspin
+  bites. Ground passes start rolling, so their roll distance matches the exe's solver.
+- `BallState` carries the angular velocity (radians per sim frame, 16.16): `tomega` for the integrator,
+  `omegaRing[]` per forecast entry and `omega` at the played frame (all zero with the exe's physics). Kicks start
+  rolling (ground) or with light backspin (lofted), plus the kick's curve spin about the vertical
+  (`tspin x kSpinToOmega`). In the air the spin decays like `tspin` (0xF9DB per frame), and the vertical part stays the
+  Magnus parameter: a post or bar hit that changes it changes the curve. The dribbled ball rolls with its steering
+  velocity; a carried ball (off the ground) does not turn.
+
+Every event the rest of the simulation reads is still produced: bounce 0x40 with the first-bounce landing and the
+bounce list, post 0x1000 / bar 0x2000 with stamp 8 and the PostHit / BarHit events, fun wall 0x8000, stand wall
+stamp 7, rolling 0x04000000, out of pitch 0x10, area flags, apex/height markers, the rest bit and the net flags.
+
+**Determinism.** Lockstep, replays and the AI's forecast ring need a step to depend on `BallState`/`World` alone, so
+there is no `PhysicsSystem` (warm starting, contact caches, sleeping and job threads keep state between steps):
+contacts are stateless shape casts against immutable shapes cached per goal-frame geometry, with Jolt built
+`CROSS_PLATFORM_DETERMINISTIC` and `ball_jolt.cpp` compiled without FP contraction; the response is integer math.
+`tests/test_ball_jolt.cpp` checks that a shot integrates identically after unrelated shots and on another thread,
+that shots either side of a post's centre glance off to that side with the post flag, that the bar is hit, that a
+goal still scores through the net routines, that a ground pass comes to rest with rolling spin, that topspin skids
+further than backspin, and that two full matches with Jolt physics reach full time with equal state hashes.
+
+**Limits.** One contact per step (a second surface in the same 1/60 s is met the step after; the ground is always
+resolved so the ball never sinks). The goal frame is the exe's: posts and bar have the exe's 6-unit thickness, and the
+nets keep the exe's flat-surface behaviour (cloth nets are presentation only).
+
+## Scene physics
+
+Enhanced lit matches (enhanced presentation with the lit pipeline) run a presentation-only Jolt world,
+`presentation/src/physics_world.{hpp,cpp}` (`PhysicsWorld`, metres inside, `kMetresPerUnit = 2.44 / 152`). It never
+feeds back into the simulation; original mode never creates it. `MatchScene` creates it on the first lit frame.
+
+**Time.** It advances by snapshot time (`HudView::timer100`), never by `build()` calls: pauses, menus, redraws and
+renderStill's repeated builds of one snapshot do not step it. `MatchScene::markCut`, a backwards time step or a jump of
+more than 0.25 s reset it to a deterministic rest state (cloth back to its rest shape, ball orientation identity) and
+settle it for 90 fixed 60 Hz substeps, so the same snapshot always renders the same nets and flags. Wind gusts take
+their phase from snapshot time. Each build first moves the player capsules and the ball to the frame's snapshot, then
+steps (`MatchScene::Impl::stepPhysics`).
+
+**Layers.** `kStatic` (posts, crossbars, flag poles), `kMoving` (cloth, player capsules), `kGround` (the pitch box, top
+at y = 0), `kBall`. The ball never touches the ground body: its height is the simulation's and it rolls by rule.
+
+**Ball.** A 6-unit dynamic sphere (the enhanced ball's drawn size) whose linear velocity is set each step towards the
+snapshot position (`trackBall`; jumps over 200 units or a reset teleport it, keeping the orientation). On the ground it
+rolls without slipping (w = up x v / r); in flight it keeps its spin (light angular damping); contacts with posts,
+crossbars, nets and player capsules change it. The 3D ball draws the body's rotation at the snapshot position.
+While a goalkeeper holds it (`BallView::held`) the body is kinematic and keeps its orientation in the keeper's yaw
+frame: no spin while he carries, throws or kicks it out. `held` comes from the simulation (possessor in slot 0 in
+State201 0x539280, or holding it off the ground); replays have no possession field, so `snapshotOfRecord` derives it
+from a ball 12..110 units up within 30 units of a goalkeeper (record format unchanged).
+
+**Goal nets.** One soft body per goal over net.pc's profile (roof, back through the mid corner, both sides; dimensions
+read from the model), about 12 units between vertices (Jolt collides cloth vertices, so the spacing stays under the
+ball's diameter), vertices on the crossbar, posts and ground pinned, rest lengths 4 % slack so it sags. Posts and
+crossbar are static cylinders (`Surface::Post` / `Crossbar`). Because the simulation stops its ball at the net surface,
+a shot's momentum would never reach the cloth: vertices within 30 units of the ball also get the ball's velocity
+component pushing them away, so goals bulge and ripple the net; the keeper's capsule pushes it too.
+
+**Corner flags.** Pole static (`Surface::FlagPole`), flag cloth (cflag.pc's extent, pole column pinned) in a gusting wind:
+2.5 m/s, 5.5 with rain, 3.5 with snow; quadratic face drag, nets at 0.3 of the flags' scale.
+
+**Players.** Kinematic upper-body capsules (35..95 units up, radius 9) per visible player and official, moved each step;
+the feet are left out so a dribbled ball never touches them.
+
+**Rendering.** Cloth goes through the skinning path, one joint per vertex (translation to it, rotation of +y onto its
+normal) in chunks of up to 256 vertices (skin joint indices are bytes): shadow maps, RT shadows and motion vectors as
+for the players, no renderer change. In lit frames the static net.pc / cflag.pc cloth parts are replaced by the cloth,
+the posts and poles cast shadows, and with shadow maps the planar net and flag shadow decals are dropped. The net keeps
+the 1998 translucent texture (tiled per panel, alpha blended) with its faint holes alpha-cut, so only the strands cast;
+flags are opaque.
+
+**Tests.** `test_scene_physics`: pinned frames stay put, nets hang behind the goal line and sag, the flag drops, a
+rolling ball turns at v / r, a held ball has zero angular velocity and turns only with the keeper, and a reset
+reproduces the settled state.
+
+**Limits.** Capsules are upright (a diving keeper pushes the net only with an upright body). The alpha-blended net
+writes no motion vectors (as the static net before). The gameplay ball's own Jolt spin (`BallState::omega`, Jolt
+gameplay physics) is not read; the scene ball spins from its tracked motion in both gameplay modes.
