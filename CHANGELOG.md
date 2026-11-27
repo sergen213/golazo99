@@ -9,6 +9,10 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   (`share/fifa99-native/lighting/*.ini`; copies in `~/.config/fifa99-native/lighting/` win and reload live
   while a match runs). Sun, floodlights, ambient, post-processing look and per-material tweaks; see
   docs/LIGHTING.md. Every match mesh gets smooth normals (players per joint, so they follow the animation).
+- **Ray-traced shadows and global illumination** (enhanced lit pipeline, GPUs with Vulkan ray query): soft
+  shadows from the sun or up to four floodlights, sized by each light's radius, and one-bounce diffuse light
+  with sky occlusion and colour bleeding from the pitch, temporally and spatially denoised (`rt_shadows`,
+  `gi = raytraced`). About 2 ms at 4K on an RX 7900 XTX.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer

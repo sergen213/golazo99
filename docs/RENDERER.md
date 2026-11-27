@@ -149,6 +149,22 @@ jittered and unjittered matrices (Halton(2,3) jitter only when the upscale pass'
 `transition()` and publish their own images by assigning the target. Helpers on the backend:
 `createShader`, `createGraphicsPipeline(PipelineDesc)`, `createComputePipeline`, `createImage/Buffer`, `immediate`.
 
+**Ray tracing** (`vk_rt.cpp`, `rt_*.comp`; `rt_shadows` / `gi = raytraced` with `RenderCaps::rayQuery`, no
+ray-tracing pipeline needed). Acceleration structures: one compacted BLAS per static mesh (built on first use),
+one per skinned draw (compute-skinned `Vertex` copy each frame, refit, rebuilt every 32 frames), a TLAS per frame
+from `Frame::draws` (opaque lit draws, alpha-tested ones with the texture alpha test in the ray query; unlit and
+plain alpha-blended draws are left out). Shadow rays only see `kCastShadow`/`kShadowOnly` items and skinned draws
+(not the stadium; emissive surfaces never cast). Shadows: up to 4 lights with `castsRtShadow` (directional first,
+then the brightest) get a mask channel; one cone/disk-sampled ray (`sourceRadius`) per texel and light, IGN + R2
+noise, 4 rays on a history reset, temporal accumulation (motion-vector reprojection, distance-based disocclusion,
+3×3 mean ± 1.25σ clamp, ≤ 24 frames), edge-aware à-trous (steps 1/2/4, skipped where the history is long).
+GI: one cosine ray per texel at ¼ of the shadow resolution (miss = sky above / ground below the horizon; hit =
+albedo × (direct light with a shadow ray for the mask lights + hemisphere) + emissive; hits within ~16 units fade
+to the environment), the same denoise (≤ 32 frames), joint-bilateral upsample, `giReplacesAmbient` (forward-lit
+transparents keep the hemisphere). Shadows trace at full resolution up to 2.6 MP and half above (4K). RX 7900 XTX,
+day / floodlit night: +0.9 / +1.0 ms at 1080p, +1.8 / +1.9 ms at 4K. `F99_VK_NO_RT=1` hides ray query (fallback
+testing).
+
 | settings.ini `[graphics]` | launcher (Match lighting and effects) | values (default) |
 |---|---|---|
 | `upscaler` | Anti-aliasing / upscaling | off, taa, fsr_native, fsr_quality, fsr_balanced, fsr_performance (taa) |

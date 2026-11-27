@@ -1,0 +1,43 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+// RT spatial denoise: one edge-aware a-trous iteration (5x5 B3 spline taps `step` texels apart, weighted by the
+// tap's distance to the centre's tangent plane and normal similarity). Texels whose history is already longer than `settledLen` pass through unchanged,
+// so converged regions keep their detail and fresh ones (disocclusions, resets) get the wide filter.
+// valueWeight adds an edge stop on the value itself (shadow masks).
+#include "rt_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(push_constant) uniform Pc { uint src, dst, aux, step, scale, settledLen, valueWeight, pad; } pc;
+
+void main() {
+    ivec2 q = ivec2(gl_GlobalInvocationID.xy), size = imageSize(rtOut[pc.dst]);
+    if (any(greaterThanEqual(q, size))) return;
+    vec4 c = texelFetch(rtImg[pc.src], q, 0);
+    vec2 a = texelFetch(rtImg[pc.aux], q, 0).xy;
+    if (a.x <= 0.0 || a.y > float(pc.settledLen)) {
+        imageStore(rtOut[pc.dst], q, c);
+        return;
+    }
+    ivec2 pc0 = fullPixel(q, pc.scale);
+    vec3 n = octDecode(texelFetch(gNormal, pc0, 0).xy), P = worldPos(pc0, texelFetch(gDepth, pc0, 0).r);
+    float tol = 0.004 * a.x + 0.5; // plane distance tolerance (world units)
+    const float k[3] = float[](3.0 / 8.0, 1.0 / 4.0, 1.0 / 16.0);
+    vec4 sum = vec4(0.0);
+    float wsum = 0.0;
+    for (int y = -2; y <= 2; ++y)
+        for (int x = -2; x <= 2; ++x) {
+            ivec2 t = q + ivec2(x, y) * int(pc.step);
+            if (any(lessThan(t, ivec2(0))) || any(greaterThanEqual(t, size))) continue;
+            vec2 at = texelFetch(rtImg[pc.aux], t, 0).xy;
+            if (at.x <= 0.0) continue;
+            ivec2 pt = fullPixel(t, pc.scale);
+            vec3 nt = octDecode(texelFetch(gNormal, pt, 0).xy);
+            float plane = abs(dot(worldPos(pt, texelFetch(gDepth, pt, 0).r) - P, n));
+            vec4 v = texelFetch(rtImg[pc.src], t, 0);
+            float w = k[abs(x)] * k[abs(y)] * exp(-plane / tol) * pow(max(dot(n, nt), 0.0), 32.0);
+            // valueWeight (shadows): keep thin / hard shadow edges; stricter as the history (and confidence) grows.
+            if (pc.valueWeight != 0u) { vec4 dv = abs(v - c); w *= exp(-max(max(dv.x, dv.y), max(dv.z, dv.w)) * 2.0 * sqrt(a.y)); }
+            sum += v * w;
+            wsum += w;
+        }
+    imageStore(rtOut[pc.dst], q, wsum > 0.0 ? sum / wsum : c);
+}

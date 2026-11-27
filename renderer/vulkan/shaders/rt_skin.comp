@@ -1,0 +1,50 @@
+#version 460
+#extension GL_GOOGLE_include_directive : require
+#extension GL_EXT_buffer_reference : require
+#extension GL_EXT_scalar_block_layout : require
+#extension GL_EXT_shader_explicit_arithmetic_types_int64 : require
+// RT skinning: one job per skinned draw (workgroup y). Writes a Vertex-layout copy of the mesh with the skinned
+// position/normal (lit_skin.vert, model space) and the blended prelight colour, the BLAS input / hit data of that draw.
+layout(local_size_x = 64) in;
+
+struct Job {
+    uint64_t skin, vb, dst;
+    uint count, jointOffset;
+    vec4 lightBlend;
+    uint tint, pad;
+};
+layout(buffer_reference, scalar, buffer_reference_align = 8) readonly buffer Jobs { Job j[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Joints { mat4 m[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) readonly buffer Words { uint u[]; };
+layout(buffer_reference, scalar, buffer_reference_align = 4) writeonly buffer Out { uint u[]; };
+layout(push_constant) uniform Pc { uint64_t jobs, joints; } pc;
+
+vec3 v3(Words w, uint i) { return uintBitsToFloat(uvec3(w.u[i], w.u[i + 1u], w.u[i + 2u])); }
+
+void main() {
+    Job job = Jobs(pc.jobs).j[gl_WorkGroupID.y];
+    uint i = gl_GlobalInvocationID.x;
+    if (i >= job.count) return;
+    Words s = Words(job.skin), v = Words(job.vb);
+    Joints J = Joints(pc.joints);
+    uint b = i * 26u; // SkinVertex: pos[3] 0, weight 9, joints 12, light[4] 13, normal[3] 17
+    vec3 wt = v3(s, b + 9u);
+    uvec4 ji = (uvec4(s.u[b + 12u]) >> uvec4(0, 8, 16, 24)) & 0xFFu;
+    mat4 j0 = J.m[job.jointOffset + ji.x], j1 = J.m[job.jointOffset + ji.y], j2 = J.m[job.jointOffset + ji.z];
+    vec3 p = wt.x * (j0 * vec4(v3(s, b), 1.0)).xyz + wt.y * (j1 * vec4(v3(s, b + 3u), 1.0)).xyz + wt.z * (j2 * vec4(v3(s, b + 6u), 1.0)).xyz;
+    vec3 n = wt.x * (mat3(j0) * v3(s, b + 17u)) + wt.y * (mat3(j1) * v3(s, b + 20u)) + wt.z * (mat3(j2) * v3(s, b + 23u));
+    uint vi = i * 9u;
+    vec4 col = unpackUnorm4x8(v.u[vi + 8u]);
+    vec4 l = job.lightBlend;
+    if (dot(l, vec4(1.0)) > 0.0) {
+        vec3 tint = job.tint != 0u ? unpackUnorm4x8(job.tint).rgb * (255.0 / 256.0) : vec3(1.0);
+        col.rgb = min(tint * (l.x * unpackUnorm4x8(s.u[b + 13u]).rgb + l.y * unpackUnorm4x8(s.u[b + 14u]).rgb + l.z * unpackUnorm4x8(s.u[b + 15u]).rgb +
+                              l.w * unpackUnorm4x8(s.u[b + 16u]).rgb), vec3(1.0));
+    }
+    Out o = Out(job.dst);
+    uvec3 pb = floatBitsToUint(p), nb = floatBitsToUint(n);
+    o.u[vi] = pb.x, o.u[vi + 1u] = pb.y, o.u[vi + 2u] = pb.z;
+    o.u[vi + 3u] = nb.x, o.u[vi + 4u] = nb.y, o.u[vi + 5u] = nb.z;
+    o.u[vi + 6u] = v.u[vi + 6u], o.u[vi + 7u] = v.u[vi + 7u];
+    o.u[vi + 8u] = packUnorm4x8(col);
+}

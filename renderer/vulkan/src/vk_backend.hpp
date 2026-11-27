@@ -59,6 +59,7 @@ struct Texture {
     std::string key;
     bool live = false;
     bool clamp = false; // Wrap::Clamp (picks the sampler when the enhanced preset changes)
+    bool cutout = false; // some texel has alpha < 255 (ray tracing: alpha-tested instances run the any-hit test)
 };
 
 struct Mesh {
