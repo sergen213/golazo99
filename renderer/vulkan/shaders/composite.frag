@@ -20,8 +20,12 @@ void main() {
     vec3 P = p.xyz / p.w;
     vec4 a = texture(gAlbedo, inUv), n = texture(gNormal, inUv);
     vec3 c = a.rgb;
-    if (n.w >= 0.0)
-        c = shade(P, octDecode(n.xy), a.rgb, n.z, n.w, texture(shadowMaskTex, inUv), true, texture(aoTex, inUv).r, texture(giTex, inUv).rgb);
+    if (n.w >= 0.0) {
+        vec2 ao = texture(aoTex, inUv).rg; // r = ambient occlusion, g = contact shadow of the key light
+        gContact = ao.g;
+        gContactLight = ao.g < 1.0 ? keyLight() : -1;
+        c = shade(P, octDecode(n.xy), a.rgb, n.z, n.w, texture(shadowMaskTex, inUv), true, ao.r, texture(giTex, inUv).rgb);
+    }
     c += a.rgb * a.a * 4.0; // emissive
     outColor = vec4(applyFog(c, P), 1.0);
 }

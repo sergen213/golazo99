@@ -70,7 +70,8 @@ struct LitFrame {
     Target depth, albedo, normal, motion, hdr;
     // Composite inputs (render extent; defaults are 1x1: shadowMask/ao white, gi black).
     //   shadowMask: channel c = visibility of light shadowMaskLight[c] (index into Frame::lighting.lights, -1 = unused);
-    //               such lights ignore their shadow map. ao: r = ambient occlusion (multiplies ambient + GI).
+    //               such lights ignore their shadow map. ao: r = ambient occlusion (multiplies ambient + GI),
+    //               g = contact-shadow visibility of the key light (lit_common.glsl keyLight()).
     //   gi: rgb = irradiance added as albedo * gi * Lighting::giIntensity; giReplacesAmbient drops the hemisphere term.
     Target shadowMask, ao, gi;
     std::array<std::int32_t, 4> shadowMaskLight{-1, -1, -1, -1};

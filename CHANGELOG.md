@@ -9,6 +9,9 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   (`share/fifa99-native/lighting/*.ini`; copies in `~/.config/fifa99-native/lighting/` win and reload live
   while a match runs). Sun, floodlights, ambient, post-processing look and per-material tweaks; see
   docs/LIGHTING.md. Every match mesh gets smooth normals (players per joint, so they follow the animation).
+- **Ambient occlusion and contact shadows** in the enhanced lit pipeline: GTAO (default) or SSAO from the
+  G-buffer (half resolution above 1440 rows), bilateral-filtered and accumulated over frames, darkening only
+  ambient light; short screen-space rays towards the sun (or strongest floodlight) ground players' boots.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer

@@ -132,10 +132,15 @@ the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
    `depthWrite = false` opaque draws (the 1998 pitch) do write G-buffer depth, slope-biased back so coplanar
    lines and decals still win. Motion uses `DrawItem::prevModel`, `Frame::prevJoints` and the last frame's
    view-projection (history reset on `Frame::cameraCut`, size or upscaler change).
-2. hooks **ao** then **rt**; 3. the **HDR pass** (`RGBA16F`): background (unlit), fullscreen **composite**
+2. hooks **ao** then **rt** (ao, `vk_ao.cpp`: GTAO / SSAO traced at the render extent, or half of it above 1440
+   rows, from depth + facet normals reconstructed from depth, radius 40 units ≈ 1 m with a distance falloff so far
+   occluders leave no halo; a joint-bilateral 4×4 resolve (depth plane + normal weights) and motion-vector temporal
+   accumulation (reprojected-depth disocclusion, history clamped to the local range, reset on `historyValid`);
+   contact shadows: 16-step depth march of 16 units towards the key light — first directional light, else the
+   strongest spot — with a 8-unit occluder thickness, on up-facing receivers only; `ao` g = its visibility); 3. the **HDR pass** (`RGBA16F`): background (unlit), fullscreen **composite**
    (GGX + Lambert per `LocalLight`: directional = colour; point/spot E = colour·(1000/d)²·saturate(1−(d/range)⁴)²,
    spot cone smoothstep(outerCos, innerCos); visibility from the RT shadow mask or the PCF shadow map of
-   `shadowMap ≥ 0` lights; hemisphere ambient mix(ground, sky, N.y·½+½)·ambientIntensity × AO, + GI; emissive;
+   `shadowMap ≥ 0` lights; hemisphere ambient mix(ground, sky, N.y·½+½)·ambientIntensity × AO, + GI; the key light × contact shadow; emissive;
    linear fog), then alpha draws / alpha world runs forward-lit (shadow maps, no screen-space terms);
 4. hooks **upscale** then **post** (interim post: 2^`exposureEv`, ACES fit, sRGB encode into the RGBA8 output);
 5. the UI into that output, then the usual output pass (blit or `post.frag`) and present / readback.

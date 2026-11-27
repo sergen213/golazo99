@@ -73,6 +73,21 @@ float shadowMapVisibility(int i, vec3 P) {
     return v / 16.0;
 }
 
+// Contact shadow (composite only): visibility of light gContactLight, multiplying its direct term (ao pass, ao.g).
+float gContact = 1.0;
+int gContactLight = -1;
+// The key light of the contact shadows: first directional light, else the strongest spot (vk_ao.cpp keyLight()).
+int keyLight() {
+    int best = -1;
+    float bestLum = -1.0;
+    for (int i = 0; i < int(lit.eye.w); ++i) {
+        if (lit.lights[i].posType.w < 0.5) return i;
+        float lum = dot(lit.lights[i].colorShadow.rgb, vec3(0.2126, 0.7152, 0.0722));
+        if (lit.lights[i].posType.w > 1.5 && lum > bestLum) best = i, bestLum = lum;
+    }
+    return best;
+}
+
 // Linear radiance of a lit surface. mask: shadowMask texel (channels per vk_passes.hpp; useMask false = none),
 // ao multiplies the ambient and GI terms.
 vec3 shade(vec3 P, vec3 N, vec3 albedo, float rough, float f0, vec4 mask, bool useMask, float ao, vec3 gi) {
@@ -100,6 +115,7 @@ vec3 shade(vec3 P, vec3 N, vec3 albedo, float rough, float f0, vec4 mask, bool u
         int ch = int(l.cone.w), layer = int(l.colorShadow.w);
         if (useMask && ch >= 0) e *= mask[ch];
         else if (layer >= 0) e *= shadowMapVisibility(layer, P + N * 2.0);
+        if (i == gContactLight) e *= gContact;
         if (e <= 0.0) continue;
         vec3 H = normalize(L + V);
         float NdH = max(dot(N, H), 0.0), VdH = max(dot(V, H), 0.0);
