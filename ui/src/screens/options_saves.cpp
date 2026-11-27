@@ -193,20 +193,45 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
 }
 
 // ---- LOADGAME 0x4FC964 / SAVEGAME 0x4FD0A4: 100 slots in list TEAM ("w230 al {%s} w241 ar {%s}") -----------
-// Slots are native saves (gameplay/save.hpp). Row 0x4FCCA4: "%s;%s" = "Empty" (FCLG 0x321) | "" for a free slot,
-// else "%s %s %s" (home, FCLG 0xA3F, away; header +0 / +0x21) | competition title (header +0x42).
+// Slots are native saves (gameplay/save.hpp). Painter 0x4FCC4C: RESETITEMS, GETMAXITEMS rows "%s;%s" = "Empty"
+// (FCLG 0x321) | "" for a missing slot (probe 0x43B6E4 = -7; item status 4 on LOADGAME, painter EDX 0), else
+// "%s %s %s" (home, FCLG 0xA3F, away; header +0 / +0x21) | competition title (header +0x42).
 std::string g_saveReturn;
-void paintSlots(FrontEnd& fe) {
+int g_chosen = -1; // 0x679910: the chosen row (-1 none), set to -1 by both inits (0x4FCBF8 / 0x4FD3D0)
+void paintSlots(FrontEnd& fe, bool load) {
     auto& l = fe.screen().list("TEAM");
-    int keep = l.selected;
     l.reset();
     std::vector<std::array<std::string, 2>> rows(gameplay::kSaveSlots, {fe.game().data.string(0x321), std::string()});
+    std::vector<bool> used(gameplay::kSaveSlots);
     for (const auto& s : gameplay::listSaves())
-        rows[std::size_t(s.slot)] = {std::format("{} {} {}", s.home, fe.game().data.string(0xA3F), s.away), s.name};
-    for (auto& r : rows) l.add({r[0], r[1]});
-    l.selected = std::max(keep, 0);
+        rows[std::size_t(s.slot)] = {std::format("{} {} {}", s.home, fe.game().data.string(0xA3F), s.away), s.name}, used[std::size_t(s.slot)] = true;
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        l.add({rows[i][0], rows[i][1]});
+        if (load && !used[i]) l.status.back() = 4;
+    }
 }
-int slot(FrontEnd& fe) { return fe.screen().list("TEAM").selected; }
+// TEAM SM_PROCESS_SELECTION (0x4FCB24 / 0x4FD270): the old choice loses status 2; a locked hilite unlocks and
+// clears the choice; else the cursor item is chosen (status 2, OMLIST_LOCKHILITE) unless LOADGAME finds it empty.
+void chooseRow(FrontEnd& fe, bool load) {
+    auto& l = fe.screen().list("TEAM");
+    if (g_chosen >= 0 && g_chosen < l.size()) l.status[std::size_t(g_chosen)] &= ~2u;
+    if (l.lockHilite) { l.lockHilite = false, g_chosen = -1; return; }
+    const int item = l.clampSelected();
+    if (l.items.empty() || (load && (l.status[std::size_t(item)] & 4))) { g_chosen = -1; return; }
+    g_chosen = item, l.status[std::size_t(item)] |= 2, l.lockHilite = true;
+}
+// SM_HOTKEY 1 (Esc, 0x4FC9C4 / 0x4FD144): drop the choice. Every hotkey is consumed.
+void unchoose(FrontEnd& fe) {
+    auto& l = fe.screen().list("TEAM");
+    if (g_chosen >= 0 && g_chosen < l.size()) l.status[std::size_t(g_chosen)] &= ~2u;
+    l.lockHilite = false, g_chosen = -1;
+}
+// IC06 / IC05 with a choice: OMLIST_UNLOCKHILITE, SETCURITEM to it, OM_HIDE IL06 / IL05.
+void takeChoice(FrontEnd& fe, const char* label) {
+    auto& l = fe.screen().list("TEAM");
+    l.lockHilite = false, l.selected = g_chosen, l.clampSelected();
+    if (label && fe.screen().find(label) >= 0) fe.screen().show(label, false);
+}
 
 // 0x4FCDF4: after a successful load, the table screen of the saved mode.
 void enterLoaded(FrontEnd& fe) {
@@ -222,30 +247,35 @@ void enterLoaded(FrontEnd& fe) {
 
 bool loadGame(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
-    case SM_INIT: paintSlots(fe); return false;
-    case SM_PROCESS_SELECTION: case SM_GOTO_SCREEN:
-        if (m.from("IC06")) { // load the selected slot; failure -> FCLG 0x32E
+    case SM_INIT: g_chosen = -1, paintSlots(fe, true); return false;
+    case SM_HOTKEY:
+        if (m.param1 == 1 && g_chosen >= 0) unchoose(fe);
+        return true;
+    case SM_PROCESS_SELECTION:
+        if (m.from("TEAM")) chooseRow(fe, true);
+        else if (m.from("IC06") && g_chosen >= 0) { // load the chosen slot (0x4FCDF4); failure -> FCLG 0x32E
+            takeChoice(fe, "IL06");
             try {
-                gameplay::readSave(gameplay::slotPath(slot(fe)), fe.game());
+                gameplay::readSave(gameplay::slotPath(g_chosen), fe.game());
                 if (!fe.game().competition.active()) throw std::runtime_error("no competition");
                 enterLoaded(fe);
             } catch (const std::exception&) {
                 g_dialog = 0, fe.messageBox(fe.game().data.string(0x32E), 0);
             }
-        } else if (m.from("IC03")) fe.gotoScreen("MATCHSEL");
+        }
         return true;
-    case SM_BACKWARD: fe.gotoScreen("MATCHSEL"); return true;
+    case SM_BACKWARD: fe.back(); return true; // 0x45B5C8
     case SM_DIALOG_RETURN: g_dialog = 0; return true;
     default: return false;
     }
 }
 
 bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
-    auto write = [&] { // 0x4FD428: write, then "Game Saved" (0x414) or "Error - Game cannot be saved" (0x32F)
+    auto write = [&](int slot) { // 0x4FD428: write, then "Game Saved" (0x414) or "Error - Game cannot be saved" (0x32F)
         try {
             std::filesystem::create_directories(gameplay::savesDir());
-            gameplay::writeSave(gameplay::slotPath(slot(fe)), fe.game(), gameplay::competitionTitle(fe.game()));
-            paintSlots(fe);
+            gameplay::writeSave(gameplay::slotPath(slot), fe.game(), gameplay::competitionTitle(fe.game()));
+            paintSlots(fe, false);
             g_dialog = 0, fe.messageBox(fe.game().data.string(0x414), 0);
         } catch (const std::exception&) {
             g_dialog = 0, fe.messageBox(fe.game().data.string(0x32F), 0);
@@ -254,17 +284,33 @@ bool saveGame(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT:
         if (fe.previousName() != "SAVEGAME" && fe.previousName() != "MESSAGE") g_saveReturn = fe.previousName();
-        paintSlots(fe);
+        g_chosen = -1, paintSlots(fe, false);
         return false;
-    case SM_PROCESS_SELECTION: case SM_GOTO_SCREEN:
-        if (m.from("IC05")) { // occupied slot -> "OK to overwrite data?" (0x66F)
-            if (std::filesystem::exists(gameplay::slotPath(slot(fe)))) g_dialog = 4, fe.messageBox(fe.game().data.string(0x66F), 1);
-            else write();
-        } else if (m.from("IC03")) fe.gotoScreen(g_saveReturn);
+    case SM_HOTKEY:
+        if (m.param1 == 1 && g_chosen >= 0) unchoose(fe);
         return true;
-    case SM_BACKWARD: fe.gotoScreen(g_saveReturn); return true;
+    case SM_PROCESS_SELECTION:
+        if (m.from("TEAM")) chooseRow(fe, false);
+        else if (m.from("IC05")) {
+            if (g_chosen >= 0) { // 0x4FD1C0: missing slot -> write; occupied -> OM_HIDE IL05 and "OK to overwrite data?" (0x66F)
+                takeChoice(fe, nullptr);
+                if (!std::filesystem::exists(gameplay::slotPath(g_chosen))) write(g_chosen);
+                else {
+                    if (fe.screen().find("IL05") >= 0) fe.screen().show("IL05", false);
+                    g_dialog = 4, fe.messageBox(fe.game().data.string(0x66F), 1);
+                }
+            } else { // 0x4FD4C0: the first missing slot, else FCLG 0x32F
+                int free = -1;
+                for (int s = 0; s < gameplay::kSaveSlots && free < 0; ++s)
+                    if (!std::filesystem::exists(gameplay::slotPath(s))) free = s;
+                if ((g_chosen = free) >= 0) write(free);
+                else g_dialog = 0, fe.messageBox(fe.game().data.string(0x32F), 0);
+            }
+        }
+        return true;
+    case SM_BACKWARD: fe.gotoScreen(g_saveReturn); return true; // 0x45B5C8 (the screen before SAVEGAME)
     case SM_DIALOG_RETURN:
-        if (g_dialog == 4 && m.param1 == 0) { g_dialog = 0; write(); return true; }
+        if (g_dialog == 4 && m.param1 == 0) { g_dialog = 0; write(g_chosen); return true; }
         g_dialog = 0;
         return true;
     default: return false;
@@ -298,8 +344,8 @@ bool loadHigh(FrontEnd& fe, const ScreenMsg& m) {
         auto home = h ? g.data.teamIndex(std::uint16_t((*h)[6])) : std::size_t(-1), away = h ? g.data.teamIndex(std::uint16_t((*h)[6] >> 16)) : std::size_t(-1);
         if (home == std::size_t(-1) || away == std::size_t(-1)) { fe.messageBox(g.data.string(0x33C), 1); return true; }
         g.selection.sides[0].team = int(home), g.selection.sides[1].team = int(away);
-        for (int s = 0; s < 2; ++s) // 0x4FE681 / 0x4FE694; the port keeps league indices, an unknown id keeps the old one
-            if (auto li = gameplay::leagueIndex(g.data, std::uint16_t((*h)[5] >> (16 * s))); li != std::size_t(-1)) g.selection.sides[std::size_t(s)].league = int(li);
+        for (int s = 0; s < 2; ++s) // 0x4FE681 / 0x4FE694: 0x48D690 -> 0x66C64E[side], the raw id
+            g.selection.sides[std::size_t(s)].matchLeague = int(std::uint16_t((*h)[5] >> (16 * s)));
         gameplay::startOneOffMatch(g);
         std::uint8_t mode = std::uint8_t((*h)[4]);
         g.mode = gameplay::GameMode(mode), g.highlightSlot = slot;

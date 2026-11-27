@@ -1168,6 +1168,7 @@ void State201(World& w, int pid) {
     case 6: { // 0x53991C: distribute
         Player_moveToward_4BE804(w, pid, p.posI);
         // 0x505084(pid, 0xE): commentary, not simulated
+        w.emit(EventType::ActionKind, -1, pid, 0xE); // 0x53992F
         if (p.ctrl == 0) {
             TeamAI_onBallWon_4DC614(w, pid, 8);
             break;

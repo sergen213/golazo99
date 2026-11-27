@@ -106,6 +106,18 @@ int main() {
         CHECK(rms(pcm.samples, at(200), at(380)) > 30);                           // crowd ambience
         break;
     }
+    {   // SND crowd mixer: full controller at volume 65 (default options) stays below full scale (0x49D860:
+        // level = curve * master >> 23, patch volume 80 / 127), and silence before SNDcrowdstart.
+        std::vector<Entry> tl(2);
+        tl[0].cue = Cue::CrowdStart, tl[0].value = 65, tl[0].frame = 60;
+        tl[1].cue = Cue::Crowd, tl[1].value = 100, tl[1].frame = 60;
+        auto pcm = renderOffline(data, tl, 900, 22050);
+        auto at = [&](std::uint32_t f) { return std::size_t(f) * 22050 / 60 * 2; };
+        CHECK(rms(pcm.samples, 0, at(59)) < 2); // the mixer's output carries +-1 LSB before any voice
+        double r = rms(pcm.samples, at(600), at(900));
+        CHECK(r > 300 && r < 12000);
+        CHECK(std::none_of(pcm.samples.begin() + std::ptrdiff_t(at(60)), pcm.samples.end(), [](auto s) { return s == 32767 || s == -32768; }));
+    }
     std::puts("test_match_audio_original: ok");
     return 0;
 }

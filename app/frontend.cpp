@@ -132,6 +132,8 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
         } else if (cmd == "goto") {
             fe.gotoScreen(arg);
             frame();
+        } else if (cmd == "popup") { // push a screen over the current one without a frame (before its first SM_TICK)
+            fe.pushPopup(arg);
         } else if (cmd == "shot") {
             onShot(std::string(arg));
         } else throw std::invalid_argument("fe-script: unknown step '" + std::string(step) + "'");

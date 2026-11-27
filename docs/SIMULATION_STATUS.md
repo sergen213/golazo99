@@ -293,6 +293,9 @@ Masked or pinned, each with its reason in the source:
 - Team_lineUp 0x453628 before its first player: a callback that writes nothing (State18C) leaves stack garbage;
   the port uses {0,0,0}. For later players the previous player's spot is kept, exactly.
 - Anim clip/key pointers (+0x94/+0xA4/+0xA8 of each instance).
+- Keeper goingOut 0x4C0834: a stamp 5 already behind the trajectory ring still passes 0x4760B4, and then
+  0x4760E8 returns without writing the forecast point [esp], so the exe reads stack leftovers. The port reads
+  {0,0,0} and the oracle zeroes the exe frame at 0x4C08B8 (seen with human pads, 45-minute halves).
 - The exe gets the ticked SeqTrigger handlers that the match loader registers (0x474C20: 5/6/8/0x1A/0x14 ->
   0x4678DC camera director, 2 -> 0x4680F4, 0x14 -> 0x46810C replay recorder), so SeqTrigger_busy is
   compared for real. The immediate dispatch 0x474A00 and the recorder callees 0x44DE58/0x44D610/0x44DEC0 are

@@ -123,8 +123,8 @@ int main() {
     }
     CHECK(fe.screen().list("LI01").size() > 0);
     {
-        // FTEAM LI01 (NUMITEMSH 50, NUMITEMSV 1, ClipRect 0,0,128,16): the window draws a second column (0x512FE0),
-        // clipped to the clip rect; CURRIGHT scrolls by ITEMWIDTH so the cursor item is the visible one (0x5151EC).
+        // FTEAM LI01 (NUMITEMSH 50, NUMITEMSV 1, FTEAM.VIS {PC}cliprect 0,0,153,19): the window draws a second column
+        // (0x512FE0), clipped to the clip rect; CURRIGHT scrolls by ITEMWIDTH so the cursor item is the visible one (0x5151EC).
         const int li = fe.screen().find("LI01");
         auto& l = fe.screen().list("LI01");
         const int sel = l.selected;
@@ -135,9 +135,9 @@ int main() {
         for (auto& c : fe.draw())
             if (auto* t = std::get_if<ui::DrawText>(&c.cmd); t && c.object == li) {
                 ++drawn;
-                clipped += t->clip && t->clip->w == 128 && t->clip->h == 16 && t->clip->x == fe.screen().layout().objects[std::size_t(li)].x;
+                clipped += t->clip && t->clip->w == 153 && t->clip->h == 19 && t->clip->x == fe.screen().layout().objects[std::size_t(li)].x;
             }
-        std::printf("LI01: cursor %d -> %d, scroll x %d, %d texts\n", sel, now, l.scrollX(l.stride(50), 128), drawn);
+        std::printf("LI01: cursor %d -> %d, top %d sub %d stride %d, %d texts, %d clipped\n", sel, now, l.top, l.subX, l.stride(50), drawn, clipped);
         CHECK(now != sel && l.subX == 0 && l.top % l.stride(50) == now % l.stride(50) && drawn == 2 && clipped == 2);
         fe.listOp(li, "OMLIST_CURLEFT");
     }

@@ -106,7 +106,8 @@ bool goingOut_4C0834(const World& w, int pid) {
     if (q != -1 && P(w, pid).team == P(w, q).team) return false;
     if (stampValid(w, 8)) return false;
     if (!stampValid(w, 5)) return false;
-    Vec3 p;
+    Vec3 p; // [esp]: 0x4760E8 leaves it unwritten for a stamp behind the ring (rel < 0) that 0x4760B4 still
+            // accepts; the exe then reads stack leftovers. Zero here (the oracle pins the exe frame to match).
     int rel = 0;
     std::uint32_t fl = 0;
     Ball_forecastInt(w, w.ball.stamp[5], &p, &rel, &fl);

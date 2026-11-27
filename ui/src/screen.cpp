@@ -396,7 +396,7 @@ std::vector<DrawCommand> Screen::draw() {
                 }
                 int ix = o.x + (v % cols) * iw - l.subX, iy = o.y + (v / cols) * ih - l.subY;
                 bool hi = showHilite && item == l.selected && int(i) == focus_;
-                if (item == l.selected && showHilite && int(i) == focus_)
+                if (item == l.selected && showHilite && (int(i) == focus_ || l.lockHilite))
                     if (const std::string* cur = firstProp(o, {"CURSORSHAPEID"})) image(o.fname, *cur, -1, ix, iy, true);
                 const auto& strs = l.items[std::size_t(item)];
                 std::size_t next = 0;

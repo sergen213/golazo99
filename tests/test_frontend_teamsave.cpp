@@ -135,6 +135,8 @@ int main() {
     click(fe, "IC05");
     CHECK(fe.currentName() == "SAVEGAME" && fe.screen().list("TEAM").size() == 100);
     fe.screen().list("TEAM").selected = 3;
+    fe.fire(fe.screen().find("TEAM"), "OM_BUTTON_UP", ui::FEJ_MOUSEL); // choose the row (0x4FD270): status 2, hilite locked
+    CHECK(fe.screen().list("TEAM").lockHilite && (fe.screen().list("TEAM").status[3] & 2));
     click(fe, "IC05");
     ok(fe);
     CHECK(std::filesystem::exists(gameplay::slotPath(3)));
@@ -207,7 +209,13 @@ int main() {
     fe.tick(20);
     click(fe, "IC06");
     CHECK(fe.currentName() == "LOADGAME");
+    click(fe, "IC06"); // nothing chosen: IC06 does nothing (0x4FCA3A)
+    CHECK(fe.currentName() == "LOADGAME" && (fe.screen().list("TEAM").status[4] & 4)); // empty rows status 4 (0x4FCD6D)
+    fe.screen().list("TEAM").selected = 4;
+    fe.fire(fe.screen().find("TEAM"), "OM_BUTTON_UP", ui::FEJ_MOUSEL); // an empty row is not chosen (0x4FCBA7)
+    CHECK(!fe.screen().list("TEAM").lockHilite);
     fe.screen().list("TEAM").selected = 3;
+    fe.fire(fe.screen().find("TEAM"), "OM_BUTTON_UP", ui::FEJ_MOUSEL);
     click(fe, "IC06");
     CHECK(fe.currentName() == "SLEASTND" && game.competition.active() && game.competition.matchDay() == day);
     { // cusplyr.db record folded into the FCDB words (0x5202B0 custom branch)

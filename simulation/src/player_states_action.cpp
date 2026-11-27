@@ -634,6 +634,7 @@ void State301(World& w, int pid) {
         std::int32_t rel[4];
         Math_polarRecord(pw, a, rel);
         // 0x505084 (commentary queue) and 0x4A2BC4 (commentary, audio RNG 0x49715C): presentation only.
+        w.emit(EventType::ActionKind, -1, pid, 3); // 0x53F29B: commentary ring 0x505084(pid, 3) (crowd event 0x4A2BC4(0) follows)
         const std::int32_t lift = w.ball.posI.y + static_cast<std::int32_t>(w.rng.next() & 0x3f);
         Kick_planToPoint(w, pid, rel, nullptr, lift, -1, 0, 4, 0x10, 0, 3);
         Player_setState(w, pid, 0x300, 0, 0, false, true);

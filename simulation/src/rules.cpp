@@ -2123,6 +2123,7 @@ void seq6Offside(World& w) { // 0x4736F8
     MatchState& m = w.match;
     if (m.seqStep == 0) {
         Match_setPhase(w, 0xb, m.phaseTeam);
+        if (m.offender >= 0) w.emit(EventType::ActionKind, -1, m.offender, 8); // 0x473730 0x4D45A0 -> 0x505084(offender, 8)
         m.f294 = m.offender;
         refApproachFoulSpot(w);
         SeqTrigger_fire(w, 8); // 0x47379A

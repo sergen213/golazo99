@@ -71,7 +71,7 @@ ctest --test-dir build-visual -R visual_golden
 | ui_legal / ui_title / ui_match_select | 30.8 / 32.2 / 37.4 | 0.988 / 0.993 / 0.998 | layout pixel-exact (framing fit 1.000, +0/+0); remaining error = animated logo / PRESS blink |
 | ui_options | 25.4 (before 21.9) | 0.968 (0.912) | layout exact; tabs 25.0 dB / 0.98; value fields (rows) 23.4 dB (before 18.5) after the 0x2A premultiplied blend; native shows help text "MATCH OPTIONS" because its pointer stays on the tab |
 | ui_friendly_team_select | 24.4 (before 23.7) | 0.971 (0.957) | flags 19.7 dB / 0.93; team rows 33.0 dB (before 21.7); stat bars 25.0 dB / 0.96 |
-| ui_stadium_select | 22.1 (before 18.3) | 0.952 (0.843) | picture 48.6 dB / 1.000; value icons 24.5 dB / 0.98 |
+| ui_stadium_select | 29.6 (before 22.1, 18.3) | 0.989 (0.952, 0.843) | picture 48.6 dB / 1.000; value icons 24.5 dB / 0.98. Golden re-baselined 2026-11-27 (build-fe9): FSTADIUM init now runs 0x4ECE34 (OM_HIDE IL01..IL04, OM_UNHILITE IC01..IC04), so the bottom-right 8x6 luma blocks (icon bar) moved from -23.1 / -41.1 / -46.5 vs the original capture to +0.5 / +0.5 / +0.5 (old golden grid max delta 47.0). Remaining: STA1 drawn hilited (the port's hilite follows the focus) |
 | ui_controller_select | 27.3 (before 28.7) | 0.978 (0.979) | device rows 27.5 dB (before 31.4): the HLnn yellow highlight (Hilites.fsh, 0x2A) is brighter than the original with the premultiplied blend, see below |
 | match_* (8 cameras) | 18.2–25.2 (before: 17.4–21.9) | 0.67–0.78 (before: 0.58–0.65) | see below |
 

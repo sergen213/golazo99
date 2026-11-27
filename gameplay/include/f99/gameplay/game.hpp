@@ -53,6 +53,11 @@ struct SideSelection {
     std::int32_t league = 0;     // index into db.leagues shown on the team-select screen
     std::int32_t team = -1;      // index into db.teams (-1 = none chosen)
     std::int32_t kit = 0;        // 0 home, 1 away (team-select kit button)
+    // 0x66C64E[side] (0x48D690), a raw FCDB league id, distinct from the team-select league 0x66C646 (`league`):
+    // 0xC5 for the demo (0x4AE580), 0x2D (home team a national side, team record +0x6E = 0) else 0 at Dream League
+    // / season stadium init (0x4EC603 / 0x4EC912), the TTEAM pick (0x4AE330), a loaded highlight's +0x14/+0x16
+    // (0x4FE68F). Read for the highlight header in modes other than 2 / 4 (0x43BB1A) and the flag painter (0x48DAEE).
+    std::int32_t matchLeague = 0;
 };
 
 struct Selection {

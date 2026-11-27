@@ -11,7 +11,8 @@ Crd Crd::parse(std::span<const std::uint8_t> data) {
     Crd c;
     c.version = r.u8();
     if (c.version != 2) throw FormatError(std::format("CRDl version {} unknown", c.version));
-    r.skip(2);
+    r.skip(1);
+    c.byte6 = r.u8();
     c.byte7 = r.u8();
     for (auto& p : c.params) {
         p.a = r.u16le();
@@ -26,6 +27,7 @@ Crd Crd::parse(std::span<const std::uint8_t> data) {
         if (std::ranges::all_of(raw, [](auto b) { return b == 0; })) continue;
         if (raw[0] != 0x01 || raw[1] != 0xFF || raw[2] || raw[3]) throw FormatError(std::format("CRDl record {}: unexpected prefix", i));
         CrdRecord rec;
+        rec.index = std::uint8_t(i);
         ByteReader rr(raw, 4);
         for (auto& v : rec.values) v = rr.u16le();
         c.records.push_back(rec);

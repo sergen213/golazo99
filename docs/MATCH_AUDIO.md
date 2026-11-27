@@ -115,7 +115,7 @@ back 0x5A frames after the speech. The extra cases for flags 0x667308/0x667334/0
 
 | Sim event | Exe routine | Behaviour |
 |---|---|---|
-| goal | 0x4D7FE8, 0x4A2CD4, 0x4D8BC8, 0x4D9000 | crowd set to 100 (90 own goal), crowd event 2 (+4 own goal *[inferred split]*). Open-play branch 0x4D8AB7: speed < 8.0 and height < 0x30 -> candidate 0x1F8 (+0x25) and pick; speed >= 27.0 -> 0x1EE (+0x1B); speed >= 15.0, lateral >= 0x1C8+0x20, not a keeper -> 0x1F3 (+0x20); distance >= 0x4B0 or speed >= 25.0 -> 0x1ED (+0x1A); always 0x1EC (+0x1A). Shot distance >= 0x690 -> 0x1F7 (+0x24) *[inferred: branch not decoded]*. Then 48 % (`rand%100 < 0x30`): stitched scorer name (mode 2) followed by "Nth goal" 0x3E0..0x3E5 (table 0x4D549C) unless the scorer's side now leads/trails by more than one, then group 0xF (second goal) or 0x1A; otherwise pick. The cup/score special cases (`DAT_0065F284`, mode 6, 0x667015 branches) are not modelled. |
+| goal | 0x4D7FE8, 0x4A2CD4, 0x4D8BC8, 0x4D9000 | crowd jump 0x4A2CD4: 100 + event 2; own goal 80 + events 2, 4; away scorer (team index 1) 90 + events 2, 0xC. Open-play branch 0x4D8AB7: speed < 8.0 and height < 0x30 -> candidate 0x1F8 (+0x25) and pick; speed >= 27.0 -> 0x1EE (+0x1B); speed >= 15.0, lateral >= 0x1C8+0x20, not a keeper -> 0x1F3 (+0x20); distance >= 0x4B0 or speed >= 25.0 -> 0x1ED (+0x1A); always 0x1EC (+0x1A). Shot distance >= 0x690 -> 0x1F7 (+0x24) *[inferred: branch not decoded]*. Then 48 % (`rand%100 < 0x30`): stitched scorer name (mode 2) followed by "Nth goal" 0x3E0..0x3E5 (table 0x4D549C) unless the scorer's side now leads/trails by more than one, then group 0xF (second goal) or 0x1A; otherwise pick. The cup/score special cases (`DAT_0065F284`, mode 6, 0x667015 branches) are not modelled. |
 | save / catch | 0x4D7218 | keeper SFX by outcome (0x4D7B84: 0x1B/3/0x21/4), crowd set to 80 (0x4A2D68), jump table 0x4D71EC: 0/1/3 -> [0x34 long range], crowd event 6, 0x3EF (+0x37), 0x3F2 (+0x38); 2/4 -> 0x3EE (+0x33); 5 -> crowd event 6, [0x430], 0x3EE; 6 -> 0x3F8 (+0x3C); 7 -> 0x3F4; 8 -> 0x3EB; 9 -> 0x3F9; pick; crowd event 0xE/5. The outcome code comes from the keeper state (callers 0x5390D9 10, 0x53A59B 8, 0x53AE24 4, 0x53C0B4 6, 0x53C45C 7); without one, save = 0 and catch = 4 *[inferred]*. History-ring (0x50510C) conditions are not modelled. |
 | foul | 0x4D9D20 | class 2 -> 0x19F (+0x3D); else [0x19C on a keeper] 0x19E; pick. Whistle 0x22 (seq 0x47334C). |
 | yellow / red card | 0x4D9D20 card branch | second booking -> say 0x3E9; else 0x1A1 / 0x1A0 (both mode 2 in the table). |
@@ -132,20 +132,30 @@ Level `L` (16.16 percent, 0x667388) ramps toward a target (0x667384) by `(target
 per frame (0x4A1F00, target clamped 1..100; a new target sets the crowd state 0x667398 = 0; equal integer
 parts snap, 0x4A1F9E) and is sent as `SNDcrowdcontrol(L * 511 / 100)` (0x432FE0). Excitement 0x4A1AF8 /
 0x4A1E50: bilinear in |ball x| / halfWidth and |ball z| / halfLength between AUDSFX[0xC2] centre 20, [0xC3]
-goal line 100, [0xC4] touchline 30, [0xC5] corner 80; x 85 % with the carrier in his own half *[inferred
-side]*. Per match phase (`DAT_0065F22C`, jump table 0x4A1AAC): 0 -> 20 over 960 frames; 1-3, 5, 10, 11 ->
-60 % of excitement over 180; 4 (free kick) -> 5 over 240; 9 (open play) -> excitement over 30; 13 (goal) ->
-100 over 15; 14..18 -> 100 over 6; others hold.
+goal line 100, [0xC4] touchline 30, [0xC5] corner 80; x 85 % when an outfield carrier's half
+(posI.z >= 0) equals his team's side. Pre-roar 0x4A1CE4 (state 0x667399): a keeper holding with flag 0x20
+waits now + 12 frames, then ramps to 60 % of excitement over 0x78; a save (0x4A2D68) re-arms it. Per match
+phase (`DAT_0065F22C`, jump table 0x4A1AAC): 0 -> 20 over 960 frames; 1-3, 5, 10, 11 -> 60 % of excitement
+over 180; 4 (free kick) -> 5 over 240; 9 (open play, 0x4A1BAB) -> excitement <= 20 or !(flags & 4): keeper
+holding holds, else excitement over 0x1E; otherwise one jump (ring kind 7: 100 over 15, else 30 % over 15);
+13 (goal) -> 100 over 15; 14..18 -> 100 over 6; others hold.
 
 **Per frame** (0x4A16E0): mode transition 0x4A18F8, crowd function 0x6673A4, chant function 0x6673B4,
 crowd callback 0x6673C4, player shouts 0x4A171C (the chant service runs from 0x435554 after). Crowd
 functions: A 0x4A1954 (phase 0 → 20 %, phase 0xC → 60 %, over 180 frames); B 0x4A19A4 (state 0 waits until
 the level equals the target, state 1 runs the excitement 0x4A1AF8 — so a new target is ramped out before the
-next one); C 0x4A1DB4 (shoot-out, unreachable: no period selects mode 2); D only 0x4A19D8. All end in
-0x4A19D8, whose possession jump (level to 30 %, or 100, when the action-history ring 0x666FE8 holds kind 7 /
-5 for the ball holder, 0x50510C) is **not ported** — the ring is filled by sim / detector sites calling
-0x505084 that are not ported. The goal jump 0x4A2CD4 sets 100 (own goal 0x65F284: 80; a detector argument 1
-gives 90 + crowd event 0xC, not identified) and crowd state 1.
+next one); C 0x4A1DB4 (shoot-out, unreachable: no period selects mode 2); D only 0x4A19D8. Modes 0 / 1 / 3
+end in the possession jump 0x4A19D8 (ported): level > 20, not yet jumped (0x66739C), holder 0x669254 (else
+the previous holder 0x669258), phase 9, and ball flags & 4 or goal marker 0x669070 in the ball forecast
+(0x4760B4) or ring kind 5 for the holder → level 100 (ring kind 7) else 30 %, crowd state 1.
+**Action-history ring** 0x505084 (5 × {u16 kind, pid}, index 0x666FE8 area; lookup 0x50510C with n = 1):
+the sim emits `EventType::ActionKind` at its writer sites (0x475333 kind 0 possessor, 0x4752AC append,
+0x53F29B 3 (+ crowd event 0), 0x53992F 0xE, 0x4D4400 7, 0x5371EF 9, 0x537A45 / 0x537F8C 5 / 6, 0x538691
+0xD, 0x4D45A0 offside 8); a new pid with player slot != 0 clears 0x66739C (0x505188), kind 0xF is sticky.
+Not ported (commentary detectors, not modelled): writers in the 0x4D54F8 tree (kinds 4, 2, 1, 0xC, 0xB via
+0x4D55A0 / 0x4D5754), 0x4D6054 / 0x4D61BC / 0x4D6364 (0xF, 0; from sim 0x53F75C) and 0x4D9968 (0xA, from
+0x46A9C4). The goal jump 0x4A2CD4 sets 100, own goal (0x65F284) 80 + events 2, 4; its argument is the
+scorer's team index ([[0x65F288 + 0x20]]): 1 (away) gives 90 + events 2, 0xC; crowd state 1.
 
 **Crowd events** 0x4A2BC4(e): skipped inside the per-event class gap (class AUDSFX u8 0xEA + e, gaps
 0x4A1230, last times 0x6673D4); 0x6673BC = now + {180, 240, 300}[rand % 3]; volume u16 0xC8 + 2e · u16 0xE8
@@ -166,9 +176,19 @@ SNDseqautovol(0x10 ticks, 0x4354D0(2, v)); CRWD.BIG = 16 nested archives (event 
 COMO.BIG = 6 sequences; MIDx events: program change, CC 7 (channel volume), CC 10 (channel pan), notes 53–67.
 Cue `CrowdSeq` (group, entry, SND tick, target volume) runs on the same sequencer as the chants.
 
-Player (playback): the CRD lists bank slots 0..3 as looping layers; layer i's gain is CRD curve i
-at the controller value *[inferred: curves 0..3 = layer volumes, 4..7 unused]*; the SND library's
-own crowd mixer (100 Hz server 0x5276A0) was not traced. Chants: below.
+**SND crowd mixer** (Player; cue `CrowdStart` from the match intro 0x46B0BC → 0x433030(AUDSFX u16 0xC0)
+→ SNDcrowdstart 0x49CEBC with volume 0x4354D0(2, v), 65 at default options): master 0x586A98 = volume;
+the CRD bank-slot loops start (CROWD.BNK patches: volume tag 0x0E 80, pan 20 / 107 / 0 / 127, fine +100
+cents on 0 and 3, bend range 4 semitones), then SNDcrowdevent(CRD byte 6). Service 0x49D45C per 100 Hz SND
+tick: controller 0x586AAA slews ±4 toward SNDcrowdcontrol's 0x586AB8; ambience 0x49D540 (event swell, then
+wander between the CRD groups, docs/formats/CRD.md); c = (ambience · 154 + controller · 358) >> 9; loop i
+level = level curve[c] · master >> 23 (SNDvoicevol 0x52A030 → voice level · patch volume / 127), bend =
+bend curve[c] (0x52A160 → 0x54FE30: cents = fine + (bend − 64) · range >> 6). The ambience's random draws
+(0x52A840, rand 0x49715C on the sound thread) use a separate stream: the original interleaving with the game
+thread is timing-dependent. The speech duck (0x43577C ramps the channel-volume factor 0x62C514) is still a
+gain ramp on the layers *[approximation]*. Output: the exe's mixer saturates to ±32767 (0x5511D5..0x551289),
+as `renderOffline` does; with the master volume the seed-1 match has 24 clipped samples (was 300 when the
+loops ran at curve / 127), where crowd sequences, bed and speech peak together. Chants: below.
 
 ## Chants (ported)
 

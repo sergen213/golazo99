@@ -31,7 +31,9 @@ skips). Details per area live in the linked docs.
   (`docs/SIMULATION_STATUS.md`).
 - Crowd chants, crowd functions / callbacks, crowd-event and COMO crowd sequences (CMIDI.BNK on the 100 Hz
   SND sequencer, traced SND voice level / balance) ported on the exe's rand stream shared with the front end
-  (`docs/MATCH_AUDIO.md`); open: the 0x4A19D8 possession jump (needs the action-history ring 0x505084).
+  (`docs/MATCH_AUDIO.md`). The 0x4A19D8 possession jump and goal jump run on the action-history ring
+  (sim `ActionKind` events; commentary-detector writers not ported); the SND crowd mixer 0x49D45C / 0x49D860
+  (master volume, ambience, CRD level / bend curves) is ported.
 - Grass/kit colours in 3D are bluer than the Wine capture although every traced step matches
   (`docs/MATCH_RENDERING.md` "Grass tint").
 - Fade-cut 0x41BC50, weather particles 0x421F70/0x4221A4 and shadow levels 0/1 are ported; night floodlights

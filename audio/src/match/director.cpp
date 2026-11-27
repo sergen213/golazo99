@@ -43,7 +43,7 @@ const char* srcName(Src s) {
 }
 const char* cueName(Cue c) {
     constexpr const char* k[] = {"speech", "speech_stop", "crowd", "crowd_event", "duck", "sfx", "whistle",
-                                 "chant_start", "chant_volume", "chant_stop", "crowd_seq"};
+                                 "chant_start", "chant_volume", "chant_stop", "crowd_seq", "crowd_start"};
     return k[int(c)];
 }
 
@@ -138,6 +138,10 @@ Director::Director(const AudioData& data, Teams teams, Options opt)
     for (std::uint8_t i = 0; i < maxV; ++i) perm_[i] = i;
     for (std::size_t i = 0; i < perm_.size(); ++i) std::swap(perm_[i], perm_[rnd(maxV)]);
     for (auto& g : groups_) g.cursor = maxV ? std::uint8_t(rnd(maxV)) : 0;
+    // Match intro 0x46B0BC (from the loader 0x40A4AB): crowd start callback 0x433030(AUDSFX u16 0xC0) ->
+    // SNDcrowdstart(0x4354D0(2, v)); the intro's speech (0x433, 0x276 / 0x2B2, 0x20C) is not ported.
+    if (!data_.audsfx.empty())
+        emit(mk(Cue::CrowdStart, int(sfxU16(data_.audsfx, 0xC0)) * opt_.sfxVolume * 100 * 127 / 1000000, "0x46B0FE crowd start"));
     setCrowdMode(0); // 0x4A1498 at the period-0 start (0x454CC2): mode table 0x4A12D0[0x65F224 = 0] = 0
 }
 
@@ -457,31 +461,90 @@ void Director::whistle(int patch, const char* why) { emit(mk(Cue::Whistle, patch
 
 void Director::crowdExcitement() {
     // 0x4A1AF8: excitement = bilinear over |x| (0..halfWidth) and |z| (0..halfLength) of the ball
-    // between AUDSFX 0xC2 (centre), 0xC3 (goal line), 0xC4 (touchline), 0xC5 (corner) (0x4A1E50);
-    // the phase action comes from jump table 0x4A1AAC.
+    // between AUDSFX 0xC2 (centre), 0xC3 (goal line), 0xC4 (touchline), 0xC5 (corner) (0x4A1E50); 85 % when the
+    // outfield holder's (posI.z >= 0) equals his team's side (0x4A1B29); the keeper pre-roar 0x4A1CE4 can take
+    // over; else the phase action of jump table 0x4A1AAC.
     const auto& a = data_.audsfx;
     if (a.empty()) return;
     std::int64_t c0 = sfxU8(a, 0xC2), c1 = sfxU8(a, 0xC3), c2 = sfxU8(a, 0xC4), c3 = sfxU8(a, 0xC5);
     std::int64_t x = std::min<std::int64_t>(std::abs(ballX_), opt_.halfWidth), z = std::min<std::int64_t>(std::abs(ballZ_), opt_.halfLength);
     std::int64_t p = c0 + (c1 - c0) * z / opt_.halfLength, q = c2 + (c3 - c2) * z / opt_.halfLength;
-    auto exc = std::int32_t(p + (q - p) * x / opt_.halfWidth);
-    if (possessor_ >= 0 && (teamOf(possessor_) == 0) != (ballZ_ > 0)) exc = exc * 0x55 / 100; // own half [side inferred]
+    auto exc = std::int32_t(p + (q - p) * x / opt_.halfWidth) & 0xFFFF;
+    const int holder = live_.possessor;
+    if (holder >= 0 && live_.possSide && !live_.possKeeper) exc = exc * 0x55 / 100;
+    if (preRoar(exc)) return;
     auto act = phase_ >= 0 && phase_ < 19 ? kCrowdPhase[phase_] : CrowdAction::Hold;
     switch (act) {
     case CrowdAction::Calm: crowdRamp(0x140000, 0x3C0); break;
     case CrowdAction::Follow60: crowdRamp((exc * 60 / 100) << 16, 0xB4); break;
     case CrowdAction::Low5: crowdRamp(0x50000, 0xF0); break;
-    case CrowdAction::InPlay: crowdRamp(exc << 16, 0x1E); break;
+    case CrowdAction::InPlay: // 0x4A1BAB
+        if (exc <= 20 || !(ballFlags_ & 4)) {
+            if (holder < 0 || !live_.possKeeper) crowdRamp(exc << 16, 0x1E); // keeper holding: hold (0x4A1C52)
+        } else if (!jumped_) { // one jump per possession: 100 when the ring's current entry is kind 7, else 30 %
+            int who = holder >= 0 ? holder : live_.prevPossessor;
+            jumped_ = true;
+            crowdRamp(ringHas(who, 7) ? 0x640000 : ((level_ >> 16) * 30 / 100 & 0xFFFF) << 16, 0xF);
+        }
+        break;
     case CrowdAction::Peak15: crowdRamp(0x640000, 0xF); break;
     case CrowdAction::Peak6: crowdRamp(0x640000, 6); break;
     case CrowdAction::Hold: break;
     }
 }
 
+bool Director::preRoar(int exc) {
+    // 0x4A1CE4 (state 0x667399): 0 -> when the keeper holds the ball (flag 0x20), wait until now + 12 (1);
+    // 1 -> then ramp to 60 % of the excitement over 120 frames (2). True while it owns the crowd.
+    if (preRoar_ == 0) {
+        if (live_.possessor < 0 || !(ballFlags_ & 0x20) || !live_.possKeeper) return false;
+        preRoar_ = 1, preRoarAt_ = frame_ + 12; // fild now + 12.0 (0x572B48), frndint
+        return true;
+    }
+    if (preRoar_ != 1) return false;
+    if (frame_ <= preRoarAt_) return true;
+    preRoar_ = 2;
+    crowdRamp((exc * 60 / 100) << 16, 0x78);
+    return true;
+}
+
+void Director::crowdJump() {
+    // 0x4A19D8: above 20 %, once per possession (0x66739C), in open play with a holder (or the previous one):
+    // the ball heading in (flag 4, or the goal marker still in the forecast, or the holder's ring entry is kind
+    // 5) sets the crowd at once to 100 (ring kind 7) or 30 % of the level, crowd state 1.
+    int who = live_.possessor >= 0 ? live_.possessor : live_.prevPossessor;
+    if ((level_ >> 16) <= 20 || jumped_ || who < 0 || phase_ != 9) return;
+    if (!(ballFlags_ & 4) && !live_.goalAhead && !ringHas(who, 5)) return;
+    int v = ringHas(who, 7) ? 100 : (level_ >> 16) * 30 / 100;
+    jumped_ = true;
+    crowdState_ = 1;
+    level_ = target_ = v << 16;
+    step_ = 0;
+    levelOut_ = v;
+    emit(mk(Cue::Crowd, v, "0x4A1A9D possession jump"));
+}
+
+void Director::ringWrite(int pid, int kind, int slot) {
+    // 0x505084(pid, kind): the current entry's player -> its kind (kept when 0xF); else 0x505188 appends.
+    // 0x505188(pid): an outfield player (+0x008 != 0) clears 0x66739C; a new player takes the next slot (kind 0).
+    if (pid < 0) return;
+    auto& cur = ring_[ringIdx_];
+    if (kind >= 0 && cur.pid == pid) {
+        if (cur.kind != 0xF) cur.kind = std::uint16_t(kind);
+        return;
+    }
+    if (slot != 0) jumped_ = false;
+    if (ring_[ringIdx_].pid != pid) {
+        ringIdx_ = ringIdx_ >= 4 ? 0 : std::uint16_t(ringIdx_ + 1);
+        ring_[ringIdx_] = {0, pid};
+    }
+    if (kind >= 0) ring_[ringIdx_] = {std::uint16_t(kind), pid};
+}
+
+bool Director::ringHas(int pid, int kind) const { return ring_[ringIdx_].kind == kind && ring_[ringIdx_].pid == pid; }
+
 void Director::crowdFn() {
-    // 0x6673A4 by crowd mode. All end in 0x4A19D8, whose possession jump (level * 30 / 100, or 100, when the
-    // action history ring 0x666FE8 holds kind 7 / 5 for the holder, 0x50510C) is not ported: the ring is fed by
-    // unported sim / detector sites (0x505084); its level integration is setFrame.
+    // 0x6673A4 by crowd mode, then 0x4A19D8 (its level integration is setFrame).
     switch (crowdMode_) {
     case 0: // 0x4A1954: kick-off wait 20 %, half-time (phase 0xC) 60 %, over 180 frames
         if (phase_ == 0) crowdRamp(0x140000, 0xB4);
@@ -492,8 +555,10 @@ void Director::crowdFn() {
             if (level_ == target_) crowdState_ = 1;
         } else if (crowdState_ == 1) crowdExcitement();
         break;
-    default: break; // 2: 0x4A1DB4 (shoot-out, never set: the mode table 0x4A12D0 only holds periods' 0 / 3); 3: 0x4A19D8
+    case 2: return; // 0x4A1DB4 (shoot-out): unreachable, the mode is only initialised at period 0
+    default: break; // 3: 0x4A19D8 only
     }
+    crowdJump();
 }
 
 void Director::crowdCallback() {
@@ -549,12 +614,17 @@ void Director::shout() {
             float(pan) / 127.0f, 1));
 }
 
-void Director::update(std::uint32_t frame) { update(frame, Live{phase_, ballX_, ballZ_, ballFlags_, periodType_}); }
+void Director::update(std::uint32_t frame) {
+    Live l = live_;
+    l.phase = phase_, l.ballX = ballX_, l.ballZ = ballZ_, l.ballFlags = ballFlags_, l.periodType = periodType_, l.possessor = possessor_;
+    update(frame, l);
+}
 
 void Director::update(std::uint32_t frame, const Live& live) {
     // 0x4A16E0 per frame: mode transition 0x4A18F8, crowd function 0x6673A4, chant function 0x6673B4,
     // callback 0x6673C4, player shouts 0x4A171C; the chant service runs after (0x435554).
     phase_ = live.phase, ballX_ = live.ballX, ballZ_ = live.ballZ, ballFlags_ = live.ballFlags, periodType_ = live.periodType;
+    live_ = live;
     setFrame(frame);
     if (data_.audsfx.empty()) return; // synthetic data without AUDSFX.W: no crowd machine
     if (crowdMode_ == 0 && phase_ == 9) setCrowdMode(1);
@@ -793,16 +863,20 @@ bool Director::goalName(int pid) {
 }
 
 void Director::goal(const MatchEvent& e) {
-    // Crowd jump 0x4A2CD4: 80 for an own goal (0x65F284), else 100 (90 + crowd event 0xC when the detector's
-    // argument is 1, not identified); crowd state 0x667398 = 1, crowd event 2, then 4 for an own goal.
+    // Crowd jump 0x4A2CD4(arg = scorer 0x65F288's team index, [[player + 0x20]], from 0x4D7FE8): 80 for an own
+    // goal (0x65F284), 90 for the away team (arg 1), else 100; crowd state 0x667398 = 1; crowd event 2, then 4
+    // for an own goal or 0xC for an away goal.
     bool og = e.ev.type == sim::EventType::OwnGoal;
-    level_ = target_ = (og ? 80 : 100) << 16;
+    bool away = (e.ev.player >= 0 ? teamOf(e.ev.player) : int(e.ev.team)) == 1;
+    int v = og ? 80 : away ? 90 : 100;
+    level_ = target_ = v << 16;
     step_ = 0;
     crowdState_ = 1;
-    emit(mk(Cue::Crowd, og ? 80 : 100, "0x4A2CD4 goal"));
-    levelOut_ = og ? 80 : 100;
+    emit(mk(Cue::Crowd, v, "0x4A2CD4 goal"));
+    levelOut_ = v;
     crowdEvent(2);
     if (og) crowdEvent(4);
+    else if (away) crowdEvent(0xC);
     phase_ = 0xD;
     // 0x4D7FE8, open-play branch 0x4D8AB7..0x4D8B7E: candidates by ball speed / shot geometry.
     int pid = e.ev.player;
@@ -834,8 +908,9 @@ void Director::keeper(const MatchEvent& e, int code) {
     static constexpr int kind[] = {0x1B, 0x1B, 3, 0x1B, 3, 4, 0x21, 0x21, 3, 0x1B, 0x21};
     if (code < 0 || code > 10) return;
     ballSound(kind[code], e);
-    level_ = target_ = 0x500000;
+    level_ = target_ = 0x500000; // 0x4A2D68: also pre-roar state 0x667399 = 0, crowd state 1
     step_ = 0;
+    preRoar_ = 0, crowdState_ = 1;
     emit(mk(Cue::Crowd, 80, "0x4A2D68 save"));
     levelOut_ = 80;
     int pid = e.ev.player;
@@ -984,6 +1059,10 @@ void Director::onEvent(const MatchEvent& e) {
         open();
         possessor_ = e.ev.a;
         possession(e);
+        break;
+    case T::ActionKind: // commentary ring 0x505084 / 0x505188 from the sim sites; 0x53F29B is followed by crowd event 0
+        ringWrite(e.ev.player, e.ev.a, e.slot);
+        if (e.ev.a == 3) crowdEvent(0); // 0x53F2A2
         break;
     default: break;
     }

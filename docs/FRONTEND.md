@@ -25,31 +25,57 @@ validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn
   window; each `%s` / `%o` of a column takes the item's next ';' field, a column without one ("{}", e.g. the
   TMSTART / TMPOSITN / TMKICKRS VIS formats) takes none (item parse 0x513C90); `%o` columns name objects placed by
   screen code and draw no text. NUMITEMSH > 1 lists are grids: item (row r, column c) = scroll row × NUMITEMSH +
-  scroll column + c (0x512F88 / 0x512FE0; words +0x6E4 count, +0x6EA NUMITEMSH, +0x6EC NUMITEMSV, +0x6EE row
-  height, +0x6F0 item width, +0x6F2 NUMCOLUMNS, +0x6F4 NUMLINES, scroll +0x6FC / +0x700); OMLIST_RESETITEMS
-  (0x513EB4) keeps scroll and cursor (shortcut: `ListModel::reset` clears them; the NUMITEMSH 11 attribute grids
-  restore them as the exe keeps them). OMSBAR_SCROLLLEFT/RIGHT step whole columns while NUMITEMSH > 1 (0x5144F4 /
-  0x514738, clamp 0x513F78 to min(items, NUMITEMSH) - NUMCOLUMNS, WRAPROUND wraps), SCROLLUP/DOWN rows (0x5140E0 /
-  0x514254, clamp 0x51403C), PAGEDOWN NUMLINES rows when the items outnumber NUMLINES (0x514A08; PAGEUP and the
-  horizontal pages by symmetry [INFERENCE]); the cursor stays. TELL answers (0x5129BC..0x512AB1): width
-  min(items, NUMITEMSH) × item width, height rows × row height, windows NUMCOLUMNS / NUMLINES items (or the object
-  size), positions = scroll. Shortcut: list scroll is kept in whole items (SETPOSV / SETPOSH pixels are truncated).
+  scroll column + c (0x512F88 / 0x512FE0; words +0x6E4 count, +0x6EA NUMITEMSH, +0x6EC NUMITEMSV (ctor default
+  0x80, 0x51192D), +0x6EE row height, +0x6F0 item width, +0x6F2 NUMCOLUMNS, +0x6F4 NUMLINES, +0x6F6 cursor; float
+  scroll +0x6FC / +0x700 in pixels, `ListModel::top` + `subX` / `subY`; +0x8C bit 0 NUMITEMSV > 1, bit 1
+  NUMITEMSH > 1, bit 2 WRAPROUND). Drawing (0x512FE0): NUMCOLUMNS (+1 with bit 1) × NUMLINES (+1 with bit 0) items
+  shifted by the scroll remainders, each clipped to the clip rect (0x489974: CLIPRECT x0,y0,x1,y1 from the generic
+  key 0x4885D9, default 0,0,WIDTH,HEIGHT from 0x4884FE / 0x48852D; `DrawText::clip`); the first index past the
+  count ends drawing, with WRAPROUND it draws item 0. OMLIST_RESETITEMS (0x513EB4) drops the items only; scroll and
+  cursor stay, the cursor clamped to the count when read (0x511A60 via GETSELECTED 0x512C2F; `Screen::list`).
+  Ops (jump table 0x5121C4, `FrontEnd::listOp`): LINEUP / SCROLLUP 0x5140E0 and LINEDOWN / SCROLLDOWN 0x514254 by
+  ITEMHEIGHT with bit 0 (refused at 0 / rows - NUMLINES rows, WRAPROUND to the last row / 0), else ±2 px within 0 ..
+  rows × ITEMHEIGHT - HEIGHT; SCROLLRIGHT 0x5144F4 / SCROLLLEFT 0x514738 by ITEMWIDTH with bit 1 (limit
+  (min(count, NUMITEMSH) - NUMCOLUMNS) columns, WRAPROUND to the other end) else ±8 px (limit NUMITEMSH ×
+  ITEMWIDTH - WIDTH), then clamp 0x513F78; PIXELSCROLL* 0x7C..0x7F always the pixel path; PAGEUP 0x5148E0 /
+  PAGEDOWN 0x514A08 only when count > NUMLINES, NUMLINES rows, clamp 0x51403C, the cursor pulled to the window's
+  last / first row index (compared with the item index as the exe does), clamped; PAGERIGHT 0x514BA0 / PAGELEFT
+  0x514D08 NUMCOLUMNS columns with bit 1 (else ITEMWIDTH / 3 px); CURDOWN 0x51500C / CURUP 0x514E2C NUMITEMSH items
+  (bit 0 clear: the pixel scroll), past the end WRAPROUND to item 0 / the last item else refused, the cursor's row
+  brought into view by SETPOSV; CURRIGHT 0x5151EC / CURLEFT 0x515444 within the cursor's row (row length min(count
+  - row start, NUMITEMSH), first item cursor - cursor % row length as computed there), by SETPOSH. A refused step
+  plays FESFX_END at priority 2 (0x45B57C is constant 1; 0x45B584 only clears the never-read 0x65F9F0), a step
+  FESFX_SCROLL. LINE / SCROLL / CUR ops then set the repeat delay to AUTOREPEATRATE when given (+0x794, ctor -1,
+  0x45B574). SETPOSV / SETPOSH (0x513EF8 / 0x513F38) store pixels, then clamp 0x51403C (y < 0 → 0; y + NUMLINES rows
+  past the rows → rows - NUMLINES rows, may be negative) / 0x513F78 (x < 0 → 0; x + NUMCOLUMNS columns past
+  min(count, NUMITEMSH) columns → that minus NUMCOLUMNS, not below 0). TELL answers (0x5129BC..0x512AB1): width
+  min(items, NUMITEMSH) × item width, height rows × row height, windows NUMCOLUMNS / NUMLINES items while bit 1 /
+  bit 0 (else WIDTH / HEIGHT), positions = the pixel scroll.
   Item colours (0x51320B; keys 0x511BD5..0x511C53, ctor defaults 0x511981 = 0/1/2/3): the focused list's
   cursor item HILITEDTEXTCOLOURID, item status 2 DEPRESSED, status 4 DISABLED (OMLIST_SETITEMSTATUS 0x84, e.g.
   0x4919C0 / 0x4915C4), else NORMAL. The pointer over a visible item of the hilited list moves its cursor (OM_TICK
   0x5124A1 → 0x5138F0, FESFX_CURSOR priority 2 when the row changes, static 0x67C798), also right before a press;
-  presses on a status-4 cursor item play FESFX_ABORT and are swallowed (0x51217C). Partial: OM_SWITCHMODE input
-  modes, auto-repeat.
+  presses on a status-4 cursor item play FESFX_ABORT and are swallowed (0x51217C). OM_SWITCHMODE has no list case
+  (0x5121C4 entry 0x3C → 0x512F07, the generic input-mode toggle 0x488FD0).
+- Held buttons (FE loop 0x45B860..0x45C182; timer 0x65F9BC, delay 0x65F9D4 = 6 at 0x45B3DC): a press made while
+  nothing is held sends SM/OM_BUTTON_DOWN with the next event due at clock + delay + 10; its UP comes on release or
+  once due (next due clock + delay, + 0x14 the first time); a held direction (FEJ_UP/DOWN/LEFT/RIGHT) then repeats
+  DOWN when due with UP the next frame and resets the delay to 6. The app passes physical keys with
+  `keyboardKey(…, hold = true)` / `keyboardKeyUp` and drops OS repeats; `FrontEnd::key` (scripts, tests) sends the
+  pair at once. Shortcut: character key words send DOWN / UP at once (the exe sends the UP on release, 0x45BDAD).
 - Scroll bars (type 6, ctor 0x51831C, props 0x5181B8..0x5182C2): DIRECTION (default 1 vertical), track from 6 px
   over DIMBAR - 12 px, thumb DIMTHUMB long; TARGETID lines (one target each, +0x144, count +0x164). The tick
   (0x5189D8) asks the first target OMSBAR_TELLHEIGHT/TELLWINHEIGHT/TELLPOSY (horizontal: WIDTH/WINWIDTH/POSX),
   content below the window counting as the window, and puts the thumb at start + pos × (track - thumb) /
-  (content - window) (0x518DAA; nothing to scroll leaves it at the start [INFERENCE], the exe divides 0 by 0). A press
-  (region test 0x518DFC: arrow 0, arrow 1 (POSARROW/DIMARROW), thumb, track before, track after; first hit) sends,
-  while the content exceeds the window, SCROLLUP / SCROLLDOWN / ADJUSTPOSITION / PAGEUP / PAGEDOWN (horizontal
-  LEFT / RIGHT / - / PAGELEFT / PAGERIGHT) to every target (0x519554); dragging the thumb (0x518FF7) moves it within
-  the track and sends SETPOSV / SETPOSH = (thumb - start) / (track - thumb) × (content - window) (0x519250 /
-  0x5193F3). Shortcut: one action per press (no held repeat).
+  (content - window) (0x518DAA; nothing to scroll leaves it at the start [INFERENCE], the exe divides 0 by 0).
+  Region bits +0x166 (0x518DFC, pointer over the bar: arrow 0 1, arrow 1 2, thumb 4, track before 8, after 16;
+  first hit). OM_BUTTON_DOWN (0x51946C, only while the content exceeds the window) plays FESFX_SCROLL when an arrow
+  or track bit is set, ORs key bits (vertical FEJ_UP 1 / FEJ_DOWN 2, horizontal FEJ_LEFT 1 / FEJ_RIGHT 2) and with
+  the thumb bit starts the drag; OM_BUTTON_UP (0x519554) sends by priority 8, 16, 1, 2, 4 PAGEUP / PAGEDOWN /
+  SCROLLUP / SCROLLDOWN / ADJUSTPOSITION (horizontal PAGELEFT / PAGERIGHT / SCROLLLEFT / SCROLLRIGHT /
+  ADJUSTPOSITION) to every target, so a held key repeats through the button repeat; OM_UNHILITE (0x519430) clears
+  the bits. Dragging the thumb (0x518FF7) moves it within the track and sends SETPOSV / SETPOSH = (thumb - start) /
+  (track - thumb) × (content - window) (0x519250 / 0x5193F3).
 - MESSAGE pop-up (0x487710 / 0x487D44): text word-wrapped at 260 px into at most three lines (the third keeps the
   rest), placed by 0x487BF8 on LIN2 (one), LIN4/LIN5 (two) or LIN1..LIN3 (three); BTN1/BTN2 return 0/1 via
   SM_DIALOG_RETURN. Button set = the caller's EBX (0x66C2A0; jump table 0x487B70 in 0x487B8C): 0/3 BTN1, 1/5 and

@@ -17,6 +17,7 @@ enum class EventType : std::uint8_t {
     Substitution, // player = pid whose squad changed, a = squad off, b = squad on
     Trigger, // presentation trigger PTR 0x581BB0 fired (a = trigger id 0..0x30): replay recorder/director input
     ScriptSound, // cut-scene sound event (AISCRIPT op 0x13, a = sub-id 1..30, dispatch 0x463004 / table 0x462F8C)
+    ActionKind, // commentary action-history ring write 0x505084(player, a = kind); a = -1: append only (0x505188)
 };
 
 constexpr std::string_view eventName(EventType t) {
@@ -31,6 +32,7 @@ constexpr std::string_view eventName(EventType t) {
         "substitution",
         "trigger",
         "script_sound",
+        "action_kind",
     };
     return k[static_cast<int>(t)];
 }

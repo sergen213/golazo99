@@ -43,6 +43,7 @@ struct CompetitionMatch {
     bool user = false;                  // +8 bit 0: involves a human team (set by 0x4C8274)
     bool played = false;                // +8 bit 1 (set by 0x44FD5C)
     std::uint8_t phase = 0;             // +0xB low 6 bits
+    std::uint8_t light = 0;             // +0xB bits 6..7: 2 = night match (FSTADIUM init 0x4EC6B9 tests == 0x80)
     std::uint8_t day = 0, month = 0, year = 0, weekday = 0; // +9 bits 2..6, word +4 high 4 bits, +9 bits 0..1, +0xA bits 5..7
     std::uint8_t kickoff = 0;           // +0xA low 5 bits: kick-off hour (fixtures column "%2d.%02d", 0x4AEB28)
     std::uint8_t minutes = 0;           // +8 >> 2: kick-off minutes as unpacked by 0x4AF34C (+0xB)

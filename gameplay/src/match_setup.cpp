@@ -136,8 +136,7 @@ void competitionSimMode(Game& g, std::uint8_t type) {
 void pickDemoTeams(Game& g) {
     auto list = leagueTeams(g.data, 0xC5); // 0x4AD05C(0xC5) into a stack copy of 0x587624
     if (list.size() < 2) throw std::runtime_error("demo teams: league 0xC5 has fewer than two teams");
-    auto lg = std::ranges::find_if(g.data.db.leagues, [](const auto& l) { return l.id == 0xC5; });
-    for (auto& side : g.selection.sides) side.league = int(lg - g.data.db.leagues.begin()); // 0x48D690(side, 0xC5)
+    for (auto& side : g.selection.sides) side.matchLeague = 0xC5; // 0x48D690(side, 0xC5); the team-select league stays
     auto n = std::uint32_t(list.size());
     auto a = g.random() % n;
     auto b = g.random() % n;

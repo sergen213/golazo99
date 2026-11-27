@@ -71,7 +71,8 @@ struct Fragment {
     std::int32_t group = -1, variant = -1;
 };
 
-enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, Duck, Sfx, Whistle, ChantStart, ChantVolume, ChantStop, CrowdSeq };
+// CrowdStart: SNDcrowdstart volume `value` (0..127) of the crowd mixer (0x433030 -> 0x49CEBC).
+enum class Cue : std::uint8_t { Speech, SpeechStop, Crowd, CrowdEvent, Duck, Sfx, Whistle, ChantStart, ChantVolume, ChantStop, CrowdSeq, CrowdStart };
 const char* cueName(Cue c);
 
 struct Entry {
@@ -130,6 +131,7 @@ struct MatchEvent {
     std::int32_t shotLateral = 0;   // goal: |x| of the shot (local_30)
     std::int32_t kickPower = 0;     // kicks: player +0x198 kick power (0x4A2F20)
     std::int32_t outcome = -1;      // Save/Catch: keeper outcome code 0..10 (0x4D7218 EDX)
+    std::int32_t slot = -1;         // ev.player's formation slot (player +0x008, 0 = goalkeeper; 0x505188)
 };
 
 // AIAUD rule of a speech group (exe table 0x58E984; AUDSPC.WB layout).
@@ -161,7 +163,13 @@ public:
     void onEvent(const MatchEvent& e);
     // World values the crowd mode machine / chants read each frame (phase 0x65F22C, ball posI 0x669148,
     // ball flags 0x669250, period type 0x65F220).
-    struct Live { int phase = 0; std::int32_t ballX = 0, ballZ = 0; std::uint32_t ballFlags = 0; std::int32_t periodType = 0; };
+    // Possession: holder 0x669254 / previous 0x669258 (-1 none), holder is a keeper (+0x008 == 0), holder's
+    // (posI.z >= 0) equals his team's side (+0xDC vs team +0x004, 0x4A1B29), goal marker still in the ball
+    // forecast (stamp 0x669070, 0x4760B4).
+    struct Live {
+        int phase = 0; std::int32_t ballX = 0, ballZ = 0; std::uint32_t ballFlags = 0; std::int32_t periodType = 0;
+        int possessor = -1, prevPossessor = -1; bool possKeeper = false, possSide = false, goalAhead = false;
+    };
     // Per-tick update (crowd ramps, chants, ambience, deferred speech); call at least once per sim tick.
     // Without `live` the phase / ball tracked from events are used.
     void update(std::uint32_t frame);
@@ -208,6 +216,10 @@ private:
     void crowdSfx(int raw);                             // p4 0x432F88: random COMO.BIG sequence
     void crowdSeq(int group, int raw);                  // 0x432D9C
     void shout();                                       // 0x4A171C
+    void crowdJump();                                   // 0x4A19D8 possession jump
+    bool preRoar(int exc);                              // 0x4A1CE4
+    void ringWrite(int pid, int kind, int slot);        // 0x505084 (kind -1: append only, 0x505188)
+    [[nodiscard]] bool ringHas(int pid, int kind) const; // 0x50510C(1, pid, kind)
     // chants
     void initChants();                                  // 0x431F78 patterns + 0x4320B8 bank lists
     void setCrowdMode(int mode);                        // 0x4A12D8 setters (chant part)
@@ -264,6 +276,13 @@ private:
     std::array<std::uint32_t, 16> eventLast_{};         // 0x6673D4 per crowd event (class gap 0x4A2C7C)
     std::uint32_t ballFlags_ = 0;                       // 0x669250
     std::int32_t periodType_ = 0;                       // 0x65F220
+    Live live_;                                         // last per-frame world values
+    struct RingEntry { std::uint16_t kind = 0; int pid = -1; };
+    std::array<RingEntry, 5> ring_{};                   // 0x666FE8 action history, index 0x667010
+    std::uint16_t ringIdx_ = 0;
+    bool jumped_ = false;                               // 0x66739C (cleared by an outfield append 0x505188)
+    std::uint8_t preRoar_ = 2;                          // 0x667399 (0x4A1498: 2; save jump 0x4A2D66: 0)
+    std::uint32_t preRoarAt_ = 0;                       // 0x667394
     std::array<std::uint32_t, 46> hitLast_{};           // per ball-sound kind, 0x667380 table
 
     // chants: bank records (0x4320B8, 0x2C bytes), lists 0x62BF04 + i * 0x1C (1 generic, 2 home, 3 away)

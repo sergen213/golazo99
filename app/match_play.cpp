@@ -258,6 +258,7 @@ audio::match::MatchEvent audioEvent(const sim::World& w, const sim::SimEvent& e)
     m.ballX = w.ball.posI.x, m.ballY = w.ball.posI.y, m.ballZ = w.ball.posI.z;
     m.ballSpeed = w.ball.speed;       // 0x668460
     m.apexHeight = w.ball.apexHeight; // 0x668470
+    if (e.player >= 0 && e.player < sim::kPlayers) m.slot = w.players[std::size_t(e.player)].slot; // +0x008
     using T = sim::EventType;
     if ((e.type == T::Goal || e.type == T::OwnGoal) && e.player >= 0 && e.player < sim::kPlayers) {
         // 0x4D7FE8 measures from the scorer's posI (+0xD4) when he is not the remembered commentary
@@ -429,7 +430,17 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
     if (director_) {
         perf::Scope t(perf, perf::M::Audio);
         for (; eventsSeen_ < w.events.size(); ++eventsSeen_) director_->onEvent(audioEvent(w, w.events[eventsSeen_]));
-        director_->update(std::uint32_t(w.time.totalFrames), {w.match.phase, w.ball.posI.x, w.ball.posI.z, w.ball.flags, w.match.periodType});
+        audio::match::Director::Live live;
+        live.phase = w.match.phase, live.ballX = w.ball.posI.x, live.ballZ = w.ball.posI.z;
+        live.ballFlags = w.ball.flags, live.periodType = w.match.periodType;
+        live.possessor = w.ball.possessor, live.prevPossessor = w.ball.prevPossessor;
+        if (live.possessor >= 0) {
+            const auto& p = w.players[std::size_t(live.possessor)];
+            live.possKeeper = p.slot == 0;
+            live.possSide = (p.posI.z >= 0 ? 1 : 0) == w.teams[std::size_t(p.team)].side; // 0x4A1B29
+        }
+        live.goalAhead = sim::Ball_markerInForecast(w, 0); // stamp[6] 0x669070 in the forecast (0x4A1F5D)
+        director_->update(std::uint32_t(w.time.totalFrames), live);
         if (audioPlayer_) audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
     } else eventsSeen_ = w.events.size();
     if (replayEnabled_) {
@@ -873,14 +884,18 @@ public:
         return std::string(p, strnlen(p, 16));
     }
     bool saveHighlight(int slot, const std::string& name) override {
-        // 0x43B9D4: +4 name, +0x10 mode byte 0x63302B, +0x14/+0x16 side league ids (0x48D610 for modes 2/4 else
-        // 0x48D6A8; the port keeps one league per side); the team ids and magic follow in MatchPlay::saveHighlight.
+        // 0x43B9D4: +4 name, +0x10 mode byte 0x63302B, +0x14/+0x16 side league ids: the team-select league (0x48D610)
+        // in modes 2 / 4, else 0x66C64E (0x48D6A8); the team ids and magic follow in MatchPlay::saveHighlight.
         pr::highlight::Header h{};
         std::memcpy(reinterpret_cast<char*>(h.data() + 1), name.data(), std::min<std::size_t>(name.size(), 16));
         h[4] = std::uint32_t(game_.mode);
-        for (int s = 0; s < 2; ++s)
-            if (const int li = game_.selection.sides[std::size_t(s)].league; li >= 0 && std::size_t(li) < game_.data.db.leagues.size())
-                h[5] |= std::uint32_t(game_.data.db.leagues[std::size_t(li)].id & 0xFFFF) << (16 * s);
+        const bool picks = game_.mode == gameplay::GameMode::Friendly || game_.mode == gameplay::GameMode::GoldenGoal;
+        for (int s = 0; s < 2; ++s) {
+            const auto& side = game_.selection.sides[std::size_t(s)];
+            if (!picks) h[5] |= std::uint32_t(side.matchLeague & 0xFFFF) << (16 * s);
+            else if (side.league >= 0 && std::size_t(side.league) < game_.data.db.leagues.size())
+                h[5] |= std::uint32_t(game_.data.db.leagues[std::size_t(side.league)].id & 0xFFFF) << (16 * s);
+        }
         return m->saveHighlight(slot, h);
     }
 

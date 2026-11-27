@@ -547,6 +547,9 @@ def match_setup(o, home, away, seed):
     # State201 step 6 0x53991C: kick kinds 5..11 hand the never-written record [ebp-0x40] to Kick_planToPoint
     # (the port zeroes it, State201 in player_states_keeper.cpp).
     e.watch[0x53991C] = lambda e: e.u.mem_write(e.u.reg_read(UC_X86_REG_EBP) - 0x40, bytes(12))
+    # Keeper goingOut 0x4C0834: a stale stamp 5 (behind the ring, still accepted by 0x4760B4) makes 0x4760E8
+    # return without writing the forecast point [esp]; the port reads {0,0,0} (keeper_ai.cpp goingOut_4C0834).
+    e.watch[0x4C08B8] = lambda e: e.u.mem_write(e.u.reg_read(UC_X86_REG_ESP), bytes(12))
     nsq = [int(x) for x in p.cmd('load_data %s %d %d' % (o.game, home, away)).split()]
     p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
     p.load('opt.halfLengthMinutes', struct.pack('<i', int(os.environ.get('F99_ORACLE_HALF', '4'))))

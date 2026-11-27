@@ -2847,7 +2847,7 @@ CompetitionMatch Competition::match(std::uint16_t index) const { // record layou
     m.homeGoals = object[r + 6], m.awayGoals = object[r + 7];
     m.user = object[r + 8] & 1, m.played = object[r + 8] >> 1 & 1;
     m.minutes = std::uint8_t(object[r + 8] >> 2);
-    m.phase = object[r + 0xB] & 0x3F;
+    m.phase = object[r + 0xB] & 0x3F, m.light = object[r + 0xB] >> 6;
     m.day = std::uint8_t((object[r + 9] << 1 & 0xFF) >> 3), m.year = object[r + 9] & 3;
     m.month = std::uint8_t(rd16(object, r + 4) >> 12);
     m.weekday = object[r + 0xA] >> 5, m.kickoff = object[r + 0xA] & 0x1F;

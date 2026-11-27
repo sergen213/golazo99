@@ -471,6 +471,7 @@ void State185(World& w, int pid) {
         Player_moveToward_4BE804(w, pid, v);
         kickReset(w, pid);
         // 0x4D4400: commentary, not simulated.
+        w.emit(EventType::ActionKind, -1, pid, 7); // 0x4D4400 -> 0x505084(pid, 7)
         nextSub(p);
         return;
     }
@@ -705,6 +706,7 @@ void State182(World& w, int pid) {
         w.time.timer65f1f8 = 0x12c;
         w.ball.lastKicker = w.ball.possessor;
         m.restartTaker = pid;
+        w.emit(EventType::ActionKind, -1, w.ball.possessor, 9); // 0x5371EF
         if (!aiRun) {
             const int poss = w.ball.possessor;
             w.ball.dribbler = poss;
@@ -943,6 +945,7 @@ void State183(World& w, int pid) {
     }
     case 6: { // 0x537A33 (0x4D539C / 0x4D458C: commentary)
         const int poss = w.ball.possessor;
+        w.emit(EventType::ActionKind, -1, poss, m.phase == 2 ? 5 : 6); // 0x537A45 0x4D539C / 0x537F8C 0x4D458C
         if (m.phase == 2) w.time.timer65f1f8 = 0x12c;
         if (P(w, poss).slot == 0) Keeper_release_4BF29C(w, poss);
         m.blockUntil = w.time.totalFrames + 0x5a;
@@ -1185,6 +1188,7 @@ void State188(World& w, int pid) {
             }
         }
         // 0x538687 (0x505084: audio)
+        w.emit(EventType::ActionKind, -1, w.ball.possessor, 0xD); // 0x538691
         SetPiece_reset(w);
         SeqTrigger_fire(w, 0x19); // 0x5386A0
         const int poss = w.ball.possessor;

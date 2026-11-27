@@ -20,9 +20,19 @@ struct Player::Impl {
     std::size_t low = 0;
     SoundId speech = 0;
     std::uint32_t speechUntil = 0;
-    std::vector<SoundId> layers;          // per CRD bank slot
-    int base = 0;                         // controller 0..511 from the last Crowd cue
-    std::int32_t boost = 0, decay = 0;    // SNDcrowdevent swell (controller units, 16.16)
+    // SND crowd mixer (0x49CEBC start, 0x49D45C service per 100 Hz SND tick, 0x49D860 loop levels): CRD loops
+    // with patch pan / volume (tag 0x0E) / fine tune (0x10) / bend range (0x0A); level and bend curves indexed by
+    // c = (ambience * (512 - w) + controller * w) >> 9, w = CRD byte 7 * 512 / 100 (0x49CDCF).
+    struct Layer { SoundId l = 0, r = 0; int pan = 64, vol = 127, fine = 0, bendRange = 0; const std::uint8_t* lev = nullptr; const std::int8_t* bend = nullptr; int lastLev = 0, lastBend = -1; };
+    std::vector<Layer> layers;
+    std::int32_t master = 0;              // 0x586A98 (16.16, SNDcrowdvol)
+    int ctrl = 0, ctrlTarget = 0;         // 0x586AAA slewed +-4 per tick toward 0x586AB8 (SNDcrowdcontrol)
+    std::int32_t amb = 0, ambTarget = 0, ambStep = 0; // 0x586AAC / 0x586AB0 / 0x586AB4 (16.16)
+    int ambState = 1, ambEvent = 0;       // 0x586A97 / 0x586A96
+    bool crowdOn = false;                 // 0x586A94 == 2 (after SNDcrowdstart)
+    // shortcut: the sound thread's 0x52A840 draws share rand 0x49715C with the game in timing-dependent order;
+    // a separate stream keeps the sim's draws intact. Upgrade only if a thread-interleaving model ever exists.
+    Rand49715c sndRand{1u << 25};
     float duck = 1, duckTarget = 1, duckStep = 0;
     std::map<std::pair<int, int>, formats::Pcm> cache;
     std::uint32_t last = 0;
@@ -60,17 +70,9 @@ struct Player::Impl {
     std::uint32_t sndLast = 0;
     int nextCrowdSeq = -1;
 
-    Impl(Mixer& m, const AudioData& d) : mixer(m), data(d) {
-        if (!d.crowdBank || !d.crowdCrd || !d.crowdBnk) return;
-        for (auto slot : d.crowdCrd->bankSlots) {
-            if (slot == 0xFF) continue;
-            auto it = std::find_if(d.crowdBank->sounds.begin(), d.crowdBank->sounds.end(), [&](auto& s) { return s.slot == slot; });
-            if (it == d.crowdBank->sounds.end()) continue;
-            layers.push_back(mixer.play(formats::Bnk::decode(*d.crowdBnk, *it), 0.0f, true));
-        }
-    }
+    Impl(Mixer& m, const AudioData& d) : mixer(m), data(d) {}
     ~Impl() {
-        for (auto id : layers) mixer.stop(id);
+        for (auto& L : layers) mixer.stop(L.l), mixer.stop(L.r);
         if (speech) mixer.stop(speech);
         for (auto& s : seqs) stopSeq(s);
     }
@@ -206,6 +208,7 @@ struct Player::Impl {
             for (const auto& e : chantQ) if (e.tick <= sndLast) seqCue(e);
             std::erase_if(chantQ, [&](auto& e) { return e.tick <= sndLast; });
             for (auto& s : seqs) seqTick(s);
+            crowdService(); // 0x49D45C, registered with the same SND server (0x49CE51)
             std::erase_if(seqs, [](auto& s) { return s.ended && s.id < 0; }); // finished crowd sequences
         }
     }
@@ -230,13 +233,120 @@ struct Player::Impl {
         speechUntil = e.frame + e.frames;
     }
 
+    int sndRandom(int x) { // 0x52A840: ((rand & 0x7FFF) - 0x4000) * x >> 14, |x| <= 0x10000
+        x = std::min(x, 0x10000);
+        return int((std::int64_t(sndRand.next() & 0x7FFF) - 0x4000) * x >> 14);
+    }
+    void crowdStart(int vol) {
+        // 0x49CEBC: ambience 0 falling (state 1), controller 0, master = vol (0x49D34C), loops of the CRD bank slots
+        // started (0x49A7B8), then SNDcrowdevent(CRD byte 6) (0x49CF96).
+        if (crowdOn || !data.crowdBank || !data.crowdCrd || !data.crowdBnk) return;
+        const auto& crd = *data.crowdCrd;
+        const auto* tables = crd.tables.empty() ? nullptr : crd.tables.front().data();
+        auto curve = [&](std::size_t ref) -> const std::uint8_t* { // 0x49CE0E: pointer = &ref + ref value; tables start at 0x168
+            if (!tables || !crd.tableRefs[ref]) return nullptr;
+            auto off = std::int64_t(0x128 + 4 * ref) + crd.tableRefs[ref] - 0x168;
+            return off >= 0 && off + 512 <= std::int64_t(crd.tables.size() * 512) ? tables + off : nullptr;
+        };
+        for (std::size_t i = 0; i < 8; ++i) {
+            auto slot = crd.bankSlots[i];
+            if (slot == 0xFF) continue;
+            auto it = std::find_if(data.crowdBank->sounds.begin(), data.crowdBank->sounds.end(), [&](auto& s) { return s.slot == slot; });
+            if (it == data.crowdBank->sounds.end()) continue;
+            auto pcm = formats::Bnk::decode(*data.crowdBnk, *it);
+            formats::Pcm l{pcm.sampleRate, 1, {}}, r = l;
+            for (std::size_t k = 0; k < pcm.frames(); ++k)
+                l.samples.push_back(pcm.samples[k * pcm.channels]), r.samples.push_back(pcm.samples[k * pcm.channels + pcm.channels - 1]);
+            const auto& h = it->header;
+            auto tag = [&](std::uint8_t t, int def) { return int(h.tag(t).value_or(std::uint32_t(def))); };
+            Layer L;
+            L.pan = tag(0x0C, 64), L.vol = tag(0x0E, 0x7F), L.fine = std::int16_t(tag(0x10, 0)), L.bendRange = tag(0x0A, 0) * 100;
+            L.lev = curve(i);
+            L.bend = reinterpret_cast<const std::int8_t*>(curve(8 + i));
+            std::optional<std::pair<std::uint32_t, std::uint32_t>> loop;
+            if (h.loopStart && h.loopEnd) loop = std::pair{*h.loopStart, *h.loopEnd + 1};
+            L.l = mixer.play(l, 0.0f, true, loop), L.r = mixer.play(r, 0.0f, true, loop);
+            mixer.setPan(L.l, -1.0f), mixer.setPan(L.r, 1.0f);
+            layers.push_back(L);
+        }
+        master = vol << 16, ctrl = ctrlTarget = 0, amb = ambTarget = ambStep = 0, ambState = 1;
+        crowdOn = true;
+        crowdEvent(crd.byte6);
+    }
+    void crowdEvent(int e) {
+        // SNDcrowdevent 0x49D000: record e (CRD 0x28 + 16e): when its peak (u16 +6) is above the ambience, rise by
+        // u16 +4 (capped at the peak) at u32 +8 per tick (state 0); byte +1 >= 0 would also start that bank slot
+        // (0xFF in every CROWD.CRD record).
+        if (!crowdOn) return;
+        const auto& recs = data.crowdCrd->records;
+        auto it = std::ranges::find(recs, std::uint8_t(e), &formats::CrdRecord::index);
+        if (e < 0 || e > 15 || it == recs.end()) return; // record byte 0 == 0: error -8, nothing happens
+        const auto& r = it->values;
+        std::int32_t peak = std::int32_t(r[1]) << 16;
+        if (peak > amb) {
+            ambTarget = std::min(amb + (std::int32_t(r[0]) << 16), peak);
+            ambEvent = e;
+            ambStep = std::int32_t(r[2] | std::uint32_t(r[3]) << 16);
+            ambState = 0;
+        }
+    }
+    void ambience() {
+        // 0x49D540: 0 rise to the event target, then fall to group 1 (a + random(b)) over record u32 +0xC * 33 >> 16
+        // ticks; 1 fall, then rise to group 2 over c + random(d) ticks; 2 rise / 3 fall alternate group 1 / group 2.
+        const auto& p = data.crowdCrd->params;
+        auto pick = [&](const formats::CrdParams& g) { return std::clamp(int(g.a) + sndRandom(int(g.b)), 0, 0x1FF) << 16; };
+        auto ticks = [&](const formats::CrdParams& g) { return std::max(1, int(g.c) + sndRandom(int(g.d))); };
+        if (ambState == 0 || ambState == 2) {
+            amb += ambStep;
+            if (amb < ambTarget) return;
+            amb = ambTarget;
+            ambTarget = pick(p[0]);
+            if (ambState == 0) {
+                const auto& r = std::ranges::find(data.crowdCrd->records, std::uint8_t(ambEvent), &formats::CrdRecord::index)->values;
+                int n = int((std::int64_t(r[4] | std::uint32_t(r[5]) << 16) * 33) >> 16);
+                ambStep = std::max(1, (ambTarget >= amb ? 0x10000 : amb - ambTarget) / std::max(1, n));
+                ambState = 1;
+            } else {
+                ambStep = (amb - ambTarget) / ticks(p[0]);
+                ambState = 3;
+            }
+        } else {
+            amb -= ambStep;
+            if (amb > ambTarget) return;
+            amb = ambTarget;
+            ambTarget = pick(p[1]);
+            ambStep = (ambTarget - amb) / ticks(p[1]);
+            ambState = 2;
+        }
+    }
+    void crowdService() {
+        // 0x49D45C: controller slew, ambience 0x49D540, loop levels 0x49D860 (level = curve * master >> 23 via
+        // SNDvoicevol 0x52A030; bend byte via 0x52A160 -> 0x54FE30: cents = fine + (bend - 64) * range >> 6).
+        if (!crowdOn) return;
+        if (ctrl > ctrlTarget) ctrl = std::max(ctrlTarget, ctrl - 4);
+        else if (ctrl < ctrlTarget) ctrl = std::min(ctrlTarget, ctrl + 4);
+        ambience();
+        int w = int(data.crowdCrd->byte7) * 512 / 100;
+        int c = std::clamp(((amb >> 16) * (512 - w) + ctrl * w) >> 9, 0, 511);
+        for (auto& L : layers) {
+            L.lastLev = L.lev ? int((std::int64_t(L.lev[c]) * master) >> 23) : 0;
+            int bend = L.bend ? L.bend[c] : 64;
+            if (bend != L.lastBend && L.bendRange) {
+                float ratio = std::exp2(float(L.fine + (bend - 64) * L.bendRange / 64) / 1200.0f);
+                mixer.setPitch(L.l, ratio), mixer.setPitch(L.r, ratio);
+            }
+            L.lastBend = bend;
+        }
+    }
     void crowdGains() {
-        if (layers.empty()) return;
-        int c = std::clamp(std::max(base, boost >> 16), 0, 511);
-        for (std::size_t i = 0; i < layers.size(); ++i) {
-            const auto& t = data.crowdCrd->tables;
-            float v = i < t.size() ? float(t[i][std::size_t(c)]) / 127.0f : 0.0f; // curve i = layer i volume [inferred]
-            mixer.setGain(layers[i], v * duck);
+        // Voice level = lev * patch volume / 127 (0x54FFD0), linear balance by patch pan (0x55C170); the speech
+        // duck multiplies the result (approximation of the 0x43577C channel-volume ramp).
+        for (auto& L : layers) {
+            int level = L.lastLev * L.vol / 127;
+            int l = level, r = level;
+            if (L.pan < 64) r = L.pan * level >> 6;
+            else if (L.pan > 64) l = (127 - L.pan) * level >> 6;
+            mixer.setGain(L.l, float(l) / 127.0f * duck), mixer.setGain(L.r, float(r) / 127.0f * duck);
         }
     }
 
@@ -244,16 +354,9 @@ struct Player::Impl {
         switch (e.cue) {
         case Cue::Speech: if (!e.cancelled) startSpeech(e); break;
         case Cue::SpeechStop: if (speech) mixer.stop(speech); speech = 0; break;
-        case Cue::Crowd: base = e.value * 511 / 100; break; // 0x432FE0
-        case Cue::CrowdEvent:
-            // SNDcrowdevent 0x49D000: swell to min(level + rise, peak), then decay; optional sample.
-            if (data.crowdCrd && e.value >= 0 && e.value < 16 && std::size_t(e.value) < data.crowdCrd->records.size()) {
-                const auto& r = data.crowdCrd->records[std::size_t(e.value)].values;
-                std::int32_t cur = std::max(base << 16, boost), peak = std::int32_t(r[1]) << 16;
-                if (cur < peak) boost = std::min(cur + (std::int32_t(r[0]) << 16), peak);
-                decay = std::int32_t(r[2] | std::uint32_t(r[3]) << 16);
-            }
-            break;
+        case Cue::CrowdStart: crowdStart(e.value); break;
+        case Cue::Crowd: ctrlTarget = e.value * 511 / 100; break; // 0x432FE0 -> SNDcrowdcontrol 0x49D12C
+        case Cue::CrowdEvent: crowdEvent(e.value); break;
         case Cue::Duck:
             duckTarget = 1.0f - float(e.value) / 100.0f;
             duckStep = (duckTarget - duck) / float(std::max<std::uint32_t>(1, e.frames));
@@ -273,15 +376,14 @@ struct Player::Impl {
 
     void tick(std::uint32_t frame) {
         for (; last < frame; ++last) {
-            boost = std::max(0, boost - decay * 100 / int(kFps)); // decay per 100 Hz tick
             bool talking = speech && last < speechUntil;
             float tgt = talking ? duckTarget : 1.0f;
             float step = talking ? duckStep : (1.0f - duckTarget) / 0x5A; // 0x5A frames back up
             if (duck < tgt) duck = std::min(tgt, duck + std::abs(step));
             else if (duck > tgt) duck = std::max(tgt, duck - std::abs(step));
         }
-        crowdGains();
         seqTicks(sndTick(frame) + 1);
+        crowdGains();
     }
 };
 

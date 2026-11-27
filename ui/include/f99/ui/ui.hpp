@@ -167,6 +167,7 @@ public:
         std::vector<std::uint32_t> status;           // OMLIST_SETITEMSTATUS 0x84 per item: 2 depressed, 4 disabled colour
         int selected = 0, top = 0;                    // top = first visible item (0x512F88: scroll row * stride + column)
         int subX = 0, subY = 0;                       // pixels past top's column / row: scroll +0x6FC / +0x700 mod the item size
+        bool lockHilite = false;                      // OMLIST_LOCKHILITE 0x90 / UNLOCK 0x91 (+0x8C bit 4): cursor shape drawn unfocused (0x5133D6)
         int itemsH = 0;                               // OMLIST_SETNUMITEMSH 0x82 (0 = layout NUMITEMSH, ctor default 1)
         // Items per logical row (+0x6EA): item (row r, column c) of the visible window = top + r * stride + c (0x512FE0).
         [[nodiscard]] int stride(int layoutItemsH) const { return std::max(1, itemsH > 0 ? itemsH : layoutItemsH); }

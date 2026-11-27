@@ -118,23 +118,26 @@ const char* stadiumScreen(GameMode m) {
 int g_teamDialog = 0; // 5 IC05 default teams, 100 quit
 bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
-    case SM_INIT:
+    case SM_INIT: // 0x44E8C4: FTEAM 2, GTEAM 4 (0x4EDCA6), TTEAM 5 (0x4EDF52); then 0x4AE39C, 0x4AE150, 0x4AE1E0 / 0x4AE210
+        fe.game().mode = fe.currentName() == "GTEAM" ? GameMode::GoldenGoal : fe.currentName() == "TTEAM" ? GameMode::Training : GameMode::Friendly;
         initSide(fe, 0);
         initSide(fe, 1);
         return false;
     case SM_PROCESS_SELECTION: {
-        // BTL1/BTR1/LI02: left league changed -> refill left teams; BTL3/BTR3/LI00: right league.
-        // BTL2/BTR2/LI01, BTL4/BTR4/LI03: team changed (0x4ED9C8 at 0x4EDA89..0x4EDBBB).
+        // Only the arrow buttons act (0x4EDA67..0x4EDBBB): BTL1/BTR1 left league -> refill left teams (0x4AE1E0) and
+        // rating bars (0x4AE210); BTL3/BTR3 the right league; BTL2/BTR2, BTL4/BTR4 a team (0x4AE210). The lists'
+        // own SM_PROCESS_SELECTION (OM_SWITCHMODE) is ignored.
         for (int side = 0; side < 2; ++side) {
-            std::string n = side == 0 ? "1" : "3";
-            if (m.from("BTL" + n) || m.from("BTR" + n) || m.from(kSides[side].league)) fillTeams(fe, side);
+            const std::string l = side == 0 ? "1" : "3", t = side == 0 ? "2" : "4";
+            if (m.from("BTL" + l) || m.from("BTR" + l)) fillTeams(fe, side), readSide(fe, side);
+            else if (m.from("BTL" + t) || m.from("BTR" + t)) readSide(fe, side);
         }
-        readSide(fe, 0);
-        readSide(fe, 1);
         return true;
     }
-    case SM_FORWARD: // 0x4EDBF6: commit both sides (0x4AE2E4) and continue
+    case SM_FORWARD: // 0x4EDBF6: commit both sides (0x4AE2E4) and continue; TTEAM 0x4EE0CD commits side 0 by 0x4AE330
         readSide(fe, 0), readSide(fe, 1);
+        if (auto& g = fe.game(); g.mode == GameMode::Training && g.selection.sides[0].league >= 0 && std::size_t(g.selection.sides[0].league) < g.data.db.leagues.size())
+            g.selection.sides[0].matchLeague = g.data.db.leagues[std::size_t(g.selection.sides[0].league)].id; // -> 0x66C64E[0]
         fe.gotoScreen(fe.game().mode == GameMode::Training ? "TCONTROL" : stadiumScreen(fe.game().mode));
         return true;
     case SM_BACKWARD:
@@ -152,8 +155,9 @@ bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
             return true;
         }
         return true;
-    case SM_DIALOG_RETURN:
-        if (const int d = std::exchange(g_teamDialog, 0); d == 5) {
+    case SM_DIALOG_RETURN: {
+        const int d = std::exchange(g_teamDialog, 0);
+        if (d == 5) {
             if (m.param1 == 0) { // 0x4EDC25: commit both sides (0x4AE2E4), 0x521344(4) -> Options_saveDefaults 0x43B4C8
                 readSide(fe, 0), readSide(fe, 1);
                 int msg = 0x1F9;
@@ -169,7 +173,11 @@ bool teamSelect(FrontEnd& fe, const ScreenMsg& m) {
                 fe.messageBox(fe.game().data.string(std::size_t(msg)), 0);
             }
         } else if (d == 100 && m.param1 == 0) fe.quit();
+        if (d == 5 || d == 100) // 0x4AE824 after both dialogs: OM_HIDE IL01, IL02, IL03, IL05 (the icon labels)
+            for (const char* il : {"IL01", "IL02", "IL03", "IL05"})
+                if (fe.screen().find(il) >= 0) fe.screen().show(il, false);
         return true;
+    }
     default: return false;
     }
 }
@@ -195,12 +203,17 @@ std::array<int, 2> stadiumTeams(const gameplay::Game& g) {
     return t;
 }
 
-// 0x48DA50 per side: league 0x2D (national teams) -> crest "%04d" (0x488DB8), clubs "0000" with palette entries
-// 2/1/0 = kit colours 0x48D9D0 (= the 0x51F8B5 swatch, gameplay::teamSwatch).
-void paintTeamFlag(Screen& s, const gameplay::Game& g, const char* flg, int t) {
+// 0x48DA50 per side: league 0x2D (national teams) -> crest "%04d" (0x488DB8), else "0000" with palette entries
+// 2/1/0 = kit colours 0x48D9D0 (= the 0x51F8B5 swatch, gameplay::teamSwatch). The league is the team-select one
+// (0x66C646) in modes 2 / 4 without a highlight, else 0x66C64E (0x48DAEE, SideSelection::matchLeague).
+void paintTeamFlag(Screen& s, const gameplay::Game& g, const char* flg, int t, int side) {
     if (t < 0 || std::size_t(t) >= g.data.db.teams.size()) return;
+    const auto& sel = g.selection.sides[std::size_t(side)];
+    const bool picks = (g.mode == GameMode::Friendly || g.mode == GameMode::GoldenGoal) && g.highlightSlot < 0;
+    const int league = !picks ? sel.matchLeague
+                       : sel.league >= 0 && std::size_t(sel.league) < g.data.db.leagues.size() ? int(g.data.db.leagues[std::size_t(sel.league)].id) : -1;
     auto sw = gameplay::teamSwatch(g.data, std::size_t(t));
-    if (sw.club) {
+    if (league != 0x2D) {
         s.setShapeName(flg, "0000");
         for (int e = 0; e < 3; ++e) s.setPaletteEntry(flg, e, sw.palette[std::size_t(e)]);
     } else s.setShapeName(flg, std::format("{:04d}", sw.teamId));
@@ -212,16 +225,28 @@ bool cycle(std::uint8_t& v, int n, int dir) {
 }
 
 // 0x4EC723..0x4EC77E / 0x4EC967: 0x4ECF58 steps each value button's shape set (OMBUT_NEXTSET) value times from
-// set 0; the buttons' own Message lines step it again on every click, so the set always tracks the value.
+// set 0 (HOT1 weather, DAY1 night flag, STA1 stadium row, DIF1, SPD1; HF04 only outside golden goal, 0x4EC93C);
+// the buttons' own Message lines step it again on every click, so the set always tracks the value.
 void stadiumSets(FrontEnd& fe) {
     const auto& b = fe.game().matchOptions;
     namespace o = gameplay::opt;
     Screen& s = fe.screen();
-    s.setShapeSet("HF04", b[o::HalfLength]);
+    if (fe.game().mode != GameMode::GoldenGoal) s.setShapeSet("HF04", b[o::HalfLength]);
     s.setShapeSet("HOT1", b[o::Weather]);
     s.setShapeSet("SPD1", b[o::GameSpeed]);
     s.setShapeSet("DIF1", b[o::Difficulty]);
     s.setShapeSet("DAY1", b[o::TimeOfDay] - 1); // 1 day (Day.fsh, set 0), 2 night (nite.fsh, set 1)
+    s.setShapeSet("STA1", g_stadiumRow);
+}
+
+// 0x4ECE34 (init 0x4EC667, after a dialog 0x4EC7DB): OM_HIDE IL01..IL04 and OM_UNHILITE IC01..IC04 when present.
+// shortcut: the port delivers OM_UNHILITE's layout triggers only; its hilite follows the focus, which stays.
+void stadiumIcons(FrontEnd& fe) {
+    for (int n = 1; n <= 4; ++n) {
+        const std::string il = std::format("IL0{}", n), ic = std::format("IC0{}", n);
+        if (fe.screen().find(il) >= 0) fe.screen().show(il, false);
+        if (const int o = fe.screen().find(ic); o >= 0) fe.fire(o, "OM_UNHILITE", 0);
+    }
 }
 
 bool stadium(FrontEnd& fe, const ScreenMsg& m) {
@@ -235,6 +260,10 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
         auto rows = gameplay::stadiumRows();
         auto teams = stadiumTeams(g);
         auto valid = [&](int t) { return t >= 0 && std::size_t(t) < g.data.db.teams.size(); };
+        // 0x4EC5DE (modes 3, 8..11): 0x66C64E both sides = 0x2D when the fixture's home team is a national side (record
+        // +0x6E = t4 bit 30 clear, 0x4ABD90) else 0 (0x4EC912).
+        if ((g.mode == GameMode::DreamLeague || (std::uint8_t(g.mode) >= 8 && std::uint8_t(g.mode) <= 11)) && valid(teams[0]))
+            for (auto& side : g.selection.sides) side.matchLeague = g.data.db.teams[std::size_t(teams[0])].isClub ? 0 : 0x2D;
         // 0x4EC637: the row whose code is the home team's stadium (0x48D628 = team +0x71); none -> keep options.
         int want = valid(teams[0]) ? gameplay::homeStadiumCode(g.data, std::size_t(teams[0])) : b[o::Stadium];
         g_stadiumRow = 0;
@@ -248,9 +277,13 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
         if (g.mode == GameMode::GoldenGoal) b[o::HalfLength] = 6;
         else b[o::HalfLength] %= 6;
         b[o::Weather] %= 6;
-        if (b[o::TimeOfDay] != 2) b[o::TimeOfDay] = 1;
+        // 0x4EC6A7..0x4EC6ED: modes 3 / 8..11 take night from the current fixture (+0xB & 0xC0 == 0x80, 0x4AAD78),
+        // other modes keep a night setting; +0x22 = 2 night, else 1.
+        const auto* fixture = g.mode == GameMode::DreamLeague || (std::uint8_t(g.mode) >= 8 && std::uint8_t(g.mode) <= 11) ? g.competition.currentMatch() : nullptr;
+        b[o::TimeOfDay] = (fixture ? fixture->light == 2 : b[o::TimeOfDay] == 2) ? 2 : 1;
         b[o::Difficulty] %= 3;
         b[o::GameSpeed] %= 4;
+        stadiumIcons(fe);
         stadiumLabels(fe);
         stadiumSets(fe);
         return false;
@@ -286,16 +319,25 @@ bool stadium(FrontEnd& fe, const ScreenMsg& m) {
         return true;
     }
     case SM_BACKWARD: // 0x4ECCD4
-        if (g.mode == GameMode::DreamLeague || std::uint8_t(g.mode) >= 8) fe.back(); // seasons: back to the table screen
-        else fe.gotoScreen(g.mode == GameMode::GoldenGoal ? "GTEAM" : "FTEAM");
+        switch (std::uint8_t(g.mode)) {
+        case 2: fe.gotoScreen("FTEAM"); break;
+        case 3: fe.gotoScreen(g.competition.structureKind() == 1 ? "ESTDPLAY" : "ESTAND"); break;
+        case 4: fe.gotoScreen("GTEAM"); break;
+        default:
+            if (const auto k = g.competition.structureKind(); k == 1 || k == 2) fe.gotoScreen("SCPKNOC");
+            else if (g.mode == GameMode(8) || g.mode == GameMode(10)) fe.gotoScreen("SCUPSTND");
+            else if (g.mode == GameMode(9) || g.mode == GameMode(11)) fe.gotoScreen("SLEASTND");
+            break;
+        }
         return true;
-    case SM_GOTO_SCREEN:
+    case SM_GOTO_SCREEN: // IC jump table 0x4EC570
         if (m.from("IC03")) return stadium(fe, {.id = SM_FORWARD});
         if (m.from("IC02")) return stadium(fe, {.id = SM_BACKWARD});
         if (m.from("IC01")) { fe.messageBox(g.data.string(0x11C), 1); return true; }
         return true; // IC04 = help (0x4876A0)
     case SM_DIALOG_RETURN:
         if (m.param1 == 0) fe.quit();
+        stadiumIcons(fe);
         return true;
     default: return false;
     }
@@ -328,7 +370,7 @@ void paintControllers(FrontEnd& fe) {
     for (int side = 0; side < 2; ++side) {
         const char* flg = side == 0 ? "FLG1" : "FLG2";
         if (g.mode == GameMode::Training) s.show(flg, false);
-        else paintTeamFlag(s, g, flg, teams[std::size_t(side)]);
+        else paintTeamFlag(s, g, flg, teams[std::size_t(side)], side);
     }
 }
 
@@ -398,7 +440,7 @@ void paintLoad(FrontEnd& fe) {
         const char* flg = side == 0 ? "FLG1" : "FLG2";
         if (s.find(flg) < 0) continue;
         if (side == 1 && trophy) s.show(flg, false);
-        else paintTeamFlag(s, g, flg, teams[std::size_t(side)]);
+        else paintTeamFlag(s, g, flg, teams[std::size_t(side)], side);
     }
     static constexpr int kSlotOrder[17] = {0, 1, 6, 5, 4, 3, 2, 11, 10, 9, 8, 7, 16, 15, 14, 13, 12}; // 0x58E128
     static constexpr std::uint16_t kSlotLabel[17] = {0x3EF, 0x81A, 0x760, 0x761, 0x1B1, 0x501, 0x500, 0x772, 0x763,
