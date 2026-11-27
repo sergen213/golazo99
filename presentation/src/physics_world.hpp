@@ -109,7 +109,8 @@ public:
 
     // The ball follows the simulation: `centre` (scene units) is where it must be after `dt` seconds of step().
     // Free, it is a dynamic sphere whose velocity is set towards the target (contacts with posts, nets and
-    // players change its spin; touching the ground it rolls without slipping). Held by a goalkeeper (`held`) it is
+    // players change its spin; touching the ground it rolls without slipping; a kick, header or throw in the air
+    // gives it the matching forward roll). Held by a goalkeeper (`held`) it is
     // kinematic and keeps its orientation relative to his facing `keeperYaw` (radians about +y): no spin.
     // `snap` (or a jump) teleports it without changing the orientation.
     void trackBall(glm::vec3 centre, bool held, float keeperYaw, float dt, bool snap);
@@ -138,6 +139,7 @@ private:
     JPH::BodyID ball_;
     bool ballHeld_ = false;
     glm::quat heldRel_{1, 0, 0, 0}; // ball orientation in the keeper's yaw frame while held
+    JPH::Vec3 ballVel_ = JPH::Vec3::sZero(); // last velocity imposed by trackBall (m/s)
     std::array<JPH::BodyID, 26> players_{};
     std::array<bool, 26> playerShown_{};
 };

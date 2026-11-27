@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.5.1" date="2026-11-27">
+      <description><p>Goal nets no longer look crunched in the wind: the roof hangs from the back bar and the panels no longer crumple, while goals still bulge the net. The 3D ball now spins when the goalkeeper kicks or throws it out, and on volleys and headers.</p></description>
+    </release>
     <release version="0.5.0" date="2026-11-27">
       <description><p>Jolt Physics in enhanced matches: goal nets and corner flags are real cloth that ripples and sways, the 3D ball spins from real physics and no longer turns while the goalkeeper carries it, rain and snow fall and collide in 3D (the pitch gets wet, snow settles and players leave tracks), and an optional Jolt ball (on by default, enhanced only) bounces off round posts, the crossbar and the ground with spin.</p></description>
     </release>

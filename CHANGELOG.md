@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.5.1 — 2026-11-27
+
+### Fixed
+- Enhanced lit matches: goal nets no longer look crunched in the wind. The roof hangs from the back bar instead of
+  caving in, and the slack only runs downwards, so the panels no longer crumple into waves between the posts. Goals
+  still bulge the net.
+- Enhanced matches: the 3D ball spins when the goalkeeper kicks or throws it out (and on volleys and headers);
+  before, a ball struck in the air kept its zero spin from the keeper's hands until it bounced.
+
 ## 0.5.0 — 2026-11-27
 
 ### Added

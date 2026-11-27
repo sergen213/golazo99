@@ -93,7 +93,7 @@ ClothMesh goalNetMesh(const NetShape& s) {
         }
         for (int c = 0; c <= C; ++c) {
             const float x = -s.halfWidth + 2 * s.halfWidth * float(c) / C;
-            main[std::size_t(r * (C + 1) + c)] = add({x, y, z}, {x, v}, r == 0 || r == rows - 1);
+            main[std::size_t(r * (C + 1) + c)] = add({x, y, z}, {x, v}, r == 0 || r == R || r == rows - 1); // crossbar, back stanchion bar, ground
         }
     }
     for (int r = 0; r + 1 < rows; ++r)
@@ -256,7 +256,7 @@ void PhysicsWorld::reset(int settleSteps) {
     }
     bi.SetLinearAndAngularVelocity(ball_, JPH::Vec3::sZero(), JPH::Vec3::sZero());
     bi.SetRotation(ball_, JPH::Quat::sIdentity(), JPH::EActivation::Activate);
-    heldRel_ = glm::quat(1, 0, 0, 0), ballHeld_ = false;
+    heldRel_ = glm::quat(1, 0, 0, 0), ballHeld_ = false, ballVel_ = JPH::Vec3::sZero();
     bi.SetMotionType(ball_, JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
     for (const JPH::BodyID& p : players_)
         if (!p.IsInvalid()) bi.SetLinearAndAngularVelocity(p, JPH::Vec3::sZero(), JPH::Vec3::sZero());
@@ -316,7 +316,7 @@ JPH::BodyID PhysicsWorld::addStatic(const JPH::Shape* shape, glm::vec3 pos, JPH:
 
 namespace {
 struct ClothParams {
-    float vertexMass, compliance, bendCompliance, slack, damping;
+    float vertexMass, compliance, bendCompliance, slack, damping; // slack: rest length factor along the vertical
     Surface surface;
 };
 } // namespace
@@ -331,7 +331,13 @@ static std::size_t addClothBody(JPH::PhysicsSystem& sys, std::vector<PhysicsWorl
     for (std::size_t f = 0; f + 2 < mesh.tris.size(); f += 3) s->AddFace(JPH::SoftBodySharedSettings::Face(mesh.tris[f], mesh.tris[f + 1], mesh.tris[f + 2]));
     const JPH::SoftBodySharedSettings::VertexAttributes attr(p.compliance, p.compliance, p.bendCompliance);
     s->CreateConstraints(&attr, 1, JPH::SoftBodySharedSettings::EBendType::Distance);
-    for (auto& e : s->mEdgeConstraints) e.mRestLength *= p.slack; // a net hangs a little loose on its frame
+    // A net hangs a little loose on its frame, but only downwards: slack across the goal or along the depth has nowhere
+    // to go but into crumpled waves between the pinned edges.
+    for (auto& e : s->mEdgeConstraints) {
+        const JPH::Vec3 d = JPH::Vec3(s->mVertices[e.mVertex[1]].mPosition) - JPH::Vec3(s->mVertices[e.mVertex[0]].mPosition);
+        const float up = d.LengthSq() > 0 ? d.Normalized().GetY() : 0;
+        e.mRestLength *= 1 + (p.slack - 1) * up * up;
+    }
     s->Optimize();
     JPH::SoftBodyCreationSettings cs(s, presentation::toJolt(origin), JPH::Quat::sIdentity(), layers::kMoving);
     cs.mUserData = std::uint64_t(p.surface);
@@ -363,7 +369,7 @@ std::size_t PhysicsWorld::addGoal(const NetShape& s, const glm::mat4& xf) {
               rot * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 0.5f * JPH::JPH_PI), Surface::Crossbar);
     ClothMesh m = goalNetMesh(s);
     for (glm::vec3& p : m.pos) p = at(p);
-    return addClothBody(system_, cloths_, std::move(m), glm::vec3(xf[3]), {0.006f, 2e-5f, 0.05f, 1.04f, 0.4f, Surface::Net}, 0.3f);
+    return addClothBody(system_, cloths_, std::move(m), glm::vec3(xf[3]), {0.006f, 1e-2f, 0.05f, 1.03f, 0.4f, Surface::Net}, 0.3f);
 }
 
 std::size_t PhysicsWorld::addCornerFlag(const FlagShape& s, glm::vec3 base) {
@@ -383,6 +389,7 @@ void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float
         if (held) heldRel_ = glm::inverse(yawQuat(keeperYaw)) * fromJolt(rot);
         bi.SetMotionType(ball_, held ? JPH::EMotionType::Kinematic : JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
         bi.SetLinearAndAngularVelocity(ball_, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        ballVel_ = JPH::Vec3::sZero();
         ballHeld_ = held;
     }
     const JPH::Quat want = held ? toJolt(glm::normalize(yawQuat(keeperYaw) * heldRel_)) : rot;
@@ -390,6 +397,7 @@ void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float
         if (snap || dt > 0) {
             bi.SetPositionAndRotation(ball_, target, want, JPH::EActivation::Activate);
             bi.SetLinearVelocity(ball_, JPH::Vec3::sZero());
+            ballVel_ = JPH::Vec3::sZero();
             if (held) bi.SetAngularVelocity(ball_, JPH::Vec3::sZero());
         }
         return;
@@ -397,8 +405,15 @@ void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float
     if (held) return bi.MoveKinematic(ball_, target, want, dt);
     const JPH::Vec3 v = (target - bi.GetCenterOfMassPosition(ball_)) / dt;
     bi.SetLinearVelocity(ball_, v);
+    // A strike in the air (a keeper's goal kick, punt or throw, a volley, a header) starts it moving or turns it
+    // sharply; speed changes alone are frame-timing noise. Such a ball would otherwise keep the spin it had (none
+    // out of a keeper's hands), so it gets the forward roll a ground pass has.
+    const JPH::Vec3 dv = v - ballVel_ - system_.GetGravity() * dt;
+    const float speed = v.Length(), was = ballVel_.Length();
+    const bool struck = speed >= 1 && dv.Length() > 3 && (was < 1 || v.Dot(ballVel_) < 0.94f * speed * was); // turned > 20 degrees
+    ballVel_ = v;
     // On the ground the turf grips the ball: roll without slipping (w = up x v / r). In the air it keeps its spin.
-    if (centre.y <= kBallRadius + 1.5f)
+    if (centre.y <= kBallRadius + 1.5f || struck)
         bi.SetAngularVelocity(ball_, JPH::Vec3(v.GetZ(), 0, -v.GetX()) / (kBallRadius * kMetresPerUnit));
 }
 

@@ -118,15 +118,19 @@ at y = 0), `kBall`. The ball never touches the ground body: its height is the si
 **Ball.** A 6-unit dynamic sphere (the enhanced ball's drawn size) whose linear velocity is set each step towards the
 snapshot position (`trackBall`; jumps over 200 units or a reset teleport it, keeping the orientation). On the ground it
 rolls without slipping (w = up x v / r); in flight it keeps its spin (light angular damping); contacts with posts,
-crossbars, nets and player capsules change it. The 3D ball draws the body's rotation at the snapshot position.
+crossbars, nets and player capsules change it. A strike in the air (goal kick, punt or throw out of the keeper's
+hands, volley, header: the imposed velocity jumps by more than 3 m/s beyond gravity from rest or turns by more than
+20°) gives it the same forward roll. The 3D ball draws the body's rotation at the snapshot position.
 While a goalkeeper holds it (`BallView::held`) the body is kinematic and keeps its orientation in the keeper's yaw
-frame: no spin while he carries, throws or kicks it out. `held` comes from the simulation (possessor in slot 0 in
+frame: no spin while he carries it or winds up a throw or kick. `held` comes from the simulation (possessor in slot 0 in
 State201 0x539280, or holding it off the ground); replays have no possession field, so `snapshotOfRecord` derives it
 from a ball 12..110 units up within 30 units of a goalkeeper (record format unchanged).
 
 **Goal nets.** One soft body per goal over net.pc's profile (roof, back through the mid corner, both sides; dimensions
 read from the model), about 12 units between vertices (Jolt collides cloth vertices, so the spacing stays under the
-ball's diameter), vertices on the crossbar, posts and ground pinned, rest lengths 4 % slack so it sags. Posts and
+ball's diameter), vertices on the crossbar, the back bar (the roof's back edge, where real nets hang from the
+stanchions), posts and ground pinned. Edges get 3 % slack along the vertical only, so the back and sides hang loose
+without slack across the mouth or the depth crumpling the panels; soft edges (compliance 1e-2) let it stretch. Posts and
 crossbar are static cylinders (`Surface::Post` / `Crossbar`). Because the simulation stops its ball at the net surface,
 a shot's momentum would never reach the cloth: vertices within 30 units of the ball also get the ball's velocity
 component pushing them away, so goals bulge and ripple the net; the keeper's capsule pushes it too.

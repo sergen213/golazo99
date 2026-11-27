@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Scene physics (presentation/src/physics_world.cpp): cloth frames stay pinned, nets hang behind the goal line,
-// a held ball never spins, a rolling ball rolls, and a reset reproduces the same state.
+// a held ball never spins, a rolling ball rolls, a punt out of the hands spins, and a reset reproduces the same state.
 #include "check.hpp"
 #include "physics_world.hpp"
 
@@ -24,7 +24,8 @@ int main() {
     for (std::size_t i = 0; i < net.pos.size(); ++i) {
         CHECK(used[i]);
         const glm::vec3 p = net.pos[i];
-        const bool frame = (p.y > ns.height - 0.01f && p.z < 0.01f) || p.y < 0.01f || (std::abs(std::abs(p.x) - ns.halfWidth) < 0.01f && p.z < 0.01f);
+        const bool top = p.y > ns.height - 0.01f && (p.z < 0.01f || std::abs(p.z - ns.roofDepth) < 0.01f); // crossbar, back bar
+        const bool frame = top || p.y < 0.01f || (std::abs(std::abs(p.x) - ns.halfWidth) < 0.01f && p.z < 0.01f);
         CHECK(bool(net.pinned[i]) == frame);
     }
     const ClothMesh flag = flagMesh(FlagShape{});
@@ -46,7 +47,8 @@ int main() {
             CHECK(std::isfinite(c.pos[i].x) && std::isfinite(c.pos[i].y) && std::isfinite(c.pos[i].z));
             if (c.rest.pinned[i]) CHECK(glm::length(c.pos[i] - c.rest.pos[i]) < 0.5f); // frame stays put
         }
-    // Nets hang behind their goal lines and sag under gravity; the flag drops off its horizontal rest shape.
+    // Nets hang behind their goal lines and sag under gravity without the roof caving in (it hangs from the crossbar
+    // and the back bar); the flag drops off its horizontal rest shape.
     float sag = 0;
     for (std::size_t g = 0; g < 2; ++g)
         for (std::size_t i = 0; i < first[g].pos.size(); ++i) {
@@ -54,11 +56,33 @@ int main() {
             sag = std::max(sag, first[g].rest.pos[i].y - first[g].pos[i].y);
         }
     std::printf("net sag %.1f units\n", sag);
-    CHECK(sag > 1 && sag < 60);
+    CHECK(sag > 1 && sag < 20);
     float drop = 0;
     for (std::size_t i = 0; i < first[2].pos.size(); ++i) drop = std::max(drop, first[2].rest.pos[i].y - first[2].pos[i].y);
     std::printf("flag drop %.1f units\n", drop);
     CHECK(drop > 2);
+    {
+        // A shot into the net (25 m/s at mid height, the simulation stopping it at the back) bulges the back sheet.
+        PhysicsWorld g;
+        g.addGoal(ns, glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, L)));
+        glm::vec3 b(0, 60, L - 100);
+        const glm::vec3 aim(0, 60, L + 108); // back sheet at mid height
+        g.trackBall(b, false, 0, 0, true);
+        g.reset(90);
+        const auto rest = g.cloths()[0].pos;
+        std::size_t hit = 0;
+        for (std::size_t i = 0; i < rest.size(); ++i)
+            if (glm::length(rest[i] - aim) < glm::length(rest[hit] - aim)) hit = i;
+        float bulge = 0;
+        for (int f = 0; f < 30; ++f) {
+            if (b.z < L + 105) b.z += 26;
+            g.trackBall(b, false, 0, g.stepTime(1.0f / 60), false);
+            g.step(1.0f / 60);
+            bulge = std::max(bulge, g.cloths()[0].pos[hit].z - rest[hit].z);
+        }
+        std::printf("net bulge %.1f units\n", bulge);
+        CHECK(bulge > 15);
+    }
 
     // Rolling: on the ground, travelling +x, the ball turns about -z at v / r.
     const float dt = w.stepTime(1.0f / 60);
@@ -90,6 +114,16 @@ int main() {
     w.step(1.0f / 60);
     const glm::quat turned = w.ballRotation() * glm::inverse(q0);
     CHECK(std::abs(glm::angle(turned) - 0.5f) < 0.01f && std::abs(glm::axis(turned).y) > 0.999f);
+    // Kicked out of his hands: the punt flies on with the forward roll of its direction, not the held ball's zero spin.
+    for (int i = 0; i < 5; ++i) {
+        b += glm::vec3(8, 3, 0);
+        w.trackBall(b + glm::vec3(0, 40, 0), false, 1.5f, w.stepTime(1.0f / 60), false);
+        w.step(1.0f / 60);
+    }
+    const glm::vec3 punt = w.ballAngularVelocity();
+    const float puntWant = 8 * 60 / PhysicsWorld::kBallRadius;
+    std::printf("punt spin %.2f %.2f %.2f (want 0 0 %.2f)\n", punt.x, punt.y, punt.z, -puntWant);
+    CHECK(std::abs(punt.z + puntWant) < 0.05f * puntWant && std::abs(punt.x) < 0.05f * puntWant);
 
     // A reset from a different state reproduces the first settled state exactly.
     w.setClock(10);
