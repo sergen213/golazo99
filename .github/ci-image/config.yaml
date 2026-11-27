@@ -1,0 +1,11 @@
+# act_runner config of the golazo99-ci container (server copy: /opt/golazo99-ci/data/config.yaml).
+runner:
+  file: .runner
+  capacity: 6
+  timeout: 3h
+  labels:
+    - "arch-ci:host" # jobs run as processes in this container, no per-job container
+cache:
+  enabled: false # no actions/cache in ci.yml
+host:
+  workdir_parent: /ci/act # tmpfs (entrypoint.sh)

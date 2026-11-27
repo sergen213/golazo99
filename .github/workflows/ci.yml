@@ -1,5 +1,7 @@
 name: CI
-# Every job is a script under .github/scripts, so it runs the same locally:
+# Every job runs on arch-ci: one long-lived container on the CI server with every package preinstalled
+# (.github/ci-image), workspaces in RAM. Nothing is installed or written to disk per job.
+# Every job is a script under .github/scripts, so it also runs in a throwaway local container:
 #   docker run --rm -v "$PWD:/src:ro" archlinux:latest bash -c 'cp -r /src /w && cd /w &&
 #     .github/scripts/deps.sh build && .github/scripts/build-test.sh gcc'
 # No game files exist in CI: the tests that need them (or the original executable / unicorn) skip.
@@ -9,34 +11,26 @@ on:
   pull_request:
 jobs:
   build-test:
-    runs-on: ubuntu-latest
-    container: archlinux:latest
+    runs-on: arch-ci
     strategy:
       fail-fast: false
       matrix:
         compiler: [gcc, clang]
     steps:
-      # The Gitea runner (act_runner) does not inject Node into job containers; JS actions need it.
-      - run: pacman -Syu --noconfirm --needed nodejs git
       - uses: actions/checkout@v4
-      - name: Install dependencies
-        run: .github/scripts/deps.sh build
       - name: Build all modules (ASan/UBSan) and run the tests that need no game data
         run: .github/scripts/build-test.sh ${{ matrix.compiler }}
       - name: clang-tidy subset
         if: matrix.compiler == 'clang'
         run: .github/scripts/lint.sh tidy build-ci-clang
   format:
-    runs-on: ubuntu-latest
-    container: archlinux:latest
+    runs-on: arch-ci
     steps:
-      - run: pacman -Syu --noconfirm --needed nodejs git
       - uses: actions/checkout@v4
-      - run: .github/scripts/deps.sh lint
       - name: clang-format check
         run: .github/scripts/lint.sh format
   no-original-assets:
-    runs-on: ubuntu-latest
+    runs-on: arch-ci
     steps:
       - uses: actions/checkout@v4
         with:
@@ -45,18 +39,12 @@ jobs:
         run: .github/scripts/no-original-assets.sh
   package:
     # Packaging validation and the release artifacts of this commit (uploaded, not published).
-    runs-on: ubuntu-latest
-    container:
-      image: archlinux:latest
-      options: --privileged
+    runs-on: arch-ci
     steps:
-      - run: pacman -Syu --noconfirm --needed nodejs git
       - uses: actions/checkout@v4
-      - run: .github/scripts/deps.sh package
       - name: Validate desktop/metainfo/PKGBUILD, build AppImage + tar.gz + SHA256SUMS, smoke them
         run: |
-          useradd -m builder # makepkg refuses root
-          chown -R builder .
+          chown -R builder . # makepkg refuses root; the image has the builder user
           su builder -c 'OUT_DIR=dist .github/scripts/package.sh'
       - uses: actions/upload-artifact@v3 # v4 refuses non-GitHub servers (Gitea reports as GHES)
         with:
