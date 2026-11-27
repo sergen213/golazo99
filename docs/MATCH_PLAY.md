@@ -152,9 +152,9 @@ from the centre), FE controller screen -> match -> back to MATCHSEL, window smok
 Full time: `fifa99 --scene match --seed 0x1234 --match-ticks 0 --match-input pads.txt` (110 v 69,
 4-minute halves, keyboard human scripted) plays both halves to full time (tick 18366, 0-5, 551 sim
 events) and mixes the commentary/crowd to WAV; `test_matchplay` plays a full fixture match with a bound
-human and ingests its result into the competition. Open: the FE-launched friendly Man Utd v Aston Villa
-(seed 0) hits a divide-by-zero in the sim's pass evaluation (team_ai_ball.cpp runFrames_545F54),
-reported to the sim owners.
+human and ingests its result into the competition. The divide-by-zero once hit by the FE-launched friendly
+Man Utd v Aston Villa (seed 0) in runFrames_545F54 is fixed: Team_convertTacticsIds caps the squad at the
+exe's 22 records (0x65F044; docs/SIMULATION_STATUS.md item 28, simulation/src/team.cpp).
 
 ## Tests
 

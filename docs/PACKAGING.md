@@ -96,3 +96,17 @@ command line, import original options/highlights/team tables and back them up, s
 starts the front end; `F99_UI_SHOTS=<dir>` writes page screenshots), `test_launcher_selftest`
 (`fifa99-launcher --self-test` with isolated XDG directories), `test_launcher_validate`
 (`--validate $F99_GAME_DIR`, with game files only).
+
+## Why there is no Flatpak
+
+The goal lists Flatpak as optional. Distribution is covered by the AppImage, the portable archive and
+the Arch PKGBUILD. Flatpak's sandbox would need these holes opened:
+
+- filesystem access to the user's own game files, which can be anywhere: a mounted CD, an ISO, or an
+  old Windows install;
+- UDP broadcast on the LAN, for host discovery in network play;
+- the launcher starting the game executable.
+
+With those permissions the sandbox would protect very little, and every runtime update would need its
+own round of testing. A Flatpak manifest can be added later if there is demand. Nothing in the build
+prevents one: the install rules are relocatable (see Layout).

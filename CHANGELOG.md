@@ -2,6 +2,22 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## Unreleased
+
+### Added
+- `f99-asset-explorer`: list directories and BIG/VIV archives, preview FSH textures and FFN font atlases
+  (PNG or contact sheet, 24-bit ANSI terminal preview), and compare two versions: install or CD trees,
+  a patch over the CD, single files or archives, down to archive members ([docs/TOOLS.md](docs/TOOLS.md)).
+- `f99-anim-inspect render` draws stick-figure previews of animation clips, as an animated GIF or a PNG
+  contact sheet, optionally overlaying a second clip. `f99-anim-inspect compare` reports joint and
+  channel differences between two clips.
+
+### Documentation
+- Status and known-limitation lists updated to match the ported fade cut, weather, shadows, chants,
+  front-end results and brackets, and the fixed tick-84107 divergence. Validation runs R1 and R2 were
+  re-run. The PCGamingWiki findings are in docs/RESEARCH.md, and the docs explain why there is no
+  OpenGL backend and no Flatpak.
+
 ## 0.2.0 — 2026-11-26
 
 The game is playable end to end from the front end, with the original data supplied by the user.

@@ -2,6 +2,7 @@
 // Frame profiler for `fifa99 --scene match --perf-report FILE` (docs/PERFORMANCE.md): per-frame
 // samples of named metrics, summarised as mean / percentiles, plus a frame-interval histogram.
 // Recording never allocates once the per-metric storage is reserved.
+#include <algorithm>
 #include <array>
 #include <chrono>
 #include <cstdint>
@@ -15,6 +16,11 @@ namespace f99::perf {
 [[nodiscard]] std::uint64_t threadAllocatedBytes();
 // CPU time consumed by the calling thread (CLOCK_THREAD_CPUTIME_ID), ms.
 [[nodiscard]] double threadCpuMs();
+// Resident set size of the process (/proc/self/statm), MB; -1 when unreadable. No allocation.
+[[nodiscard]] double rssMB();
+// CPU time of each live thread of the process (/proc/self/task/*/stat) as a Markdown table: name, count,
+// alive time, CPU time, load (CPU / alive). Audio mixer / stream pump / driver thread load.
+[[nodiscard]] std::string threadCpuTable();
 
 [[nodiscard]] inline double nowMs() {
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
@@ -42,18 +48,32 @@ enum class M : int {
     ImageMB,       // live device memory: images
     BufferMB,      // live device memory: buffers
     AudioLatency,  // OpenAL device output latency (ALC_SOFT_device_clock), ms
+    Commentary,    // Director work called from inside the sim tick (DirectorSink: detectors' say/pick/frame...), part of Sim
+    AudioPlayer,   // of Audio: Player::advance (cues -> Mixer voices, sample decode, OpenAL calls)
+    ReplayRecord,  // replay recorder: trigger handling + the tick's record
+    ReplayStep,    // one replay playback step (+ replay camera) instead of a sim tick
+    RssMB,         // process resident memory
+    NetLatency,    // lockstep: local record submitted -> its merged frame executed, ms (per executed tick, frame max)
+    NetQueue,      // lockstep: records submitted but not yet executed (after the frame's ticks)
+    NetStall,      // lockstep: ticks the sim is behind the 30 Hz clock after the frame (waiting for the host's frames)
     Count
 };
 
 class Report {
 public:
-    explicit Report(std::string label, std::size_t reserveFrames = 1 << 17);
+    // 2^18 frames: a whole 45-minute-half match offscreen (217 602 ticks) or 20 real-time minutes at 200 fps.
+    explicit Report(std::string label, std::size_t reserveFrames = 1 << 18);
     void add(M m, double v) {
         cur_[std::size_t(m)] += v;
         seen_[std::size_t(m)] = true;
     }
     void set(M m, double v) {
         cur_[std::size_t(m)] = v;
+        seen_[std::size_t(m)] = true;
+    }
+    void max(M m, double v) {
+        auto& c = cur_[std::size_t(m)];
+        c = seen_[std::size_t(m)] ? std::max(c, v) : v;
         seen_[std::size_t(m)] = true;
     }
     // Pushes this frame's values (only the metrics touched in it) and starts the next frame.

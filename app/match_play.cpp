@@ -254,6 +254,26 @@ gameplay::MatchResult resultOf(const sim::World& w) {
 
 // ------------------------------------------------------------------------------------------ MatchPlay
 
+// Pure forwarder: the same calls in the same order, only timed while profiling.
+struct MatchPlay::TimedSink final : sim::CommentarySink {
+    TimedSink(audio::match::DirectorSink& s, perf::Report* const& p) : s_(s), p_(p) {}
+    void attach(sim::World& w) override { perf::Scope t(p_, perf::M::Commentary); s_.attach(w); }
+    void clear() override { perf::Scope t(p_, perf::M::Commentary); s_.clear(); }
+    void candidate(int g, int f, int pl) override { perf::Scope t(p_, perf::M::Commentary); s_.candidate(g, f, pl); }
+    void pick() override { perf::Scope t(p_, perf::M::Commentary); s_.pick(); }
+    void say(int g, int pl) override { perf::Scope t(p_, perf::M::Commentary); s_.say(g, pl); }
+    void crowdEvent(int e) override { perf::Scope t(p_, perf::M::Commentary); s_.crowdEvent(e); }
+    void nameCarrier(int pl) override { perf::Scope t(p_, perf::M::Commentary); s_.nameCarrier(pl); }
+    int lastGroup() override { perf::Scope t(p_, perf::M::Commentary); return s_.lastGroup(); }
+    int candidateCount() override { perf::Scope t(p_, perf::M::Commentary); return s_.candidateCount(); }
+    void frame() override { perf::Scope t(p_, perf::M::Commentary); s_.frame(); }
+    int call(std::uint32_t fn, int pl) override { perf::Scope t(p_, perf::M::Commentary); return s_.call(fn, pl); }
+
+private:
+    audio::match::DirectorSink& s_;
+    perf::Report* const& p_;
+};
+
 MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup, std::vector<sim::HumanBinding> humans,
                      std::optional<audio::Rand49715c::State> rand)
     : gameDir_(gameDir), setup_(setup), humans_(std::move(humans)) {
@@ -293,7 +313,8 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
     sink_ = std::make_unique<audio::match::DirectorSink>(*director_);
     sim::Rand49715c rand2;
     rand2.s = director_->randState();
-    runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_, sink_.get(), rand2);
+    timedSink_ = std::make_unique<TimedSink>(*sink_, perf);
+    runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_, timedSink_.get(), rand2);
     for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
     director_->setTeams(teams);
     director_->setSession(audioSession());
@@ -413,7 +434,10 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
         if (replay_.stoppedAuto) leaveReplay();
         if (mode != pr::ReplayDirector::Mode::Play) {
             const bool ran = !replay_.holding();
-            replayTick();
+            {
+                perf::Scope t(perf, perf::M::ReplayStep);
+                replayTick();
+            }
             if (ran) ++steps_;
             return {true, ran};
         }
@@ -433,9 +457,13 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
         perf::Scope t(perf, perf::M::Audio);
         sink_->drain(); // events after the tick's last sink call
         director_->update(std::uint32_t(w.time.totalFrames), sink_->live());
-        if (audioPlayer_) audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
+        if (audioPlayer_) {
+            perf::Scope tp(perf, perf::M::AudioPlayer);
+            audioPlayer_->advance(director_->timeline(), std::uint32_t(w.time.totalFrames));
+        }
     }
     if (replayEnabled_) {
+        perf::Scope t(perf, perf::M::ReplayRecord);
         // Presentation triggers fired in this tick (PTR 0x581BB0) -> recorder / auto replay, the ticked
         // handlers' busy polls, then the tick's record (MatchLoop_stepTick 0x41B904 -> 0x44DD44).
         for (; triggersSeen_ < w.events.size(); ++triggersSeen_) {
@@ -719,11 +747,17 @@ std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::Ro
     return out;
 }
 
+namespace {
+// --perf-report: wall time each local record was submitted (by tick, ring deeper than the lead).
+std::array<std::pair<std::uint32_t, double>, 64> gSubmitAt{};
+} // namespace
+
 int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs,
                const std::function<bool(const net::Frame&)>& before, const std::function<void()>& after) {
     s.poll(nowMs);
     if (local && s.canSubmit()) {
         s.submit(*local);
+        if (m.perf) gSubmitAt[(s.submitted() - 1) % gSubmitAt.size()] = {s.submitted() - 1, perf::nowMs()};
         s.poll(nowMs); // sends it now
     }
     int n = 0;
@@ -731,6 +765,8 @@ int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::Controll
         const auto f = s.nextFrame();
         if (!f) break; // FUN_0042E618: no frame -> the pending ticks wait
         const std::uint32_t tick = s.executed() - 1;
+        if (m.perf)
+            if (const auto& [t, at] = gSubmitAt[tick % gSubmitAt.size()]; t == tick && at > 0) m.perf->max(perf::M::NetLatency, perf::nowMs() - at);
         ++n;
         if ((!before || before(*f)) && !m.finished()) {
             for (std::size_t c = 0; c < controllers.size() && c < std::size_t(sim::kMaxControllers); ++c) {
@@ -742,13 +778,16 @@ int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::Controll
         }
         s.reportHash(tick, sim::stateHash(m.world()));
     }
+    if (m.perf) m.perf->set(perf::M::NetQueue, double(s.submitted() - s.executed()));
     return n;
 }
 
 std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay::MatchSetup& setup, const std::filesystem::path& gameDir, long maxTicks,
-                                                 const std::string& inputScript) {
+                                                 const std::string& inputScript, perf::Report* perf) {
     auto now = [] { return net::nowMs(); }; // the session clock (the lobby and the front end use it too)
     MatchPlay match(gameDir, setup, netBindings(setup.controllers));
+    match.perf = perf;
+    double prevFrameStart = 0, cpu0 = perf::threadCpuMs();
     std::multimap<long, std::pair<std::size_t, std::uint32_t>> script; // "<tick> <slot> <bits hex>"
     if (!inputScript.empty()) {
         std::ifstream f(inputScript);
@@ -775,8 +814,17 @@ std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay
         if (more && s.canSubmit())
             for (auto [it, end] = script.equal_range(sub); it != end; ++it)
                 if (it->second.first < std::size_t(net::kRecordWords - net::kPadWord)) pads[net::kPadWord + it->second.first] = it->second.second;
-        if (netAdvance(match, s, setup.controllers, more ? &pads : nullptr, now()) == 0 && !done()) {
+        const int ran = netAdvance(match, s, setup.controllers, more ? &pads : nullptr, now());
+        if (perf && ran > 0) { // one report frame per batch of executed ticks; NetStall here = 1 ms idle waits before it
+            const double t0 = perf::nowMs(), c = perf::threadCpuMs();
+            if (prevFrameStart > 0) perf->set(perf::M::FrameInterval, t0 - prevFrameStart);
+            perf->set(perf::M::FrameCpu, c - cpu0), perf->set(perf::M::RssMB, perf::rssMB());
+            prevFrameStart = t0, cpu0 = c;
+            perf->endFrame();
+        }
+        if (ran == 0 && !done()) {
             if (s.state() == net::State::Ended || s.state() == net::State::Desynced) break;
+            if (perf) perf->add(perf::M::NetStall, 1);
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
@@ -829,6 +877,7 @@ struct PerfFrame {
         p->set(M::StreamKB, double(s.streamBytes) / 1024.0);
         p->set(M::ImageMB, double(s.imageBytes) / 1048576.0), p->set(M::BufferMB, double(s.bufferBytes) / 1048576.0);
         if (const double l = openAlLatencyMs(); l >= 0) p->set(M::AudioLatency, l);
+        p->set(M::RssMB, perf::rssMB());
         p->endFrame();
     }
 };
@@ -1078,6 +1127,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     bool periodMenuShown = false; // status 8 / 0x10 with the end-of-period sequence done (0x20): menu opened once
     log::info("match: kick-off, {} human controller(s)", humans.size());
     double prevFrameStart = 0;
+    long netDue = 0; // --perf-report: ticks the 30 Hz clock asked for since kick-off (network lag)
+    const std::uint32_t netBase = opt.net ? opt.net->executed() : 0;
     auto toVirtualXY = [&](float x, float y) {
         const auto [w, h] = window.pixelSize();
         const float scale = SDL_GetWindowPixelDensity(window.sdl());
@@ -1086,6 +1137,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     auto leave = [&](std::optional<gameplay::MatchResult> res) {
         keepRand();
         if (pauseTex) r.destroyTexture(pauseTex);
+        if (opt.perf) opt.perf->notes += perf::threadCpuTable(); // while the match's Mixer threads are alive
         return res;
     };
     while (opt.maxTicks <= 0 || match->ticks() < opt.maxTicks) {
@@ -1224,6 +1276,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 netAdvance(*match, *opt.net, setup.controllers, &rec, now, before, after);
             }
             if (n == 0) netAdvance(*match, *opt.net, setup.controllers, nullptr, now, before, after);
+            if (opt.perf) netDue += n, opt.perf->set(perf::M::NetStall, double(std::max(0L, netDue - long(opt.net->executed() - netBase))));
             for (const net::ChatLine& l : opt.net->takeChat())
                 log::info("chat [{}]: {}", std::size_t(l.machine) < opt.net->roster().size() ? opt.net->roster()[std::size_t(l.machine)].name : "?", l.text);
             if (opt.net->state() == net::State::Ended || opt.net->state() == net::State::Desynced) {
@@ -1390,6 +1443,14 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
 
 namespace {
 
+// --perf-report: configuration line, notes gathered during the run (thread table), the metric summary.
+void writePerfReport(perf::Report& rep, const std::string& path, const std::string& config, bool threads) {
+    rep.notes = config + "\n\n" + rep.notes + (threads ? perf::threadCpuTable() : "");
+    const std::string md = rep.markdown();
+    writeFile(path, std::vector<std::uint8_t>(md.begin(), md.end()));
+    log::info("perf report written to {}:\n{}", path, md);
+}
+
 net::Sides parseSides(const std::string& text, bool host) {
     net::Sides out;
     for (char c : text.empty() ? std::string(host ? "h" : "a") : text) {
@@ -1459,7 +1520,11 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
         if (!recipe) throw std::runtime_error("net: malformed match setup from host");
         gameplay::MatchSetup setup = gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
         setup.controllers = rosterControllers(s.roster());
-        return runNetMatchHeadless(s, setup, run.gameDir, run.offscreen.maxTicks, run.offscreen.inputScript) ? 0 : 4;
+        std::optional<perf::Report> rep;
+        if (!run.perfReport.empty()) rep.emplace(std::format("network headless machine {} (batch lockstep, UDP loopback)", s.machine()));
+        const bool ok = runNetMatchHeadless(s, setup, run.gameDir, run.offscreen.maxTicks, run.offscreen.inputScript, rep ? &*rep : nullptr).has_value();
+        if (rep) writePerfReport(*rep, run.perfReport, std::format("seed {:#x}, {} ticks", setup.seed, run.offscreen.maxTicks), true);
+        return ok ? 0 : 4;
     }
     platform::Window window("FIFA 99", int(run.offscreen.width), int(run.offscreen.height), run.fullscreen);
     cfg.instanceExtensions = platform::Window::vulkanInstanceExtensions();
@@ -1495,9 +1560,15 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     mo.audio = run.audio;
     mo.maxTicks = run.offscreen.maxTicks;
     mo.net = &s;
+    std::optional<perf::Report> rep;
+    if (!run.perfReport.empty()) rep.emplace(std::format("network windowed machine {} {}x{}", s.machine(), run.offscreen.width, run.offscreen.height));
+    mo.perf = rep ? &*rep : nullptr;
     gameplay::MatchSetup setup = gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
     setup.controllers = rosterControllers(s.roster());
     playMatch(*renderer, window, in, run.gameDir, setup, mo);
+    if (rep)
+        writePerfReport(*rep, run.perfReport, std::format("device {}, seed {:#x}, {} ticks, SDL video driver {}", renderer->deviceName(), setup.seed,
+                                                          run.offscreen.maxTicks, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?"), false);
     if (s.state() == net::State::Running) s.hangUp(net::nowMs());
     renderer.reset();
     return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
@@ -1518,7 +1589,8 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     g.selection.sides[1].kit = 1;
     g.selection.controllers.place(0, 0, 1, 0); // keyboard (device 0, type 1) on the home side
     g.seed = run.seed ? run.seed : std::uint32_t(SDL_GetTicksNS());
-    const gameplay::MatchSetup setup = gameplay::makeMatchSetup(g);
+    gameplay::MatchSetup setup = gameplay::makeMatchSetup(g);
+    if (run.tieBreak >= 0) setup.options.tieBreak = run.tieBreak; // 0x65EEEC: != 0 extra time + shoot-out on a draw
     log::info("match: {} v {}, seed {:#x}, {} min halves", g.data.teamName(std::size_t(run.home)), g.data.teamName(std::size_t(run.away)), setup.seed,
               setup.options.halfLengthMinutes);
     std::optional<perf::Report> report;
@@ -1530,11 +1602,11 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     }
     auto writeReport = [&](const render::Renderer& r) {
         if (!report) return;
-        report->notes = std::format("device {}, seed {:#x}, {} ticks, SDL video driver {}", r.deviceName(), setup.seed, run.offscreen.maxTicks,
-                                    run.windowed ? (SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?") : "none (offscreen)");
-        const std::string md = report->markdown();
-        writeFile(run.perfReport, std::vector<std::uint8_t>(md.begin(), md.end()));
-        log::info("perf report written to {}:\n{}", run.perfReport, md);
+        writePerfReport(*report, run.perfReport,
+                        std::format("device {}, seed {:#x}, {} ticks, {} min halves, tie-break {}, SDL video driver {}", r.deviceName(), setup.seed,
+                                    run.offscreen.maxTicks, setup.options.halfLengthMinutes, setup.options.tieBreak,
+                                    run.windowed ? (SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?") : "none (offscreen)"),
+                        !run.windowed);
     };
     if (!run.windowed) {
         auto renderer = render::createVulkanRenderer(cfg, settings);

@@ -73,7 +73,7 @@ gameplay checklist with results: [docs/GAMEPLAY_VALIDATION.md](docs/GAMEPLAY_VAL
 | `ui/`, `presentation/`, `renderer/`, `audio/`, `input/`, `platform/`, `net/` | Front end, match presentation, Vulkan renderer, audio, input, SDL3 platform, network play |
 | `app/` | `fifa99` executable |
 | `config/`, `launcher/`, `packaging/` | Shared settings, Qt launcher, install rules and packages |
-| `tools/` | Research/extraction tools (`f99-*`) |
+| `tools/` | Research, extraction, asset-explorer and animation-inspector tools (`f99-*`, [docs/TOOLS.md](docs/TOOLS.md)) |
 | `reverse/` | Ghidra scripts, evidence-backed function names, emulator oracles |
 | `tests/` | CTest executables (synthetic fixtures + checks against original files) |
 | `docs/` | Research, format specs, reverse-engineering notes, status ([docs/STATUS.md](docs/STATUS.md)) |

@@ -150,6 +150,7 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
 #include "f99/platform/window.hpp"
 #include "f99/config/settings.hpp"
 #include "f99/input/input.hpp"
+#include "f99/perf/perf.hpp"
 #include "match_play.hpp"
 
 #include <SDL3/SDL_events.h>
@@ -240,7 +241,20 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
     const auto config = config::load(config::defaultPath()).settings;
     input::Input input(config); // keyboard + gamepads (hot-plug events arrive in this loop too)
     std::uint64_t last = SDL_GetTicks();
-    while (!scene.fe().quitRequested()) {
+    std::optional<perf::Report> report;
+    if (!run.perfReport.empty())
+        report.emplace(std::format("front end {} windowed {}x{} {}", run.start, run.width, run.height,
+                                   settings.mode == render::PresentMode::Enhanced ? "enhanced" : "original"));
+    perf::Report* const rep = report ? &*report : nullptr;
+    double prevFrameStart = 0;
+    while (!scene.fe().quitRequested() && !(run.frames && rep && rep->frames() >= run.frames)) {
+        double cpu0 = 0;
+        std::uint64_t allocs0 = 0;
+        if (rep) {
+            const double t0 = perf::nowMs();
+            if (prevFrameStart > 0) rep->set(perf::M::FrameInterval, t0 - prevFrameStart);
+            prevFrameStart = t0, cpu0 = perf::threadCpuMs(), allocs0 = perf::threadAllocations();
+        }
         SDL_Event e;
         bool quit = false;
         auto [w, h] = window.pixelSize();
@@ -274,8 +288,11 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 pads.push_back(input.devices()[i].connected ? input.sample(input.devices()[i].id) : 0);
             scene.fe().setGamepadPads(std::move(pads));
         }
-        scene.fe().tick(std::uint32_t(now - last));
-        if (feAudio) feAudio->update(std::uint32_t(now - last));
+        {
+            perf::Scope t(rep, perf::M::Scene); // FE logic + jukebox; the composite build is added below
+            scene.fe().tick(std::uint32_t(now - last));
+            if (feAudio) feAudio->update(std::uint32_t(now - last));
+        }
         last = now;
         if (auto m = scene.fe().takeMatchRequest()) { // kick-off: play the match, then back to the front end
             logMatch(*m, scene.game());
@@ -310,7 +327,37 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             scene.fe().matchFinished(r.has_value());
             last = SDL_GetTicks();
         }
-        if (window.minimized() || !renderer->present(scene.frame(*renderer))) SDL_Delay(16);
+        if (window.minimized()) SDL_Delay(16);
+        else {
+            const render::Frame f = [&] {
+                perf::Scope t(rep, perf::M::Scene);
+                perf::AllocScope a(rep, perf::M::SceneAllocs);
+                return scene.frame(*renderer);
+            }();
+            bool shown;
+            {
+                perf::Scope t(rep, perf::M::Present);
+                perf::AllocScope a(rep, perf::M::PresentAllocs);
+                shown = renderer->present(f);
+            }
+            if (!shown) SDL_Delay(16);
+        }
+        if (rep) {
+            using perf::M;
+            const render::RenderStats s = renderer->stats();
+            rep->set(M::FrameCpu, perf::threadCpuMs() - cpu0), rep->set(M::Allocs, double(perf::threadAllocations() - allocs0));
+            rep->set(M::Draws, s.draws), rep->set(M::Record, s.recordMs), rep->set(M::StreamKB, double(s.streamBytes) / 1024.0);
+            if (s.gpuMs >= 0) rep->set(M::Gpu, s.gpuMs);
+            rep->set(M::ImageMB, double(s.imageBytes) / 1048576.0), rep->set(M::RssMB, perf::rssMB());
+            rep->endFrame();
+        }
+    }
+    if (rep) {
+        rep->notes = std::format("device {}, SDL video driver {}\n\n{}", renderer->deviceName(),
+                                 SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?", perf::threadCpuTable());
+        const std::string md = rep->markdown();
+        writeFile(run.perfReport, std::vector<std::uint8_t>(md.begin(), md.end()));
+        log::info("perf report written to {}:\n{}", run.perfReport, md);
     }
     renderer.reset();
     return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;

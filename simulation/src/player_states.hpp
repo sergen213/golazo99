@@ -111,7 +111,7 @@ int Team_nearestTargetToPoint(World& w, const Vec3& pt, int team, int skipSlot, 
 int Kick_execute(World& w, int pid);        // 0x4D07B0 owner: Simulation.SimPlayers.SpKick (pending) — EAX = player+0x190; release the armed kick, nonzero if kicked
 void Kick_arm(World& w, int pid);           // 0x4D0BB4 owner: Simulation.SimPlayers.SpKick (pending) — set pending bit, start kick anim (+0x1D0)
 void Kick_clearPending(World& w, int pid);  // 0x4D0770 owner: Simulation.SimPlayers.SpKick (pending) — clear +0x1E4 bits 2/3, drop ball.dribbler if it is pid
-void Player_executeKick(World& w, int pid, int code, std::int32_t ballY); // 0x4E3478 owner: Simulation.SimPlayers.SpKick (pending) — EDX code, EBX ball height
+void Player_executeKick(World& w, int pid, int code, std::int32_t ballY); // 0x4E3478 (kick.cpp) — EDX code, EBX ball height
 bool Player_hasPriorityOver(const World& w, int pid, int other); // 0x4BD0D0 owner: Simulation.SimPlayers (pending) — EDX other: other possessor / nearer / pid.countdown -> 1
 int Ball_firstStampAfter(const std::int16_t* stamps, int count, int frame); // 0x47701C owner: Simulation.SimBall (pending) — first stamps[i] > frame, else -1
 void Player_refreshSpeedCap(World& w, int pid);      // 0x4BBE30 owner: Simulation.SimPlayers (pending) — speedCap: human -> 0x4BBD84, AI by attr/phase
@@ -218,7 +218,7 @@ void Team_startWideRun_4DADE8(World& w, int team);  // 0x4DADE8 (mode 3 / state 
 // --- Simulation (kick.cpp) ---
 int Kick_plan(World& w, int pid, std::int32_t vec[4], int mode, int coordMode, const Vec3* target, std::int32_t lift,
               std::int32_t useHigh, Fixed spin, int kind, int animClass, std::int32_t a6, int animArg); // 0x4D0CFC
-void Player_executeKickDeferred(World& w, int pid, int code, std::int32_t ballY); // 0x4E3380 (untraced: pending)
+void Player_executeKickDeferred(World& w, int pid, int code, std::int32_t ballY); // 0x4E3380 (kick.cpp)
 void TeamAI_replanShot_4DCE94(World& w, int pid); // 0x4DCE94 AI shot re-plan at contact (team_ai_ball.cpp)
 
 // SimPorter2 keeper (player_states_keeper.cpp; planners 0x4BF830..0x4C2970 in keeper_ai.cpp).

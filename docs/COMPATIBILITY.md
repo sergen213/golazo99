@@ -43,3 +43,9 @@ welcome.
   Internet the host needs a reachable address (port forwarding or a VPN).
 * **Front-end video** needs FFmpeg's `eamad` decoder (bundled in the packages; from-source builds
   without FFmpeg skip the videos).
+* **No OpenGL backend** — the goal lists OpenGL as optional. Every Linux GPU driver that can run the game
+  already provides Vulkan 1.3: RADV, ANV, NVK and NVIDIA's own driver, plus lavapipe on the CPU. A
+  second backend would double the renderer code. It would also double the pixel-exact checks that
+  keep the original mode faithful (`visual_golden`, the Vulkan offscreen tests). That cost buys no
+  hardware the Vulkan path cannot already reach. The renderer interface (`docs/RENDERER.md`) does not
+  rule out adding one later.

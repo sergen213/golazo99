@@ -30,7 +30,7 @@ namespace {
 
 constexpr const char* kUsage =
     "usage: fifa99 [--scene frontend|match|match-demo|pitch|ui (default frontend: the game)] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
-    "              [--home N --away N --seed N --half 0..6 --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
+    "              [--home N --away N --seed N --half 0..6 --tie-break N --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
     "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
     "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa] [--msaa 1|2|4|8] [--render-scale F] [--aa off|fxaa]\n"
     "              [--filter nearest|bilinear|trilinear|aniso] [--anisotropy N] [--shadows on|off] [--shadow-res N]\n"
@@ -50,7 +50,8 @@ constexpr const char* kUsage =
     "  --scene frontend: the MLTIPLYR lobby uses --net-port and asks each --net-join ADDR[:PORT] directly;\n"
     "  fe-script steps sleep:MS / waitmatch:MS tick in real time (waitmatch stops at a kick-off request).\n"
     "  profiling (docs/PERFORMANCE.md): --scene match --perf-report out.md [--present fifo|mailbox|immediate]\n"
-    "  (windowed with --smoke --match-ticks N; offscreen renders + reads back every tick).\n";
+    "  (windowed with --smoke --match-ticks N; offscreen renders + reads back every tick; also with --net-host/--net-join);\n"
+    "  --scene frontend --perf-report out.md --frames N profiles N windowed front-end frames (--fe-start SCREEN).\n";
 
 std::uint32_t parseUint(std::string_view s) {
     std::uint32_t v = 0;
@@ -133,6 +134,7 @@ int run(int argc, char** argv) {
         else if (a == "--away") matchRun.away = std::stoi(std::string(next()));
         else if (a == "--seed") matchRun.seed = std::uint32_t(std::stoul(std::string(next()), nullptr, 0));
         else if (a == "--half") matchRun.halfIndex = std::stoi(std::string(next()));
+        else if (a == "--tie-break") matchRun.tieBreak = std::stoi(std::string(next())); // != 0: extra time + shoot-out on a draw
         else if (a == "--match-ticks") matchRun.offscreen.maxTicks = std::stol(std::string(next())), matchOffscreen = true;
         else if (a == "--match-input") matchRun.offscreen.inputScript = next();
         else if (a == "--match-audio") matchRun.offscreen.audioWav = next();
@@ -218,7 +220,7 @@ int run(int argc, char** argv) {
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
     if (scene == "frontend")
         return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen, matchOffscreen ? matchRun.offscreen.maxTicks : -1,
-                                 matchRun.netPort, feJoin},
+                                 matchRun.netPort, feJoin, matchRun.perfReport, frames},
                                 cfg, settings);
     if (scene == "match") {
         matchRun.gameDir = gameDir;

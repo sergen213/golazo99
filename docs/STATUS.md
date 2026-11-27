@@ -1,6 +1,6 @@
 # Project status
 
-Full suite: `ctest --test-dir build` → 55/55 pass with `F99_GAME_DIR` set (CD tree), `F99_ORIGINALS_DIR`
+Full suite: `ctest --test-dir build` → 80/80 pass (2026-11-27) with `F99_GAME_DIR` set (CD tree), `F99_ORIGINALS_DIR`
 set and `F99_ORACLE_PYTHON` pointing at a Python with unicorn + pefile (otherwise `test_sim_oracle`
 skips). Details per area live in the linked docs.
 
@@ -13,7 +13,7 @@ skips). Details per area live in the linked docs.
 | Vulkan 1.3 renderer, SDL3 platform, original/enhanced modes, Hor+ widescreen | validation-clean tests | `docs/RENDERER.md` |
 | Match presentation: stadium, pitch lines, kitted skinned animated players, ball, 8 cameras, HUD, RGB565 original mode | `fifa99 --scene match`, visual_golden | `docs/MATCH_RENDERING.md` |
 | Match simulation: exact port; whole `Sim_advance` byte-identical to the exe for 15000 ticks under the unicorn differential oracle, including human input on one/two controllers per team and training drills; deterministic full matches with restarts, fouls, cards, both periods | test_sim_oracle*, test_sim_full_match, test_sim_determinism, `f99-simrun` | `docs/SIMULATION_STATUS.md` |
-| Playable match: FE kick-off → 30 Hz sim with live input/rendering/audio/pause → full time → result ingested → back to FE | test_matchplay; offscreen FE run to full time (0-2, tick 20020) | `docs/MATCH_PLAY.md` |
+| Playable match: FE kick-off → 30 Hz sim with live input/rendering/audio/pause → full time → result ingested → back to FE | test_matchplay; offscreen FE run to full time (1-1, tick 16816; docs/GAMEPLAY_VALIDATION.md R1) | `docs/MATCH_PLAY.md` |
 | Cut-scenes (AISCRIPT VM, 139 scripts, script camera), auto replay, instant replay screen, highlight save/load | test_aiscript, test_replay*, test_highlight | `docs/REPLAY_CUTSCENES.md` |
 | Front end: 148 screens; friendly, league/cup/custom/Dream League seasons, team management + tactics into matches, transfers, user tables, load/save, original `game%04d.sav` import/export (exe checksum + RefPack accept it under oracle), credits, FE video/music/SFX | test_frontend_* | `docs/FRONTEND.md` |
 | Local multiplayer (multiple controllers per side) and UDP lockstep network play from the MLTIPLYR lobby or `--net-host/--net-join` (original IPX/serial/modem protocol documented) | test_net, test_net_match, net_two_process, net_frontend_two_process_* | `docs/reverse/NETWORK.md`, `docs/NETWORK_PROTOCOL.md` |
@@ -26,9 +26,6 @@ skips). Details per area live in the linked docs.
 | Visual regression vs original captured headless under Wine (research only) | visual_golden | `docs/VISUAL_REGRESSION.md` |
 
 ## Partial / open
-- Front end: results/charts layouts, TM row formatters, bracket scrolling; see `docs/FRONTEND.md`.
-- Simulation: one long-match divergence vs exe (teams 0/1, seed 9, 45-min halves, tick 84107)
-  (`docs/SIMULATION_STATUS.md`).
 - Match audio is the sim's commentary sink (`DirectorSink`, `docs/MATCH_AUDIO.md` "Commentary sink"): one rand
   stream (w.rand2) shared with the sim detectors, exact speech duck / channel factor, cents → rate table, camera
   listener / pan for ball sounds, kick / thud / bounce / substitution sounds, carrier naming 0x505268, chants,

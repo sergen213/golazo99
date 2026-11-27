@@ -26,3 +26,6 @@ tests/test_highlight.cpp
 tests/test_launcher_ui.cpp
 tests/test_platform_paths.cpp
 tests/test_vulkan_assets.cpp
+tools/common/explore.hpp
+tools/explorer/main.cpp
+tests/test_tools.cpp

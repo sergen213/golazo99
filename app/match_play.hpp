@@ -201,6 +201,8 @@ private:
     std::unique_ptr<audio::match::Director> director_;
     std::unique_ptr<audio::match::Player> audioPlayer_;
     std::unique_ptr<audio::match::DirectorSink> sink_;
+    struct TimedSink; // forwards to sink_, timing the Director work inside the sim tick (perf::M::Commentary)
+    std::unique_ptr<TimedSink> timedSink_;
 };
 
 // Human bindings for MatchSetup::controllers of machine 0 (local play; key = index into in.devices()): assigns the
@@ -256,6 +258,7 @@ struct MatchSceneRun {
     int home = 110, away = 69;
     std::uint32_t seed = 0;      // 0 = from the clock
     int halfIndex = -1;          // options +0x23 half length index 0..6 (-1 = options value)
+    int tieBreak = -1;           // DAT_0065EEEC (sim::Options::tieBreak) for the friendly; -1 = setup default
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool windowed = true, fullscreen = false, audio = true;
     MatchOffscreen offscreen;
@@ -287,6 +290,6 @@ int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::Controll
 // ("<tick> <slot> <bits hex>"), `maxTicks` ticks (0 = full time). Returns the final sim::stateHash (nullopt on
 // hang-up / desync).
 std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay::MatchSetup& setup, const std::filesystem::path& gameDir,
-                                                 long maxTicks, const std::string& inputScript);
+                                                 long maxTicks, const std::string& inputScript, perf::Report* perf = nullptr);
 
 } // namespace f99::app

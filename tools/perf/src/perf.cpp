@@ -1,10 +1,15 @@
 #include "f99/perf/perf.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <format>
+#include <fstream>
 #include <ctime>
+#include <fcntl.h>
 #include <new>
+#include <unistd.h>
 
 // ------------------------------------------------------------------ allocation counting
 // Replacement global operator new/delete (malloc/free underneath, like libstdc++'s defaults) that
@@ -78,13 +83,63 @@ double threadCpuMs() {
     return double(ts.tv_sec) * 1e3 + double(ts.tv_nsec) / 1e6;
 }
 
+double rssMB() {
+    const int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return -1;
+    char buf[128];
+    const ssize_t n = ::read(fd, buf, sizeof buf - 1);
+    ::close(fd);
+    if (n <= 0) return -1;
+    buf[n] = 0;
+    unsigned long size = 0, resident = 0;
+    if (std::sscanf(buf, "%lu %lu", &size, &resident) != 2) return -1;
+    return double(resident) * double(::sysconf(_SC_PAGESIZE)) / 1048576.0;
+}
+
+std::string threadCpuTable() {
+    struct Row {
+        std::string name;
+        double ms = 0, lifeMs = 0;
+        int n = 0;
+    };
+    std::vector<Row> rows;
+    const double tick = double(::sysconf(_SC_CLK_TCK));
+    double uptime = 0;
+    if (std::FILE* u = std::fopen("/proc/uptime", "r")) {
+        if (std::fscanf(u, "%lf", &uptime) != 1) uptime = 0;
+        std::fclose(u);
+    }
+    std::error_code ec;
+    for (const auto& e : std::filesystem::directory_iterator("/proc/self/task", ec)) {
+        std::ifstream f(e.path() / "stat");
+        std::string s((std::istreambuf_iterator<char>(f)), {});
+        const auto l = s.find('('), r = s.rfind(')');
+        if (l == std::string::npos || r == std::string::npos) continue;
+        // fields after ") ": state(3) .. utime(14) stime(15) .. starttime(22)
+        unsigned long ut = 0, st = 0;
+        unsigned long long start = 0;
+        if (std::sscanf(s.c_str() + r + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu %*d %*d %*d %*d %*d %*d %llu", &ut, &st, &start) != 3) continue;
+        std::string name = s.substr(l + 1, r - l - 1);
+        auto it = std::ranges::find(rows, name, &Row::name);
+        if (it == rows.end()) rows.push_back({name}), it = rows.end() - 1;
+        it->ms += double(ut + st) / tick * 1e3, ++it->n;
+        it->lifeMs += std::max(0.0, uptime - double(start) / tick) * 1e3;
+    }
+    std::ranges::sort(rows, std::greater{}, &Row::ms);
+    std::string out = "thread CPU (live threads, since each started; resolution 1 clock tick):\n\n| thread | count | alive s | CPU s | load % |\n|---|---:|---:|---:|---:|\n";
+    for (const Row& r : rows)
+        out += std::format("| {} | {} | {:.1f} | {:.2f} | {:.2f} |\n", r.name, r.n, r.lifeMs / 1e3, r.ms / 1e3, r.lifeMs > 0 ? 100.0 * r.ms / r.lifeMs : 0.0);
+    return out + "\n";
+}
 namespace {
 
 constexpr const char* kNames[] = {"frame interval (ms)", "frame CPU (ms)",     "sim ticks / frame",  "sim tick (ms)",       "audio (ms)",
                                   "snapshot + camera (ms)", "scene build (ms)", "present (ms)",       "  record cmds (ms)",  "GPU frame (ms)",
                                   "draw calls",          "pipeline binds",     "descriptor binds",   "heap allocs / frame", "heap KB / frame",
                                   "  allocs in scene build", "  allocs in present",
-                                  "streamed KB / frame", "image memory (MB)",  "buffer memory (MB)", "audio latency (ms)"};
+                                  "streamed KB / frame", "image memory (MB)",  "buffer memory (MB)", "audio latency (ms)",
+                                  "  commentary in sim tick (ms)", "  audio player (ms)", "replay record (ms)", "replay step (ms)", "resident memory (MB)",
+                                  "net latency submit->exec (ms)", "net queued records", "net stalled ticks"};
 static_assert(std::size(kNames) == std::size_t(M::Count));
 
 double pct(const std::vector<double>& sorted, double p) {
@@ -96,7 +151,8 @@ double pct(const std::vector<double>& sorted, double p) {
 } // namespace
 
 Report::Report(std::string l, std::size_t reserveFrames) : label(std::move(l)) {
-    for (auto& s : series_) s.reserve(reserveFrames);
+    // resize + clear: the pages are touched now, so recording does not grow the resident memory it measures
+    for (auto& s : series_) s.resize(reserveFrames), s.clear();
 }
 
 void Report::endFrame() {
@@ -108,7 +164,7 @@ void Report::endFrame() {
 }
 
 std::string Report::markdown() const {
-    std::string out = std::format("### {}\n\n{}{}frames: {}\n\n| metric | n | mean | p50 | p95 | p99 | max |\n|---|---:|---:|---:|---:|---:|---:|\n",
+    std::string out = std::format("### {}\n\n{}{}frames: {}\n\n| metric | n | sum | mean | p50 | p95 | p99 | max |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
                                   label, notes, notes.empty() ? "" : "\n\n", frames_);
     for (std::size_t i = 0; i < kN; ++i) {
         if (series_[i].empty()) continue;
@@ -116,8 +172,23 @@ std::string Report::markdown() const {
         std::ranges::sort(s);
         double sum = 0;
         for (double v : s) sum += v;
-        out += std::format("| {} | {} | {:.3f} | {:.3f} | {:.3f} | {:.3f} | {:.3f} |\n", kNames[i], s.size(), sum / double(s.size()), pct(s, 50), pct(s, 95),
-                           pct(s, 99), s.back());
+        out += std::format("| {} | {} | {:.1f} | {:.3f} | {:.3f} | {:.3f} | {:.3f} | {:.3f} |\n", kNames[i], s.size(), sum, sum / double(s.size()), pct(s, 50),
+                           pct(s, 95), pct(s, 99), s.back());
+    }
+    // Memory over the run (leaks / growth): resident MB at every tenth of the recorded frames.
+    if (const auto& rss = series_[std::size_t(M::RssMB)]; !rss.empty()) {
+        out += "\nresident memory over the run (MB at 0 %, 10 %, .. 100 % of the frames):";
+        for (int k = 0; k <= 10; ++k) out += std::format(" {:.1f}", rss[(rss.size() - 1) * std::size_t(k) / 10]);
+        out += "\n";
+    }
+    // Spikes the percentiles hide: the eight largest samples of the per-tick work.
+    for (const M m : {M::Sim, M::Audio, M::AudioPlayer, M::Scene, M::FrameCpu}) {
+        std::vector<double> s = series_[std::size_t(m)];
+        if (s.size() < 100) continue;
+        std::ranges::sort(s, std::greater{});
+        out += std::format("\nlargest {}:", kNames[std::size_t(m)]);
+        for (std::size_t k = 0; k < 8; ++k) out += std::format(" {:.2f}", s[k]);
+        out += "\n";
     }
     // Pacing: frame intervals bucketed around common refresh periods.
     const auto& fi = series_[std::size_t(M::FrameInterval)];

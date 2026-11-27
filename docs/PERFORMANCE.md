@@ -167,7 +167,8 @@ Not changed, as measured:
 
 ## Not covered
 
-- Full matches (half time, extra time, penalties): the sim does not reach full time yet (docs/MATCH_PLAY.md).
+- Full matches (half time, extra time, penalties): matches reach full time (docs/MATCH_PLAY.md,
+  docs/GAMEPLAY_VALIDATION.md), but a whole match has not been profiled; the numbers above are per frame.
 - Replays and cut-scenes, network play, and the front end.
 - Startup and asset loading beyond the prewarm. `perf`/`heaptrack` call graphs (tools unavailable).
 

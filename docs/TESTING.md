@@ -74,6 +74,7 @@ docker run --rm --privileged -v "$PWD:/src:ro" archlinux:latest bash -c '
 | test_sim_oracle, _drill0..3, _input1..3, _inputdrill | the whole simulation tick byte-identical to the executable under unicorn (AI match, 4 drills, human input on one/two controllers per team) | game, exe, unicorn |
 | test_platform_paths, test_renderer_layout | XDG paths; pillarbox/Hor+ layout, FOV, sprite batching | — |
 | test_vulkan_offscreen, test_vulkan_resources, test_vulkan_assets, fifa99_window_smoke | headless rendering pixel checks, resource lifetimes, original-asset scenes, window path with swapchain recreation/fullscreen toggles; all with validation layers, failing on any message | Vulkan (+ game) |
+| test_tools, tool_explorer_view/_term/_ls, tool_anim_render_gif/_png, tool_anim_compare(_self) | GIF encoder (decoded back by an independent LZW decoder), ANSI preview, contact sheet, tree/BIG version compare; CD vs official patch folder; `f99-asset-explorer` and `f99-anim-inspect` CLIs on original files ([TOOLS.md](TOOLS.md)) | — / game (+ originals) |
 | visual_golden | golden renders of front-end screens and the 8 match cameras (decoded-pixel hashes) | game, Vulkan, numpy/Pillow |
 
 Gameplay checklist with results: [GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md).
@@ -84,7 +85,8 @@ Gameplay checklist with results: [GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md
 
 | Run | Result |
 |---|---|
-| `build-rel` Release, `F99_GAME_DIR` + `F99_ORIGINALS_DIR` + unicorn | **70/70 pass** (61 + the 9 oracle tests run separately with `F99_ORACLE_PYTHON`; nothing skipped) |
+| `build-rel` Release, `F99_GAME_DIR` + `F99_ORIGINALS_DIR` + unicorn (`F99_ORACLE_PYTHON`), 2026-11-27 | **80/80 pass**, nothing skipped (includes the 9 oracle tests and the 8 tools tests); 190 s with `-j10` |
+| same build, 0.2.0 (2026-11-26) | 70/70 pass |
 | `packaging/release.sh` inside `.github/scripts/package.sh` (fresh configure, `F99_GAME_DIR`) | 70 tests: 61 pass, 9 oracle skipped (no unicorn configured there); AppImage + tar.gz built |
 | `packaging/smoke.sh` (empty HOME, user files) | pass: checksums, bundled libraries, self-tests, discovery of `~/Games/FIFA 99`, *Europe CD 1.0, playable*, front-end + match renders (portable original mode, AppImage enhanced 16:9), match WAV |
 | CI in `archlinux:latest` (Docker), no game data | format: 27 files clean; GCC + ASan/UBSan: 68/68 pass (48 skipped: game data/exe); Clang + ASan/UBSan: same; clang-tidy subset: 51 files clean; packaging: validation, 68/68, packages, smoke test pass |

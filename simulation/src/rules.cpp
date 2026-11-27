@@ -1654,9 +1654,6 @@ bool scriptDone(const World& w) {
 bool framesAbove(const World& w, int v) { return static_cast<u32>(w.match.seqFrames) > static_cast<u32>(v); }
 
 // Substitution queue 0x66E586 + t*0x2C: pending substitutions (squad.cpp).
-// 0x46CDE0: season/competition bookkeeping at full time outside friendlies (game modes != 0/6).
-void untraced_Competition_fullTime_46CDE0(World&) {}
-
 // 0x471FD4: substitution between restarts; 1 = a substitution is being made. The leaving player
 // walks off in state 0x186, which carries the substitution out (Team_removeInjured_49F684) and clears
 // flag 4. Trigger 0xC fires at the first substitution of a run (0x581050); its immediate handler 0x41BC50
@@ -1760,8 +1757,8 @@ void seq9PeriodEnd(World& w) { // 0x4723F8
         SeqTrigger_fire(w, 9);   // 0x47248C
         w.emit(EventType::PeriodEnd, m.endTeam, -1, m.nextPhase, m.periodType);
         if (m.nextPhase == 0x10 || m.nextPhase == 0x11) w.emit(EventType::MatchEnd, m.endTeam, -1, m.score[0], m.score[1]);
-        if (w.opt.gameMode != 0 && w.opt.gameMode != 6 && (m.phase == 0x10 || m.phase == 0x11))
-            untraced_Competition_fullTime_46CDE0(w);
+        // 0x4724B9..0x4724CE: outside friendlies (modes 0 / 6), at match end (phase 0x10 / 0x11), the exe calls
+        // 0x46CDE0, which is the bare `ret` (byte C3) closing 0x46CC44's epilogue: no effect, so nothing to port.
         seqNext(m);
         return;
     case 1:

@@ -66,6 +66,9 @@ struct FrontEndRun {
     // MLTIPLYR network game: UDP port (--net-port) and host addresses asked directly (--net-join, repeatable).
     std::uint16_t netPort = 0x452;
     std::vector<std::string> netJoin;
+    // --perf-report (docs/PERFORMANCE.md): windowed per-frame profile written here; `frames` > 0 stops after that many.
+    std::string perfReport;
+    std::uint32_t frames = 0;
 };
 // `fifa99 --scene frontend`: windowed interactive front end, or scripted offscreen screenshots.
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings);

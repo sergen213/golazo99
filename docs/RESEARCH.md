@@ -3,7 +3,7 @@
 Sources: game CD (`FIFA 99 (Europe) (En,Fr,De,Es,Nl,Pt,Sv)`), installed RIP copy, official patch
 archive, GALAH Direct3D patch 1.03 + its PDF, the scanned English manual (OCR), `readme.txt`
 (10/23/98), SuiMachine/FIFA99-Installer (Inno Setup script), My Abandonware listing.
-PCGamingWiki was behind a Cloudflare challenge at research time (not read; noted, not retried).
+PCGamingWiki `FIFA_99` page (wikitext read 2026-11-27 through the MediaWiki API; summary in the last section).
 
 ## Releases and executables (confirmed by inspection)
 | File | Size | Notes |
@@ -71,3 +71,42 @@ Mouse-driven front end; joysticks only in match and controller select.
 ## Graphics
 Software renderer at 640×480 (in exe, with screen-size and detail hotkeys) plus THRASH
 hardware drivers. Patched D3D/Glide drivers allow up to 1024×768. Widescreen did not exist.
+
+## PCGamingWiki (read 2026-11-27)
+Fetched as wikitext with `api.php?action=parse&page=FIFA_99&prop=wikitext` (the HTML page is behind a
+Cloudflare challenge). These are community claims, recorded as they were found. The notes say where
+they agree with what this project inspected, or where they differ.
+
+- **Release:** developed by EA Canada. Released 11 Nov 1998 (North America 18 Nov 1998), with Europe and Japan
+  in 1999. The Japanese title is *FIFA 99: Europe League Soccer*.
+- **Copy protection:** an oversized disc whose lead-out is shortened and used for data. The CD exe is
+  separately Petite-packed with the EA CMS check (above). The port only reads files that were already
+  extracted, so neither affects it.
+- **Patch:** the wiki names the latest official patch "1.11" and says it adds Voodoo² SLI and Banshee support.
+  This matches the patch's `epreadme.txt` and the GALAH PDF (above). The project's docs and the Validate
+  manifest call the same `fifa99patch.exe` "patch 1.1" (docs/GAMEDATA.md). Both names refer to one file
+  set, identified by SHA-256.
+- **Renderers:** software, Direct3D 5 and Glide (THRASH drivers). On modern Windows the wiki recommends nGlide
+  (`voodoo2a.dll` copied into `thrash/`, plus a `fifa99.reg`) or dgVoodoo2. The port replaces all of these
+  with its Vulkan renderer (docs/RENDERER.md).
+- **Configuration and saves:** settings are kept under `HKLM\SOFTWARE\(WOW6432Node\)EA SPORTS\FIFA 99`.
+  The wiki lists the same keys as the installer script above, plus `DisplayName` and a `1.0\Language`
+  subkey (dword 1), with defaults `Thrash Driver` = `softtri` and `Thrash Resolution` = `640x480`. Saves
+  are in `<game>\USER`. The port does not use the registry: it keeps its own `settings.ini`, and the
+  launcher converts USER saves (docs/INSTALL.md).
+- **Video:** 640×480 only in the shipped exe. There is no widescreen, anti-aliasing or anisotropic
+  filtering. Vsync is on in D3D and software modes, and Glide is capped at 63 fps. The higher
+  resolutions of the GALAH patch are above. The port's original mode keeps 640×480 and 4:3; the
+  enhanced mode adds Hor+ widescreen (docs/RENDERER.md).
+- **Input:** keys cannot be remapped in game, the mouse works in menus only, and controllers are supported.
+  The port adds rebinding on the launcher's Controls page (docs/INSTALL.md).
+- **Audio:** separate volume controls and surround (Dolby Digital per the box art). The main theme is
+  "The Rockafeller Skank" (Fatboy Slim).
+- **Localisation:** the interface is in English, Dutch, French, German, Brazilian Portuguese, Spanish and
+  Swedish. Voice audio is in English, Brazilian Portuguese and Spanish.
+- **Multiplayer:** local and LAN only, with no online service. The port's UDP play is described in
+  docs/NETWORK_PROTOCOL.md.
+- **64-bit Windows:** the stock installer fails. The wiki suggests the SuiMachine installer (above), a
+  manual install, or a compatibility profile for freezes while loading. None of this applies to the
+  native port.
+- **Minimum requirements:** Windows 95/98, Pentium 133, 16 MB RAM, 130 MB disk, SVGA.

@@ -96,12 +96,8 @@ Untraced or presentation:
 Ported by Simulation, exact:
 - Kick_clearPending 0x4D0770, Kick_execute 0x4D07B0 (auto curl, mode dispatch, control transfer), Kick_arm 0x4D0BB4.
 - Kick_planToPoint 0x4D0BF0, Kick_setRequestParams 0x4D0C68, Kick_plan 0x4D0CFC (all 17 animation classes; tables 0x58B158/0x58B180/0x58B1A8/0x58B1D0), Kick_setAnimParams 0x4D1708.
-
-Not ported:
-- **Player_executeKickDeferred 0x4E3380** (pending declaration only).
-- **Player_executeKick 0x4E3478** (kick code table, receiver finder 0x4E4D8C, direction kick 0x4E3D88).
-- **Player_requestKick 0x4E28CC**.
-- **Player_onAnimContact 0x4BDF38**.
+- Player_executeKick 0x4E3478 (kick code table, aim helpers 0x4E3D88..0x4E4D8C incl. the receiver finder),
+  Player_executeKickDeferred 0x4E3380, Player_onAnimContact 0x4BDF38 (kick.cpp); Player_requestKick 0x4E28CC (input.cpp).
 
 ## Rules, clock, state machine (src/rules.cpp)
 
@@ -117,8 +113,9 @@ Restart sequences (queue 0x6675BC, handler table 0x581008):
 - MatchSeq_push 0x471F78, clear 0x471FA8, startNext 0x472344, reset (sequence part of 0x46F2EC): exact.
 - All 16 handlers are ported with frame-exact waits: 1 0x4722E4, 2 0x472244, 3 0x4720A4, 4 0x472ED8, 5 0x4732A8 (card bits 0x4D0338), 6 0x4736F8, 7 0x472C38, 8 0x4727B4, 9 0x4723F8, 10 0x473D5C, 11 0x473F84, 12 0x4737FC, 13 0x473834, 14 0x473938, 15 0x472A08, 16 0x474094.
 - Cut-scene scripts run through the ported AISCRIPT engine (`simulation/src/aiscript.cpp`): `CutScene_playForEvent` 0x4643F0 selects and starts a script, `CutScene_isReady` 0x46520C / `CutScene_playerReady` 0x465294 wait for it, and `SeqTrigger_busy` 0x474A44 is exact (handlers 0x4678DC / 0x4680F4 / 0x46810C).
-- Camera, referee movement (0x4CB7FC/0x4CB904 on object 0x66764C), whistles, replay and commentary are dropped.
-- Sequences 13/14 wait for the camera to settle (`[0x6676A0] <= 0x20`); without a modelled camera this counts as settled.
+- Whistles, replay and the camera are presentation. The referee movement (0x4CB7FC / 0x4CB904 on object 0x66764C)
+  is ported (motion.cpp; see "Referee, squad, motion"), and sequences 13/14 wait for the referee's M+0x54
+  (0x6676A0) <= 0x20. Commentary runs in the sim (see "Commentary detectors").
 
 Untraced:
 - (The substitution queue is ported: squad.cpp, sheet +0x22/+0x24/+0x26. It is filled by the AI 0x453E58, by injuries
@@ -126,7 +123,8 @@ Untraced:
   at restarts by seq 4's 0x471FD4, which fires trigger 0xC once per run of substitutions (0x581050), and
   carried out by states 0x186/0x187 with triggers 0xD/0xE/0xF.)
 - (`CutScene_pickEndScript` 0x46549C is ported in aiscript.cpp.)
-- `untraced_Competition_fullTime_46CDE0`.
+- (0x46CDE0, called at match end outside friendlies (0x4724CE), is the bare `ret` closing 0x46CC44's epilogue:
+  nothing to port. Competition results come from the front end's own full-time code, not from the sim.)
 - (The training module 0x46D420..0x46DD5C is ported in training.cpp: drill set-up 0x46D420 (block zeroing, team
   set-up 0x46DCEC with descriptors 0x580E60/0x580EAD and 0x4A0074, pad rebinding, human side 0x66742C), restart
   0x46D570, history 0x46D658, spots 0x46D704/0x46D7BC/0x46D83C, scoring 0x46D9A8/0x46DA18, deferred warp
@@ -134,7 +132,7 @@ Untraced:
   `SimRunner::startTrainingDrill` (f99-simrun `--drill T,N0,N1,K0,K1`) is the PMOBJEC/PMPAUST entry point.
   0x46D2C8/0x46D314 (result helpers for the competition/commentary code) are not called by the sim.)
 - (The set-piece aim helpers 0x44C3E0/0x44C560/0x44C5B4 are ported in input.cpp; item 33 lists their triggers.)
-- Referee position 0x667668: `Referee_posI` is still pending.
+- (Referee position 0x667668 is `Referee_posI` = the referee movement object's posI, rules.cpp.)
 
 ## Teams, formations, team AI (src/formation.cpp, team.cpp, ai.cpp, team_phase.cpp; formats/gen4tbls)
 
@@ -145,7 +143,7 @@ Ported by SimTeamAI; see its function table in the git history and the header co
 - Marking and pressing: 0x4D2644, 0x4D2F24, 0x4D35AC, 0x4D2A44, 0x4D39E4, 0x4D3DBC, the offside trap and press 0x4DA3C4/0x4DA670, the phase set-ups 0x452D10…
 
 Untraced:
-- `untraced_PlayerAttr_478CBC`.
+- (PlayerAttr 0x478CBC is ported as PlayerAttr_raiseSpecial_478CBC, player.cpp.)
 - The front-end squad reduction and tag matching 0x524890/0x524DD4/0x5246EC/0x522EA4.
 - The 0x49EBCC tail calls.
 
@@ -328,7 +326,7 @@ Verified identical:
 Masked or pinned, each with its reason in the source:
 - kick.vec.angle: Kick_planToPoint 0x4D0BF0 hands the caller's EDX record to Kick_plan, which copies 4 dwords.
   The 4th is whatever follows each caller's 3-dword record, and nothing reads it.
-- match.skillPlayer: cleared by the possession-stats tracker 0x46A9C4 (presentation, not ported); no sim code reads it.
+- match.skillPlayer: cleared by the possession tracker 0x46A9C4 and read by the touch detector (commentary.cpp).
 - State309 0x541468 target local [esp+0x1C]: an uninitialised stack read on the "opponent in 0x304" path.
   The port uses {0,0,0} (`untraced_staleTarget_541468`) and the oracle writes the same value into the exe frame.
 - State201 step 6 0x53991C: kick kinds 5..11 pass the never-written record [ebp-0x40] to Kick_planToPoint

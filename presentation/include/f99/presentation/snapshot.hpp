@@ -50,6 +50,11 @@ struct PlayerView {
     std::array<ExePose, 2> pose{};
     std::int32_t bodyScale = 0x10000; // 16.16: player +0xB0 when +0xB4 is set, else 1.0 (0x468220)
     bool visible = true;
+    // Indicator_drawGroundMarker 0x412D34 inputs: the controller marker's brightness in percent,
+    // max(25, 100 - fatigue) with fatigue = attr[0x3E] * 100 / attr[0x3D] (0x478FF8), 25 when injured
+    // (attr +0x40 bit 0); `ring` = player +0x22C bit 21 (render flag 0x200: blinking spb0 ring).
+    std::uint8_t markerShade = 100;
+    bool ring = false;
 };
 
 struct BallView {
@@ -93,6 +98,10 @@ struct DirectorView {
     glm::ivec3 penSpot[2]{};          // 0x666E5C / 0x666E68 (0x65F398 / 0x65F3A4)
     int frames = 2;                   // DAT_0065F1E0 60 Hz frames of the tick
     int frameCounter = 0;             // DAT_0065F1D4
+    int teamSide[2] = {0, 1};         // 0x666E24 / 0x666E28: team +4 attack side (0x65A2D4 / 0x65A69C)
+    int possessorSide = 0;            // 0x666ED8: possessor's team side (stale like possessorPos)
+    bool lastToucherValid = false;    // 0x666F40: DAT_0066846C != 0
+    int lastToucherSide = 0;          // 0x666F44: last toucher's team side
 };
 
 struct HudView {
@@ -103,6 +112,30 @@ struct HudView {
     std::array<int, 2> controlled{-1, -1}; // player index controlled by user 1 / 2 (indicator arrows)
     // Options defaults 0x44E294: Radar (+0x2A, 0x633014) and Player Numbers (+0x2B, 0x633015) off.
     bool radar = false, scoreboard = true, numbers = false;
+    // Visual Indicators option (+0x29, 0x633013, default on, 0x44E294): enables the off-ball runner marker.
+    bool indicators = true;
+    // DAT_0057BA64: ground markers and off-screen arrows are drawn (0 in replays and cut-scenes, 0x411FA1).
+    bool markers = true;
+    // Blinking main marker (0x412D9F): team+0x1B8 (team 0, else team 1) when that player is human controlled.
+    int keyPlayer = -1;
+    // spt3 highlight (render flag 0x80): DAT_0065F29C, the IGT off-ball runner (Indicators option only).
+    int highlight = -1;
+    // 100 Hz timer DAT_0065FAA4 (MatchLoop_tickTimerCallback 0x41B704 counts it): the markers' 20-count blinks.
+    std::uint32_t timer100 = 0;
+};
+
+// Set-piece aim (block 0x632F20..0x632F30, SetPiece module 0x44C3E0 / 0x44C7F4): SetPiece_drawAimArrow
+// 0x4021E8 (shadow arroshad.pc) and 0x402348 (3darrow.pc) draw it while DAT_00632F20 is set; the target
+// crosshair tgt<controller> (0x4133D4) marks the aim point 0x65F2C4 while the set-piece mode 0x65F2B8 is 3.
+struct AimView {
+    bool on = false;          // DAT_00632F20 != 0 (aiming player)
+    int angle = 0;            // DAT_00632F24, 1024 per turn
+    int spin = 0;             // DAT_00632F28, -0xAB..0xAB
+    int loft = 0;             // DAT_00632F2C
+    int power = 0;            // DAT_00632F30, 16.16
+    bool target = false;      // DAT_0065F2B8 == 3
+    glm::ivec3 targetPos{};   // DAT_0065F2C4..CC
+    int targetSprite = 0;     // tgt<n>: the ball possessor's controller (4 = remote), else 0
 };
 
 struct MatchSnapshot {
@@ -119,6 +152,7 @@ struct MatchSnapshot {
     HudView hud;
     int phase = 9; // match phase DAT_0065F22C (0 = kick-off waiting, 9 = in play); gates the camera's possession lead
     DirectorView dir;
+    AimView aim;
 };
 
 // Game pitch dimensions for a size index (Pitch_setDimensions 0x455930): {width (x), length (z)}.
