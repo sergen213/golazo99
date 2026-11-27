@@ -12,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.4.1)
+## Features (0.4.2)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,

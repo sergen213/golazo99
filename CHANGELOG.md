@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.4.2 — 2026-11-27
+
+### Fixed
+- Building with Clang failed in the Vulkan renderer (frame-generation presenter destroyed while its type was
+  still incomplete); GCC accepted it.
+
+### Changed
+- Continuous integration runs on the project's Gitea server (Node set up in the Arch job containers,
+  `upload-artifact@v3`); the launcher metainfo lists homepage and bug-tracker URLs.
+
 ## 0.4.1 — 2026-11-27
 
 ### Fixed

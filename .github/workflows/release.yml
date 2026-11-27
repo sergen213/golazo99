@@ -1,11 +1,9 @@
 name: Release
-# Tag push (v*): packaging validation, clean Release build, tests, AppImage + portable archive,
-# SHA256SUMS, smoke test from an empty HOME (.github/scripts/package.sh), attached to the GitHub
-# release. No game files are present in CI and none are ever packaged (packaging/linux/deploy.sh
-# refuses original data).
+# Manual (workflow_dispatch): packaging validation, clean Release build, tests, AppImage + portable archive,
+# SHA256SUMS, smoke test from an empty HOME (.github/scripts/package.sh). No game files are present in CI and none
+# are ever packaged (packaging/linux/deploy.sh refuses original data). Not run on tag pushes: releases are made with
+# packaging/release.sh, the tag pushed to Gitea (mirrored to GitHub) and `gh release create` on that tag.
 on:
-  push:
-    tags: ['v*']
   workflow_dispatch:
 permissions:
   contents: write

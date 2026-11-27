@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.2" date="2026-11-27">
+      <description><p>Build fixes: the engine builds with Clang again, and the project's continuous integration now runs on its own server. No gameplay or graphics changes.</p></description>
+    </release>
     <release version="0.4.1" date="2026-11-27">
       <description><p>Play always opens the game's menus (a host/join choice on the Network page no longer launches a network match that waits for other machines); a "Start network match" button there does that instead. Tone mapping can be turned off. Long status messages no longer widen the launcher window.</p></description>
     </release>
