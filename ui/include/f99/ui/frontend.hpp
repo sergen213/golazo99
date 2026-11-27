@@ -179,6 +179,8 @@ private:
     void deliver(int object, std::string_view trigger, std::uint32_t key);
     void dispatch(int object, const formats::LayoutMessage& m, std::uint32_t key);
     void listOp(int object, std::string_view op);
+    void listPointer(int object, int x, int y); // list OM_TICK pointer pick 0x5138F0
+    int listPointerRow_ = -1;                   // 0x67C798
     void pumpVideoAudio(Screen& s);
     // 0x4AE054: one sound per frame, the highest priority (ties: the latest) wins; object sounds need a
     // visible, enabled object of a class with sounds on (ctor flag 0x2000) whose `Sound` mask allows `fesfx`.

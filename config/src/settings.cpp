@@ -39,7 +39,9 @@ const LangInfo& info(Language l) { return kLangInfo[std::size_t(l)]; }
 constexpr std::string_view kPresentation[] = {"original", "enhanced"};
 constexpr std::string_view kAspect[] = {"auto", "4:3", "16:9", "16:10", "21:9"};
 constexpr std::string_view kWindow[] = {"windowed", "borderless", "fullscreen"};
-constexpr std::string_view kFilter[] = {"nearest", "linear", "anisotropic"};
+constexpr std::string_view kFilter[] = {"nearest", "linear", "anisotropic", "bilinear"};
+constexpr std::string_view kOutputFilter[] = {"nearest", "integer", "sharp", "crt"};
+constexpr std::string_view kPostAA[] = {"off", "fxaa"};
 
 struct ActionInfo {
     std::string_view key, label;
@@ -101,6 +103,12 @@ std::optional<long> parseInt(std::string_view v) {
     if (ec != std::errc{} || p != v.data() + v.size()) return std::nullopt;
     return r;
 }
+std::optional<double> parseDouble(std::string_view v) {
+    double r = 0;
+    auto [p, ec] = std::from_chars(v.data(), v.data() + v.size(), r);
+    if (ec != std::errc{} || p != v.data() + v.size()) return std::nullopt;
+    return r;
+}
 
 Binding splitList(std::string_view v) {
     Binding r;
@@ -144,6 +152,8 @@ std::string_view name(Presentation v) { return kPresentation[std::size_t(v)]; }
 std::string_view name(Aspect v) { return kAspect[std::size_t(v)]; }
 std::string_view name(WindowMode v) { return kWindow[std::size_t(v)]; }
 std::string_view name(TextureFilter v) { return kFilter[std::size_t(v)]; }
+std::string_view name(OutputFilter v) { return kOutputFilter[std::size_t(v)]; }
+std::string_view name(PostAA v) { return kPostAA[std::size_t(v)]; }
 
 std::string_view actionKey(Action a) { return kActions[std::size_t(a)].key; }
 std::string_view actionLabel(Action a) { return kActions[std::size_t(a)].label; }
@@ -316,7 +326,37 @@ struct Parser {
                 setBool(sec, k, v, g.validation);
             else if (k == "device")
                 g.device = v;
-            else if (k == "msaa") {
+            else if (k == "output_filter")
+                setEnum(sec, k, v, kOutputFilter, g.outputFilter);
+            else if (k == "post_aa")
+                setEnum(sec, k, v, kPostAA, g.postAA);
+            else if (k == "shadows")
+                setBool(sec, k, v, g.shadows);
+            else if (k == "hud_anchor")
+                setBool(sec, k, v, g.hudAnchor);
+            else if (k == "ui_upscale")
+                setBool(sec, k, v, g.uiUpscale);
+            else if (k == "fps_limit" || k == "anisotropy" || k == "hud_scale") {
+                auto& out = k == "fps_limit" ? g.fpsLimit : k == "anisotropy" ? g.anisotropy : g.hudScale;
+                const long lo = k == "fps_limit" ? 0 : k == "anisotropy" ? 2 : 50, hi = k == "fps_limit" ? 1000 : k == "anisotropy" ? 16 : 200;
+                auto n = parseInt(v);
+                if (n && *n >= lo && *n <= hi)
+                    out = std::uint32_t(*n);
+                else
+                    warn(sec, k, std::format("invalid value '{}' (expected {}..{}), using {}", v, lo, hi, out));
+            } else if (k == "shadow_resolution") {
+                auto n = parseInt(v);
+                if (n && (*n == 1024 || *n == 2048 || *n == 4096))
+                    g.shadowResolution = std::uint32_t(*n);
+                else
+                    warn(sec, k, std::format("invalid value '{}' (expected 1024|2048|4096), using {}", v, g.shadowResolution));
+            } else if (k == "render_scale") {
+                auto d = parseDouble(v);
+                if (d && *d >= 0.5 && *d <= 2.0)
+                    g.renderScale = float(*d);
+                else
+                    warn(sec, k, std::format("invalid value '{}' (expected 0.5..2.0), using {}", v, g.renderScale));
+            } else if (k == "msaa") {
                 auto n = parseInt(v);
                 if (n && (*n == 1 || *n == 2 || *n == 4 || *n == 8))
                     g.msaa = std::uint32_t(*n);
@@ -456,6 +496,16 @@ std::string serialize(const Settings& s) {
     kv("filter", name(g.filter));
     kv("device", g.device);
     kv("validation", g.validation);
+    kv("fps_limit", g.fpsLimit);
+    kv("anisotropy", g.anisotropy);
+    kv("render_scale", g.renderScale);
+    kv("post_aa", name(g.postAA));
+    kv("shadows", g.shadows);
+    kv("shadow_resolution", g.shadowResolution);
+    kv("hud_scale", g.hudScale);
+    kv("hud_anchor", g.hudAnchor);
+    kv("ui_upscale", g.uiUpscale);
+    kv("output_filter", name(g.outputFilter));
     extras("graphics");
 
     auto& a = s.audio;

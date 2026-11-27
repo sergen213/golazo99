@@ -86,7 +86,7 @@ struct DrawImage {
     Rect src, dst;
     // ALPHABLEND/TRANSPARENT_* keys as authored. Informational: the retail D3D driver (D3DA.DLL 0x60004358)
     // enables SRCALPHA/INVSRCALPHA blending and an alpha>0 test once and never toggles them, so every
-    // textured draw is alpha-blended; composite() does the same.
+    // textured draw is alpha-blended; composite() does the same (8-bit 0x2A palettes premultiplied, 0x4B5580).
     bool alphaBlend = true;
     std::shared_ptr<const formats::FshBitmap> owned; // recoloured copy (OMPICT palette entries); `bitmap` points here
 };

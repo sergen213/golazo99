@@ -32,11 +32,15 @@ std::optional<Language> parseLanguage(std::string_view code);
 enum class Presentation { Original, Enhanced };
 enum class Aspect { Auto, R4x3, R16x9, R16x10, R21x9 };
 enum class WindowMode { Windowed, Borderless, Fullscreen };
-enum class TextureFilter { Nearest, Linear, Anisotropic };
+enum class TextureFilter { Nearest, Linear, Anisotropic, Bilinear }; // linear = trilinear
+enum class OutputFilter { Nearest, Integer, Sharp, Crt };          // original presentation scaling (post only)
+enum class PostAA { Off, Fxaa };
 std::string_view name(Presentation v);
 std::string_view name(Aspect v);
 std::string_view name(WindowMode v);
 std::string_view name(TextureFilter v);
+std::string_view name(OutputFilter v);
+std::string_view name(PostAA v);
 
 struct GameSettings {
     std::vector<std::filesystem::path> data; // game trees/ISOs, first usable one wins
@@ -49,11 +53,23 @@ struct GraphicsSettings {
     std::uint32_t width = 0, height = 0; // 0x0 = desktop size (fullscreen) / 1280x960 (windowed)
     Aspect aspect = Aspect::Auto;
     WindowMode window = WindowMode::Windowed;
-    bool vsync = true;
+    bool vsync = true;      // FIFO; off = mailbox (immediate where unavailable)
     std::uint32_t msaa = 4; // samples: 1 (off), 2, 4, 8; enhanced only
-    TextureFilter filter = TextureFilter::Nearest;
-    std::string device; // Vulkan device name or pipelineCacheUUID hex; empty = automatic
+    TextureFilter filter = TextureFilter::Anisotropic; // enhanced only (original always samples nearest)
+    std::string device;     // Vulkan device name or pipelineCacheUUID hex; empty = automatic
     bool validation = false;
+    std::uint32_t fpsLimit = 0; // frame limiter, 0 = off
+    // enhanced presentation
+    std::uint32_t anisotropy = 16;         // 2..16 (filter = anisotropic)
+    float renderScale = 1.0f;              // 0.5..2.0; > 1 = supersampling (SSAA)
+    PostAA postAA = PostAA::Off;
+    bool shadows = true;                   // soft pose-accurate shadow maps
+    std::uint32_t shadowResolution = 2048; // 1024 | 2048 | 4096
+    std::uint32_t hudScale = 100;          // percent, 50..200
+    bool hudAnchor = true;                 // widescreen: corner HUD at the screen edges
+    bool uiUpscale = true;                 // high-resolution front-end art and text
+    // original presentation
+    OutputFilter outputFilter = OutputFilter::Nearest;
 };
 
 struct AudioSettings {

@@ -76,6 +76,18 @@ int main() {
         fe.tick(20);
     }
 
+    // SM_HOTKEY default 0x4870B8: F4 jumps from the main menu straight to FTEAM; F12 asks to quit (FCLG 0x11C), No stays.
+    fe.keyboardKey(0x3E, false, false, false, false);
+    fe.tick(20);
+    CHECK(fe.currentName() == "FTEAM");
+    fe.gotoScreen("MATCHSEL");
+    fe.tick(20);
+    fe.keyboardKey(0x58, false, false, false, false);
+    fe.tick(20);
+    CHECK(fe.currentName() == "MESSAGE");
+    click(fe, "BTN2");
+    CHECK(fe.currentName() == "MATCHSEL" && !fe.quitRequested());
+
     // Friendly: mode 2, team select with the English defaults (0x4AE39C: league 37, teams 215 v 203).
     click(fe, "FRBN");
     CHECK(fe.currentName() == "FTEAM");

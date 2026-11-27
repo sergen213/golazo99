@@ -17,6 +17,12 @@ struct Canvas {
         d[2] = std::uint8_t((b * a + d[2] * (255 - a) + 127) / 255);
         d[3] = std::uint8_t(a + d[3] * (255 - a) / 255);
     }
+    void addPremultiplied(int x, int y, const std::uint8_t* s) {
+        if (x < 0 || y < 0 || x >= w || y >= h) return;
+        std::uint8_t* d = &px[(std::size_t(y) * std::size_t(w) + std::size_t(x)) * 4];
+        const unsigned k = s[3] >= 0xFC ? 0 : 255u - s[3];
+        for (int i = 0; i < 3; ++i) d[i] = std::uint8_t(std::min(255u, (d[i] * k >> 8) + s[i]));
+    }
 };
 
 void blendArgb(Canvas& c, int x, int y, std::uint32_t argb, unsigned coverage = 255) {
@@ -31,6 +37,12 @@ std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int wi
     for (const auto& dc : cmds) {
         if (const auto* im = std::get_if<DrawImage>(&dc.cmd)) {
             const auto& b = *im->bitmap;
+            // 8-bit shapes with an ARGB palette (0x2A; the FE art stores colour x alpha, e.g. Ehilite.fsh RGB = A):
+            // the exe's 8-bit blender 0x4B5580 (ALPHABLEND path 0x4B5610 on a 16-bit surface) adds the palette RGB
+            // unscaled (0x45E450 converts it without alpha scaling): dst * (255 - A) >> 8 + RGB, nothing below A
+            // 0x10, a plain copy from A 0xFC. Original captures: Ehilite value fields 0.011 median error vs 0.18
+            // with straight alpha (FCONTROL Hilites.fsh HLnn fit straight alpha better; open, see FRONTEND.md).
+            const bool premul = b.type == 0x7B && b.paletteType == 0x2A;
             // dst larger/smaller than src stretches (0x449A80 draws the shape as a quad over the rect); nearest
             // sample [inferred: the texture filter of the FE quad was not traced].
             for (int y = 0; y < im->dst.h; ++y)
@@ -39,7 +51,8 @@ std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int wi
                     int sy = im->src.y + (im->dst.h == im->src.h ? y : y * im->src.h / im->dst.h);
                     if (sx < 0 || sy < 0 || sx >= b.width || sy >= b.height) continue;
                     const std::uint8_t* s = &b.rgba[(std::size_t(sy) * b.width + std::size_t(sx)) * 4];
-                    c.blend(im->dst.x + x, im->dst.y + y, s[0], s[1], s[2], s[3]);
+                    if (!premul) c.blend(im->dst.x + x, im->dst.y + y, s[0], s[1], s[2], s[3]);
+                    else if (s[3] >= 0x10) c.addPremultiplied(im->dst.x + x, im->dst.y + y, s);
                 }
         } else if (const auto* r = std::get_if<DrawRect>(&dc.cmd)) {
             const Rect& q = r->rect;

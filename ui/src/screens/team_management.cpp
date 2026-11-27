@@ -186,10 +186,9 @@ void paintTransfers(FrontEnd& fe) {
     paintSquad(fe, "LST1", "BNK3", g_tmTeam);
     paintSquad(fe, "LST2", "BNK4", g_otherTeam);
 }
-void proposeTransfer(FrontEnd& fe, std::size_t from, std::size_t to, const char* list) {
+void proposeTransfer(FrontEnd& fe, std::size_t from, std::size_t to, int i) {
     Game& g = fe.game();
     auto sq = gameplay::squad(g, from);
-    int i = fe.screen().list(list).selected;
     if (i < 0 || i >= int(sq.size())) return;
     if (!g.data.db.teams[from].isClub || !g.data.db.teams[to].isClub) return; // both teams must be clubs (buf +0x6E)
     g_pending = {sq[std::size_t(i)], from, to};
@@ -215,18 +214,43 @@ void proposeTransfer(FrontEnd& fe, std::size_t from, std::size_t to, const char*
     g_dialog = 8;
     fe.messageBox(text, 0);
 }
+// Drag (0x4EE910 / 0x4EEA14): a mouse press on an LST1 / LST2 row (SM_PROCESS_HIGHLIGHT) grabs that player, item
+// status 2 (depressed colour, 0x4915C4); the next release (the list's SM_PROCESS_SELECTION param 0, or SM_BUTTON_UP
+// anywhere) offers him to the other team through the confirm 0x4EEB00 and releases the item. The LAT1 / LAT2
+// attribute lists' drag messages are commented out in TMTRANFR.INC.
+int g_dragItem = -1, g_dragSide = 0; // 0x58E170 / 0x58E174, reset by SM_INIT 0x4EE896
+void dragStart(FrontEnd& fe, int side) {
+    if (g_dragItem != -1) return;
+    auto& l = fe.screen().list(side == 1 ? "LST1" : "LST2");
+    g_dragItem = l.selected, g_dragSide = side;
+    if (g_dragItem >= 0 && g_dragItem < l.size()) l.status[std::size_t(g_dragItem)] |= 2;
+}
+bool dragDrop(FrontEnd& fe) {
+    if (g_dragItem == -1 || g_dragSide == 0) return false;
+    const int item = std::exchange(g_dragItem, -1), side = std::exchange(g_dragSide, 0);
+    auto& l = fe.screen().list(side == 1 ? "LST1" : "LST2");
+    if (item >= 0 && item < l.size()) l.status[std::size_t(item)] &= ~2u;
+    if (side == 1) proposeTransfer(fe, g_tmTeam, g_otherTeam, item);
+    else proposeTransfer(fe, g_otherTeam, g_tmTeam, item);
+    return true;
+}
 bool tmTransfer(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT:
         g_otherTeam = g_tmTeam + 1 < fe.game().data.db.teams.size() ? g_tmTeam + 1 : 0;
+        g_dragItem = -1, g_dragSide = 0;
         paintTransfers(fe);
         return false;
+    case SM_PROCESS_HIGHLIGHT:
+        if (m.from("LST1")) dragStart(fe, 1);
+        else if (m.from("LST2")) dragStart(fe, 2);
+        else return false; // 0x4EE158 default
+        return true;
+    case SM_BUTTON_UP: dragDrop(fe); return false; // 0x4EE2C1: default first, then the drop
     case SM_PROCESS_SELECTION:
-        // The exe picks a player from LST1/LST2 and drops him on the other list (0x4EE910 / 0x4EEA14); here
-        // selecting a player offers him to the other team, then the same confirm (0x4EEB00) follows.
-        if (m.from("LST1")) proposeTransfer(fe, g_tmTeam, g_otherTeam, "LST1");
-        else if (m.from("LST2")) proposeTransfer(fe, g_otherTeam, g_tmTeam, "LST2");
-        else paintTransfers(fe);
+        if (m.from("LST1") || m.from("LST2")) {
+            if (m.param1 == 0) dragDrop(fe);
+        } else paintTransfers(fe);
         return true;
     case SM_FORWARD: case SM_BACKWARD: fe.gotoScreen("TMMENU"); return true;
     case SM_GOTO_SCREEN:

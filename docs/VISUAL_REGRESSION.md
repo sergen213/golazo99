@@ -68,11 +68,11 @@ ctest --test-dir build-visual -R visual_golden
 
 | scene | PSNR dB | SSIM | notes |
 |---|---|---|---|
-| ui_legal / ui_title / ui_match_select | 30.8 / 32.2 / 35.6 | 0.988 / 0.993 / 0.992 | layout pixel-exact (framing fit 1.000, +0/+0); remaining error = animated logo / PRESS blink |
-| ui_options | 21.9 | 0.912 | layout exact; tabs 25.1 dB / 0.98; value fields drawn darker (rows 18.5 dB), see below; native shows help text "MATCH OPTIONS" because its pointer stays on the tab |
-| ui_friendly_team_select | 23.7 (before 16.5) | 0.957 (0.859) | flags 19.6 dB / 0.93; stat bars 25.0 dB / 0.96 |
+| ui_legal / ui_title / ui_match_select | 30.8 / 32.2 / 37.4 | 0.988 / 0.993 / 0.998 | layout pixel-exact (framing fit 1.000, +0/+0); remaining error = animated logo / PRESS blink |
+| ui_options | 25.4 (before 21.9) | 0.968 (0.912) | layout exact; tabs 25.0 dB / 0.98; value fields (rows) 23.4 dB (before 18.5) after the 0x2A premultiplied blend; native shows help text "MATCH OPTIONS" because its pointer stays on the tab |
+| ui_friendly_team_select | 24.4 (before 23.7) | 0.971 (0.957) | flags 19.7 dB / 0.93; team rows 33.0 dB (before 21.7); stat bars 25.0 dB / 0.96 |
 | ui_stadium_select | 22.1 (before 18.3) | 0.952 (0.843) | picture 48.6 dB / 1.000; value icons 24.5 dB / 0.98 |
-| ui_controller_select | 28.7 (before 18.2) | 0.979 (0.828) | device rows 31.4 dB / 0.99 |
+| ui_controller_select | 27.3 (before 28.7) | 0.978 (0.979) | device rows 27.5 dB (before 31.4): the HLnn yellow highlight (Hilites.fsh, 0x2A) is brighter than the original with the premultiplied blend, see below |
 | match_* (8 cameras) | 18.2–25.2 (before: 17.4–21.9) | 0.67–0.78 (before: 0.58–0.65) | see below |
 
 ### Front end (owner: FrontEnd3, ui/)
@@ -83,9 +83,15 @@ FSTADIUM "home v away" title, home-ground default stadium and picture; FCONTROL 
 Team Mates labels hidden; buttons keep every `fname` shape set (0x50D930) and FSTADIUM value buttons start on
 the set of their option value (0x4ECF58), so the icons read 4 min / sun / day; Options tabs get front/back sets by
 msg 0x62 on page change (0x49285C, table 0x5866DC). Open:
-- **Options:** `Ehilite.fsh` BTNN is 8-bit with a palette whose RGB equals alpha. The original pixels fit
-  white × alpha over the background, but native draws plain alpha, which comes out darker. The exe path was not
-  traced (candidates: palette helpers 0x449E14/0x449F0C).
+- **0x2A palettes (re-baselined 2026-11-27, FrontEnd7; golden ui_options / ui_friendly_team_select /
+  ui_controller_select):** 8-bit shapes with an ARGB palette store colour × alpha (Ehilite.fsh RGB = A, Hilites.fsh
+  R ≈ G ≈ A, B 0). The exe's FE draws in software (0x4499E4 → 0x4B56B0 for ALPHABLEND objects, +0x4C bit 0x80
+  from the ALPHABLEND / TRANSPARENT_50_PLUS_50 keys 0x48872A): on a 16-bit surface 8-bit shapes get the palette
+  converted by 0x45E450 (565 RGB, alpha kept, no scaling) and blended by 0x4B5580, dst · (255 − A) >> 8 + RGB
+  (nothing below A 0x10, copy from A 0xFC). `ui::composite` now does this for every 8-bit 0x2A shape (the
+  options value fields fit it at 0.011 median error vs 0.18 straight alpha). Open: the FCONTROL HLnn highlight
+  still fits straight alpha better (device rows −3.9 dB); the reference's surface depth / D3D path for that
+  screen was not determined.
 - **Pause menu / Camera Select:** no native counterpart yet (pause screens are excluded from the native FE).
 
 ### Match presentation (owner: presentation/renderer)

@@ -19,8 +19,16 @@ Code: `gameplay/` (`f99_gameplay`). Exe addresses are VAs in the retail FIFA99.E
 ## Friendly, Training, Golden Goal
 
 Friendly flow MATCHSEL → FTEAM → FSTADIUM → FCONTROL → FLOAD → `MatchSetup` (tested). Golden Goal uses GTEAM/
-GSTADIUM/GCONTROL/GLOAD; Training TTEAM → TCONTROL → TLOAD. Goals-to-win (1..10) and training drill selection are
-**untraced** (fields `Selection::goldenGoalTarget`, `trainingDrill` exist; sim `goldenGoalTarget` is passed through).
+GSTADIUM/GCONTROL/GLOAD; Training TTEAM → TCONTROL → TLOAD. Goals-to-win and the training drill are not front-end
+settings: they are picked in-match on BEART pause-style screens (traced by FrontEnd7, static RE). **PMGOLD**
+(handler 0x4280C4, registered 0x4280A0): the goals list selection is kept in static 0x57D74C (set to 1 at SM_INIT
+0x4280DD; read back through OMLIST_GETSELECTED + msg 0x87 → 0x489AA8 in 0x4283E4) and copied into the match's
+golden-goal target 0x65EEF0 before the match starts (0x428132 / 0x4281D6 → 0x4379AC, 0x43CF8C, 0x46B0BC,
+0x46B7F4). **PMOBJEC1 / PMOBJEC2** (handler 0x428464, registered 0x428430): the ATK1..4 / DEF1..4 objective
+buttons set 0x62D4D8 from the BUTn index and apply the drill state 0x62BA78 (drill kind 0..3, jump table
+0x42A95C) / 0x62BA7C..0x62BA88 via 0x46D420 / 0x46D570 / 0x4114E0. Native: `Selection::goldenGoalTarget` /
+`trainingDrill` exist and the sim receives `goldenGoalTarget`; the PMGOLD / PMOBJEC screens belong to the
+match-side pause stack (app/match_play, owner Presentation2) and are not wired yet.
 `MatchSetup` options come from `toSimOptions` (0x44E330 / 0x44E4A4) of the per-match block when the stadium screen
 filled it (0x632FBA / 0x44E908), else the options block. The sim's own match-mode variable DAT_0065EEC8 is not yet
 derived from the FE mode (writer untraced).

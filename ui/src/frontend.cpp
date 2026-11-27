@@ -393,6 +393,13 @@ void FrontEnd::deliver(int object, std::string_view trigger, std::uint32_t key) 
     Screen& s = screen();
     if (std::size_t(object) >= s.layout().objects.size()) return;
     // Object handlers: OM_HILITE 0x489398 queues FESFX_CURSOR, OM_BUTTON_DOWN 0x4894F8 the default sound (priority 0).
+    // List 0x51217C: OM_BUTTON_DOWN/UP with FEJ_BUTC / FEJ_MOUSEL on a cursor item of status 4 plays FESFX_ABORT
+    // (priority 2) and is swallowed.
+    if ((iequals(trigger, "OM_BUTTON_DOWN") || iequals(trigger, "OM_BUTTON_UP")) && (key == FEJ_BUTC || key == FEJ_MOUSEL) &&
+        s.layout().objects[std::size_t(object)].type == int(LayoutObjectType::List)) {
+        const auto& l = s.list(s.name(object));
+        if (l.selected >= 0 && l.selected < l.size() && (l.status[std::size_t(l.selected)] & 4)) return queueSfx(object, FESFX_ABORT, 2);
+    }
     if (iequals(trigger, "OM_HILITE")) queueSfx(object, FESFX_CURSOR, 0);
     else if (iequals(trigger, "OM_BUTTON_DOWN") && (key == FEJ_BUTC || key == FEJ_MOUSEL))
         if (int d = defaultSfx(s.layout().objects[std::size_t(object)]); d >= 0) queueSfx(object, d, 0);
@@ -546,6 +553,8 @@ void FrontEnd::pointerDown(int x, int y) {
     Screen* origin = &screen();
     if (pressed_ >= 0) {
         setFocus(pressed_);
+        if (&screen() != origin) return;
+        listPointer(pressed_, x, y); // the list's tick picks the item before the press reaches it
         deliver(pressed_, "OM_BUTTON_DOWN", FEJ_MOUSEL);
     }
     // Every input also reaches the screen handler as SM_BUTTON_DOWN/UP (title / legal / video use it).

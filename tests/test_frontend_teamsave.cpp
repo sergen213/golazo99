@@ -91,7 +91,15 @@ int main() {
         CHECK(row.size() == 3 && row[0].size() > 2 && row[0][1] == '.' && !row[1].empty() && std::atoi(row[2].c_str()) > 0);
         CHECK(fe.screen().text("BNK3").starts_with(game.data.string(0xA43).substr(0, 1)));
     }
-    select(fe, "LST1", 0);
+    { // drag (0x4EE910 / 0x4EEA14): press on LST1 row 0 grabs the player (status 2), release outside offers him
+        auto b = fe.screen().bounds(fe.screen().find("LST1"));
+        fe.pointerMove(b.x + 10, b.y + 8);
+        fe.pointerDown(b.x + 10, b.y + 8);
+        fe.tick(20);
+        CHECK(fe.screen().list("LST1").selected == 0 && fe.screen().list("LST1").status[0] == 2);
+        fe.pointerUp(2, 2);
+        fe.tick(20);
+    }
     ok(fe); // "You have 3000 transfers left. Sell ... ?" -> yes
     CHECK(game.teamManagement.transfers.size() == 1);
     click(fe, "IC03");
