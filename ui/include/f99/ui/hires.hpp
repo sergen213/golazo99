@@ -17,9 +17,10 @@ class HiResCompositor {
 public:
     HiResCompositor();
     ~HiResCompositor();
-    // RGBA8, (640 * scale) x (480 * scale), scale 1..4. Returns nullptr when `cmds` and `scale` produce the
-    // same image as the previous call (the caller keeps using its previous result).
-    const std::vector<std::uint8_t>* compose(const std::vector<DrawCommand>& cmds, int scale);
+    // RGBA8, (640 * scale) x (480 * scale), scale 1..4. Returns nullptr when `cmds`, `scale` and `transparent`
+    // produce the same image as the previous call (the caller keeps using its previous result). `transparent`: as
+    // composite().
+    const std::vector<std::uint8_t>* compose(const std::vector<DrawCommand>& cmds, int scale, bool transparent = false);
 
 private:
     struct Impl;

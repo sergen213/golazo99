@@ -19,6 +19,15 @@ static void synthetic() {
     CHECK(px[0] == 127 && px[2] == 128 && px[3] == 255);
     auto at = [&](int x, int y) { return &px[(std::size_t(y) * 16 + std::size_t(x)) * 4]; };
     CHECK(at(10, 10)[1] == 255 && at(11, 11)[1] == 0 && at(12, 11)[1] == 255);
+    // Transparent backdrop (in-match screens): a 50% black box stays 50% black, untouched pixels stay clear, red
+    // under half blue comes out straight-alpha (opaque, as over the black backdrop).
+    std::vector<DrawCommand> pause{{0, 0, DrawRect{{0, 0, 2, 2}, 0x80000000, false}}, cmds[0], cmds[1]};
+    const auto tp = composite(pause, 16, 16, true);
+    CHECK(tp[15 * 4 + 3] == 0 && tp[(5 * 16 + 1) * 4 + 3] == 0);
+    CHECK(tp[(3 * 16 + 3) * 4 + 0] == 127 && tp[(3 * 16 + 3) * 4 + 3] == 255);
+    std::vector<DrawCommand> box{{0, 0, DrawRect{{0, 0, 2, 2}, 0x80000000, false}}};
+    const auto tb = composite(box, 16, 16, true);
+    CHECK(tb[0] == 0 && tb[3] == 128 && tb[2 * 4 + 3] == 0);
     CHECK(textColour(15).second == 0xFF000000 && textColour(4).first == 0xFF182A46);
 }
 

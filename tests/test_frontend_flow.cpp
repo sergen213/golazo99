@@ -108,6 +108,23 @@ int main() {
     click(fe, "BTN2");
     CHECK(fe.currentName() == "MATCHSEL" && !fe.quitRequested());
 
+    // Keyboard (port additions): Enter confirms the hilited icon like D (FEJ_BUTC), Esc clicks the back icon IC02.
+    fe.screen().setFocus(fe.screen().find("FRBN"));
+    fe.keyboardKey(0x1C, false, false, false, false);
+    fe.tick(20);
+    CHECK(fe.currentName() == "FTEAM");
+    fe.keyboardKey(0x01, false, false, false, false);
+    fe.tick(20);
+    CHECK(fe.currentName() == "MATCHSEL");
+    // A held Enter on TITLE: the release leaves TITLE once; the held confirm's UP does not reach MATCHSEL's hilite.
+    fe.gotoScreen("TITLE");
+    fe.tick(20);
+    fe.keyboardKey(0x1C, false, false, false, false, true);
+    for (int k = 0; k < 5; ++k) fe.tick(20);
+    fe.keyboardKeyUp(0x1C);
+    for (int k = 0; k < 20; ++k) fe.tick(20);
+    CHECK(fe.currentName() == "MATCHSEL");
+
     // Friendly: mode 2, team select with the English defaults (0x4AE39C: league 37, teams 215 v 203).
     click(fe, "FRBN");
     CHECK(fe.currentName() == "FTEAM");

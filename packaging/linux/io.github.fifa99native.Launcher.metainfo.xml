@@ -36,6 +36,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.2" date="2026-11-27">
+      <description><p>Menus by keyboard (Enter confirms, Esc goes back); pause screens drawn over the match with their translucent panels as in the original; enhanced presentation draws every player at full detail.</p></description>
+    </release>
     <release version="0.3.1" date="2026-11-27">
       <description><p>Arrow keys follow the camera like the original; R/F one-two keys and Z/X/C/V tactics work; no player stutter above 30 Hz; restart fade-cuts as in the original.</p></description>
     </release>

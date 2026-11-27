@@ -1333,7 +1333,9 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     m.drawLines(cam, focal);
     if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 1); // arroshad in the ball pass (0x412A6D), before the players
 
-    // Players: 22 + officials, LOD levels with the detail-3 budgets (<= 4 shi, <= 8 med; Lod_init 0x4256D0).
+    // Players: 22 + officials, LOD levels with the detail-3 budgets (<= 4 shi, <= 8 med; Lod_init 0x4256D0). Enhanced
+    // draws every player with the top model (shi): the 640x480-tuned levels pop visibly at high resolution.
+    const bool fullDetail = enhanced && m.r.settings().mode == render::PresentMode::Enhanced;
     std::vector<Impl::Item>& items = m.items;
     items.clear();
     for (std::size_t i = 0; i < s.players.size(); ++i) items.push_back({&s.players[i], int(i), m.lodMetric(s.players[i], cam, focal)});
@@ -1351,7 +1353,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         while (L < 3 && it.metric > kHi[L]) ++L;
         while (L > 0 && used[L] >= kBudget[L]) --L;
         ++used[L];
-        int lod = L;
+        int lod = fullDetail ? 3 : L;
         if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
         m.drawPlayer(*it.p, it.slot, lod, it.metric);
     }

@@ -234,6 +234,7 @@ private:
     std::function<void(int)> messageCallback_; // 0x66C298
     const char* hotkeyTarget_ = nullptr;        // 0x5832D4 (kept between presses like the exe's static)
     void hotkeyDefault(int index);              // SM_HOTKEY default 0x4870B8
+    [[nodiscard]] bool enterConfirms();         // port: Enter acts as FEJ_BUTC on this screen / focus
     std::uint32_t messageDeadline_ = 0;
     int pressed_ = -1;
     // 0x66C160 == 1 once the pointer moved (0x486CAD; 0x48739C sets the input source, 2 = keyboard) and its position

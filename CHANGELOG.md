@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.3.2 — 2026-11-27
+
+### Fixed
+- **Pause screens**: the in-match screens (pause menu, half / full time, replay controls) are drawn over the
+  paused match with their translucent black panels, as in the original; they were composited on an opaque
+  black backdrop that hid the match.
+- **Match rendering (enhanced)**: every player is drawn with the top model and textures. The original's
+  640x480 LOD levels (at most 4 full-detail and 8 medium players) made players visibly switch models as the
+  camera moved at high resolution. Original presentation keeps the exe's levels.
+
+### Added
+- **Menus by keyboard**: Enter confirms the hilited item (like the original's D key) and Esc goes back
+  (the back icon) on front-end screens; arrows move the hilite, E jumps to the icon bar.
+
 ## 0.3.1 — 2026-11-27
 
 ### Fixed

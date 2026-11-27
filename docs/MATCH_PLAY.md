@@ -119,7 +119,9 @@ screen is up the local sim is held (network: local pads send 0, the other machin
   PMSAVE, Esc / Back to the pause menu. Not reproduced: its gauge / camera-name widget updates (0x42A456), the
   orbit camera's mouse steering (0x42A6A0) and the gate 0x5B3758 on cameras 1, 3, 5.
 - Differences: the exe freezes the last 3D frame into the BACK object (0x426F04 / 0x41AC2C / 0x42B4E0); the port
-  keeps drawing the paused match under the overlay. The in-match TM screens edit the FE's team-management tables
+  keeps drawing the paused match under the overlay, composited with a transparent backdrop (`composite(…,
+  transparent)`) so the screens' translucent boxes (PMPAUSG DRK1 / DRK2 colour 0x80000000) darken the match by half.
+  The in-match TM screens edit the FE's team-management tables
   only: the ~40 in-game branches of the TM module (flag 0x586548: managed team = the side's record 0x65EF58 +
   side*0x134 via 0x48D562, live substitutions / tactics reload, pm*mes pop-ups 0x5865FC) need a sim API for human
   substitutions and tactics reload that does not exist yet. Chat / commentary screens PMCHAT / PMCOMM1-3

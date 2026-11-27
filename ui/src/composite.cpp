@@ -29,8 +29,17 @@ struct Canvas {
         std::uint8_t* d = &px[(std::size_t(y) * std::size_t(w) + std::size_t(x)) * 4];
         const unsigned k = s[3] >= 0xFC ? 0 : 255u - s[3];
         for (int i = 0; i < 3; ++i) d[i] = std::uint8_t(std::min(255u, (d[i] * k >> 8) + s[i]));
+        d[3] = std::uint8_t(255u - k + d[3] * k / 255); // stays 255 over the opaque backdrop
     }
 };
+
+// The canvas holds premultiplied colour (source-over above); over the opaque backdrop that is the colour itself, a
+// transparent canvas is converted to the straight alpha the renderer blends with.
+void unpremultiply(std::vector<std::uint8_t>& px) {
+    for (std::size_t i = 0; i < px.size(); i += 4)
+        if (const unsigned a = px[i + 3]; a && a < 255)
+            for (int c = 0; c < 3; ++c) px[i + std::size_t(c)] = std::uint8_t(std::min(255u, (px[i + std::size_t(c)] * 255u + a / 2) / a));
+}
 
 void blendArgb(Canvas& c, int x, int y, std::uint32_t argb, unsigned coverage = 255) {
     c.blend(x, y, argb >> 16 & 0xFF, argb >> 8 & 0xFF, argb & 0xFF, (argb >> 24) * coverage / 255);
@@ -38,9 +47,10 @@ void blendArgb(Canvas& c, int x, int y, std::uint32_t argb, unsigned coverage = 
 
 } // namespace
 
-std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int width, int height) {
+std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int width, int height, bool transparent) {
     Canvas c{width, height, std::vector<std::uint8_t>(std::size_t(width) * std::size_t(height) * 4, 0)};
-    for (std::size_t i = 3; i < c.px.size(); i += 4) c.px[i] = 255; // opaque black backdrop
+    if (!transparent)
+        for (std::size_t i = 3; i < c.px.size(); i += 4) c.px[i] = 255; // opaque black backdrop
     for (const auto& dc : cmds) {
         if (const auto* im = std::get_if<DrawImage>(&dc.cmd)) {
             const auto& b = *im->bitmap;
@@ -82,6 +92,7 @@ std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int wi
             glyphs(0, 0, t->argb);
         }
     }
+    if (transparent) unpremultiply(c.px);
     return c.px;
 }
 
@@ -256,14 +267,14 @@ struct HiResCompositor::Impl {
 HiResCompositor::HiResCompositor() : impl_(std::make_unique<Impl>()) {}
 HiResCompositor::~HiResCompositor() = default;
 
-const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<DrawCommand>& cmds, int s) {
+const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<DrawCommand>& cmds, int s, bool transparent) {
     Impl& m = *impl_;
     s = std::clamp(s, 1, 4);
     ++m.frame;
     // Signature of the whole draw list (bitmap contents included: screens rebuild recoloured copies every
     // frame and video frames change in place, so pointers say nothing).
     std::vector<std::uint64_t> keys(cmds.size());
-    std::uint64_t sig = mix(0, std::uint64_t(s));
+    std::uint64_t sig = mix(std::uint64_t(transparent), std::uint64_t(s));
     for (std::size_t i = 0; i < cmds.size(); ++i) {
         std::uint64_t h = cmds[i].cmd.index();
         if (const auto* im = std::get_if<DrawImage>(&cmds[i].cmd)) {
@@ -292,7 +303,8 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
     const int W = kVirtualWidth * s, H = kVirtualHeight * s;
     Canvas c{W, H, std::move(m.out)};
     c.px.assign(std::size_t(W) * std::size_t(H) * 4, 0);
-    for (std::size_t i = 3; i < c.px.size(); i += 4) c.px[i] = 255; // opaque black backdrop
+    if (!transparent)
+        for (std::size_t i = 3; i < c.px.size(); i += 4) c.px[i] = 255; // opaque black backdrop
     for (std::size_t i = 0; i < cmds.size(); ++i) {
         const auto& dc = cmds[i];
         if (const auto* im = std::get_if<DrawImage>(&dc.cmd)) {
@@ -317,6 +329,7 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
                         if (p[3] < 0x10) continue;
                         const unsigned k = p[3] >= 0xFC ? 0 : 255u - p[3];
                         for (int ch = 0; ch < 3; ++ch) d[ch] = std::uint8_t(std::min(255u, (d[ch] * k >> 8) + p[ch]));
+                        d[3] = std::uint8_t(255u - k + d[3] * k / 255);
                     } else if (p[3] == 255) { // premultiplied source-over with k = 0
                         std::memcpy(d, p, 4);
                     } else if (p[3]) { // premultiplied source-over
@@ -347,6 +360,7 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
             glyphs(0, 0, t->argb);
         }
     }
+    if (transparent) unpremultiply(c.px);
     m.out = std::move(c.px);
     m.evict();
     return &m.out;

@@ -245,6 +245,9 @@ void FrontEnd::hotkeyDefault(int k) {
         messageBox(game().data.string(0x11C), 1, 0, [this](int r) { inputOwner_ = 0; if (r == 1) quit(); }); // 0x48730C -> 0x45C1C0
         inputOwner_ = hotkeyMachine_;
         return;
+    case 1: // port addition: Esc = a click on the back icon IC02 when the screen shows one
+        if (const int b = screen().find("IC02"); b >= 0 && screen().interactive(b)) deliver(b, "OM_BUTTON_UP", FEJ_MOUSEL);
+        return;
     default: return;
     }
     if (!hotkeyTarget_ || hotkeyMachine_ != 0) return; // 0x487105: machine 0 is the server
@@ -886,17 +889,31 @@ void FrontEnd::holdTick() {
     if (held_.dir && clock_ > held_.next) keyDown(held_.fej), held_.upNext = true, repeatDelay_ = 6;
 }
 
+// Port addition (the exe's PC keyboard confirms with D = FEJ_BUTC only): Enter confirms too, unless the focused object
+// reads Enter itself (layout key mask 0x0d / FEJ_CR, the Edit boxes) or the screen has a chat line (Enter sends it).
+bool FrontEnd::enterConfirms() {
+    if (stack_.empty()) return false;
+    const Screen& s = screen();
+    for (std::size_t i = 0; i < s.layout().objects.size(); ++i)
+        if (s.layout().objects[i].type == int(formats::LayoutObjectType::Chat) && s.visible(int(i))) return false;
+    if (const int f = s.focus(); f >= 0)
+        for (const auto& m : s.layout().objects[std::size_t(f)].messages)
+            if (keyMatches(m.keyMask, 0x0D)) return false;
+    return true;
+}
+
 // Hotkeys: Input_readKeyboard 0x42E344 puts the table-0x57E030 index of a held key into the device record +2, which
 // the FE loop 0x45B88E sends as SM_HOTKEY (ECX = index) to the screen handler before the buttons. [INFERENCE] the key
 // word still reaches the screen (CREDITS 0x4FE7D8 and FOPTION react to Esc 0x1B, which is also hotkey 1).
 void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt, bool hold) {
-    const KeyboardInput k = keyboardInput(scan, shift, caps, ctrl, alt);
+    KeyboardInput k = keyboardInput(scan, shift, caps, ctrl, alt);
     bool typing = false;
     if (!stack_.empty()) {
         const Screen& s = screen();
         const int f = s.focus();
         typing = f >= 0 && s.layout().objects[std::size_t(f)].type == int(formats::LayoutObjectType::Edit) && s.inputMode(f) == 1;
     }
+    if (scan == 0x1C && !typing && enterConfirms()) k.fej = FEJ_BUTC;
     hold ? kbPad_ |= padOf(k.fej) : kbTap_ |= padOf(k.fej); // the keyboard device (Controller Select)
     const int hk = hotkeyIndex(scan);
     if (capturing()) { // network game: into this machine's next record
@@ -917,7 +934,8 @@ void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt,
 }
 
 void FrontEnd::keyboardKeyUp(int scan) {
-    const KeyboardInput k = keyboardInput(scan, false, false, false, false);
+    KeyboardInput k = keyboardInput(scan, false, false, false, false);
+    if (scan == 0x1C) k.fej = FEJ_BUTC; // Enter as confirm (keyboardKey); releasing an unheld bit does nothing
     const std::uint32_t shifted = keyboardInput(scan, true, false, false, false).word;
     kbPad_ &= ~padOf(k.fej);
     if (capturing()) {

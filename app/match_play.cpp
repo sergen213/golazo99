@@ -1030,10 +1030,11 @@ public:
         fe_.gotoScreen(s);
         fe_.tick(0);
     }
-    // s > 1 (enhanced RenderSettings::uiUpscale): composited at s x 640x480 like the front end.
+    // s > 1 (enhanced RenderSettings::uiUpscale): composited at s x 640x480 like the front end. Transparent: the exe
+    // draws these screens over the frozen match frame (BACK), e.g. PMPAUSG's DRK1/DRK2 colour 0x80000000 boxes.
     render::Image image(int s) {
-        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe_.draw())};
-        if (const auto* px = hires_.compose(fe_.draw(), s)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
+        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe_.draw(), ui::kVirtualWidth, ui::kVirtualHeight, true)};
+        if (const auto* px = hires_.compose(fe_.draw(), s, true)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
         return last_;
     }
 
@@ -1118,8 +1119,8 @@ public:
     }
     // s > 1 (enhanced RenderSettings::uiUpscale): composited at s x 640x480 like the front end.
     render::Image image(int s) {
-        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw())};
-        if (const auto* px = hires_.compose(screen_->draw(), s)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
+        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw(), ui::kVirtualWidth, ui::kVirtualHeight, true)};
+        if (const auto* px = hires_.compose(screen_->draw(), s, true)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
         return last_;
     }
 

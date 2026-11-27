@@ -117,6 +117,11 @@ validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn
   (0x459B84 cmd 0xC game running, 0x4FC8E8 lobby busy: `FrontEnd::net`); F11 the hang-up box FCLG 0x2E8, F12 the
   quit box FCLG 0x11C; callback boxes use 0x66C298 (1 BTN1 / 0 BTN2 / 2 timeout). [INFERENCE] the key word is
   still delivered after SM_HOTKEY (CREDITS 0x4FE7D8 reacts to Esc, which is also hotkey 1).
+  Port additions for keyboard play (the exe confirms only with D = FEJ_BUTC and has no keyboard back): Enter is
+  FEJ_BUTC too unless the focused object has an Enter message (mask 0x0d / FEJ_CR: the Edit boxes) or a chat line is
+  shown (`FrontEnd::enterConfirms`); Esc that the screen handler leaves to the SM_HOTKEY default clicks the back icon
+  IC02 when it is shown. Arrows move the hilite through the layouts' FEJ_UP/DOWN/LEFT/RIGHT messages, E (FEJ_BUTZ)
+  jumps to the icon bar.
 - Rendering: the draw list is CPU-composited (`ui::composite`, original FFN fonts and blending) into one 640x480
   texture drawn by the SpriteBatch. Button shape sets: every FNAME line (LAY, INC, VIS order) is one set
   (0x50D930, count +0xAC, current +0xAD; OMBUT_NEXTSET 0x50E1D1 wraps at the count); screens set the current set
