@@ -5,7 +5,11 @@
 //     evaluation Anim_evalSkeleton (0x460ACC) exactly, and the world is untouched by the render pose;
 //  3. the replay path (record 0x4688CC -> 0x504A18) reproduces the live pose exactly for players whose
 //     record is lossless (one instance, quarter-frame time);
-//  4. cross-fades, head look and non-1.0 body scales actually occur in the sampled ticks.
+//  4. cross-fades, head look and non-1.0 body scales actually occur in the sampled ticks;
+//  5. skinned and textured as drawn (buildSkinnedParts UVs, exePalette), the face page's face rows
+//     look the way the jersey front faces and the torso runs, and the collar sits at the shoulders.
+#include "f99/formats/pcmd.hpp"
+#include "f99/presentation/data.hpp"
 #include "check.hpp"
 #include "match_play.hpp"
 #include "replay_record.hpp"
@@ -20,6 +24,7 @@
 #include <cstdlib>
 #include <cstdio>
 #include <cstring>
+#include <strings.h>
 
 using namespace f99;
 namespace pr = f99::presentation;
@@ -107,5 +112,50 @@ int main() {
     CHECK(fades > 0 && heads > 0 && scaled > 0);
     CHECK(evalChecked > 50 && recChecked > 50);
     CHECK(maxErr < 0.05);
+
+    // 5. Orientation of the drawn model: Head + jersey pages in a neutral stand and a run, two yaws.
+    const formats::PcmdModel shi = formats::PcmdModel::parse(pr::GameData(root).member("DATA/PLAYER/MODELS/HMLSH.BIG", "shi.xxx"));
+    const formats::PlayerRig rig = formats::PlayerRig::fromModel(shi);
+    const std::vector<pr::ModelPart> parts = pr::buildSkinnedParts(shi, rig, [](std::size_t) { return true; });
+    const sim::AnimData& anim = m.world().data->anim;
+    const sim::AnimPose base = pr::basePose(anim);
+    int orient = 0;
+    for (const char* name : {"FSTNDA1", "LLRUNA3"})
+        for (std::int32_t angle : {0, 256}) {
+            const sim::AnimClip* clip = nullptr;
+            for (const auto& c : anim.clips)
+                if (strcasecmp(c.name.c_str(), name) == 0) clip = &c;
+            CHECK(clip != nullptr);
+            const auto pal = pr::exePalette(pr::toExePose(pr::clipPose(base, *clip, 0, false, angle, 0x10000)));
+            // Centroids of a texture's corners whose sampled row is in the top / bottom quarter.
+            auto centroid = [&](const char* tex, bool top) {
+                glm::vec3 sum(0);
+                int n = 0;
+                for (const auto& p : parts) {
+                    if (shi.materials[p.material].texture.rfind(tex, 0) != 0) continue;
+                    for (std::size_t k = 0; k < p.mesh.vertices.size(); ++k) {
+                        const float v = p.mesh.vertices[k].uv.y;
+                        if (top ? v > 0.25f : v < 0.75f) continue;
+                        const auto& s = p.mesh.skin[k];
+                        for (int i = 0; i < 3; ++i)
+                            sum += s.weight[i] * glm::vec3(pal[(s.joints >> (8 * i)) & 0xFF] * glm::vec4(s.pos[i], 1));
+                        ++n;
+                    }
+                }
+                CHECK(n > 0);
+                return sum / float(n);
+            };
+            auto flat = [](glm::vec3 d) { return glm::normalize(glm::vec3(d.x, 0, d.z)); };
+            const glm::vec3 face = flat(centroid("hifa", true) - centroid("hifa", false));
+            const glm::vec3 chest = flat(centroid("hjfr", true) + centroid("hjfr", false) - centroid("hjbx", true) - centroid("hjbx", false));
+            // Game yaw: 0 faces +z, 256 faces +x (sin/cos of angle * 2pi / 1024).
+            const glm::vec3 forward(std::sin(angle * 0.0061359233f), 0, std::cos(angle * 0.0061359233f));
+            std::printf("%s yaw %d: face.chest %.3f chest.forward %.3f\n", name, angle, glm::dot(face, chest), glm::dot(chest, forward));
+            CHECK(glm::dot(face, chest) > 0.8f);
+            CHECK(glm::dot(chest, forward) > 0.8f);
+            CHECK(centroid("hjfr", true).y > centroid("hjfr", false).y + 50); // collar row 0 at the shoulders
+            ++orient;
+        }
+    CHECK(orient == 4);
     return 0;
 }

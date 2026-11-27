@@ -127,8 +127,9 @@ bool Motion_turnSettled(World& w, int pid);          // 0x4CBC6C owner: Simulati
 bool Motion_facingBall(World& w, int pid);           // 0x4CBA30 owner: Simulation.SimPlayers (pending) — |angleBall - facing| <= 0x55
 // 0x4D0BF0 owner: Simulation.SimPlayers.SpKick (pending) — EAX = player+0x190 (req.r00 = player), EDX = {_, x, z}
 // offset used when EBX (target, x/z read) is null, ECX, stack arg0 (pushed last) = y, arg1..arg4, arg5 (as int8);
-// -> Kick_plan 0x4D0CFC mode 6 (ret 0x18).
-void Kick_planToPoint(World& w, int pid, const std::int32_t* rel, const Vec3* target, std::int32_t ecx, std::int32_t y,
+// -> Kick_plan 0x4D0CFC mode 6 (ret 0x18). EDX is passed on unchanged, so Kick_plan writes the planned length
+// (Math_length of x, z) back into rel[0].
+void Kick_planToPoint(World& w, int pid, std::int32_t* rel, const Vec3* target, std::int32_t ecx, std::int32_t y,
                       std::int32_t a1, std::int32_t a2, std::int32_t a3, std::int32_t a4, std::int32_t a5);
 Angle Player_inputAimAngle(const World& w, int pid); // 0x4E0448 owner: Simulation (pending) — human pad (+0x10,+0x14) != 0 -> atan2i, else facingDesired (+0x134)
 void Player_skillMoveBall(World& w, int animId, Angle angle, int pid); // 0x4E01EC owner: Simulation (pending) — EAX anim, EDX angle, EBX player; per-skill ball push (ECX preserved)

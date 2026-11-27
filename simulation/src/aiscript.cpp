@@ -1330,7 +1330,8 @@ void SeqTrigger_fire(World& w, int id) { // 0x474D40 (immediate handlers 0x474A0
         w.triggers.stamp[id] = w.time.stampFrames;
         w.triggers.pending[id] = 1;
     }
-    w.emit(EventType::Trigger, -1, -1, id);
+    if (id != 0x1f) w.emit(EventType::Trigger, -1, -1, id); // 0x1F fires every Sim_frame (0x455331): hook only
+    if (w.triggerHook) w.triggerHook(w.triggerUser, w, id); // 0x474D64: immediate handlers (presentation)
 }
 
 } // namespace f99::sim

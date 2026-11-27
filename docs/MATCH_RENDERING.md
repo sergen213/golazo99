@@ -90,7 +90,8 @@ No lead at a kick-off: the director's camera mode 19 (0x4672C4, init 0x48C334) s
 frame + 60, cleared only once the frame passes it and the phase (`MatchSnapshot::phase`) is not 0, so the
 ball stays centred while the kick-off waits.
 Ball cam 960 behind the ball toward a goal point (0,240,±3200), pitch −8.4°. FOV = horizontal half-angle
-(e.g. 3200/65536 turn → 26.7° vertical at 4:3); mode changes snap and glide the FOV over 1.5 s. Original 4:3
+(e.g. 3200/65536 turn → 26.7° vertical at 4:3); a camera key snaps the FOV; director modes glide it (1.5 s Hermite, `docs/reverse/MATCH_CAMERAS.md` §3b:
+automatic set-piece, penalty, kick-off and stadium shots 12..24). Original 4:3
 framing; widescreen keeps the vertical FOV (Hor+). Not interpolated between ticks (as the exe).
 Provisional: Ball cam side-switch orbit/timers not reproduced; replay orbit parameters fixed at the exe defaults.
 
@@ -124,7 +125,15 @@ docs/REPLAY_CUTSCENES.md.
 
 ## Not done / open
 Weather particles (`FUN_004221A4`), player tint from the brightness grid, shadow levels 0/1 (quad/feet) drawn
-with `shmed`, cut-scene camera scripts (mode 25, docs/REPLAY_CUTSCENES.md), replay transition wipe 0x4051B4,
-set-piece aiming arrow, off-screen indicator arrows, linesmen, automatic presentation cameras 12–24.
+with `shmed`, replay transition wipe 0x4051B4 type 7 / the fade-cut 0x41BC50, set-piece aiming arrow,
+off-screen indicator arrows, linesmen. (Automatic cameras 12–24 and the cut-scene camera are ported.)
+Weather RE so far (not ported; x87 code, needs the asm): init 0x421F70(EAX = weather) picks type 1 (weather 2:
+0x122 particles, 0x186 with D3D 0x5A30A8), 2 (weather 3: 0x113 / 0x177) or 3 (weather 4: 0x37 snow), each
+spawned by 0x422CD8 (streaks) / 0x422ADC (snow); particle records of 0x24 bytes at 0x626F60 {speed f32,
+colour, alpha, life, layer 0..4, x f32, y f32} in screen space (viewport 0x5B36EC..F8). Per frame
+0x4221A4 shifts each of the 5 depth layers by the camera's screen/yaw/pitch deltas (0x5A3E50/54/64/6C →
+0x62B5BC[i]), moves particles by speed × frame ms 0x57D4E0, wraps x, respawns off-screen or expired ones and
+draws streaks with 0x423030 (D3D line pair, or `drawline` in software) and snow with 0x422934 (shape
+"0000"+n of the weather FSH via 0x41FC88).
 Animated crowd textures (`FUN_0041E954`, set up by 0x41E4EC from FSH shape comments `TANIM`, 0x56CC38): none of
 the 416 shipped FSH files carries a `TANIM` comment, so nothing animates with the original data either.

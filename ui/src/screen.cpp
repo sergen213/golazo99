@@ -357,8 +357,10 @@ std::vector<DrawCommand> Screen::draw() {
             const std::string* fmt = o.prop("FORMAT");
             auto columns = parseListFormat(fmt ? *fmt : "{%s}");
             int font = o.intProp("FONTID", 0);
+            // Text colours (keys 0x511BD5..0x511C53, ctor defaults 0x511981: 0 / 1 / 2 / 3). Item colour (0x51320B): the
+            // focused list's cursor item HILITED, item status 2 DEPRESSED, status 4 DISABLED, else NORMAL.
             int normal = o.intProp("NORMALTEXTCOLOURID", o.intProp("TEXTCOLOURID", 0));
-            int hilited = o.intProp("HILITEDTEXTCOLOURID", normal), disabled = o.intProp("DISABLEDTEXTCOLOURID", normal);
+            int hilited = o.intProp("HILITEDTEXTCOLOURID", 1), depressed = o.intProp("DEPRESSEDTEXTCOLOURID", 2), disabled = o.intProp("DISABLEDTEXTCOLOURID", 3);
             bool showHilite = o.intProp("SHOWHILITE", 0) != 0;
             for (int v = 0; v < cols * lines; ++v) {
                 int item = l.top + v;
@@ -370,7 +372,8 @@ std::vector<DrawCommand> Screen::draw() {
                 const auto& strs = l.items[std::size_t(item)];
                 for (std::size_t c = 0; c < columns.size() && c < strs.size(); ++c) {
                     const ListColumn& col = columns[c];
-                    int colour = hi ? hilited : (l.status[std::size_t(item)] & 1) ? disabled : col.colour >= 0 ? col.colour : normal;
+                    const std::uint32_t st = l.status[std::size_t(item)];
+                    int colour = hi ? hilited : (st & 2) ? depressed : (st & 4) ? disabled : col.colour >= 0 ? col.colour : normal;
                     int w = col.w ? col.w : iw - col.x;
                     drawString(fillTemplate(col.tmpl, strs[c]), font, colour, col.align, {ix + col.x, iy, w, ih});
                 }

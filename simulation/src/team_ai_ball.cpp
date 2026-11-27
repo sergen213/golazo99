@@ -853,7 +853,7 @@ void frameKick_4DD070(World& w, int pid, ActFrame& F) {
     const KickSpec ks = kickSpec(kickList_4D175C(p.facing, p.posI.y, v.y, p.slot == 0 ? 1 : 0, fr, F.at(0x90), F.at(0x94)));
     F.at(0x78) = ks.kind;
     if (F.at(0x7c) != 7) F.at(0x7c) = ks.cls;
-    const std::int32_t* rel = F.ptr(0x8c);
+    std::int32_t* rel = F.ptr(0x8c);
     if (F.at(0x78) != 3) {
         Kick_planToPoint(w, pid, rel, nullptr, F.at(0x30), -1, 0, F.at(0x78), F.at(0x7c), p.posI.y > 0 ? 1 : 0, 2);
     } else {

@@ -29,7 +29,9 @@ skips). Details per area live in the linked docs.
 - Front end: PLYREDIT/TEAMEDIT editor screens, knockout bracket drawing, trophy cut-scene, network start
   from MLTIPLYR, several screens documented as not yet exact (see `docs/FRONTEND.md`).
 - Only 4 human controller slots (exe 20).
-- Substitution presentation: walking players are drawn (team lists); the camera director's automatic
-  presentation modes 12–24 for triggers 0xC..0xF are not ported.
+- Camera director 0x467268 and automatic modes 12..24 are ported (`docs/reverse/MATCH_CAMERAS.md` §3b);
+  the simulation does not yet fire triggers 0x15..0x18, 0x1F, 0x20 and 0x26, so set-piece shots stay held
+  until those fires exist. Triggers 0xC/0x21/0x24/0x30 are the fade-cut 0x41BC50 (not ported,
+  `docs/REPLAY_CUTSCENES.md`), not camera modes.
 - Visual: grass tint; name band residual is quantisation/dither (`docs/VISUAL_REGRESSION.md`).
 - Chants not implemented; full-match/network/replay performance not profiled.

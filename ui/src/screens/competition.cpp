@@ -35,10 +35,15 @@ void quitDialog(FrontEnd& fe) { // 0x48A2C0 / 0x487650: FCLG 0x11C "quit?"
     g_dialog = 100;
     fe.messageBox(fe.game().data.string(0x11C), 1);
 }
+// 0x4876A0: FCLG 0x115 Yes/No box with id EDX (0x66C294); the creators send box 1 from IC04 and leave for matchsel on yes.
+void mainMenuDialog(FrontEnd& fe) {
+    g_dialog = 101;
+    fe.messageBox(fe.game().data.string(0x115), 1);
+}
 bool quitReturn(FrontEnd& fe, const ScreenMsg& m) {
-    if (g_dialog != 100) return false;
-    g_dialog = 0;
-    if (m.param1 == 0) fe.quit(); // 0x45C1C0
+    if (g_dialog != 100 && g_dialog != 101) return false;
+    const int d = std::exchange(g_dialog, 0);
+    if (m.param1 == 0) d == 100 ? fe.quit() : fe.gotoScreen("MATCHSEL"); // 0x45C1C0 / 0x45B618("matchsel")
     return true;
 }
 
@@ -127,22 +132,39 @@ void leagueCreatorRead(FrontEnd& fe) { // 0x4F8BB4
     g_cr.leagueTeams = listCur(s, "LST2") + 2;
     g_cr.leagueLegs = kLegs[std::min(2, listCur(s, "LST3") + (g_cr.leagueTeams < 4 ? 1 : 0))];
     g_cr.leagueMonth = u16(listCur(s, "LST4"));
+    g_cr.leagueName = s.text("CPNM"); // OMEDIT_GETTEXT 0xBF -> 0x6796E0
+}
+// 0x4F8CC4 (LST2 / AR03 / AR04): LST3 legs gain "1" from 4 teams on. The exe keeps the shown variant in the static word
+// 0x58E2CC (initial 1, never reset, not set by the init 0x4F8424) and rebuilds only when it changes, shifting the
+// selection by one.
+std::int16_t g_leagueLegsVariant = 1; // 0x58E2CC
+void leagueLegsFix(FrontEnd& fe) {
+    Screen& s = fe.screen();
+    if (s.find("LST2") < 0) return;
+    const std::int16_t big = listCur(s, "LST2") >= 2 ? 1 : 0;
+    if (big == g_leagueLegsVariant || s.find("LST3") < 0) return;
+    g_leagueLegsVariant = big;
+    const int cur = listCur(s, "LST3");
+    if (big == 0) fillList(s, "LST3", {"2", "4"}, cur != 0 ? cur - 1 : 0);
+    else fillList(s, "LST3", {"1", "2", "4"}, cur + 1);
 }
 bool leagueCreator(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT: leagueCreatorInit(fe); return false;
-    case SM_PROCESS_SELECTION: // AR03/AR04/LST2 -> 0x4F8CC4 rebuilds LST3 when the count crosses 3/4 teams
-        leagueCreatorRead(fe);
-        leagueCreatorInit(fe);
+    case SM_PROCESS_SELECTION: // 0x4F8242: only the team-count row reacts before SM_FORWARD commits
+        if (m.from("AR03") || m.from("AR04") || m.from("LST2")) leagueLegsFix(fe);
+        else if (m.from("IC01")) quitDialog(fe);
         return true;
     case SM_FORWARD: leagueCreatorRead(fe); fe.gotoScreen("STEAM"); return true;
     case SM_BACKWARD: fe.gotoScreen("SEASMENU"); return true;
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) return leagueCreator(fe, {.id = SM_FORWARD});
         if (m.from("IC02")) fe.gotoScreen("SEASMENU");
-        if (m.from("IC01")) quitDialog(fe);
-        return true; // IC04 help 0x4876A0
-    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+        if (m.from("IC04")) mainMenuDialog(fe); // 0x4876A0(EDX 1)
+        return true;
+    case SM_DIALOG_RETURN: // 0x4F82D3: ECX 1 and box 0 quit, box 1 -> matchsel; No -> IL01..IL04 hidden (0x4F838C)
+        if (m.param1 != 0) for (const char* n : {"IL01", "IL04", "IL02", "IL03"}) fe.screen().show(n, false);
+        return quitReturn(fe, m);
     default: return false;
     }
 }
@@ -202,27 +224,103 @@ void cupCreatorRead(FrontEnd& fe) { // 0x4F7E50 (value tables 0x4F62C0..0x4F6304
     c.cupKoLegs = kTwo[std::clamp(listCur(s, "LST7"), 0, 1)];
     c.cupFinalLegs = kTwo[std::clamp(listCur(s, "LST8"), 0, 1)];
     c.cupMonth = u16(listCur(s, "LST9"));
+    c.cupName = s.text("LS10"); // OMEDIT_GETTEXT 0xBF -> 0x6797EC
+}
+// 0x4F7668: rebuilds a list that depends on another row (OMLIST_RESETITEMS, SETITEMVISIBLE 0, ADDITEM..., SETITEMVISIBLE)
+// and chains to the next dependent row. `v` is the caller's EBX.
+void cupRebuild(FrontEnd& fe, std::string_view target, int v) {
+    Screen& s = fe.screen();
+    if (s.find(target) < 0) return;
+    auto fill = [&](std::vector<std::string> items, int sel) { fillList(s, target, items, sel); };
+    auto showArrows = [&](bool on) { s.enable("LST7", on), s.show("AR13", on), s.show("AR14", on); };
+    if (target == "LST3") { // 0x4F76AD: "24" only for league + knock-out (EBX = LST1 index 0); item 2 ("16") selected
+        std::vector<std::string> t = {"4", "8", "16"};
+        if (v == 0) t.push_back("24");
+        t.push_back("32");
+        fill(t, 2);
+        cupRebuild(fe, "LST6", listCur(s, "LST4")); // 0x4F7338
+    } else if (target == "LST4") { // 0x4F77BB: 1, 2, 4, 8 below the team count; index teams/8 (above 2: minus 1)
+        std::vector<std::string> g;
+        for (int i = 1; i < g_cr.cupTeams && i <= 8; i *= 2) g.push_back(std::to_string(i));
+        int sel = g_cr.cupTeams / 8;
+        if (sel > 2) --sel;
+        fill(g, sel);
+        cupRebuild(fe, "LST6", sel);
+    } else if (target == "LST6") { // 0x4F7865: qualifiers per group by group-count index EBX and LST3 index t
+        const int t = listCur(s, "LST3");
+        std::vector<std::string> q;
+        switch (v) {
+        case 0: q = {"2"}; if (t >= 1) q.push_back("4"); if (t >= 2) q.push_back("8"); break;       // jump table 0x4F7648
+        case 1: q = {"1"}; if (t >= 1) q.push_back("2"); if (t >= 2) q.push_back("4"); if (t == 4) q.push_back("8"); break; // 0x4F7658
+        case 2: q = {"1"}; if (t >= 2) q.push_back("2"); if (t == 4) q.push_back("4"); break;
+        case 3: q = {"1"}; if (t == 4) q.push_back("2"); break;
+        default: break;
+        }
+        const int sel = q.size() > 1 ? 1 : 0; // OMLIST_GETNUMITEMS > 1 -> item 1 (0x4F7943)
+        fill(q, sel);
+        cupRebuild(fe, "LST7", sel);
+    } else if (target == "LST7") { // 0x4F7BC6: knock-out legs off when 1 group with 2 qualifiers or 2 groups with 1
+        const int g = listCur(s, "LST4");
+        showArrows(g > 1 || listCur(s, "LST6") != 0 || g_cr.cupKoOnly != 0);
+    }
+}
+void cupRowsByType(FrontEnd& fe) { // 0x4F7378 (LST1 / AR01 / AR02)
+    Screen& s = fe.screen();
+    const int sel = listCur(s, "LST1");
+    if (sel == 0 || sel == 1) {
+        const bool on = sel == 0;
+        for (const char* n : {"LST4", "LST5", "LST6"}) s.enable(n, on);
+        for (const char* n : {"AR07", "AR08", "AR09", "AR10", "AR11", "AR12"}) s.show(n, on);
+        if (on) cupRebuild(fe, "LST3", sel); // the league branch rebuilds LST3 twice (0x4F7627, then 0x4F74E0)
+    }
+    cupRebuild(fe, "LST3", sel);
+}
+void cupGroupRowEnable(FrontEnd& fe) { // 0x4F8084: LST6 / AR11 / AR12 off when it offers a single value
+    Screen& s = fe.screen();
+    if (listCur(s, "LST1") == 1) return;
+    const bool on = s.find("LST6") >= 0 && s.list("LST6").size() > 1;
+    for (const char* n : {"LST6", "AR11", "AR12"}) s.enable(n, on);
+}
+void cupSkipFocus(FrontEnd& fe, bool fromTeams) { // 0x4F729C: keyboard skip over rows a knock-out cup disables
+    Screen& s = fe.screen();
+    const char* to = listCur(s, "LST1") == 0 ? (fromTeams ? "LST4" : "LST6") : (fromTeams ? "LST7" : "LST3");
+    if (int o = s.find(to); o >= 0) fe.setFocus(o);
+}
+// SM_PROCESS_SELECTION 0x4F63A6: per row (LST n or its arrows AR 2n-1 / AR 2n) commit 0x4F7E50 and the fix-ups; ECX != 0
+// on LST3/LST7 rows moves the focus instead (0x4F729C), on LST1 rows does nothing.
+void cupSelection(FrontEnd& fe, const ScreenMsg& m) {
+    const std::string& n = m.senderName;
+    auto is = [&](std::initializer_list<const char*> v) { return std::ranges::any_of(v, [&](const char* x) { return formats::iequals(n, x); }); };
+    if (is({"IC01"})) return quitDialog(fe);
+    if (is({"LST1", "AR01", "AR02"})) {
+        if (m.param1 == 0) cupCreatorRead(fe), cupRowsByType(fe), cupGroupRowEnable(fe);
+    } else if (is({"LST2", "AR03", "AR04"})) cupCreatorRead(fe);
+    else if (is({"LST3", "AR05", "AR06"})) {
+        if (m.param1 != 0) return cupSkipFocus(fe, true);
+        cupCreatorRead(fe);
+        if (g_cr.cupKoOnly == 0) cupRebuild(fe, "LST4", listCur(fe.screen(), "LST3")); // 0x4F7210
+        cupGroupRowEnable(fe);
+    } else if (is({"LST4", "AR07", "AR08"})) cupCreatorRead(fe), cupRebuild(fe, "LST6", listCur(fe.screen(), "LST4")), cupGroupRowEnable(fe);
+    else if (is({"LST6", "AR11", "AR12"})) cupCreatorRead(fe), cupRebuild(fe, "LST7", listCur(fe.screen(), "LST6")), cupGroupRowEnable(fe); // 0x4F725C
+    else if (is({"LST7", "AR13", "AR14"})) {
+        if (m.param1 != 0) return cupSkipFocus(fe, false);
+        cupCreatorRead(fe), cupGroupRowEnable(fe);
+    } else if (is({"LST5", "AR09", "AR10", "LST8", "AR15", "AR16", "LST9", "AR17", "AR18"})) cupCreatorRead(fe), cupGroupRowEnable(fe);
 }
 bool cupCreator(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT: cupCreatorInit(fe); return false;
-    case SM_PROCESS_SELECTION:
-        // AR01..AR18 / LST1..LST9: 0x4F7E50 commit, then the dependent-list fix-ups 0x4F7378/0x4F7210/0x4F729C/
-        // 0x4F7338/0x4F725C + 0x4F8084, reduced here to rebuilding every list from the committed values.
-        cupCreatorRead(fe);
-        if (g_cr.cupGroups == 0 || g_cr.cupGroups >= g_cr.cupTeams) g_cr.cupGroups = 1;
-        if (g_cr.cupGroups == 1 && g_cr.cupQual == 1) g_cr.cupQual = 2;
-        while (g_cr.cupQual > 1 && g_cr.cupQual * 2 > g_cr.cupTeams / g_cr.cupGroups) g_cr.cupQual /= 2;
-        cupCreatorInit(fe);
-        return true;
+    case SM_PROCESS_SELECTION: cupSelection(fe, m); return true;
     case SM_FORWARD: cupCreatorRead(fe); fe.gotoScreen("STEAM"); return true;
     case SM_BACKWARD: fe.gotoScreen("SEASMENU"); return true;
     case SM_GOTO_SCREEN:
         if (m.from("IC03")) return cupCreator(fe, {.id = SM_FORWARD});
         if (m.from("IC02")) fe.gotoScreen("SEASMENU");
-        if (m.from("IC01")) quitDialog(fe);
+        if (m.from("IC04")) mainMenuDialog(fe); // 0x4876A0(EDX 1)
         return true;
-    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    case SM_DIALOG_RETURN: // 0x4F6467: ECX 1 and box 0 quit, box 1 -> matchsel; No -> IL01..IL04 hidden (0x4F6674)
+        if (m.param1 != 0) for (const char* n : {"IL01", "IL04", "IL02", "IL03"}) fe.screen().show(n, false);
+        return quitReturn(fe, m);
     default: return false;
     }
 }

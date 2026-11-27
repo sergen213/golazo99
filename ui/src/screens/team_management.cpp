@@ -411,7 +411,7 @@ void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 hea
             l.add({shirt, tmName(g, p.id), posName, "", st < 0 ? std::string() : g.data.string(std::size_t(st)), "", ""});
         } else if (fe.currentName() == "TMPOSITN") l.add({"", shirt, tmName(g, p.id), posName});
         else l.add({shirt, tmName(g, p.id), posName, ""});
-        if (fe.currentName() == "TMSTART" && (p.flags & 7)) l.status.back() |= 1; // 0x4919C0
+        if (fe.currentName() == "TMSTART" && (p.flags & 7)) l.status.back() |= 4; // 0x4919C0 -> 0x4915C4(status 4)
     }
     l.selected = std::clamp(keep, 0, std::max(0, l.size() - 1));
     if (fe.currentName() == "TMKICKRS") { // ATTR column names, LAT1 the chosen attribute per player (0x4914B4 EBX 1)

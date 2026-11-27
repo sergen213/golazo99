@@ -105,10 +105,23 @@ public:
     // 0x487710: the MESSAGE pop-up with an FCLG string and the exe's button set (EBX, 0x66C2A0: 0/3 BTN1, 1/5/7/8
     // both, 2/4 BTN2, 6 none + auto-close after `delayCs` FE-clock ticks); result comes back as SM_DIALOG_RETURN
     // (param1 = 0 BTN1, 1 BTN2, 2 timeout).
-    void messageBox(std::string text, int buttonSet, std::uint32_t delayCs = 0);
+    // When `onClose` is set (callback mode 0x487D3C / 0x66C298) it receives the exe value (1 BTN1, 0 BTN2, 2 timeout,
+    // 0x487DDB / 0x487E0C / 0x487D9F) instead of the screen getting SM_DIALOG_RETURN.
+    void messageBox(std::string text, int buttonSet, std::uint32_t delayCs = 0, std::function<void(int)> onClose = {});
     [[nodiscard]] std::uint32_t messageDeadline() const { return messageDeadline_; } // 0x66C28C (0 = none)
     void quit() { quit_ = true; } // Exit confirmed (0x48A2C0 path)
     [[nodiscard]] bool quitRequested() const { return quit_; }
+
+    // Network state the SM_HOTKEY default reads (set by MLTIPLYR / the app's network session).
+    struct NetFlags {
+        bool gameRunning = false; // 0x459B84(0xC): network game up (DAT_0065F654)
+        bool lobby = false;       // 0x4FC8C0: MLTIPLYR state pointer 0x679908 non-null
+        bool lobbyBusy = false;   // [0x67990C]+8 (0x4FC8E8 blocks F1..F10 while set)
+    };
+    NetFlags net;
+    // F-key / hotkey index of a PC scan code (table 0x57E030, Input_readKeyboard 0x42E344: Esc 1, F1..F10 2..0xB,
+    // F11/F12 0xC/0xD, 1..0 0xE..0x17, T 0x18, Y 0x19, KP+ 0x1A, '-' 0x1B, '=' 0x1C, KP- 0x1D, ScrLk 0x1E, Tab 0x1F).
+    [[nodiscard]] static int hotkeyIndex(int scan);
 
     // Match hand-off.
     void requestMatch(gameplay::MatchSetup s) { match_ = std::move(s); }
@@ -155,6 +168,9 @@ private:
     std::optional<gameplay::MatchSetup> match_;
     bool quit_ = false;
     std::uint32_t clock_ = 0, clockMs_ = 0, lastInput_ = 0;
+    std::function<void(int)> messageCallback_; // 0x66C298
+    const char* hotkeyTarget_ = nullptr;        // 0x5832D4 (kept between presses like the exe's static)
+    void hotkeyDefault(int index);              // SM_HOTKEY default 0x4870B8
     std::uint32_t messageDeadline_ = 0;
     int pressed_ = -1;
     std::map<std::string, ScreenRef> refs_;

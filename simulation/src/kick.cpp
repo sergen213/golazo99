@@ -197,7 +197,7 @@ int Kick_plan(World& w, int pid, std::int32_t vec[4], int mode, int coordMode, c
         anim = kAnim180[idx()];
         if (moving == 1 && (side == 2 || side == 3)) {
             int mask = kVolleyMask[w.opt.surfaceColumn];
-            if (kind == 4) mask >>= 1;
+            if (ctlType == 4) mask >>= 1; // 0x4D155B: EDI still holds the anim controller type (0x4D0E6C)
             if ((w.rng.next() & static_cast<std::uint32_t>(mask)) == 0) anim = left ? 0xf1 : 0xf2;
         }
         if ((side == 2 || side == 3) && (w.rng.next() & 7) == 0) anim = left ? 0xf1 : 0xf2;
@@ -229,7 +229,7 @@ int Kick_plan(World& w, int pid, std::int32_t vec[4], int mode, int coordMode, c
     return 1;
 }
 
-void Kick_planToPoint(World& w, int pid, const std::int32_t* rel, const Vec3* target, std::int32_t ecx, std::int32_t y,
+void Kick_planToPoint(World& w, int pid, std::int32_t* rel, const Vec3* target, std::int32_t ecx, std::int32_t y,
                       std::int32_t a1, std::int32_t a2, std::int32_t a3, std::int32_t a4, std::int32_t a5) { // 0x4D0BF0
     std::int32_t vec[4] = {0, 0, 0, 0};
     Vec3 t;
@@ -241,10 +241,14 @@ void Kick_planToPoint(World& w, int pid, const std::int32_t* rel, const Vec3* ta
         t = {rel[1], y, rel[2]};
         coord = 0;
     }
-    vec[1] = rel ? rel[1] : 0;
-    vec[2] = rel ? rel[2] : 0;
+    if (rel) {
+        vec[0] = rel[0];
+        vec[1] = rel[1];
+        vec[2] = rel[2];
+    }
     Kick_plan(w, w.players[static_cast<std::size_t>(pid)].kick.kicker, vec, 6, coord, &t, ecx, 0, a1, a2, a3, a4,
               static_cast<std::int8_t>(a5));
+    if (rel) rel[0] = vec[0]; // 0x4D0DB9: Kick_plan stores the length through the caller's EDX record
 }
 
 int Kick_execute(World& w, int pid) { // 0x4D07B0 (EAX = player+0x190)

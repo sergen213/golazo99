@@ -67,6 +67,34 @@ struct CameraView {
     int orbitElev = 0x500;  // 65536 per turn (7.03 deg)
 };
 
+// Camera director inputs: the match state the director (trigger handler 0x467268) and the automatic
+// camera modes 12..24 read, as copied by Director_snapshot 0x467A44 / 0x4679CC into 0x666E24..0x666F48.
+// Filled from the simulation by the app; replay snapshots leave `valid` false (no director then).
+// Like 0x467A44, the director copies possessor/partner/taker data only while that pointer is set
+// (stale otherwise), and the taker's side only when the taker is in slot 0.
+struct DirectorView {
+    bool valid = false;
+    int phase = 9, phaseTeam = 0;     // 0x666EC0 / 0x666EBC (DAT_0065F22C / 0x65F24C)
+    int restartType = 0;              // DAT_0065F23C (read directly by 0x467268)
+    int gameMode = 0;                 // DAT_0065EEC8
+    int phaseTeamHumans = 0;          // team[phaseTeam]+0x34C (0x65A61C + t * 0x3C8)
+    int f258 = 0;                     // 0x666E38 (DAT_0065F258)
+    glm::ivec3 ball{}, restartPos{}, setPieceAim{}; // 0x666F1C / 0x666F34 / 0x666EDC
+    glm::ivec3 focus{};               // *DAT_0065F2B4 (trigger 0x1F, 0x467E5C)
+    bool possessorValid = false;      // DAT_00669254 != 0
+    glm::ivec3 possessorPos{};        // 0x666EC8 (possessor +0xD4)
+    int possessorFacing = 0;          // 0x666ED4 (+0x130)
+    int partner = 0;                  // DAT_0065F2D8 set-piece partner, index + 1 (0 = none)
+    glm::ivec3 partnerPos{};          // 0x666EEC
+    bool takerValid = false;          // DAT_0065F2D4 != 0
+    glm::ivec3 takerPos{};            // 0x666F00
+    int takerFacing = 0, takerSide = 0, takerSlot = 0; // 0x666F0C / team side / +0xC current slot
+    int halfLength = 0, halfWidth = 0; // 0x666E40 / 0x666E44
+    glm::ivec3 penSpot[2]{};          // 0x666E5C / 0x666E68 (0x65F398 / 0x65F3A4)
+    int frames = 2;                   // DAT_0065F1E0 60 Hz frames of the tick
+    int frameCounter = 0;             // DAT_0065F1D4
+};
+
 struct HudView {
     std::array<int, 2> score{};
     float clockSeconds = 0;               // game clock shown on the scoreboard
@@ -90,6 +118,7 @@ struct MatchSnapshot {
     std::uint8_t pitchSize = 2; // Pitch_setDimensions index (0..3; 4 = 2)
     HudView hud;
     int phase = 9; // match phase DAT_0065F22C (0 = kick-off waiting, 9 = in play); gates the camera's possession lead
+    DirectorView dir;
 };
 
 // Game pitch dimensions for a size index (Pitch_setDimensions 0x455930): {width (x), length (z)}.

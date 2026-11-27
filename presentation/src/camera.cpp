@@ -110,8 +110,6 @@ constexpr ModeParams kModes[8] = {
     {kPitchKeyX | 0x2000, 57500, 56500, 17600, 15000, 65, 50, {}, {}, {}, {}, {}, {}, {0, 0, 0, 0}, {0, 0, 0, 0}, 200, 100, 49152, 58500, 30,
      {0, 0, 0}, 150, 5, 13500, 19500, 25, kTowerLeadKeys, kLead500, kLead500, 0, 1600, 1520, 0, 24, 64, -150, 3150, -2550, 2550, {}, {}},
 };
-constexpr int kReplayFov = 0xE28; // cam+0x78 default (FOV table entry -5 = "use cam+0x78")
-static_assert(exe::kCamFov[8] == -5);
 
 double rad(int a16) { return double(a16) * 2.0 * std::numbers::pi / kTurn; }
 int sin16x(int len, int a16) { return int(double(len) * std::sin(rad(a16))); }
@@ -181,29 +179,19 @@ float verticalFovDeg4x3(int fovHalf16) {
     return float(2.0 * std::atan(std::tan(rad(fovHalf16)) * 3.0 / 4.0) * 180.0 / std::numbers::pi);
 }
 
-void MatchCamera::setMode(CameraMode m) {
-    mode_ = m;
-    reset_ = true;
-    int target = m == CameraMode::Replay ? kReplayFov : exe::kCamFov[std::size_t(m)];
-    if (started_ && target != fov_) fovFrom_ = fov_, fovTo_ = target, fovGlide_ = 0; // Cam_startFovGlide 0x4E9CEC
-    else fov_ = fovFrom_ = fovTo_ = target;
+// User camera update (stub 0x4E9640 and siblings): FOV glide step, the follow camera on the work
+// values (reset when 0x589C50 & 2), then Cam_publish 0x4E8880 (eye and angles snap, cam+0x14 = 1).
+void MatchCamera::userUpdate(const MatchSnapshot& s, int frames) {
+    stepFov(dt_);
+    // Modes 0..8 run their own update; mode 19 runs the user camera's (0x48C3D4 via table 0x583408).
+    follow(s, frames, exeMode_ <= 8 ? CameraMode(exeMode_) : mode_);
+    cur_.eye = eye_, cur_.yaw = yaw_, cur_.pitch = pitch_;
+    tgt_.eye = eye_, tgt_.yaw = yaw_, tgt_.pitch = pitch_;
+    active_[0] = active_[1] = 0;
+    started_ = 1;
 }
 
-void MatchCamera::tick(const MatchSnapshot& s, int frames) {
-    constexpr float kTick = 1.0f / 30.0f;
-    if (!started_) setMode(mode_), started_ = true;
-    frame_ += frames; // stands in for the frame counter DAT_0065F1D4
-    // Kick-off: on director event 0x14 with restart type 0 (0x467268 -> 0x4672C4) the exe queues camera
-    // mode 19, whose init 0x48C334 arms the lead gate (0x48C37D). Phase 0 exists only while a kick-off
-    // waits (Match_resetPhase 0x454CFC), so entering it stands in for that event.
-    if (s.phase == 0 && lastPhase_ != 0) leadGate_ = frame_ + 60;
-    lastPhase_ = s.phase;
-    // FOV smoothstep glide over 1.5 s (Hermite with zero tangents, Cam_fovGlideStep 0x4E9E8C).
-    if (fovGlide_ < 1.5f) {
-        fovGlide_ = std::min(1.5f, fovGlide_ + kTick * float(frames) / 2.0f);
-        float u = fovGlide_ / 1.5f;
-        fov_ = fovFrom_ + int(float(fovTo_ - fovFrom_) * (3 * u * u - 2 * u * u * u));
-    }
+void MatchCamera::follow(const MatchSnapshot& s, int frames, CameraMode mode) {
     const glm::ivec3 ball = toInt(s.ball.pos);
     const glm::vec2 dims = pitchDimensions(s.pitchSize);
     const int halfW = int(dims.x) / 2, halfL = int(dims.y) / 2;
@@ -213,7 +201,7 @@ void MatchCamera::tick(const MatchSnapshot& s, int frames) {
     // Smoothed ball (CamPos_smoothBall 0x544574): snap on reset, else half-average per tick.
     smoothBall_ = reset_ ? ball : (smoothBall_ + ball) / 2;
 
-    if (mode_ == CameraMode::Replay) { // OrbitCam_update 0x48D18C
+    if (mode == CameraMode::Replay) { // OrbitCam_update 0x48D18C
         glm::ivec3 b{std::clamp(ball.x, -(halfW - 128), halfW - 128), ball.y, std::clamp(ball.z, -(halfL - 128), halfL - 128)};
         glm::ivec3 off{sin16x(s.camera.orbitDist, s.camera.orbitYaw), 0, -cos16x(s.camera.orbitDist, s.camera.orbitYaw)};
         int up = sin16x(s.camera.orbitDist, s.camera.orbitElev);
@@ -229,7 +217,7 @@ void MatchCamera::tick(const MatchSnapshot& s, int frames) {
         return;
     }
 
-    if (mode_ == CameraMode::Ball) { // BallCam_update 0x4E90B4
+    if (mode == CameraMode::Ball) { // BallCam_update 0x4E90B4
         glm::ivec3 b{std::clamp(smoothBall_.x, -halfW, halfW), smoothBall_.y, std::clamp(smoothBall_.z, -halfL, halfL)};
         if (ballSide_ < 0 || reset_) ballSide_ = s.attackDir[0] > 0 ? 0 : 1;
         if (holderDir) ballSide_ = holderDir > 0 ? 0 : 1;
@@ -244,7 +232,7 @@ void MatchCamera::tick(const MatchSnapshot& s, int frames) {
         return;
     }
 
-    const ModeParams& m = kModes[std::size_t(mode_)];
+    const ModeParams& m = kModes[std::size_t(mode)];
     // --- position (CamPos_follow 0x5448B8) ---
     int gx = smoothBall_.x + m.offX, gz = smoothBall_.z + m.offZ, yT = m.height;
     if (m.posFlags & 2) {
@@ -347,9 +335,9 @@ void MatchCamera::tick(const MatchSnapshot& s, int frames) {
 
 render::Camera MatchCamera::camera() const {
     render::Camera c;
-    c.eye = glm::vec3(eye_);
-    c.target = c.eye + cameraForward(yaw_, pitch_) * 1000.0f;
-    c.verticalFovDeg = verticalFovDeg4x3(fov_);
+    c.eye = glm::vec3(cur_.eye);
+    c.target = c.eye + cameraForward(cur_.yaw & 0xFFFF, cur_.pitch & 0xFFFF) * 1000.0f;
+    c.verticalFovDeg = verticalFovDeg4x3(cur_.fov);
     // The exe projects with near 1 / far 60000 render units (0.25 / 15000 game units, 0x47FBA0) into a
     // linear z buffer; a perspective depth buffer needs a larger near plane for precision.
     c.nearZ = 8.0f;

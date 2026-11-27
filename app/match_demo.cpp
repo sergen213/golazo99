@@ -58,6 +58,9 @@ MatchDemo::MatchDemo(render::Renderer& r, const std::filesystem::path& gameDir, 
     snapshot.hud.teamNames = scene->teamNames();
     snapshot.camera.mode = mode;
     camera.setMode(mode);
+    // The kick-off wait follows director event 0x14 with restart type 0 (0x467268 -> mode 19, whose init
+    // 0x48C334 arms the possession-lead gate); mode 19 runs the selected camera's update.
+    camera.onTrigger(0x14, DirectorView{});
 }
 
 void MatchDemo::tick() {

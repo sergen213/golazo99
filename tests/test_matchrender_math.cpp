@@ -78,11 +78,58 @@ int main() {
     ballCam.setMode(CameraMode::Ball);
     ballCam.tick(s);
     CHECK(ballCam.eye() == glm::ivec3(0, 240, -960) && ballCam.yaw() == 0 && ballCam.pitch() == 0xFA00); // BallCam_update steady state
-    // A mode change glides the FOV over 1.5 s (45 ticks) with a smoothstep.
+    // A user camera change queues the mode with glide 0 (0x40A2EC: EDX = 0 -> Cam_queueMode 0x45A4C4), so
+    // Cam_applyPendingMode 0x45A578 sets cam+0x14 = 0 and Cam_modeInitFov 0x45A52C snaps the FOV.
     ballCam.setMode(CameraMode::Tower);
     ballCam.tick(s);
-    CHECK(ballCam.fovHalf16() > 2752 && ballCam.fovHalf16() < 3900);
-    for (int i = 0; i < 50; ++i) ballCam.tick(s);
     CHECK(ballCam.fovHalf16() == 3900);
+    // The Hermite glide (Cam_startFovGlide 0x4E9CEC, 1.5 s) runs when a mode is queued with glide, e.g.
+    // the director's return from a set piece; see the kick-off FOV glide below.
+
+    // --- camera director 0x467268 and the automatic modes ---
+    {
+        MatchCamera cam;
+        MatchSnapshot d;
+        d.dir.valid = true;
+        d.dir.halfLength = 2560, d.dir.halfWidth = 1800;
+        d.dir.penSpot[0] = {0, 0, -1984}, d.dir.penSpot[1] = {0, 0, 1984};
+        cam.tick(d);
+        cam.tick(d);
+        // Corner (restart type 2) -> mode 14, frozen until trigger 0x20, then the set-piece shot 0x48C0B4:
+        // variant 2 (yaw 0x2000), record 0x58339A (960 away, pitch 0xF000, FOV 0x7B8, +0x30 height).
+        d.dir.phase = 2, d.dir.restartType = 2, d.dir.focus = {1700, 0, 2500};
+        cam.onTrigger(0x1F, d.dir);
+        cam.onTrigger(0x14, d.dir);
+        const glm::ivec3 before = cam.eye();
+        cam.tick(d);
+        CHECK(cam.exeMode() == 14 && cam.eye() == before);
+        cam.onTrigger(0x20, d.dir);
+        cam.tick(d);
+        std::fprintf(stderr, "corner shot: eye (%d %d %d) yaw %#x pitch %#x fov %d\n", cam.eye().x, cam.eye().y, cam.eye().z, cam.yaw(), cam.pitch(), cam.fovHalf16());
+        CHECK(std::abs(cam.eye().x - (1700 + 679)) <= 2 && std::abs(cam.eye().z - (2500 - 679)) <= 2 && std::abs(cam.eye().y - 446) <= 2);
+        CHECK(cam.yaw() == 0x2000 && cam.pitch() == 0xF000 && cam.fovHalf16() == 0x7B8);
+        // Back to the user camera (trigger 0): corner return without glide -> FOV snaps.
+        cam.onTrigger(0, d.dir);
+        cam.tick(d);
+        CHECK(cam.exeMode() == 0 && cam.fovHalf16() == 3200);
+        // Penalty (type 4) -> mode 16: shot 0x5833B0 cuts to the spot + (0, 240, -992) (ball z > 0).
+        d.dir.phase = 4, d.dir.restartType = 4, d.dir.ball = {0, 0, 100};
+        cam.onTrigger(0x14, d.dir);
+        cam.tick(d);
+        CHECK(cam.exeMode() == 16 && cam.eye() == glm::ivec3(0, 240, 992) && cam.fovHalf16() == 0x848);
+        // Trigger 0 returns after the 1 s delay 0x580DEC = 0x10000: 31 two-frame ticks of 0x888.
+        cam.onTrigger(0, d.dir);
+        for (int i = 0; i < 30; ++i) cam.tick(d);
+        CHECK(cam.exeMode() == 16);
+        cam.tick(d);
+        CHECK(cam.exeMode() == 0);
+        // Kick-off (type 0) -> mode 19: the FOV starts 0x5DC wider and glides back over 2.5 s (0x48C334).
+        d.dir.phase = 0, d.dir.restartType = 0;
+        cam.onTrigger(0x14, d.dir);
+        cam.tick(d);
+        CHECK(cam.exeMode() == 19 && cam.fovHalf16() > 3200 + 1400 && cam.fovHalf16() < 3200 + 0x5DC);
+        for (int i = 0; i < 80; ++i) cam.tick(d);
+        CHECK(cam.fovHalf16() == 3200);
+    }
     return 0;
 }

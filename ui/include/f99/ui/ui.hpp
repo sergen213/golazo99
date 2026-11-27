@@ -163,7 +163,7 @@ public:
     // of the object's FORMAT; drawn NUMLINES rows of ITEMHEIGHT from `top`, `selected` hilited.
     struct ListModel {
         std::vector<std::vector<std::string>> items; // cp1252
-        std::vector<std::uint32_t> status;           // OMLIST_SETITEMSTATUS per item (bit 0 = greyed)
+        std::vector<std::uint32_t> status;           // OMLIST_SETITEMSTATUS 0x84 per item: 2 depressed, 4 disabled colour
         int selected = 0, top = 0;
         void reset() { items.clear(), status.clear(), selected = 0, top = 0; } // OMLIST_RESETITEMS
         void add(std::vector<std::string> cols) { items.push_back(std::move(cols)), status.push_back(0); } // OMLIST_ADDITEM

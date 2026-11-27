@@ -283,7 +283,7 @@ void Match_setupOptions(World& w) {
     w.pitch = Pitch::make(o.pitchSize);
     Formation_initZoneScales(w);
     w.teams = {};                 // memset 0x65A2D0, 0x790
-    MatchState fresh;             // memset 0x65F22C (0xC4), 0x6675D0 (0x154), 0x65F1C0 (0x6C), 0x667410
+    MatchState fresh{};           // memset 0x65F22C (0xC4), 0x6675D0 (0x154), 0x65F1C0 (0x6C), 0x667410
     fresh.periods[0] = w.match.periods[0];
     w.match = fresh;
     // 0x4545E9.. Players_initArrays 0x4511D0, 0x4BB9E0, Script_initEngine 0x464344
@@ -354,6 +354,7 @@ void Match_init(World& w, std::uint32_t seed) {
     MatchState& m = w.match;
     w.rng.seed(seed);
     w.time.focus = w.opt.gameMode == 3 ? -3 : -1;
+    if (w.opt.gameMode == 3) SeqTrigger_fire(w, 0x15); // 0x454857 (focus 0x65F3A4)
     m.flags278 &= 0xfffef7ff;
     m.totalSec = m.elapsedSec = m.injurySec = m.clockFrames = m.durationSec = 0;
     w.time.totalFrames = w.time.stampFrames = w.time.stampAcc = 0;
@@ -1806,6 +1807,7 @@ void seq9PeriodEnd(World& w) { // 0x4723F8
         return;
     case 12:
         ffOff(w, 3);
+        SeqTrigger_fire(w, 0x26); // 0x47276A
         m.status |= 0x20; // simulation halted until the next period (Sim_advance)
         MatchSeq_startNext(w, 1);
         return;

@@ -106,6 +106,44 @@ void animOf(const sim::World& w, int pid, const ClipMap& clips, pr::PlayerView& 
 
 } // namespace
 
+namespace {
+
+glm::ivec3 iv(const sim::Vec3& v) { return {v.x, v.y, v.z}; }
+
+} // namespace
+
+// Camera director inputs (0x467A44 / 0x4679CC) from the simulation state.
+pr::DirectorView directorViewOf(const sim::World& w) {
+    pr::DirectorView d;
+    d.valid = true;
+    d.phase = w.match.phase, d.phaseTeam = w.match.phaseTeam, d.restartType = w.match.restartType;
+    d.gameMode = w.opt.gameMode;
+    d.phaseTeamHumans = w.teams[std::size_t(w.match.phaseTeam & 1)].humans;
+    d.f258 = w.match.f258;
+    d.ball = iv(w.ball.posI), d.restartPos = iv(w.ball.restartPos), d.setPieceAim = iv(w.match.setPieceAim);
+    // DAT_0065F2B4: -1 ball, 0..21 player posI, -2 restart spot, -3 penalty spot (0, 0, +penSpotZ)
+    const int f = w.time.focus;
+    d.focus = f >= 0 && f < sim::kPlayers ? iv(w.players[std::size_t(f)].posI)
+              : f == -2                   ? d.restartPos
+              : f == -3                   ? glm::ivec3(0, 0, w.pitch.penSpot[1])
+                                          : d.ball;
+    if (const int p = w.ball.possessor; p >= 0 && p < sim::kPlayers) {
+        d.possessorValid = true;
+        d.possessorPos = iv(w.players[std::size_t(p)].posI), d.possessorFacing = w.players[std::size_t(p)].facing;
+    }
+    if (const int p = w.match.setPiecePartner; p >= 0 && p < sim::kPlayers) d.partner = p + 1, d.partnerPos = iv(w.players[std::size_t(p)].posI);
+    if (const int p = w.match.setPieceTaker; p >= 0 && p < sim::kPlayers) {
+        const sim::PlayerState& P = w.players[std::size_t(p)];
+        d.takerValid = true;
+        d.takerPos = iv(P.posI), d.takerFacing = P.facing, d.takerSlot = P.curSlot;
+        d.takerSide = w.teams[std::size_t(P.team & 1)].side;
+    }
+    d.halfLength = w.pitch.halfLength, d.halfWidth = w.pitch.halfWidth;
+    d.penSpot[0] = {0, 0, w.pitch.penSpot[0]}, d.penSpot[1] = {0, 0, w.pitch.penSpot[1]};
+    d.frames = w.time.simFrames, d.frameCounter = w.time.totalFrames;
+    return d;
+}
+
 pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr::MatchSnapshot& base, std::span<const sim::HumanBinding> humans) {
     pr::MatchSnapshot s = base;
     for (auto& p : s.players) p.visible = false;
@@ -144,6 +182,7 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
     s.ball.heading = float(w.ball.heading & 0x3FF);
     s.possessor = w.ball.possessor; // 0x669254 (Cam_getPossessor 0x4C2E50)
     s.phase = w.match.phase;        // DAT_0065F22C (camera kick-off lead gate)
+    s.dir = directorViewOf(w);
     // HUD (HUD_drawScoreClock 0x4379FC): score 0x65E050, game time 0x437BF8, half 0x65F224.
     s.hud.score = {w.match.score[0], w.match.score[1]};
     {
@@ -239,6 +278,12 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
     sim::Options opt = setup_.options;
     opt.rules |= 0x10; // match loader 0x41085F
     runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_);
+    // Presentation triggers reach the camera director 0x467268 the moment SeqTrigger_fire runs them.
+    runner_->world().triggerUser = this;
+    runner_->world().triggerHook = [](void* u, const sim::World& w, int id) {
+        auto* m = static_cast<MatchPlay*>(u);
+        if (m->scene_) m->camera.onTrigger(id, directorViewOf(w));
+    };
 }
 
 MatchPlay::~MatchPlay() = default;
@@ -331,7 +376,9 @@ bool MatchPlay::tick() {
         cur_ = snapshotOf(w, clips_, base_, humans_);
         liveHud_ = cur_.hud;
         if (replayEnabled_) identity_ = recordIdentity(w, cur_);
+        const int before = camera.exeMode();
         camera.tick(cur_, std::max(0, w.time.simFrames)); // 60 Hz frames of this tick (DAT_0065F1E0)
+        if (camera.exeMode() != before) log::info("camera: mode {} -> {} at tick {}", before, camera.exeMode(), ticks_);
     }
     scriptCamTick();
     return more;
@@ -346,13 +393,10 @@ void MatchPlay::scriptCamTick() {
     for (; scriptTrigSeen_ < w.events.size(); ++scriptTrigSeen_) {
         const sim::SimEvent& e = w.events[scriptTrigSeen_];
         if (e.type != sim::EventType::Trigger) continue;
-        if (e.a == 0x2d) {
-            scriptCam_.begin(camera.yaw(), camera.pitch(), camera.eye(), camera.fovHalf16());
-        } else if ((e.a == 0x2e || e.a == 0x25) && scriptCam_.active()) {
-            scriptCam_.end();
-            camera.reset();
-        }
+        if (e.a == 0x2d) scriptCam_.begin(camera.yaw(), camera.pitch(), camera.eye(), camera.fovHalf16());
+        else if (e.a == 0x2e && scriptCam_.active()) camera.restoreFov(scriptCam_.savedFov()); // 0x4E8860
     }
+    if (scriptCam_.active() && camera.exeMode() != 0x19) scriptCam_.end(); // director left mode 25 (0x25 -> 19)
     for (; scriptCamSeen_ < w.scriptCam.size(); ++scriptCamSeen_) {
         const sim::ScriptCamEvent& s = w.scriptCam[scriptCamSeen_];
         if (!scriptCam_.active()) continue;

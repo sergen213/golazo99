@@ -426,7 +426,7 @@ void State181(World& w, int pid) {
                 Player_setState(w, o2, 0, 0, 0, false, true);
             }
         }
-        const std::int32_t rel[3] = {d.dist, d.dx, d.dz};
+        std::int32_t rel[3] = {d.dist, d.dx, d.dz};
         Kick_planToPoint(w, pid, rel, nullptr, d.dist >> 4, -1, 0, 2, 0, 0, 2);
         Player_setState(w, pid, 0x300, 0, 0, false, true);
         return;
@@ -476,6 +476,7 @@ void State185(World& w, int pid) {
     }
     case 2: // 0x53699D
         w.time.focus = pid;
+        SeqTrigger_fire(w, 0x20); // 0x5369A8
         nextSub(p);
         return;
     case 3: { // 0x5369B5
@@ -556,7 +557,7 @@ void State185(World& w, int pid) {
         Kick_aimSetPiece(w, pid, &v, &b, &c, p.ctrl != 0 ? m.setPieceKind : 7, 0x10000);
         m.penaltyTaker = pid;
         m.blockUntil = w.time.totalFrames + 0x5a;
-        const std::int32_t rel[3] = {v.dist, v.dx, v.dz};
+        std::int32_t rel[3] = {v.dist, v.dx, v.dz};
         Kick_planToPoint(w, pid, rel, nullptr, b, c, 0, 3, 2, 0, 3);
         Player_setState(w, pid, 0x300, 0, 0, false, true);
         return;
@@ -682,7 +683,7 @@ void State182(World& w, int pid) {
                     w.pl.sp.power = 0x8000;
                     SetPiece_computeKick(w, &kv, &lift, &spin);
                     lift += 0x72;
-                    const std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
+                    std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
                     Kick_planToPoint(w, poss, rel, nullptr, lift, -1, 0, 9, 0xb, 0, 0);
                 } else { // 0x53735D
                     const OctDist d = octDistance(w.ball.posI, m.setPieceAim);
@@ -785,6 +786,7 @@ void State183(World& w, int pid) {
         if (p.slot == 0) Team_resetPlayersPeriod(w, p.team, 0);
         m.flags278 &= ~0x4000u;
         ffOff(w, 1);
+        SeqTrigger_fire(w, 0x20); // 0x5377F2
         p.flags22c &= ~0x10u;
         p.headAim = cornerHead();
         // phase 5: 0x4D444C commentary, not simulated.
@@ -848,7 +850,7 @@ void State183(World& w, int pid) {
                 std::int32_t lift = 0;
                 Fixed spin = 0;
                 SetPiece_computeKick(w, &kv, &lift, &spin);
-                const std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
+                std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
                 Kick_planToPoint(w, pid, rel, nullptr, lift, -1, spin, 3, 2, 0, 3);
                 break;
             }
@@ -865,7 +867,7 @@ void State183(World& w, int pid) {
                 Vec3 tgt = w.ball.posI;
                 tgt.x += kv.dx;
                 tgt.z += kv.dz;
-                const std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
+                std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
                 Kick_planToPoint(w, pid, rel, &tgt, lift, y, spin, 3, 2, 0, 0);
                 break;
             }
@@ -884,7 +886,7 @@ void State183(World& w, int pid) {
                 const auto spin = static_cast<std::int32_t>(
                     static_cast<std::uint32_t>((depth - 0x140) * static_cast<std::int32_t>(1000 * e)) / 0x320);
                 const std::int32_t lift = d.dist / static_cast<std::int32_t>((w.rng.next() & 7) + 6);
-                const std::int32_t rel[3] = {d.dist, d.dx, d.dz};
+                std::int32_t rel[3] = {d.dist, d.dx, d.dz};
                 Kick_planToPoint(w, pid, rel, nullptr, lift, -1, spin, 1, 1, 0, 2);
                 break;
             }
@@ -1124,6 +1126,7 @@ void State188(World& w, int pid) {
         reqBits(p, 1);
         Player_moveToward_4BE804(w, pid, v);
         Motion_dirToTarget(w, pid);
+        SeqTrigger_fire(w, 0x20); // 0x53843B
         nextSub(p);
         return;
     }
@@ -1167,7 +1170,7 @@ void State188(World& w, int pid) {
         if (p.ctrl == 0 && m.setPieceMode == 1) {
             m.setPieceKind = 8;
             Player_randomPointInHalf_4BF358(w, pid, kv);
-            const std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
+            std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
             Kick_planToPoint(w, pid, rel, nullptr, kv.dist >> 3, -1, 0, 1, 1, 0, 0);
         } else { // 0x5386D4
             if (m.setPieceMode == 1) SetPiece_updatePower(w, pid);
@@ -1175,7 +1178,7 @@ void State188(World& w, int pid) {
             if (t.humans > 0 && static_cast<std::uint32_t>(m.elapsedSec) > static_cast<std::uint32_t>(w.pl.spWait188) &&
                 w.opt.gameMode != 1) {
                 Player_randomPointInHalf_4BF358(w, pid, kv);
-                const std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
+                std::int32_t rel[3] = {kv.dist, kv.dx, kv.dz};
                 Kick_planToPoint(w, pid, rel, nullptr, kv.dist >> 3, -1, 0, 1, 1, 0, 2);
             } else if (m.setPieceArmed != 0) {
                 return;

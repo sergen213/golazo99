@@ -1177,7 +1177,7 @@ void State201(World& w, int pid) {
             const std::uint32_t th = static_cast<std::uint32_t>(w.pitch.thirdLength);
             const auto d = static_cast<std::int32_t>(th + w.rng.next() % th);
             Math_polarRecord(d, p.facing, &v.dist);
-            const std::int32_t rel[3] = {v.dist, v.dx, v.dz};
+            std::int32_t rel[3] = {v.dist, v.dx, v.dz};
             Kick_planToPoint(w, pid, rel, nullptr, (v.dist >> 1) + (v.dist >> 3), -1, 0, a2, a3, 0, a2);
             Player_setState(w, pid, 0x300, 0, 0, false, false);
             break;
@@ -1201,7 +1201,7 @@ void State201(World& w, int pid) {
             }
         }
         Motion_faceVector(w, pid, v.dx, v.dz);
-        const std::int32_t rel[3] = {v.dist, v.dx, v.dz};
+        std::int32_t rel[3] = {v.dist, v.dx, v.dz};
         Kick_planToPoint(w, pid, rel, nullptr, lift, -1, 0, a2, a3, 0, 1);
         Player_setState(w, pid, 0x300, 0, 0, false, false);
         break;

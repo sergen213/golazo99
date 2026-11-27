@@ -55,6 +55,20 @@ seq 4 step ≥ 3 → 0x14, `pollingTrigger`). Seq 4 now waits on the exact `SeqT
 resume handler 0x4680EC only unpauses (it no longer cancels a pending 0x14 poll, a workaround from when the
 busy query returned 0).
 
+Fade-cut (not ported): triggers 0xC, 0x21, 0x24 and 0x30 run the immediate handler 0x41BC50, which sets
+0x57C64C = 1. After a tick, MatchLoop 0x41B822 calls 0x41BC5C when 0x57C64C && !0x57C650 and tick mode
+0x57C618 == 0 (play): 0x404588(0) fades out (0x4051B4: 10 steps, grey 255 − k·255/9 when 0x404D48() == 0,
+then 3 black presents), 30 timer ticks of MatchLoop_stepTick 0x41B8AC run hidden, then either the auto
+replay (0x436500() == 1 → 0x41B9CC, tick mode 3) or 0x404274(1, 7) (wait one frame, 0x404550(7) → 0x4051B4
+type 7: 10 brightening steps + 3 full presents) and 0x41B628(0, 2) (two dead ticks, tick mode 5).
+MatchPlay has only the 13-present type-0 wipe (`startWipe`); the hidden ticks and the type-7 fade-in
+interleave with the auto-replay selection 0x436500, which the port's ReplayDirector decides at a
+different point of the loop, so the cut is left out rather than approximated. The kick-off cut-scene
+fires 0x30 (tick ≈ 498 of a default match), so the original shows a fade to black there.
+
+Camera director triggers (0, 0x14..0x20, 0x25, 0x26, 0x2D, 0x2E) reach `MatchCamera::onTrigger` through
+`World::triggerHook`; see `docs/reverse/MATCH_CAMERAS.md` §3b.
+
 ## Auto replay (0x436490, registered by 0x436710 for ids 1, 2, 9, 0x2A)
 
 Ignored in game mode 1. Ids 1 / 9 disarm; 2 arms with length 0x44DECC (= counter << 16: the clamp at

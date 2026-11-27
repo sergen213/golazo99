@@ -53,7 +53,7 @@ public:
     int periodIndex() const { return period_; } // DAT_005aab98
 
 private:
-    World w_;
+    World w_{}; // value-initialised: the exe's globals start zeroed (members without initialisers included)
     int period_ = 0;
     bool finished_ = false;
 };

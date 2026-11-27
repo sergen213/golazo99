@@ -1923,7 +1923,7 @@ void State30A(World& w, int pid) {
             Player_executeKick(w, pid, code1E8(p), 0); // 0x542A7D
             p.kick.deferredCode = code1E8(p);
         } else {
-            const std::int32_t rel[3] = {p.kick.vec.dist, p.kick.vec.dx, p.kick.vec.dz}; // EDX = &kick.vec
+            std::int32_t rel[3] = {p.kick.vec.dist, p.kick.vec.dx, p.kick.vec.dz}; // EDX = &kick.vec
             if (p.kick.mode == 0) { // 0x542B63
                 const bool lifted = p.kick.lift > 0;
                 Kick_planToPoint(w, pid, rel, nullptr, p.kick.lift, -1, 0, lifted ? 1 : 2, lifted ? 1 : 0, p.kick.mode, 2);

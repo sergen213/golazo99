@@ -74,6 +74,10 @@ struct Territory {
 
 struct World {
     const MatchData* data = nullptr; // not hashed
+    // Presentation hook, called at the end of SeqTrigger_fire 0x474D40 where the exe runs its immediate
+    // handlers (0x474A00). Read-only, not hashed, never part of the simulation state.
+    void (*triggerHook)(void* user, const World& w, int id) = nullptr;
+    void* triggerUser = nullptr;
     Options opt;
     Pitch pitch;
     Rng rng;

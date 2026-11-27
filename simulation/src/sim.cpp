@@ -121,13 +121,14 @@ void Sim_frame(World& w, Fixed simDt, Fixed clockDt) {
     possessionByThird(w, possTeam, w.ball.posI.z);
     territory(w);
     // FUN_0046A7DC (timed presentation callbacks) skipped.
-    // 0x4552F9..0x455327 / 0x4553D4..0x4553FC: focus follows a low-ball possessor, else the ball
-    // (SeqTrigger 0x1F that follows each write is presentation).
+    // 0x4552F9..0x455327 / 0x4553D4..0x4553FC: focus follows a low-ball possessor, else the ball; every frame
+    // ends with SeqTrigger 0x1F (0x455331 / 0x45540B, also outside phase 9).
     if (w.match.phase == 9) {
         const std::int32_t p = w.ball.possessor;
         if (p >= 0 && w.ball.posI.y <= 0x30) t.focus = p;
         else if (!(p >= 0 && w.ball.posI.y <= 0xa0 && t.focus == p)) t.focus = -1;
     }
+    SeqTrigger_fire(w, 0x1f);
 }
 
 void Sim_initSplitList(World& w) {

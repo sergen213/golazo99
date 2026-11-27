@@ -176,11 +176,61 @@ void FrontEnd::pushPopup(std::string_view name) { switchNow(upper(name), true); 
 void FrontEnd::closePopup(int result) {
     if (stack_.size() < 2) return;
     popScreen();
-    send(ScreenMsg{.id = SM_DIALOG_RETURN, .param1 = result});
+    if (auto cb = std::exchange(messageCallback_, {})) cb(result == 0 ? 1 : result == 1 ? 0 : 2); // 0x487DDB / 0x487E0C / 0x487D9F
+    else send(ScreenMsg{.id = SM_DIALOG_RETURN, .param1 = result});
+}
+
+int FrontEnd::hotkeyIndex(int scan) {
+    static constexpr std::uint8_t kScan[32] = {0, 1, 0x3B, 0x3C, 0x3D, 0x3E, 0x3F, 0x40, 0x41, 0x42, 0x43, 0x44, 0x57, 0x58, 2, 3,
+                                               4, 5, 6, 7, 8, 9, 0xA, 0xB, 0x14, 0x15, 0x4E, 0xC, 0xD, 0x4A, 0x46, 0xF}; // 0x57E030
+    int idx = 0;
+    for (int i = 1; i < 32; ++i)
+        if (kScan[i] == scan) idx = i; // 0x42E363: the last held entry wins
+    return idx;
+}
+
+// SM_HOTKEY default 0x4870B8 (front end only: 0x45C224 FE kind 0). Gates: no queued screen switch (0x65F982), the top
+// entry is not a pop-up (+0xF), F1..F10 need 0x4FC8E8 (not lobby && busy). Targets (jump table 0x487088, index - 2):
+// F1 matchsel, F2 eteam, F3/F9/F10 none, F4 fteam, F5 gteam, F6 seasmenu, F7 tteam, F8 mltiplyr unless a network game
+// runs or MLTIPLYR is up (then the previous target stays, 0x4871F8), F11 network hang-up box FCLG 0x2E8 (0x48721C),
+// F12 quit box FCLG 0x11C (0x487650, callback 0x48730C). A target equal to the current screen is dropped (0x460B20);
+// from Match Select (mode byte 0) it is entered at once (0x4872EC: 0x48DE2C, back = "matchsel" 0x45B59C, 0x45B618),
+// else after the Yes/No box FCLG 0x115 (0x4876A0, callback 0x487334). The key's machine must be the server (0x487105:
+// pad 0xE == net 8), always true off-network.
+void FrontEnd::hotkeyDefault(int k) {
+    if (pending_ || stack_.empty() || screen().layout().isPopup) return;
+    if (k != 0xC && k != 0xD && net.lobby && net.lobbyBusy) return;
+    switch (k) {
+    case 2: hotkeyTarget_ = "MATCHSEL"; break;
+    case 3: hotkeyTarget_ = "ETEAM"; break;
+    case 4: case 10: case 11: hotkeyTarget_ = nullptr; break;
+    case 5: hotkeyTarget_ = "FTEAM"; break;
+    case 6: hotkeyTarget_ = "GTEAM"; break;
+    case 7: hotkeyTarget_ = "SEASMENU"; break;
+    case 8: hotkeyTarget_ = "TTEAM"; break;
+    case 9: if (!net.gameRunning && !net.lobby) hotkeyTarget_ = "MLTIPLYR"; break;
+    case 0xC:
+        hotkeyTarget_ = nullptr;
+        if (net.gameRunning) { // callback 0x477DC8: yes -> event 0x477F88(9) + hang-up (net command 6)
+            messageBox(game().data.string(0x2E8), 1, 0, [this](int r) { if (r == 1) net.gameRunning = false, net.lobby = false; });
+            return;
+        }
+        break;
+    case 0xD:
+        hotkeyTarget_ = nullptr;
+        messageBox(game().data.string(0x11C), 1, 0, [this](int r) { if (r == 1) quit(); }); // 0x48730C -> 0x45C1C0
+        return;
+    default: return;
+    }
+    if (!hotkeyTarget_) return;
+    if (iequals(hotkeyTarget_, currentName())) { hotkeyTarget_ = nullptr; return; }
+    auto go = [this] { gotoScreen(hotkeyTarget_), previous_ = "MATCHSEL"; };
+    if (game().mode == gameplay::GameMode::MatchSelect) go();
+    else messageBox(game().data.string(0x115), 1, 0, [this, go](int r) { if (hotkeyTarget_ && r == 1) go(); hotkeyTarget_ = nullptr; });
 }
 
 // 0x487710: up to 5 lines of 261 px (0x105) in LIN1..LIN5, word-wrapped at spaces; BTN2 only for two-button sets.
-void FrontEnd::messageBox(std::string text, int buttonSet, std::uint32_t delayCs) {
+void FrontEnd::messageBox(std::string text, int buttonSet, std::uint32_t delayCs, std::function<void(int)> onClose) {
     switchNow("MESSAGE", true);
     Screen& s = screen();
     int lin = s.find("LIN1");
@@ -210,6 +260,7 @@ void FrontEnd::messageBox(std::string text, int buttonSet, std::uint32_t delayCs
     s.show("BTN1", b1), s.show("BTN2", b2);
     if (buttonSet == 2 || buttonSet == 4 || buttonSet == 7 || buttonSet == 8) setFocus(s.find("BTN2")); // 0x66C29C -> 0x487E94
     messageDeadline_ = buttonSet == 6 ? clock_ + delayCs : 0; // 0x487CBF: 0x66C290 = 1, deadline 0x66C28C
+    messageCallback_ = std::move(onClose);
 }
 
 void FrontEnd::switchNow(const std::string& name, bool popup) {
@@ -459,10 +510,32 @@ void FrontEnd::setFocus(int t) {
     if (!stack_.empty() && &screen() == &s) deliver(t, "OM_HILITE", 0);
 }
 
+// List class OM_TICK 0x5124A1 -> 0x5138F0: the pointer over a visible item of the hilited, interactive list moves its
+// cursor there (column (x - X) / ITEMWIDTH, row (y - Y) / ITEMHEIGHT from the scroll position); FESFX_CURSOR at
+// priority 2 (0x513B0B) when the item's row start differs from the last one (static 0x67C798).
+void FrontEnd::listPointer(int t, int x, int y) {
+    Screen& s = screen();
+    if (t < 0 || t != s.focus() || !s.interactive(t)) return;
+    const auto& o = s.layout().objects[std::size_t(t)];
+    if (o.type != int(LayoutObjectType::List)) return;
+    auto& l = s.list(s.name(t));
+    int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
+    int iw = std::max(1, o.intProp("ITEMWIDTH", o.width)), ih = std::max(1, o.intProp("ITEMHEIGHT", o.height));
+    if (x < o.x || y < o.y) return;
+    int col = (x - o.x) / iw, row = (y - o.y) / ih;
+    if (col >= std::min(cols, l.size()) || row >= std::min(l.size() / cols + 1, lines)) return;
+    int rowStart = l.top - l.top % cols + row * cols, item = rowStart + col;
+    if (item >= l.size() || item == l.selected) return;
+    l.selected = item;
+    if (rowStart != listPointerRow_) queueSfx(t, FESFX_CURSOR, 2);
+    listPointerRow_ = rowStart;
+}
+
 void FrontEnd::pointerMove(int x, int y) {
     if (stack_.empty()) return;
     int t = screen().hitTest(x, y);
     if (t >= 0) setFocus(t);
+    if (!stack_.empty()) listPointer(t, x, y);
 }
 
 void FrontEnd::pointerDown(int x, int y) {
@@ -500,6 +573,9 @@ void FrontEnd::key(std::uint32_t fej) {
     if (!stack_.empty() && &screen() == &s && !pending_) send(ScreenMsg{.id = SM_BUTTON_UP, .sender = s.focus(), .key = fej});
 }
 
+// Hotkeys: Input_readKeyboard 0x42E344 puts the table-0x57E030 index of a held key into the device record +2, which
+// the FE loop 0x45B88E sends as SM_HOTKEY (ECX = index) to the screen handler before the buttons. [INFERENCE] the key
+// word still reaches the screen (CREDITS 0x4FE7D8 and FOPTION react to Esc 0x1B, which is also hotkey 1).
 void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt) {
     const KeyboardInput k = keyboardInput(scan, shift, caps, ctrl, alt);
     bool typing = false;
@@ -507,6 +583,10 @@ void FrontEnd::keyboardKey(int scan, bool shift, bool caps, bool ctrl, bool alt)
         const Screen& s = screen();
         const int f = s.focus();
         typing = f >= 0 && s.layout().objects[std::size_t(f)].type == int(formats::LayoutObjectType::Edit) && s.inputMode(f) == 1;
+    }
+    if (int hk = hotkeyIndex(scan); hk && !typing && !stack_.empty()) {
+        lastInput_ = clock_;
+        if (!send(ScreenMsg{.id = SM_HOTKEY, .param1 = hk})) hotkeyDefault(hk);
     }
     if (k.fej && !typing) key(k.fej);
     if (k.word) key(k.word);

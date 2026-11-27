@@ -380,6 +380,7 @@ bool control(FrontEnd& fe, const ScreenMsg& m) {
 bool load(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT: fe.music(""); return false; // 0x4ED4CD: music hook 2 (fade out)
+    case SM_HOTKEY: return false;             // 0x4ED51B -> default 0x486370
     case SM_TICK: {
         auto& g = fe.game();
         if (g.selection.sides[0].team < 0 || g.selection.sides[1].team < 0) { // demo (title timeout) without teams

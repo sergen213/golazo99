@@ -6,9 +6,10 @@ byte-exact with `tools/sim-tables/dump.py` and keep their `// exe 0xADDR` commen
 loaded from the user's game files: FCDB.DBI, GEN4TBLS.T, AISEQS.TBI and MOAI.VIV.
 
 Status: **f99_sim links** (F99_SIM_LINKS defaults to ON). f99-simrun plays complete deterministic matches
-(goals, restarts, fouls, cards, substitutions, both periods). The whole Sim_advance is **byte-identical to the
-exe** for 15000 ticks (more than one full match of 4-minute halves) under the differential oracle; see
-"Differential oracle" and "Measured match results" below.
+(goals, restarts, fouls, cards, substitutions, both periods, extra time and shoot-outs). Under the differential
+oracle the whole Sim_advance plus period changes is **byte-identical to the exe** from kick-off to full time for five
+full matches (three team pairings, extra time and shoot-outs included); see "Differential oracle" and
+"Measured match results" below.
 
 Legend: **exact** = transcribed instruction by instruction; **partial** = exact except what is
 listed; **untraced** = isolated behind a named `untraced_*` function (or absent).
@@ -246,9 +247,17 @@ Verified identical:
   trajectory integration (whole ring), consume and collide, and the intercept solvers.
 - `match`: both sides initialise themselves from the same FE data (exe 0x4544D0 / 0x4546F8 / 0x454888 /
   0x454B14; FE block 0x65EF58 built by the port's FE layer). Then Sim_advance 0x454ED8 runs every tick with all
-  world globals, 22 players + referee, both teams, controllers and the anim engine (69 instances) compared.
-  Teams 0/1, seed 1: 15000 ticks identical, which covers both halves of a 4-minute-half match: kick-offs, throw-ins,
-  corners, goal kicks, fouls, set pieces and keeper play.
+  world globals, 22 players + referee, both teams and the anim engine (69 instances) compared (controllers
+  are not in the field map; human input is not exercised).
+  Byte-identical from kick-off to full time (every tick, both sides driving the period changes):
+  - teams 0/1, seed 1, 4-minute halves: 14782 ticks;
+  - teams 0/1, seed 1, 4-minute halves, tieBreak 1: 21770 ticks (two halves, two extra-time halves, shoot-out);
+  - teams 110/103 (Man Utd v Aston Villa), seed 0, tieBreak 1: 21998 ticks over 5 periods;
+  - teams 110/69, seed 0x1234: 14796 ticks;
+  - teams 5/7, seed 3, 6-minute halves: 22001 ticks.
+  These cover kick-offs, throw-ins, corners, goal kicks, fouls, free kicks, offsides, cards, substitutions,
+  booking/goal cut-scene script runs, keeper play and shoot-outs.
+  Teams 0/1, seed 9, 45-minute halves: identical for tens of thousands of ticks (see "Remaining work").
 
 Masked or pinned, each with its reason in the source:
 - kick.vec.angle: Kick_planToPoint 0x4D0BF0 hands the caller's EDX record to Kick_plan, which copies 4 dwords.
@@ -310,6 +319,17 @@ Bugs found by the oracle and fixed, with the exe evidence:
 29. State186 0x536374 sets byte +0x184 |= 1 through AH (`mov ah,[+0x184]; or ah,1; mov [+0x184],ah`), i.e.
     moveReq bit 0, not 0x100. The walk-off of a substituted player didn't move on the first frame.
 30. seq 4 substitution 0x471FD4 fires trigger 0xC once per run of substitutions (0x581050); this was missing.
+31. Kick_planToPoint 0x4D0BF0 passes the caller's EDX record unchanged to Kick_plan, which stores
+    Math_length(dx, dz) into record[0] (0x4D0DB9). The port planned on a copy, so frameKick_4DD070's give-and-go
+    test (frame +0x8C < 0xF0, 0x4DD293) saw the octagonal distance instead of the true length.
+32. Kick_plan class 7 volley mask (0x4D1552..0x4D155D): the halving test `cmp edi,4` reads the anim controller
+    type loaded at 0x4D0E6C, not the kick kind.
+33. Presentation SeqTrigger fires that were missing are now real SeqTrigger_fire calls, so the pending/stamp
+    state and World::triggerHook both see them: 0x20 (0x5369A8, 0x5377F2, 0x53843B), 0x16/0x17/0x18 from the
+    set-piece aim helpers (0x44C497/0x44C52E only when SetPiece_begin's EBX flag is set, plus 0x44C59B,
+    0x44C638, 0x44C651, 0x44C6AF), 0x15 (Match_init in shoot-out mode, 0x454857), 0x26 (seq9 step 12,
+    0x47276A), and 0x1F at the end of every Sim_frame (0x455331/0x45540B). 0x1F fires every frame, so it
+    adds no Trigger event to w.events.
 Earlier, from the leaf and short-match runs: State300 esi loop reset, fixed.hpp iabs/octLength wrap, the
 ball hitPost/hitBar `better()` argument order, and CutScene_play scriptState=4 (0x4644E5).
 
@@ -319,18 +339,20 @@ holds DB ids (byte +2 = 0), it converts the slot tags and taker words to squad i
 
 ## Measured match results (f99-simrun, build RelWithDebInfo)
 
-- Teams 0/1, 4-minute halves, seeds 1..60: all 60 finish both periods (14727..15706 ticks, about 0.8 s each);
-  23 have a goal. Seed 5 has a goal, foul, free kick and yellow card. Seed 52 has a goal, foul, yellow card,
-  penalty and corner. Seed 15 has an offside.
-- 45-minute halves, seeds 1..30 (30 matches, 162278..163890 ticks, about 1 s per 162k ticks). Per match:
-  goals 3.57 (own goals 0.13; max 8; 2 goalless), shots 196.2, saves 12.7, posts 8.6, crossbars 3.4,
-  corners 7.1, throw-ins 23.6, goal kicks 3.8, fouls 2.8, free kicks 2.7, penalties 0.10, offsides 0.57,
-  yellow cards 0.20, red cards 0.07, substitutions 2.0, crosses 38.4, headers 23.6, catches 22.1. `pass`
-  (1678/match) and `shot` count every executed kick of that kind class (`kickEvent` in kick.cpp: every kind
-  other than cross/shot/header/keeper is `pass`). match_end is raised only for decided matches (draws end with
-  period_end 15).
+- Teams 0/1, 4-minute halves, seeds 1..80: all 80 finish both periods (14727..15424 ticks, about 0.1 s each);
+  29 have a goal. test_sim_full_match plays seeds 1..16: each must finish with kick-offs, passes and shots, and
+  the set as a whole must contain goals, fouls, free kicks, throw-ins, corners and goal kicks. Offsides, cards
+  and penalties are only reported (current totals: goal 8, foul 4, offside 1, yellow 1). Seed 1 with
+  `--tie-break 1` draws, plays extra time and wins the shoot-out 1-0 (5 periods, 21770 ticks).
+- 45-minute halves, seeds 1..30 (30 matches, 162278..163836 ticks, about 1 s each). Per match: goals 4.03
+  (own goals 0.23; max 10; 2 goalless), shots 189.9, saves 12.8, posts 9.7, crossbars 3.6, corners 7.3,
+  throw-ins 22.8, goal kicks 3.8, fouls 2.5, free kicks 2.4, penalties 0.10, offsides 0.47, yellow cards 0.20,
+  red cards 0.07, substitutions 2.0, crosses 39.0, headers 22.8, catches 21.9. `pass` (1680/match) and `shot`
+  count every executed kick of that kind class (`kickEvent` in kick.cpp: every kind other than
+  cross/shot/header/keeper is `pass`). match_end is raised only for decided matches (draws end with period_end 15).
 - Determinism: the per-tick hashes of two runs are identical (test_sim_determinism). An ASan+UBSan build
-  (build-simharness-asan) gives the same per-tick hashes as the release build (seeds 5/52/15).
-  UBSan reported one wrapping `sub` in closestNormal (player_helpers.cpp; now unsigned, same value)
-  and an aiscript list index of 75; AIScript fixed it (exe list 0x660724 holds 200 entries).
+  (build-simharness-asan) reports nothing and gives the same per-tick hashes as the release build: seeds 5/9/15,
+  seed 1 with tie-break, and 110 v 103 seed 0, plus a clean 45-minute seed-9 match. Earlier UBSan findings:
+  a wrapping `sub` in closestNormal (player_helpers.cpp; now unsigned, same value) and an aiscript list index
+  of 75 (fixed by AIScript; the exe list 0x660724 holds 200 entries).
 - The earlier first-half stall (teams 110/69, seed 0x1234) is gone: that match finishes after 162164 ticks.

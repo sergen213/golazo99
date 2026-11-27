@@ -809,7 +809,7 @@ void setPieceKick(World& w, int pid, int code) {
     } else {
         spin = (w.pl.sp.spin * 8000) / 0xab;
     }
-    const std::int32_t r[4] = {v.dist, v.dx, v.dz, v.angle};
+    std::int32_t r[4] = {v.dist, v.dx, v.dz, v.angle};
     Kick_planToPoint(w, w.ball.possessor, r, nullptr, ecx, y, spin, ebx, edi, 0, 3);
     m.setPieceArmed = 0;
 }
@@ -1083,7 +1083,7 @@ void Input_runAction(World& w, int pid, int action, int ref) {
             ecx = 0;
         }
         if (spin == 0) spin = 1;
-        const std::int32_t r[4] = {v.dist, v.dx, v.dz, v.angle};
+        std::int32_t r[4] = {v.dist, v.dx, v.dz, v.angle};
         Kick_planToPoint(w, pid, r, nullptr, lift, -1, spin, edi, ecx, 0, 2);
         m.setPieceArmed = 0;
         break;
@@ -1181,7 +1181,7 @@ void SetPiece_updateAim(World& w) { // 0x44C00C (Sim_frame): pad-driven aim mark
     if (iabs(a.z) > line && iabs(a.x) < w.pitch.penAreaHalfWidth) a.x = old.x;
 }
 
-void SetPiece_begin(World& w, int pid, Angle angle, int) { // 0x44C3E0 (EBX = presentation flag)
+void SetPiece_begin(World& w, int pid, Angle angle, int fire) { // 0x44C3E0 (EBX = fire triggers 0x16/0x18)
     MatchState& m = w.match;
     if (m.phase != m.restartType) return;
     PlayerState& p = P(w, pid);
@@ -1201,12 +1201,14 @@ void SetPiece_begin(World& w, int pid, Angle angle, int) { // 0x44C3E0 (EBX = pr
             m.setPieceAimMode = 2;
             m.f294 = m.setPiecePartner;
             partner = true; // (sp.arg = +-0x100 is overwritten below)
+            if (fire) SeqTrigger_fire(w, 0x18); // 0x44C52E
         }
     }
     if (!partner) {
         m.setPieceMode = 1;
         m.setPieceAimMode = 0;
         m.setPieceAimCtrl = 0;
+        if (fire) SeqTrigger_fire(w, 0x16); // 0x44C497
     }
     SetPieceAim& sp = w.pl.sp;
     sp.arg = angle;
@@ -1227,6 +1229,7 @@ void SetPiece_takeAim_44C560(World& w, int pid) {
     m.setPiecePartner = -1;
     m.setPieceAimCtrl = P(w, pid).ctrl;
     m.setPieceAimMode = 1;
+    SeqTrigger_fire(w, 0x17); // 0x44C59B
 }
 
 void SetPiece_reset(World& w) { // 0x44C5B4
@@ -1240,7 +1243,10 @@ void SetPiece_reset(World& w) { // 0x44C5B4
 void SetPiece_cycleMode(World& w, int pid) { // 0x44C5D4 (EAX = taker)
     MatchState& m = w.match;
     if (++m.setPieceMode == 4) m.setPieceMode = 1;
-    if (m.setPieceMode < 2) return;
+    if (m.setPieceMode < 2) {
+        if (m.setPieceMode == 1) SeqTrigger_fire(w, 0x16); // 0x44C651
+        return;
+    }
     if (m.setPieceMode == 2) {
         const int q = Team_nearestPlayer_4522B0(w, m.setPieceAim, P(w, pid).team, P(w, pid).curSlot);
         if (q >= 0 && P(w, q).ctrl == 0 && P(w, q).slot != 0) {
@@ -1248,6 +1254,7 @@ void SetPiece_cycleMode(World& w, int pid) { // 0x44C5D4 (EAX = taker)
             Player_transferControl(w, pid, q);
             m.f294 = m.setPiecePartner;
             m.setPieceAimMode = 2;
+            SeqTrigger_fire(w, 0x18); // 0x44C6AF
             w.pl.sp.f20 = 0;
             return;
         }
@@ -1258,6 +1265,7 @@ void SetPiece_cycleMode(World& w, int pid) { // 0x44C5D4 (EAX = taker)
     m.setPiecePartner = -1;
     m.setPieceAimCtrl = P(w, pid).ctrl;
     m.setPieceAimMode = 1;
+    SeqTrigger_fire(w, 0x17); // 0x44C638
     w.pl.sp.f20 = 0;
 }
 

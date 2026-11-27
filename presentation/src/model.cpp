@@ -97,7 +97,11 @@ std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& ri
     return walk(m, filter, colors, [&](render::MeshData& md, std::size_t ni, const PcmdPolygon&, const PcmdCorner& c, std::uint32_t rgba, std::size_t corner) {
         auto it = skins.find(ni);
         if (it == skins.end() || c.vertex >= it->second.size()) throw std::invalid_argument("skinned model: corner without skin weights");
-        md.vertices.push_back({{}, {0, 1, 0}, {c.u, c.v}, rgba});
+        // Player model UVs are v-up like the SOFTIMAGE statics: the torso corners at the shoulders carry v≈1
+        // while the jersey collar is texture row 0, and the head's face side (+y of the Head frame, the chin
+        // side) carries v≈1 while the face page (Face_composite 0x413F0C) has the face in its top rows.
+        // Sampling v unflipped put every face on the back of the head and the collar at the waist.
+        md.vertices.push_back({{}, {0, 1, 0}, {c.u, 1.0f - c.v}, rgba});
         md.skin.push_back(it->second[c.vertex]);
         if (!lights.empty()) md.skin.back().light = lights[corner];
     });

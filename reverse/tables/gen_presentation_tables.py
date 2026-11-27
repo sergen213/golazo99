@@ -29,6 +29,7 @@ TABLES = [
     ("kControllerTint", 0x57BA4C, "u32", 5, 1, "Indicator_drawGroundMarker 0x412D34: ARGB marker tint per controller"),
     ("kBallFrame", 0x581D34, "u8", 4, 8, "0x468370/0x4755E8: ball sprite frame (low nibble) per roll phase x camera octant"),
     ("kPopupTextColour", 0x57EBA8, "u32", 24, 1, "Popup_draw 0x42D2C4: ARGB text colour table, indexed colourId + 1"),
+    ("kCamShotData", 0x58338C, "u8", 0x238, 1, "camera director shot data 0x58338C..0x5835C4: set-piece yaws, shot records (0x2C bytes, read by 0x45A734), 0x583598 rewritten by 0x48C58F"),
 ]
 
 

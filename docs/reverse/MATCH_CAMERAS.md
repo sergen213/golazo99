@@ -61,7 +61,7 @@ Full FOV table `0x57fad8` (ids 0..25): 3200, 3264, 3264, 2700, 3264, 2176, 2752,
 
 The resolver is `FUN_0045a0a8`. Confirmed.
 
-FOV change on a mode switch (`0x45a52c`): if the camera has already run (cam+0x14 != 0) and the FOV differs, the FOV glides over **0x18000 = 1.5 s**. The glide uses the Hermite helper `0x4e9cec`/`0x4e9974`/`0x4e99bc` with zero tangents, which is a smoothstep: `fov = f0 + (f1-f0)*(3s²-2s³)`, `s = t/1.5`. Otherwise the FOV snaps. Confirmed.
+FOV change on a mode switch (`0x45a52c`): if the mode was queued with glide (cam+0x14 = queue glide, set by `0x45a578` on a mode change; user camera keys queue with glide 0, so they snap) and the FOV differs, the FOV glides over **0x18000 = 1.5 s**. The glide uses the Hermite helper `0x4e9cec`/`0x4e9974`/`0x4e99bc` with zero tangents, which is a smoothstep: `fov = f0 + (f1-f0)*(3s²-2s³)`, `s = t/1.5`. Otherwise the FOV snaps. Confirmed.
 
 **No zoom or pitch-size option** exists for the user modes. The clamp boxes and tables are absolute game-unit constants. Only Ball Cam (half-pitch clamp of the ball) and the table cams 9/10 read the pitch half-dimensions `DAT_00666e40` (half length) and `DAT_00666e44` (half width), which `0x4679cc` copies from `0x65f36c/0x65f368`.
 
@@ -307,6 +307,64 @@ view  = column-vector form: view = (Ry(yaw)·Rx(pitch))ᵀ · (p - eye)   (pitch
   - Init `0x4e7e94` saves the gameplay FOV into `0x679478`. `0x4e8860` restores it.
   - When the cut-scene ends, the match sequence returns to the user mode. The `MatchSeq_*` handlers call `Motion_warpTo(camera…)` and set the reset flags, so the gameplay camera snaps rather than blends (strong).
 
+## 3b. Camera director and automatic modes 12..25 (confirmed, ported in `presentation/src/camera_director.cpp`)
+
+Presentation triggers (SeqTrigger_fire 0x474D40, called through `[0x581BB0]`) run the director handler
+`0x467268` immediately (registered by `0x467128` for ids 0, 0x14..0x20, 0x25, 0x26, 0x2D, 0x2E). The port
+gets them through the simulation hook `World::triggerHook` (end of SeqTrigger_fire) and calls
+`MatchCamera::onTrigger(id, DirectorView)`. The handler first refreshes the snapshot `0x467A44`
+(`0x666E24..0x666F48`; possessor/partner/taker fields only while the pointer is set, the taker's side
+`0x666F14` only when he is in slot 0), then queues a mode with `Cam_queueMode 0x45A4C4` (one slot:
+count = 1, mode, glide, delay).
+
+Director globals: `0x580DE8` return glide (init 1), `0x580DEC` return delay (0), `0x580DF0` return
+pending (1), `0x580DF4` remembered phase, `0x580DF8` ring reset (0).
+
+| id | effect |
+| --- | --- |
+| 0 | back to the user camera: mode < 0x14 (except mode 16 with restart type 6 or game mode 1) and 0x580DF0 → queue user mode with glide 0x580DE8 and delay 0x580DEC; mode 0x14/0x16 → clear cam flag 0x10, queue user mode; then DF0 = DE8 = 1, DEC = 0 |
+| 0x14 | clear cam flag 4; by restart type: 0 → 19 (glide 1, if not already 19), 1 → 15, 2 → 14 (DE8 = 0), 3 → 12 (DE8 = user == 6, DEC = 0x13333), 4 → 16 (DEC = 0x10000; game mode 1: DF0 = 0), 5 → 21 (glide 1, DEC = 0x3333), 6 → 16 (DF0 = 0) |
+| 0x15, 0x1D | → 16 |
+| 0x16 | clear flags 0x30; phase 3 → 13 (DF4 = 3); phase 9 nothing; humans on the phase team or phase 2/5 → 13 (glide unless current is 0x14, DF4 = phase); else DF0 = 0, user mode (glide unless user == 6) |
+| 0x17 | phase != 9: DF4 = phase, flag 0x20 → 20 |
+| 0x18 | phase != 9: DF4 = phase, flag 0x10; throw-in with humans: DE8 = DEC = 0; phase != 1 → 20, phase 1 → 24 (glide when current is 15) |
+| 0x19 | clear flag 0x40; in mode 20 set byte1 flag 4 (`0x48CDE8`: aim at the restart spot) |
+| 0x1F | focus ring step `0x467E5C` (focus `*0x65F2B4` → 20-entry ring `0x666D2C`, average `0x666E80`) |
+| 0x20 | ring reset next tick; clear the hold flag (byte1 bit 2) on every camera; phase 5 → 13 |
+| 0x25 | in mode 25 with restart type 0 → 19 (glide 1), else re-queue the pending/current mode (`0x45A50C`) |
+| 0x26 | → 23 (glide 1, DE8 = DEC = 0) |
+| 0x2D | ring cleared to 0 (`0x4679A0`), focus = 0, → 25 |
+| 0x2E | `0x4E8860` restores the FOV saved by the cut-scene init; reset flags 0x400000 |
+
+`Cam_tickAll 0x45A64C` (dt = frames · 0x10000 / 60): snapshot, ring reset, `Cam_applyPendingMode 0x45A578`
+(delay −= dt; on a mode change: ring refill with the focus, cam+0x14 = glide, reset flags 0x400002;
+then the init table `0x57FB20`), then the update table `0x57FB88` unless cam flag 4.
+A user camera key queues with glide 0 (`0x40A2EC`), so the user mode init `0x45A52C` snaps the FOV;
+it glides (1.5 s Hermite) only when the director queues with glide.
+
+| mode | init / update | shot |
+| --- | --- | --- |
+| 12 goal kick, 14 corner, 15 throw-in, 21 free kick | `0x48C068` / `0x48C0B4` | held (byte1 bit 2) until trigger 0x20; then 960 units from the focus at yaw `u16 0x58338C[variant]` (variant cycles 2,3,4 = 0x2000/0x4000/0x5FF7), pitch 0xF000, FOV 0x7B8, height dist·tan + 0x30; goal kick (phase 3): yaw 0x244C/0x5BAB by restart z |
+| 13 human set piece | `0x48C49C` / `0x48C62C` | shot tables `0x583438..0x583598` by DF4 and ball quadrant; throw-in orbit with yaw clamps, corner/goal-kick/free-kick keyframe shots; free-kick record rewritten at runtime (`0x48C58F`) |
+| 16 penalty / shoot-out | `0x48C290` / `0x48C2D0` | keyframe shot `0x5833B0`/`0x5833DC` around the penalty spot, 2.5 s glide (cut when not started) |
+| 19 kick-off | `0x48C334` / user update | FOV starts 0x5DC wider and glides 2.5 s; possession-lead gate frame + 60 |
+| 20 aim | `0x48CDF0` / `0x48CE70` | 0x480 behind the aim point (partner / aim marker / restart spot), pitch 0xEB58 |
+| 23 stadium pan | `0x4E7DA8` / `0x4E7E3C` | 10 s glide to the centre spot (eye height 0xA0, pitch 0x4AA, FOV 0x120C), then yaw += 300·dt |
+| 24 throw-in partner | `0x48C8E8` / `0x48CA18` | 2 s glide, then averaged partner/restart framing (the angle average `0x4E7D60` result is discarded by the exe) |
+| 25 cut-scene | `0x4E7E94` / `0x4E821C` | app ScriptCam |
+| 17, 18, 22 | `0x48D18C`, `0x48D3B0`, `0x48CF90` | never queued by any caller of `0x45A4C4`/`0x45A4E8`; not ported |
+
+Keyframe shot engine `0x45A734` (flags 0x800 start, 0x1000 run, 0x2000 stop), records of 0x2C bytes:
+`+0 wait, +4 duration (0 = cut), +9 flags (2 hold until 0x20, 4 track the target, 0x40 explicit angles,
+0x80 last), +0xA eye xyz, +0x10 position tangents, +0x16 target xyz, +0x1C yaw, +0x1E yaw tangent,
++0x20 pitch (dword), +0x24 pitch tangent, +0x26 FOV, +0x28 FOV tangent`. Eye and target x/z are relative
+to the origins passed in. Glides use `Hermite_coeffs 0x4E9974` / `Hermite_eval16 0x4E99BC`; angle glides
+wrap the target to within half a turn (`0x4E9B88`). Leftover time after a record ends runs the next
+record in the same tick. Data baked from `0x58338C..0x5835C4` into `exe_tables.inc` (`kCamShotData`).
+
+Triggers 0xC..0xF are not camera modes: 0xC (with 0x21/0x24/0x30) runs the immediate fade-cut handler
+`0x41BC50` (see `docs/REPLAY_CUTSCENES.md`), 0xF resets the recorder, 0xD/0xE have no handler.
+
 ---
 
 ## 4. Port recipe (Q4)
@@ -326,7 +384,7 @@ struct ModeParams {           // tables §1.3/§1.4 (generate from the exe once;
 struct CamState { Vec3i eye, smBall; int yaw,pitch,vYaw,vPitch,vx,vz,side; bool reset; int fov, fovFrom, fovTo; float fovT; };
 
 void camTick(CamState& c, const ModeParams& m, const World& w, int n /*frames*/, int dtSec16) {
-  // mode change: c.reset=true; start 1.5 s smoothstep FOV glide c.fov -> m.fovHalf16
+  // mode change: c.reset=true; FOV snaps, or glides 1.5 s (Hermite) when the director queued with glide
   if (mode == BALL) return ballCam(c, w, n, dtSec16);
   // 1. smoothed ball
   c.smBall = c.reset ? w.ball : (c.smBall + w.ball) / 2;          // per component, trunc toward 0
@@ -382,7 +440,7 @@ address,name,confidence,description
 0x0045a4e8,Cam_requestMode,strong,mode<0xc gated by 0x467960 then queue
 0x0045a578,Cam_applyPendingMode,confirmed,after delay: set mode, reset flags 0x400002, call init 0x57fb20[mode]
 0x0045a64c,Cam_tickAll,confirmed,per game tick: dt(seconds 16.16) -> every camera: pending mode + update 0x57fb88[mode]
-0x0045a52c,Cam_modeInitFov,confirmed,set mode FOV: snap or 1.5 s smoothstep glide
+0x0045a52c,Cam_modeInitFov,confirmed,set mode FOV: snap, or 1.5 s Hermite glide when queued with glide
 0x0040a2ec,Cam_setUserMode,confirmed,set user camera 0..7 (stores DAT_0057b8e8)
 0x0040a414,Match_setupPeriodCamera,strong,FE camera option 0x633018 -> mode, reset camera
 0x004e9e8c,Cam_fovGlideStep,confirmed,advance FOV Hermite glide
