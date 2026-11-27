@@ -1,0 +1,21 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Motion blur 2/3: the longest tile velocity among the 3x3 neighbourhood (a pixel can be covered by motion from the
+// next tile at most, since velocities are clamped to the tile size).
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
+
+void main() {
+    ivec2 t = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(dst);
+    if (any(greaterThanEqual(t, size))) return;
+    vec2 best = vec2(0.0);
+    float bestLen = -1.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) {
+            vec2 v = texelFetch(in0, clamp(t + ivec2(x, y), ivec2(0), size - 1), 0).rg;
+            if (dot(v, v) > bestLen) best = v, bestLen = dot(v, v);
+        }
+    imageStore(dst, t, vec4(best, 0.0, 0.0));
+}

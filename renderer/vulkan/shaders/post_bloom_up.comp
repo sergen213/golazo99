@@ -1,0 +1,18 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Bloom upsample: this level += 3x3 tent of the next coarser level (already accumulated), in place.
+//   a.xy = coarser level texel size, a.zw = 1 / destination size
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform image2D dst;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(dst)))) return;
+    vec2 uv = (vec2(p) + 0.5) * pc.a.zw, t = pc.a.xy;
+    vec3 s = texture(in0, uv).rgb * 4.0;
+    s += (texture(in0, uv + vec2(-t.x, 0)).rgb + texture(in0, uv + vec2(t.x, 0)).rgb + texture(in0, uv + vec2(0, -t.y)).rgb +
+          texture(in0, uv + vec2(0, t.y)).rgb) * 2.0;
+    s += texture(in0, uv - t).rgb + texture(in0, uv + t).rgb + texture(in0, uv + vec2(t.x, -t.y)).rgb + texture(in0, uv + vec2(-t.x, t.y)).rgb;
+    imageStore(dst, p, vec4(imageLoad(dst, p).rgb + s / 16.0, 1.0));
+}

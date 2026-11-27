@@ -247,7 +247,8 @@ public:
     LitResult recordLit(PerFrame& pf, const Frame& f, const Layout& layout, std::uint32_t shadowLights, const Rect* uiArea, bool offscreen);
     void recordShadows(VkCommandBuffer cmd, const Frame& f, std::uint32_t lights);
     // UI batch with the viewport/scissor already set; `filter` selects the texture descriptor set.
-    void drawUi(VkCommandBuffer cmd, PerFrame& pf, const Frame& f, VkPipeline p, int filter);
+    // pqPaperWhite > 0: the target is an HDR10 swapchain, the art is written PQ-encoded at that luminance / 10000.
+    void drawUi(VkCommandBuffer cmd, PerFrame& pf, const Frame& f, VkPipeline p, int filter, float pqPaperWhite = 0);
     void dropOutputView(VkImage image);
     void readTimestamps(PerFrame& pf);
     void beginLabel(VkCommandBuffer c, const char* name) const {
@@ -286,6 +287,9 @@ public:
     VkFilter shadowFilter_ = VK_FILTER_LINEAR;                 // hardware 2x2 PCF when D32 supports linear filtering
     RenderCaps caps_;
     bool hdrColorspace_ = false; // VK_EXT_swapchain_colorspace enabled on the instance
+    bool hdrSwap_ = false;       // the swapchain is A2B10G10R10 + HDR10 ST.2084 (present() output is PQ, UI at paper white)
+    bool hdrWanted_ = false;     // wantsHdr() when the swapchain was created (present() recreates it on a change)
+    PFN_vkSetHdrMetadataEXT setHdrMetadata_ = nullptr; // VK_EXT_hdr_metadata (null: unsupported)
     // Optional device features enabled at creation (all supported ones are, minus robustness / capture-replay).
     bool bufferDeviceAddress_ = false; // mesh buffers then carry SHADER_DEVICE_ADDRESS (+ AS build input with rayQuery)
     VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps_{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};

@@ -66,5 +66,6 @@ void main() {
             c = clamp(c * scan * mask * 1.45, 0.0, 1.0);
         }
     }
+    if (pc.light.x > 0.0) c = sdrToPq(c, pc.light.x); // unlit scene on an HDR10 swapchain, at paper white
     outColor = vec4(c, 1.0);
 }

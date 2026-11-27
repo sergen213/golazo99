@@ -1,0 +1,46 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Bloom downsample (Jimenez, "Next Generation Post Processing in Call of Duty: Advanced Warfare"): 13 bilinear taps
+// in five overlapping 2x2 groups. First level (n.x = 1): exposure + soft threshold per tap and a Karis average per
+// group, so single bright texels cannot flicker into large blobs.
+//   a.xy = source texel size, a.zw = 1 / destination size, b.x = threshold, b.y = knee
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
+
+vec3 softThreshold(vec3 c) {
+    float br = max(c.r, max(c.g, c.b));
+    float k = pc.b.y;
+    float rq = clamp(br - pc.b.x + k, 0.0, 2.0 * k);
+    rq = rq * rq / (4.0 * k + 1e-5);
+    return c * (max(rq, br - pc.b.x) / max(br, 1e-5));
+}
+
+vec3 tap(vec2 uv) {
+    vec3 c = texture(in0, uv).rgb;
+    if (pc.n.x == 0) return c;
+    c = min(c * expo.scale, vec3(65000.0));
+    if (any(isnan(c))) c = vec3(0.0);
+    return softThreshold(c);
+}
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(p, imageSize(dst)))) return;
+    vec2 uv = (vec2(p) + 0.5) * pc.a.zw, t = pc.a.xy;
+    vec3 A = tap(uv + t * vec2(-2, -2)), B = tap(uv + t * vec2(0, -2)), C = tap(uv + t * vec2(2, -2));
+    vec3 D = tap(uv + t * vec2(-1, -1)), E = tap(uv + t * vec2(1, -1));
+    vec3 F = tap(uv + t * vec2(-2, 0)), G = tap(uv), H = tap(uv + t * vec2(2, 0));
+    vec3 I = tap(uv + t * vec2(-1, 1)), J = tap(uv + t * vec2(1, 1));
+    vec3 K = tap(uv + t * vec2(-2, 2)), L = tap(uv + t * vec2(0, 2)), M = tap(uv + t * vec2(2, 2));
+    vec3 g[5] = vec3[](D + E + I + J, A + B + F + G, B + C + G + H, F + G + K + L, G + H + L + M);
+    const float gw[5] = float[](0.5, 0.125, 0.125, 0.125, 0.125);
+    vec3 sum = vec3(0.0);
+    float wsum = 0.0;
+    for (int i = 0; i < 5; ++i) {
+        vec3 c = g[i] * 0.25;
+        float w = gw[i] * (pc.n.x == 1 ? 1.0 / (1.0 + luminance(c)) : 1.0);
+        sum += c * w, wsum += w;
+    }
+    imageStore(dst, p, vec4(sum / wsum, 1.0));
+}

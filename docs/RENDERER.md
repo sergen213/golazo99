@@ -142,8 +142,31 @@ the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
    spot cone smoothstep(outerCos, innerCos); visibility from the RT shadow mask or the PCF shadow map of
    `shadowMap ≥ 0` lights; hemisphere ambient mix(ground, sky, N.y·½+½)·ambientIntensity × AO, + GI; the key light × contact shadow; emissive;
    linear fog), then alpha draws / alpha world runs forward-lit (shadow maps, no screen-space terms);
-4. hooks **upscale** then **post** (interim post: 2^`exposureEv`, ACES fit, sRGB encode into the RGBA8 output);
+4. hooks **upscale** then **post** (below) into the RGBA8 output;
 5. the UI into that output, then the usual output pass (blit or `post.frag`) and present / readback.
+
+**Post chain** (`vk_post.cpp`, compute at display size, intermediates `RGBA16F` in `GENERAL`):
+* auto exposure (`auto_exposure`): 256-bin log2-luminance histogram of every 2nd pixel (centre weighted),
+  mean of the 40th–95th percentile, EV = 0.6 × (key − mean) clamped to `[auto_exposure_min, max]`, adapted
+  exponentially at `auto_exposure_speed` per second (reset on lost history and for offscreen stills); `exposure`
+  is the bias on top (the manual EV when off). The key is calibrated so the day rigs meter to about EV 0.
+* depth of field (`depth_of_field`, frames with `Frame::post.dofFocus > 0`: replays and cut-scenes, focused on
+  the player / ball nearest the view axis): signed CoC from depth (`dof_aperture`, grows with narrower FOV) at a
+  ~540-line work resolution, 16×16 tile max, Gustafsson scatter-as-gather bokeh (background behind a sharp
+  subject is clamped to its CoC: no haloes; near blur spills over), CoC-weighted upsample.
+* motion blur (`motion_blur`): McGuire tile-max / neighbour-max (tile = height / 54) and a 15-tap
+  reconstruction from `LitFrame::motion` and depth; shutter = rig `motion_blur`.
+* bloom (`bloom`): 13-tap downsample chain from half size (exposed, soft threshold `bloom_threshold`, Karis
+  average on the first level), tent upsample; energy-conserving: `bloom_intensity` of the above-threshold light
+  is moved into the blur rather than added.
+* output (`post_final.frag`): chromatic aberration, exposure, bloom, tint, contrast (log, around 0.18),
+  saturation, vignette, tonemap (`tonemapper`: AgX with a slightly punchy look, Narkowicz ACES fit, luminance
+  Reinhard), film grain (per-frame value noise, weaker in highlights), 1-step triangular dither, sRGB encode.
+* HDR10 (`hdr_output`, `caps().hdrOutput`, present() only): `A2B10G10R10` + `VK_COLOR_SPACE_HDR10_ST2084_EXT`
+  swapchain and `vkSetHdrMetadataEXT` (BT.2020, max = `hdr_peak_nits`); the tonemapper runs as
+  P·T(x / s) with P = peak / paper white and s chosen so midtones match SDR, then BT.2020 PQ into the post pass's
+  own `A2B10G10R10` image (published as `LitFrame::output`). The output shader always runs on that swapchain;
+  unlit frames and the UI are converted from sRGB to PQ at `hdr_paper_white_nits`. Offscreen renders stay SDR.
 
 Hook contract (`vk_passes.hpp`): each phase-2 file implements `LitPass::record(LitFrame&)` and owns its
 resources. `LitFrame` carries the frame, settings, command buffer, frame slot, render/display extents,

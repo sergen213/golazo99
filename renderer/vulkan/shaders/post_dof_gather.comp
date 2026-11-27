@@ -1,0 +1,40 @@
+#version 450
+#extension GL_GOOGLE_include_directive : require
+// Depth of field 3/4: scatter-as-gather bokeh at work resolution (D. Gustafsson, "Bokeh depth of field in a single
+// pass"): a golden-angle spiral out to the largest CoC of the 3x3 tiles around. A sample contributes when its own
+// CoC reaches this pixel; samples behind the centre are clamped to twice its CoC, so sharp foreground (players) never
+// picks up the blurred background (no haloes) while blurred foreground spills over whatever is behind it.
+//   in0 = prep (rgb, CoC), in1 = tiles; out rgb = blurred colour, a = CoC of the foreground spilling here
+#include "post_common.glsl"
+layout(local_size_x = 8, local_size_y = 8) in;
+layout(set = 0, binding = 4, rgba16f) uniform writeonly image2D dst;
+
+const float kGolden = 2.39996323;
+const float kRadScale = 0.75;
+
+void main() {
+    ivec2 p = ivec2(gl_GlobalInvocationID.xy);
+    ivec2 size = imageSize(dst);
+    if (any(greaterThanEqual(p, size))) return;
+    vec2 texel = 1.0 / vec2(size), uv = (vec2(p) + 0.5) * texel;
+    ivec2 t = p / 16, tmax = textureSize(in1, 0) - 1;
+    float maxR = 0.0;
+    for (int y = -1; y <= 1; ++y)
+        for (int x = -1; x <= 1; ++x) maxR = max(maxR, texelFetch(in1, clamp(t + ivec2(x, y), ivec2(0), tmax), 0).r);
+    vec4 centre = texelFetch(in0, p, 0);
+    float cSize = abs(centre.a);
+    vec3 color = centre.rgb;
+    float tot = 1.0, spill = 0.0;
+    float ang = ign(vec2(p)) * 6.2831853;
+    for (float r = kRadScale; r < maxR; r += kRadScale / r) {
+        ang += kGolden;
+        vec4 s = texture(in0, uv + vec2(cos(ang), sin(ang)) * r * texel);
+        float sSize = abs(s.a);
+        if (s.a > centre.a) sSize = clamp(sSize, 0.0, cSize * 2.0);
+        float m = smoothstep(r - 0.5, r + 0.5, sSize);
+        color += mix(color / tot, s.rgb, m);
+        tot += 1.0;
+        if (s.a < min(centre.a, 0.0)) spill = max(spill, m * sSize);
+    }
+    imageStore(dst, p, vec4(color / tot, spill));
+}

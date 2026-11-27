@@ -94,7 +94,7 @@ The look of the picture; the effects themselves are switched in the settings.
 | `tint` | colour balance multiplier | `1, 1, 1` |
 | `vignette`, `film_grain`, `chromatic_aberration` | strengths when enabled in the settings | `0.25`, `0.04`, `0.002` |
 | `motion_blur` | shutter fraction when enabled | `0.5` |
-| `dof_aperture` | depth-of-field strength in replays and cut-scenes | `0` |
+| `dof_aperture` | depth-of-field strength in replays and cut-scenes (0 = off; blur grows with narrower camera FOV) | `1` |
 
 ### `[material.<name>]`
 
@@ -122,7 +122,8 @@ Built-in material sections: `adboards` (glossier advertising boards), `floodligh
 
 * `Frame::lighting`: the rig's sun (directional) and floodlights (spots); `LocalLight::shadowMap` is the index of
   the matching `Frame::shadowLights` entry (the shadow maps are fitted from those lights' positions).
-* `Frame::post`: the rig's `[post]` (`dofFocus` stays 0).
+* `Frame::post`: the rig's `[post]`; `dofFocus` = view depth of the player / ball nearest the view axis during
+  replays and cut-scenes (with hysteresis and a short glide), 0 in live play.
 * `Material::{roughness, specular, emissive, lit}`: rig material sections (statics re-styled on reload).
 * `DrawItem::prevModel` (players, the ball's shadow caster) and `Frame::prevJoints`: last frame's placement and
   skeleton palette, for motion vectors; `Frame::cameraCut` on camera snaps (`MatchScene::markCut`, called by

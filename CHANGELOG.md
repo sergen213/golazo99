@@ -22,6 +22,11 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   native TAA with CAS sharpening, FSR quality modes (native AA / quality / balanced / performance) with RCAS,
   and FSR 3.1.4 frame interpolation in windowed play (the UI is drawn on both frames; a presenter thread
   paces the generated and real frames). `--perf-report` lists presented images per frame.
+- **Enhanced post-processing** for lit matches: histogram auto exposure that adapts over time, energy-conserving
+  bloom, depth of field in replays and cut-scenes (focused on the featured player or the ball), McGuire motion
+  blur, AgX / ACES / Reinhard tone mapping, grading (tint, contrast, saturation), vignette, film grain and
+  chromatic aberration, each with its settings toggle; **HDR10 output** (ST.2084 swapchain with HDR metadata,
+  menus at the paper-white level) on displays that offer it. Rig key `dof_aperture` now defaults to 1.
 
 ### Fixed
 - Players and their planar shadows were skinned with the first player's skeleton after the renderer

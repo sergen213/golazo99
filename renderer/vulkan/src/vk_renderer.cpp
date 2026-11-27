@@ -82,6 +82,9 @@ bool hasExtension(const std::vector<VkExtensionProperties>& list, const char* na
     return std::ranges::any_of(list, [&](const VkExtensionProperties& e) { return std::strcmp(e.extensionName, name) == 0; });
 }
 
+// HDR10 swapchain requested and possible (the format / usage are checked in recreateSwapchain()).
+bool wantsHdr(const RenderSettings& s, const RenderCaps& c) { return s.mode == PresentMode::Enhanced && s.hdrOutput && c.hdrOutput; }
+
 } // namespace
 
 // ---------------------------------------------------------------- setup
@@ -218,6 +221,8 @@ void VulkanRenderer::createDevice() {
     vkEnumerateDeviceExtensionProperties(phys_, nullptr, &n, available.data());
     std::vector<const char*> exts;
     if (surface_) exts.push_back(VK_KHR_SWAPCHAIN_EXTENSION_NAME);
+    const bool hdrMetadata = surface_ && hdrColorspace_ && hasExtension(available, VK_EXT_HDR_METADATA_EXTENSION_NAME);
+    if (hdrMetadata) exts.push_back(VK_EXT_HDR_METADATA_EXTENSION_NAME);
     // F99_VK_NO_RT=1 hides ray tracing (tests the no-RT fallback on RT hardware).
     const bool rtExts = hasExtension(available, VK_KHR_ACCELERATION_STRUCTURE_EXTENSION_NAME) &&
                         hasExtension(available, VK_KHR_RAY_QUERY_EXTENSION_NAME) &&
@@ -258,6 +263,7 @@ void VulkanRenderer::createDevice() {
     ci.ppEnabledExtensionNames = exts.data();
     VK(vkCreateDevice(phys_, &ci, nullptr, &device_));
     vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
+    if (hdrMetadata) setHdrMetadata_ = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(vkGetDeviceProcAddr(device_, "vkSetHdrMetadataEXT"));
     log::info("vulkan: ray query {}, ray tracing pipeline {}", caps_.rayQuery ? "on" : "unavailable", caps_.rayTracingPipeline ? "on" : "unavailable");
     if (surface_ && hdrColorspace_) {
         vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &n, nullptr);
@@ -501,11 +507,21 @@ bool VulkanRenderer::recreateSwapchain() {
     if (extent.width == 0 || extent.height == 0) return false; // minimised
     if (!(caps.supportedUsageFlags & VK_IMAGE_USAGE_TRANSFER_DST_BIT)) throw std::runtime_error("swapchain images cannot be transfer destinations");
 
+    // HDR10 (enhanced + RenderSettings::hdrOutput, the surface offers ST.2084, output shader possible): 10-bit PQ swapchain.
+    hdrWanted_ = wantsHdr(settings_, caps_);
+    const bool wantHdr = hdrWanted_ && (caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT);
+    if (wantHdr != hdrSwap_) swapFormat_ = VK_FORMAT_UNDEFINED;
     if (swapFormat_ == VK_FORMAT_UNDEFINED) {
         std::uint32_t n = 0;
         vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &n, nullptr);
         std::vector<VkSurfaceFormatKHR> formats(n);
         vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &n, formats.data());
+        hdrSwap_ = false;
+        if (wantHdr)
+            for (const VkSurfaceFormatKHR& f : formats)
+                if (!hdrSwap_ && f.colorSpace == VK_COLOR_SPACE_HDR10_ST2084_EXT &&
+                    (f.format == VK_FORMAT_A2B10G10R10_UNORM_PACK32 || f.format == VK_FORMAT_A2R10G10B10_UNORM_PACK32))
+                    swapFormat_ = f.format, hdrSwap_ = true;
         // UNORM on purpose: the 1998 game blended in gamma space, so no sRGB conversion anywhere.
         for (VkFormat want : {VK_FORMAT_B8G8R8A8_UNORM, VK_FORMAT_R8G8B8A8_UNORM, VK_FORMAT_A2B10G10R10_UNORM_PACK32})
             for (const VkSurfaceFormatKHR& f : formats) {
@@ -525,7 +541,7 @@ bool VulkanRenderer::recreateSwapchain() {
     ci.surface = surface_;
     ci.minImageCount = caps.maxImageCount ? std::min(caps.minImageCount + 1, caps.maxImageCount) : caps.minImageCount + 1;
     ci.imageFormat = swapFormat_;
-    ci.imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    ci.imageColorSpace = hdrSwap_ ? VK_COLOR_SPACE_HDR10_ST2084_EXT : VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
     ci.imageExtent = extent;
     ci.imageArrayLayers = 1;
     outputAttachment_ = caps.supportedUsageFlags & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT;
@@ -557,7 +573,17 @@ bool VulkanRenderer::recreateSwapchain() {
     for (VkSemaphore& s : renderDone_) VK(vkCreateSemaphore(device_, &sci, nullptr, &s));
     swapExtent_ = extent;
     swapDirty_ = false;
-    log::info("vulkan: swapchain {}x{}, {} images, present mode {}", extent.width, extent.height, n, int(ci.presentMode));
+    if (hdrSwap_ && setHdrMetadata_) {
+        // BT.2020 primaries / D65; mastering peak = RenderSettings::hdrPeakNits (the tonemapper's ceiling).
+        VkHdrMetadataEXT md{VK_STRUCTURE_TYPE_HDR_METADATA_EXT};
+        md.displayPrimaryRed = {0.708f, 0.292f}, md.displayPrimaryGreen = {0.170f, 0.797f}, md.displayPrimaryBlue = {0.131f, 0.046f};
+        md.whitePoint = {0.3127f, 0.3290f};
+        md.maxLuminance = settings_.hdrPeakNits, md.minLuminance = 0.0f;
+        md.maxContentLightLevel = settings_.hdrPeakNits, md.maxFrameAverageLightLevel = settings_.hdrPaperWhiteNits;
+        setHdrMetadata_(device_, 1, &swapchain_, &md);
+    }
+    log::info("vulkan: swapchain {}x{}, {} images, present mode {}, format {}, colour space {}", extent.width, extent.height, n, int(ci.presentMode),
+              int(swapFormat_), hdrSwap_ ? "HDR10 ST.2084" : "sRGB");
     return true;
 }
 
@@ -1182,12 +1208,12 @@ void VulkanRenderer::recordShadows(VkCommandBuffer cmd, const Frame& f, std::uin
     endLabel(cmd);
 }
 
-void VulkanRenderer::drawUi(VkCommandBuffer cmd, PerFrame& pf, const Frame& f, VkPipeline p, int filter) {
+void VulkanRenderer::drawUi(VkCommandBuffer cmd, PerFrame& pf, const Frame& f, VkPipeline p, int filter, float pqPaperWhite) {
     beginLabel(cmd, "ui");
     vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, p);
     ++stats_.pipelineBinds;
     vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
-    Push push{glm::mat4(1.0f), {0, 1, 0, 0}};
+    Push push{glm::mat4(1.0f), {0, 1, 0, pqPaperWhite}};
     vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
     VkDeviceSize off = 0;
     vkCmdBindVertexBuffers(cmd, 0, 1, &pf.ui.buf, &off);
@@ -1217,7 +1243,9 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
     const Layout layout = computeLayout(settings_, outExt.width, outExt.height);
     const bool enhanced = settings_.mode == PresentMode::Enhanced;
     // Output shader when the layout asks for it and the output image can be a colour attachment.
-    const bool post = layout.post && (readback || outputAttachment_);
+    // HDR10 swapchain: the output shader always runs (it and the UI write PQ, 2D art at paper white).
+    const float pqPaper = !readback && hdrSwap_ ? settings_.hdrPaperWhiteNits / 10000.0f : 0.0f;
+    const bool post = (layout.post || pqPaper > 0) && (readback || outputAttachment_);
     const bool uiAfterPost = post && enhanced;
     const VkSampleCountFlagBits samples = currentSamples();
     const bool lit = enhanced && f.lighting.enabled; // the enhanced lit pipeline (vk_lit_pipeline.cpp)
@@ -1499,13 +1527,14 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
         ++stats_.descriptorBinds;
         const float mode = !enhanced ? (settings_.outputFilter == OutputFilter::Crt ? 3.0f : 2.0f) : settings_.postAA == PostAA::Fxaa ? 1.0f : 0.0f;
         Push push{glm::mat4(1.0f), {mode, float(layout.sceneW), float(layout.sceneH), float(layout.dest.h) / float(layout.sceneH)}};
+        if (!lit) push.light.x = pqPaper; // lit frames arrive PQ-encoded from the post pass
         vkCmdPushConstants(cmd, pipeLayout_, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
         vkCmdDraw(cmd, 3, 1, 0, 0);
         ++stats_.draws;
         if (!uiVerts.empty() && uiAfterPost) {
             vkCmdSetViewport(cmd, 0, 1, &uvp);
             vkCmdSetScissor(cmd, 0, 1, &usc);
-            drawUi(cmd, pf, f, pipeline(Kind::Ui, VK_SAMPLE_COUNT_1_BIT, outFormat, VK_FORMAT_UNDEFINED), filter);
+            drawUi(cmd, pf, f, pipeline(Kind::Ui, VK_SAMPLE_COUNT_1_BIT, outFormat, VK_FORMAT_UNDEFINED), filter, pqPaper);
         }
         vkCmdEndRendering(cmd);
         VkImageMemoryBarrier2 b = imageBarrier(out, CA, finalLayout, COLOR_OUT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT,
@@ -1747,6 +1776,7 @@ bool VulkanRenderer::present(const Frame& f) {
         if (w != swapExtent_.width || h != swapExtent_.height) swapDirty_ = true;
     }
     if (presenter_ && presenter_->stale) swapDirty_ = true;
+    if (wantsHdr(settings_, caps_) != hdrWanted_) swapDirty_ = true; // HDR10 toggled
     if (swapDirty_ && !recreateSwapchain()) return false;
 
     // Frame generation: lit enhanced frames whose output is a plain blit (no output shader), device support permitting.
@@ -1755,8 +1785,10 @@ bool VulkanRenderer::present(const Frame& f) {
         frameGenSupport_ = fsr3::FrameGenerator::supported(phys_, kColorFormat, &why) ? 1 : 0;
         if (!frameGenSupport_) log::info("vulkan: FSR 3 frame generation unavailable ({})", why);
     }
+    // shortcut: frame generation interpolates the 8-bit LDR output, so it is off on an HDR10 (PQ) swapchain;
+    // supporting both needs FI on the PQ image.
     const bool generate = settings_.frameGeneration && frameGenSupport_ && settings_.mode == PresentMode::Enhanced && f.lighting.enabled &&
-                          !computeLayout(settings_, swapExtent_.width, swapExtent_.height).post;
+                          !hdrSwap_ && !computeLayout(settings_, swapExtent_.width, swapExtent_.height).post;
     if (!generate) stopPresenter();
     else if (!presenter_) presenter_ = std::make_unique<Presenter>(*this);
     if (presenter_) presenter_->drain(1); // gen/real[slot] of two frames ago are copied (and that frame's fence waited)

@@ -78,9 +78,11 @@ struct LitFrame {
     std::array<std::int32_t, 4> shadowMaskLight{-1, -1, -1, -1};
     bool giReplacesAmbient = false;
     Target hdrDisplay; // display extent, set by the upscale pass (= hdr when it does nothing)
-    Target output;     // display extent, R8G8B8A8_UNORM display-encoded LDR, written by the post pass
+    Target output;     // display extent, R8G8B8A8_UNORM display-encoded LDR, written by the post pass; on an HDR10
+                       // swapchain the post pass publishes its own A2B10G10R10 PQ image here instead
     // Frame generation (upscale pass, afterPost): display extent, R8G8B8A8_UNORM, the frame presented half an interval
-    // before `output`. The core draws the UI into it like into `output`; image null = no generated frame.
+    // before `output`. The core draws the UI into it like into `output`; image null = no generated frame (always
+    // null on an HDR10 swapchain).
     Target generated;
 };
 
