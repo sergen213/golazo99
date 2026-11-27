@@ -716,7 +716,9 @@ void MatchPlay::replayTick() {
 // back on screen at each tick (the "stutter"). Not across a snap (reset / mode change) or a cut-scene's
 // script camera, whose shots may cut.
 void MatchPlay::cameraTicked() {
-    if (camera.takeCut() || scriptCam_.active()) prevCam_ = viewCamera();
+    const bool snap = camera.takeCut();
+    if (snap && scene_) scene_->markCut(); // lit pipeline: no motion history across the snap
+    if (snap || scriptCam_.active()) prevCam_ = viewCamera();
 }
 
 // Transition 0x4051B4 (13 presents): the frame just drawn is captured (0x404C00, 128-pixel tiles) and

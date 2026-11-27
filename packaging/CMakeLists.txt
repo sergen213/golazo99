@@ -12,6 +12,8 @@ install(FILES linux/io.github.fifa99native.Launcher.desktop linux/io.github.fifa
   DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
 install(FILES linux/io.github.fifa99native.Launcher.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 install(DIRECTORY icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
+# Default lighting rigs (docs/LIGHTING.md), found next to bin/ as ../share/fifa99-native/lighting.
+install(DIRECTORY ${PROJECT_SOURCE_DIR}/assets/lighting/ DESTINATION ${CMAKE_INSTALL_DATADIR}/fifa99-native/lighting FILES_MATCHING PATTERN "*.ini")
 install(FILES ${PROJECT_SOURCE_DIR}/docs/LEGAL.md ${PROJECT_SOURCE_DIR}/docs/INSTALL.md
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native)
 if(EXISTS ${PROJECT_SOURCE_DIR}/LICENSE)

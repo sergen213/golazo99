@@ -1,5 +1,6 @@
 #include "f99/presentation/model.hpp"
 
+#include "f99/presentation/normals.hpp"
 #include "f99/presentation/data.hpp"
 #include "f99/sim/skeleton.hpp"
 
@@ -57,18 +58,41 @@ std::vector<ModelPart> walk(const PcmdModel& m, const NodeFilter& filter, Corner
 
 glm::vec3 v3(const Vec3& v) { return {v[0], v[1], v[2]}; }
 
+// Smooth normals over all `parts` together (normals do not break at material seams); `pos` holds every
+// vertex position, part after part.
+std::vector<glm::vec3> partNormals(const std::vector<ModelPart>& parts, std::span<const glm::vec3> pos, bool clockwise) {
+    std::vector<std::uint32_t> tris;
+    std::uint32_t base = 0;
+    for (const ModelPart& p : parts) {
+        for (std::uint32_t i : p.mesh.indices) tris.push_back(base + i);
+        base += std::uint32_t(p.mesh.vertices.size());
+    }
+    return smoothNormals(pos, tris, clockwise);
+}
+
 } // namespace
 
 
 std::vector<ModelPart> buildStaticParts(const PcmdModel& m, const NodeFilter& filter, CornerColors colors) {
     std::vector<JointPose> world = pcmdNodeWorld(m);
     const bool vUp = m.exporter.starts_with("SOFTIMAGE"); // Softimage UVs have v = 0 at the image bottom
-    return walk(m, filter, colors, [&](render::MeshData& md, std::size_t ni, const PcmdPolygon&, const PcmdCorner& c, std::uint32_t rgba, std::size_t) {
+    auto parts = walk(m, filter, colors, [&](render::MeshData& md, std::size_t ni, const PcmdPolygon&, const PcmdCorner& c, std::uint32_t rgba, std::size_t) {
         const auto& n = m.nodes[ni];
         if (c.vertex >= n.vertices.size()) throw std::invalid_argument("static model: skinned mesh node " + n.name);
         Vec3 p = compose(world[ni], JointPose{{0, 0, 0, 1}, n.vertices[c.vertex], 1}).translation;
         md.vertices.push_back({v3(p), {0, 1, 0}, {c.u, vUp ? 1.0f - c.v : c.v}, rgba});
     });
+    // PCMD models wind their front faces counter-clockwise in model space (Softimage and STADEX exports alike:
+    // the pitch faces up, player bodies have positive signed volume). Mirroring (the stadium's -x scale) is the
+    // renderer's business: it transforms normals with the model matrix.
+    std::vector<glm::vec3> pos;
+    for (const ModelPart& p : parts)
+        for (const render::Vertex& v : p.mesh.vertices) pos.push_back(v.pos);
+    const std::vector<glm::vec3> nrm = partNormals(parts, pos, false);
+    std::size_t k = 0;
+    for (ModelPart& p : parts)
+        for (render::Vertex& v : p.mesh.vertices) v.normal = nrm[k++];
+    return parts;
 }
 
 std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& rig, const NodeFilter& filter, CornerColors colors, CornerLights lights) {
@@ -94,7 +118,7 @@ std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& ri
     for (auto& [node, list] : skins)
         for (auto& s : list)
             if (float sum = s.weight.x + s.weight.y + s.weight.z; sum > 0) s.weight /= sum;
-    return walk(m, filter, colors, [&](render::MeshData& md, std::size_t ni, const PcmdPolygon&, const PcmdCorner& c, std::uint32_t rgba, std::size_t corner) {
+    auto parts = walk(m, filter, colors, [&](render::MeshData& md, std::size_t ni, const PcmdPolygon&, const PcmdCorner& c, std::uint32_t rgba, std::size_t corner) {
         auto it = skins.find(ni);
         if (it == skins.end() || c.vertex >= it->second.size()) throw std::invalid_argument("skinned model: corner without skin weights");
         // Player model UVs are v-up like the SOFTIMAGE statics: the torso corners at the shoulders carry v≈1
@@ -105,6 +129,44 @@ std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& ri
         md.skin.push_back(it->second[c.vertex]);
         if (!lights.empty()) md.skin.back().light = lights[corner];
     });
+    // Smooth normals in the model's bind pose (PCMD node TRS), then stored per influence in that joint's frame
+    // so skinning by any palette rotates them with the limbs (SkinVertex::normal).
+    const std::vector<JointPose> world = pcmdNodeWorld(m);
+    std::array<glm::mat4, PlayerRig::kJoints> ref;
+    for (std::size_t j = 0; j < PlayerRig::kJoints; ++j) {
+        const JointPose& p = world[rig.node[j]];
+        ref[j] = glm::mat4(1.0f);
+        for (int a = 0; a < 3; ++a) ref[j][a] = glm::vec4(v3(rotate(p.rotation, Vec3{a == 0 ? 1.0f : 0, a == 1 ? 1.0f : 0, a == 2 ? 1.0f : 0})) * p.scale, 0);
+        ref[j][3] = glm::vec4(v3(p.translation), 1);
+    }
+    std::vector<glm::vec3> pos;
+    for (const ModelPart& p : parts)
+        for (const render::SkinVertex& s : p.mesh.skin) {
+            glm::vec3 q(0);
+            for (std::size_t i = 0; i < 3; ++i) q += s.weight[int(i)] * glm::vec3(ref[(s.joints >> (8 * i)) & 0xFF] * glm::vec4(s.pos[i], 1));
+            pos.push_back(q);
+        }
+    // Orientation from the signed volume (player parts are closed) rather than trusting the winding, so the
+    // normals point out of the body (the player models are counter-clockwise, volume > 0).
+    double volume = 0;
+    {
+        std::size_t base = 0;
+        for (const ModelPart& p : parts) {
+            for (std::size_t i = 0; i + 2 < p.mesh.indices.size(); i += 3)
+                volume += glm::dot(pos[base + p.mesh.indices[i]], glm::cross(pos[base + p.mesh.indices[i + 1]], pos[base + p.mesh.indices[i + 2]]));
+            base += p.mesh.vertices.size();
+        }
+    }
+    const std::vector<glm::vec3> nrm = partNormals(parts, pos, volume < 0);
+    std::size_t k = 0;
+    for (ModelPart& p : parts)
+        for (std::size_t v = 0; v < p.mesh.skin.size(); ++v, ++k) {
+            render::SkinVertex& s = p.mesh.skin[v];
+            p.mesh.vertices[v].normal = nrm[k];
+            for (std::size_t i = 0; i < 3; ++i)
+                if (s.weight[int(i)] > 0) s.normal[i] = glm::normalize(glm::inverse(glm::mat3(ref[(s.joints >> (8 * i)) & 0xFF])) * nrm[k]);
+        }
+    return parts;
 }
 
 ExePose toExePose(const sim::AnimPose& p) {
