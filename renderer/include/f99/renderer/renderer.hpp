@@ -49,8 +49,11 @@ struct SkinVertex {
     // Optional 4-direction prelight (FIFA 99 player .lm colour maps): when DrawItem::lightBlend is
     // non-zero the vertex colour is sum_i lightBlend[i] * light[i] instead of Vertex::rgba.
     std::array<std::uint32_t, 4> light{};
+    // Smooth normal of influence i in its joint's frame (like pos[i]); the skinned normal is
+    // normalize(sum_i weight[i] * mat3(joint[joint_i]) * normal[i]). All zero = no normals (unlit draw).
+    std::array<glm::vec3, 3> normal{};
 };
-static_assert(sizeof(SkinVertex) == 68);
+static_assert(sizeof(SkinVertex) == 104);
 
 // Triangle list. Backends store 16-bit indices when every index fits, otherwise 32-bit.
 // A non-empty `skin` (same size as `vertices`) makes the mesh GPU-skinned.
@@ -72,6 +75,11 @@ struct Material {
     // false: opaque draws leave the depth buffer untouched (the 1998 pitch is drawn with the z buffer
     // off, FUN_004039B0, so later ground decals below y = 0 still show). Rigid meshes and world runs.
     bool depthWrite = true;
+    // Enhanced lit pipeline (Frame::lighting.enabled) only; ignored otherwise.
+    float roughness = 0.9f;  // GGX roughness of the specular lobe (grass/cloth ~0.9, wet pitch / glass lower)
+    float specular = 0.04f;  // F0 reflectance
+    float emissive = 0.0f;   // albedo * emissive is added unlit (floodlight panels, scoreboards) and feeds bloom
+    bool lit = true;         // false: draws its albedo unlit (sky, UI-like decals, the original's fullbright sprites)
     bool operator==(const Material&) const = default;
 };
 
@@ -79,6 +87,9 @@ struct DrawItem {
     MeshId mesh = 0;
     Material material;
     glm::mat4 model{1.0f};
+    // Previous frame's model matrix (motion vectors for TAA / FSR / frame generation). All zero (the
+    // default) = same as `model`; the scene sets it for items that move.
+    glm::mat4 prevModel{0.0f};
     std::uint32_t jointOffset = 0; // skinned meshes: first matrix of this draw in Frame::joints
     glm::vec4 lightBlend{0.0f};    // skinned meshes: weights of SkinVertex::light (all 0 = off)
     // Shadow maps (Frame::shadowLights): kCastShadow renders the item into them; kShadowOnly also skips
@@ -179,7 +190,11 @@ enum class PresentMode { Original, Enhanced };
 enum class Aspect { Pillarbox4x3, Widescreen };
 enum class TextureFilter { Nearest, Bilinear, Trilinear };     // enhanced (original always samples nearest)
 enum class OutputFilter { Nearest, Integer, SharpBilinear, Crt }; // original: how the 640x480 image is scaled
-enum class PostAA { None, Fxaa };                               // enhanced
+enum class PostAA { None, Fxaa };                               // enhanced (unlit path)
+enum class Upscaler { Off, Taa, FsrNative, FsrQuality, FsrBalanced, FsrPerformance }; // lit path
+enum class AmbientOcclusion { Off, Ssao, Gtao };
+enum class GlobalIllumination { Off, Ambient, RayTraced }; // Ambient = sky/ground hemisphere only
+enum class Tonemapper { Aces, Agx, Reinhard };
 
 struct RenderSettings {
     PresentMode mode = PresentMode::Original;
@@ -197,6 +212,23 @@ struct RenderSettings {
     float hudScale = 1.0f;            // SpriteBatch quads drawn `scalable`
     bool hudAnchor = true;            // widescreen: SpriteBatch::Anchor::Left/Right follow the screen edges
     bool uiUpscale = true;            // front-end art composited at output resolution (Lanczos, smoothed glyphs)
+    // Lit pipeline (used when the frame supplies Frame::lighting.enabled; the front end and unlit
+    // scenes keep the forward path). AA there is temporal: MSAA applies to the unlit path only.
+    Upscaler upscaler = Upscaler::Taa;  // Taa = native-res TAA; Fsr* = FSR 3 upscaling (renderScale ignored)
+    float sharpness = 0.3f;           // CAS / FSR RCAS strength 0..1 (0 = off)
+    bool frameGeneration = false;     // FSR 3 frame interpolation (present() only; offscreen renders real frames)
+    AmbientOcclusion ao = AmbientOcclusion::Gtao;
+    bool contactShadows = true;       // screen-space short rays towards the key light
+    bool rtShadows = true;            // ray-query shadows replace the shadow maps (needs VK_KHR_ray_query)
+    GlobalIllumination gi = GlobalIllumination::RayTraced;
+    bool bloom = true;
+    bool autoExposure = true;
+    Tonemapper tonemapper = Tonemapper::Agx;
+    bool hdrOutput = false;           // HDR10 (ST.2084 / BT.2020) swapchain when the surface offers it
+    float hdrPeakNits = 1000.0f, hdrPaperWhiteNits = 200.0f;
+    bool filmGrain = false, vignette = true, chromaticAberration = false;
+    bool depthOfField = true;         // replays / cut-scenes only (Frame::post.dofFocus > 0)
+    bool motionBlur = false;
     // --- original ---
     OutputFilter outputFilter = OutputFilter::Nearest; // post only: the 640x480 image itself is unchanged
 };
@@ -231,6 +263,46 @@ struct ShadowLight {
     float softness = 0;             // PCF radius in shadow-map UV, from the first light; 0 = RenderSettings::shadowSoftness texels
 };
 
+// Enhanced lit pipeline. Units: positions in world units, colours linear RGB with intensity folded in
+// (an illuminance-like scale where the sun is ~1..5 and exposure maps the scene to display).
+struct LocalLight {
+    enum class Type : std::uint8_t { Directional, Point, Spot };
+    Type type = Type::Directional;
+    glm::vec3 position{};               // point / spot
+    glm::vec3 direction{0, -1, 0};      // directional: direction the light travels; spot: cone axis
+    glm::vec3 color{1, 1, 1};
+    float range = 0;                    // point / spot: zero contribution beyond (smooth falloff)
+    float innerCos = 1, outerCos = 0.7f; // spot cone
+    float sourceRadius = 0;             // soft-shadow cone (RT shadows) / PCF scale; world units (point/spot), radians (directional)
+    std::int32_t shadowMap = -1;        // index into Frame::shadowLights used when RT shadows are off; -1 = unshadowed
+    bool castsRtShadow = true;
+};
+
+struct Lighting {
+    bool enabled = false;
+    static constexpr std::size_t kMaxLights = 16;
+    std::span<const LocalLight> lights;
+    glm::vec3 skyColor{0.35f, 0.45f, 0.6f}, groundColor{0.12f, 0.14f, 0.08f}; // hemisphere ambient / GI sky
+    float ambientIntensity = 1.0f;
+    // 0 = the 1998 vertex colours / .lm prelight are ignored (albedo = texture), 1 = they multiply the
+    // albedo fully (the baked shading stays on top of the dynamic lighting).
+    float bakedLightMix = 0.35f;
+    float giIntensity = 1.0f;
+};
+
+// Look controls (per weather / time of day, from the lighting rig); RenderSettings toggles the effects.
+struct PostParams {
+    float exposureEv = 0;               // manual exposure, or the bias over auto exposure
+    float autoExposureMinEv = -4, autoExposureMaxEv = 4, autoExposureSpeed = 1.5f;
+    float bloomIntensity = 0.06f, bloomThreshold = 1.0f;
+    float saturation = 1.0f, contrast = 1.0f;
+    glm::vec3 tint{1, 1, 1};
+    float vignette = 0.25f, filmGrain = 0.04f, chromaticAberration = 0.002f;
+    float dofFocus = 0;                 // eye distance in focus; 0 = no depth of field this frame
+    float dofAperture = 0;              // circle of confusion scale
+    float motionBlur = 0.5f;            // shutter fraction
+};
+
 struct Frame {
     Camera camera;
     std::span<const DrawItem> draws;
@@ -243,6 +315,10 @@ struct Frame {
     const WorldBatch* background = nullptr;
     // Enhanced shadow maps (ignored when RenderSettings::shadows is off or in original mode).
     std::span<const ShadowLight> shadowLights;
+    std::span<const glm::mat4> prevJoints; // last frame's palettes, same layout as `joints` (empty = same)
+    bool cameraCut = false;                // history is invalid (camera cut, replay jump): TAA/FSR/GI reset
+    Lighting lighting;                     // enabled = the enhanced lit pipeline
+    PostParams post;
 };
 
 // Counters of the most recent frame (present / renderOffscreen) and current device memory, for
