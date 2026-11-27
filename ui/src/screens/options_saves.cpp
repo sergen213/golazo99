@@ -1,4 +1,5 @@
 // FOPTION (0x491F28) and the save/load screens. docs/FRONTEND.md.
+#include "f99/file.hpp"
 #include "f99/gameplay/save.hpp"
 #include "f99/gameplay/team_select.hpp"
 #include "f99/ui/frontend.hpp"
@@ -6,6 +7,7 @@
 #include <algorithm>
 #include <format>
 #include <fstream>
+#include <filesystem>
 #include <span>
 #include <vector>
 
@@ -203,7 +205,9 @@ void paintSlots(FrontEnd& fe, bool load) {
     l.reset();
     std::vector<std::array<std::string, 2>> rows(gameplay::kSaveSlots, {fe.game().data.string(0x321), std::string()});
     std::vector<bool> used(gameplay::kSaveSlots);
-    for (const auto& s : gameplay::listSaves())
+    // In a network game the server's list ("gamelist" transfer 0x43B67A)
+    const auto list = gameplay::decodeSaveList(fe.sharedFile("gamelist", [] { return gameplay::encodeSaveList(gameplay::listSaves()); }));
+    for (const auto& s : list)
         rows[std::size_t(s.slot)] = {std::format("{} {} {}", s.home, fe.game().data.string(0xA3F), s.away), s.name}, used[std::size_t(s.slot)] = true;
     for (std::size_t i = 0; i < rows.size(); ++i) {
         l.add({rows[i][0], rows[i][1]});
@@ -256,7 +260,11 @@ bool loadGame(FrontEnd& fe, const ScreenMsg& m) {
         else if (m.from("IC06") && g_chosen >= 0) { // load the chosen slot (0x4FCDF4); failure -> FCLG 0x32E
             takeChoice(fe, "IL06");
             try {
-                gameplay::readSave(gameplay::slotPath(g_chosen), fe.game());
+                const int slot = g_chosen; // in a network game the server's file (0x43A279: 0x1F / 0x21)
+                gameplay::readSave(fe.sharedFile("game", [slot] {
+                    std::error_code ec;
+                    return std::filesystem::exists(gameplay::slotPath(slot), ec) ? readFile(gameplay::slotPath(slot)) : std::vector<std::uint8_t>{};
+                }), fe.game());
                 if (!fe.game().competition.active()) throw std::runtime_error("no competition");
                 enterLoaded(fe);
             } catch (const std::exception&) {

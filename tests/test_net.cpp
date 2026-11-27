@@ -58,7 +58,7 @@ void protocol() {
     CHECK(!decode(withTrailing));
     p.body = Hello{1, "x", {0, 1}};
     auto hb = encode(p);
-    hb.back() = 5; // side 5
+    hb[hb.size() - 9] = 5; // last side = 5 (the u64 data hash follows)
     CHECK(!decode(hb));
     p.body = Sync{0, {}, 0, 0, {Frame{Record(kRecordWords + 1, 1)}}, {}}; // longer than a record
     CHECK(!decode(encode(p)));
@@ -180,6 +180,19 @@ void twoPeers(double drop, double dup, double reorder) {
     CHECK(hc.size() == 2 && cc.size() == 2);
     CHECK(hc[0].text == "hi" && hc[1].machine == 1 && hc[1].text == "hello");
     CHECK(cc[0].text == "hello" && cc[1].machine == 0 && cc[1].text == "hi");
+    { // bulk file (0x1F / 0x21): several control chunks, reassembled in order, by tag
+        std::vector<std::uint8_t> file(2500);
+        for (std::size_t i = 0; i < file.size(); ++i) file[i] = std::uint8_t(i * 7);
+        client.s.shareFile("x", {1}); // only the host sends files
+        host.s.shareFile("game", file);
+        std::optional<std::vector<std::uint8_t>> got;
+        for (int i = 0; i < 5000 && !got; ++i) {
+            host.s.poll(ms()), client.s.poll(ms());
+            got = client.s.takeFile("game");
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(got && *got == file && !client.s.takeFile("game") && !host.s.takeFile("x"));
+    }
     if (drop > 0) return; // a Bye is repeated 3 times, not acknowledged: checked on the lossless link only
     host.s.hangUp(ms());
     for (int i = 0; i < 2000 && client.s.state() != State::Ended; ++i) {

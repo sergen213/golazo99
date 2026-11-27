@@ -8,6 +8,8 @@
 
 #include <cmath>
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
 
 using namespace f99;
 using namespace f99::app;
@@ -148,6 +150,8 @@ void determinism(const std::filesystem::path& root) {
     std::vector<std::uint64_t> hashes;
     for (int ms : {7, 16, 33, 50}) {
         MatchPlay m(root, setup, {{0, 0, 0}});
+        audio::match::SessionStatics session; // equal runs need equal process statics (0x582E44..)
+        m.setAudioSession(session);
         const sim::Vec3 ball0 = m.world().ball.posI;
         TickClock c;
         while (m.ticks() < kTicks && !m.finished())
@@ -183,6 +187,8 @@ void fullMatch(const std::filesystem::path& root) {
     auto setup = gameplay::makeMatchSetup(g);
     setup.competitionFixture = idx;
     MatchPlay m(root, setup, {{0, 0, 0}});
+    audio::match::SessionStatics session;
+    m.setAudioSession(session);
     while (!m.finished() && m.ticks() < 60 * 30 * 60) {
         m.setPad(0, (m.ticks() / 90) % 2 ? 1 | 4 : 2 | 8);
         m.tick();
@@ -190,6 +196,19 @@ void fullMatch(const std::filesystem::path& root) {
     CHECK(m.finished());
     const auto r = m.result();
     std::printf("full match: %ld ticks, %d-%d, %zu scorers\n", m.ticks(), r.goals[0], r.goals[1], r.scorers.size());
+    // Period-end commentary reaches the cue timeline: the half-time line 0x46C704 (table 0x46AEF0 groups 0x183..0x198)
+    // and the full-time summary 0x46CAA0 (tables 0x46AF80 / 0x46AFC8: 0x1AD..0x1C2), parked by the 0x667368 deferral
+    // and spoken when the AI-script runner flushes it (0x504348).
+    int half = 0, full = 0;
+    for (const auto& e : m.director()->timeline()) {
+        if (e.cue != audio::match::Cue::Speech || e.frag.src != audio::match::Src::Phrase) continue;
+        const int gr = e.frag.group;
+        if (gr >= 0x183 && gr <= 0x198) ++half;
+        if (gr >= 0x1AD && gr <= 0x1C2) ++full;
+        if ((gr >= 0x183 && gr <= 0x198) || (gr >= 0xCC && gr <= 0xE1) || (gr >= 0x1AD && gr <= 0x1C2) || (gr >= 0xA0 && gr <= 0xB5))
+            std::printf("  period-end line %#x at frame %u\n", gr, e.frame);
+    }
+    CHECK(half > 0 && full > 0);
     CHECK(int(r.scorers.size()) == r.goals[0] + r.goals[1]);
     for (const auto& e : r.scorers) CHECK(e.playerId > 0 && g.data.playerIndex(std::uint16_t(e.playerId)) != std::size_t(-1));
     g.competition.beforeUserMatch(g);
@@ -228,6 +247,59 @@ void trophyMatch(const std::filesystem::path& root) {
     std::printf("trophy match: no human champion in 40 seeds\n");
 }
 
+// The audio Director is the sim's commentary sink (its rand2 draws decide sim state), so the state must not depend
+// on the output: samples loaded (attachAudio) vs none (--no-audio), and an install without any sample data
+// (decision files only: SPEECH.INF / *.OFF / .STR headers, CRWD.BIG / COMO.BIG, chant names), give one hash. An
+// install without DATA/AUDIO at all still plays (empty tables; commentary-driven state may differ, as in the exe).
+void audioIndependence(const std::filesystem::path& root) {
+    namespace fs = std::filesystem;
+    gameplay::Game g = gameplay::Game::load(root);
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
+    g.selection.controllers.place(0, 0, 1, 0);
+    g.seed = 0x1234;
+    const auto setup = gameplay::makeMatchSetup(g);
+    auto run = [&](const fs::path& dir, bool attach) {
+        MatchPlay m(dir, setup, {{0, 0, 0}});
+        audio::match::SessionStatics session;
+        m.setAudioSession(session);
+        if (attach) m.attachAudio(nullptr);
+        while (m.ticks() < 3600 && !m.finished()) {
+            m.setPad(0, (m.ticks() / 90) % 2 ? 1 | 4 : 2 | 8);
+            m.tick();
+        }
+        return std::pair{sim::stateHash(m.world()), m.director()->timeline().size()};
+    };
+    // Overlay installs in a temp dir: everything linked except DATA/AUDIO.
+    auto overlay = [&](const char* name, bool decisionData) {
+        const fs::path o = fs::temp_directory_path() / name;
+        fs::remove_all(o);
+        fs::create_directories(o / "DATA");
+        for (const auto& e : fs::directory_iterator(root))
+            if (e.path().filename() != "DATA") fs::create_symlink(e.path(), o / e.path().filename());
+        for (const auto& e : fs::directory_iterator(root / "DATA"))
+            if (e.path().filename() != "AUDIO") fs::create_symlink(e.path(), o / "DATA" / e.path().filename());
+        if (decisionData) {
+            const fs::path a = root / "DATA" / "AUDIO", b = o / "DATA" / "AUDIO";
+            fs::create_directories(b / "SPEECH"), fs::create_directories(b / "CRWD"), fs::create_directories(b / "CHANTS");
+            for (const char* f : {"SPEECH.INF", "PLAYERS.OFF", "TEAMS.OFF", "STITCHED.OFF", "SPEECH.STR", "PLAYERS.STR", "TEAMS.STR", "STITCHED.STR"})
+                fs::create_symlink(a / "SPEECH" / f, b / "SPEECH" / f);
+            for (const char* f : {"CRWD.BIG", "COMO.BIG"}) fs::create_symlink(a / "CRWD" / f, b / "CRWD" / f);
+            for (const auto& e : fs::directory_iterator(a / "CHANTS")) std::ofstream(b / "CHANTS" / e.path().filename()); // names only
+        }
+        return o;
+    };
+    const auto withAudio = run(root, true), noAudio = run(root, false);
+    const auto noSamples = run(overlay("f99_test_nosamples", true), true);
+    const auto noData = run(overlay("f99_test_noaudio", false), true);
+    std::printf("audio independence: with %016llx (%zu cues), --no-audio %016llx, no samples %016llx, no DATA/AUDIO %016llx (%zu cues)\n",
+                static_cast<unsigned long long>(withAudio.first), withAudio.second, static_cast<unsigned long long>(noAudio.first),
+                static_cast<unsigned long long>(noSamples.first), static_cast<unsigned long long>(noData.first), noData.second);
+    CHECK(withAudio == noAudio && withAudio == noSamples);
+    fs::remove_all(fs::temp_directory_path() / "f99_test_nosamples");
+    fs::remove_all(fs::temp_directory_path() / "f99_test_noaudio");
+}
+
 } // namespace
 
 int main() {
@@ -235,6 +307,7 @@ int main() {
     const auto root = gameDirOrSkip();
     ingestion(root);
     determinism(root);
+    audioIndependence(root);
     fullMatch(root);
     trophyMatch(root);
     return 0;

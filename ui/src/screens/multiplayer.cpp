@@ -115,6 +115,7 @@ void openService(FrontEnd& fe) {
         fe.netGame.reset();
         return;
     }
+    if (fe.netConfig.port == 0) fe.netConfig.port = ng.transport->port(); // --net-port 0: the picked port from now on
     std::vector<net::Addr> direct;
     for (const auto& a : fe.netConfig.direct)
         if (auto ad = net::Addr::parse(a, fe.netConfig.port)) direct.push_back(*ad);
@@ -227,18 +228,21 @@ void reopen(FrontEnd& fe) {
     g.games = keep;
 }
 
-net::SessionConfig sessionConfig() {
+// dataHash: gameplay::dataIdentity, refused by the host when it differs (the exe only compares build version strings,
+// 0x477AAC, and warns with FCLG 0x42; the port refuses since differing data cannot stay in lockstep).
+net::SessionConfig sessionConfig(FrontEnd& fe) {
     net::SessionConfig c;
     c.gameName = gameName(), c.machineName = machineName();
     c.maxMachines = net::kMaxMachines; // 8 machine slots (0x459814)
+    c.dataHash = gameplay::dataIdentity(fe.game().gameDir);
     return c;
 }
 std::uint32_t sessionId(FrontEnd& fe) { return std::uint32_t(FrontEnd::NetGame::now() * 2654435761u) ^ fe.netGame->transport->port(); }
 
-void connectFailed(FrontEnd& fe) { // 0x4FAAFC + 0x4FABF8 + "Error Establishing Connection" (dialog 0xA)
+void connectFailed(FrontEnd& fe, int text = 0x333) { // 0x4FAAFC + 0x4FABF8 + "Error Establishing Connection" (dialog 0xA)
     refresh(fe);
     g.dialog = 0xA;
-    fe.messageBox(str(fe, 0x333), 0);
+    fe.messageBox(str(fe, text), 0);
 }
 // SERL / DIAL / WAIT: net command 0x24 (COM port) or 0x23 (number), then the set-6 box whose callback 0x4FAB48
 // starts the connection (command 7). There is no serial / TAPI transport, so it fails like an unanswered port.
@@ -268,10 +272,8 @@ void events(FrontEnd& fe) {
             fe.netGame->started = true;
             fe.net.gameRunning = true;
             if (ss->isHost() && ss->state() == net::State::Lobby) { // the session runs from here: the front end goes lockstep
-                gameplay::NetRecipe r; // start setup: the host's input seed and options (FrontEnd::beginLockstep)
-                r.seed = fe.game().seed;
-                r.options.assign(fe.game().options.raw.begin(), fe.game().options.raw.end());
-                ss->start(gameplay::encodeNetRecipe(r));
+                // start setup = the host's 0x477D00 sync data: seed, options, selection block, user tables (FrontEnd::beginLockstep)
+                ss->start(gameplay::encodeNetRecipe(gameplay::netStartRecipe(fe.game())));
             }
             fe.gotoScreen("MATCHSEL");
             return;
@@ -421,7 +423,7 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
         } else if (m.from("INIT")) { // 0x4FC395: NET_newgame -> hosting (machine 0)
             reopen(fe);
             if (!fe.netGame) return true;
-            fe.netGame->session = std::make_unique<net::Session>(*fe.netGame->transport, sessionConfig(), net::Sides{0}, nullptr, sessionId(fe));
+            fe.netGame->session = std::make_unique<net::Session>(*fe.netGame->transport, sessionConfig(fe), net::Sides{0}, nullptr, sessionId(fe));
             g.connected = true;
             networkWidgets(fe);
             refreshPlayers(fe);
@@ -430,7 +432,7 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
             const auto games = g.games;
             reopen(fe);
             if (fe.netGame && chosen >= 0 && chosen < int(games.size())) {
-                fe.netGame->session = std::make_unique<net::Session>(*fe.netGame->transport, sessionConfig(), net::Sides{1},
+                fe.netGame->session = std::make_unique<net::Session>(*fe.netGame->transport, sessionConfig(fe), net::Sides{1},
                                                                      &games[std::size_t(chosen)].addr, sessionId(fe));
                 const std::uint64_t until = FrontEnd::NetGame::now() + 3000; // the join answer (NET_opengame is synchronous)
                 while (fe.netGame->session->state() == net::State::Joining && FrontEnd::NetGame::now() < until) fe.netGame->session->poll(FrontEnd::NetGame::now());
@@ -438,7 +440,8 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
             }
             if (!g.connected) {
                 if (fe.netGame && fe.netGame->session) log::info("mltiplyr: join failed: {}", fe.netGame->session->endReason());
-                connectFailed(fe);
+                // Refused for different data: FCLG 0x42 "You are playing different versions of the game..." (event 6, 0x4784A0).
+                connectFailed(fe, fe.netGame && fe.netGame->session && fe.netGame->session->endReason() == "different game data" ? 0x42 : 0x333);
             }
             networkWidgets(fe);
             if (g.connected) refreshPlayers(fe);

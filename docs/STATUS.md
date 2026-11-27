@@ -32,8 +32,10 @@ skips). Details per area live in the linked docs.
 - Match audio is the sim's commentary sink (`DirectorSink`, `docs/MATCH_AUDIO.md` "Commentary sink"): one rand
   stream (w.rand2) shared with the sim detectors, exact speech duck / channel factor, cents → rate table, camera
   listener / pan for ball sounds, kick / thud / bounce / substitution sounds, carrier naming 0x505268, chants,
-  crowd functions and the SND crowd mixer. Not ported: the AI-script sound executor 0x463004, score-line /
-  clock / shoot-out / period-end speech, the speech deferral 0x667368; the SND ±1 level slide is OpenAL's.
+  crowd functions, the SND crowd mixer, the AI-script sound event 0x463004, score-line / clock / shoot-out /
+  kick-off / period-end speech and the say() deferral 0x667368. Decision data (INF / OFF / AUDSFX / stream
+  headers) is separate from samples, so `--no-audio` or no device leaves the match unchanged. The pre-match summary
+  0x46B7F4 is ported; the statics 0x582E44..0x582E50 live per app run. The SND ±1 level slide is OpenAL's.
 - Grass/kit colours in 3D are bluer than the Wine capture although every traced step matches
   (`docs/MATCH_RENDERING.md` "Grass tint").
 - Fade-cut 0x41BC50, weather particles 0x421F70/0x4221A4 and shadow levels 0/1 are ported; night floodlights

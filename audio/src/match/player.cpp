@@ -476,7 +476,11 @@ void Player::advance(const std::vector<Entry>& tl, std::uint32_t frame) {
     for (std::size_t i = m.low; i < tl.size(); ++i) {
         if (m.handled[i] || tl[i].frame > frame) continue;
         m.handled[i] = true;
-        m.apply(tl[i]);
+        try {
+            m.apply(tl[i]);
+        } catch (const std::exception&) {
+            // Stub / damaged sample data (e.g. the RIP version's .STR stubs): that cue stays silent.
+        }
     }
     while (m.low < tl.size() && m.handled[m.low]) ++m.low;
     m.tick(frame);

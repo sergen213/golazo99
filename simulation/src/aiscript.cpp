@@ -688,10 +688,12 @@ void execSound(World& w, u32 ev) { // 0x463004
     if (u16r(w, ev + 0xc) != 0x13) return;
     const u32 id = r32(w, ev);
     if (id - 1 > 0x1d) return;
-    // Callees 0x4A31C0.. (crowd/SFX through the audio callbacks 0x5872C4/0x5872D0/0x5872D8) and
-    // 0x46D314 / 0x4D9F10 / 0x4D9F38 / 0x4D53CC..0x4D545C / 0x4D9D20 (commentary) are presentation.
+    // Callees (jump table 0x462F8C): 0x4A31C0.. crowd/SFX, 0x46D314 / 0x4D9F10 / 0x4D9F38 / 0x4D53CC..0x4D545C
+    // speech that only reads sim state: the sink, synchronously (several draw rand2). Id 30 0x4D9D20 writes the
+    // foul report state, so the sim runs it.
     w.emit(EventType::ScriptSound, -1, -1, static_cast<i32>(id), 0);
-    Commentary_audioCall(w, 0x463004, static_cast<int>(id)); // synchronous: several callees draw rand2
+    if (id == 30) Commentary_4D9D20(w); // 0x463122
+    else Commentary_audioCall(w, 0x463004, static_cast<int>(id));
 }
 
 void execCamera(World& w, u32 ev) { // 0x46312C: queued for the presentation's ScriptCam
@@ -1148,7 +1150,7 @@ void Script_tick(World& w) { // 0x463DD4
     const i32 st = m.scriptState;
     if (st & 2) {
         if (SeqTrigger_busy(w, 0x2f)) return;
-        // 0x504348 (commentary queue flush while the period is over) is presentation.
+        if (m.status & 0x18) Commentary_audioCall(w, 0x504348); // 0x463EDA: flush deferred speech once the period is over
         if (scriptStart(w) == 3) {
             Ball_releaseFromPossessor(w, w.ball.possessor);
             m.scriptState = 8;
@@ -1161,7 +1163,7 @@ void Script_tick(World& w) { // 0x463DD4
         return;
     }
     if (!(st & 4)) return;
-    // 0x463DFE..0x463E16: 0x504348 again (presentation).
+    if (!(w.opt.rules & 0x40) && (m.status & 0x18)) Commentary_audioCall(w, 0x504348); // 0x463E16
     if (const u32 s = cur(w); s && r32(w, s + 0x1c) && s16(w, s + 0x1a) > 0) animUnregister(w, s32(w, kAnimBase));
     if (const int a = pidOf(r32(w, kBallActor)); r32(w, kBallActor)) {
         if (a == w.ball.dribbler) w.ball.dribbler = -1;

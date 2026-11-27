@@ -42,6 +42,9 @@ struct Database {
 
     // Loads DATA/CMN/FE/FCDB.DBI, FCDB_<lang>.DBI, FCDBP<lang>.DBI and FC<lang>.BIN (case-insensitive).
     static Database load(const std::filesystem::path& gameDir, std::string_view langFileCode = "ENG");
+    // 0x4A8180: switch to the options language byte (0 Dutch, 1 English, 2 French, 3 German, 4 Italian, 5 Brazilian,
+    // 6 Spanish, 7 Swedish; file table 0x45C260): FC<lang>.BIN strings (0x45C2C0) and FCDB_<lang>.DBI names (0x4A6594).
+    void loadLanguage(const std::filesystem::path& gameDir, std::uint8_t optionLanguage); // throws when absent
     [[nodiscard]] std::size_t teamIndex(std::uint16_t teamId) const; // npos when absent
     [[nodiscard]] std::size_t playerIndex(std::uint16_t playerId) const;
     [[nodiscard]] const std::string& teamName(std::size_t teamIndex) const; // fullName
@@ -129,6 +132,9 @@ struct Game {
     // 0x65EF28 competition kind (0x52E280), 0x65EF34 competition stage (0x52E3C0). Competition type 0x17 (trophy)
     // keeps them.
     std::int32_t simGameMode = 0, simCompetitionKind = 0, simCompetitionStage = 0;
+    // Match intro globals 0x52D530 writes (Competition::matchIntroGlobals; persist like the above): 0x65EF2C group
+    // row (0x52E154), 0x65EF30 league result, 0x65EF38, 0x65EF48.
+    std::int32_t simIntroEf2c = 0, simLeagueResult = 0, simIntroEf38 = 0, simIntroEf48 = 0;
     std::uint32_t seed = 0; // seed of the input RNG (exe: rdtsc at startup 0x43AA08 -> 0x466FA0); app: clock, tests: fixed
 
     // Input-module RNG 0x466FD0 (state dwords 0x580DD0..0x580DE4, the same generator and "ArCaDe" key as

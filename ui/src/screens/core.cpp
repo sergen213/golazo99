@@ -125,9 +125,13 @@ void matchSelGo(FrontEnd& fe, const Choice& c) {
 
 bool matchSel(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
-    case SM_INIT:
+    case SM_INIT: // 0x4EBDB8..: mode 0, Controller Select table reset (0x4666CC), network: MLBN / HLBN / IC07 disabled
         g_matchSelHilite = 0;
         fe.game().mode = GameMode::MatchSelect;
+        fe.game().selection.controllers.reset();
+        if (fe.net.gameRunning) // 0x459B84(0xC) -> OM 0x33 (OM_DISABLE) to each, 0x4EC03E..0x4EC0A0
+            for (const char* o : {"MLBN", "HLBN", "IC07"})
+                if (fe.screen().find(o) >= 0) fe.screen().enable(o, false);
         return false; // default init
     case SM_TICK:
         // 0x4EBF61: 300 s without input -> attract (setMode(1) + EA logo video).

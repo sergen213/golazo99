@@ -159,6 +159,46 @@ machine reading local input outside the frame, as the readme's input-timing note
 detected by the game (strong: searched every caller of `FUN_00459B84` / `FUN_00460E44`, table in
 section 2; none transmits state).
 
+Event-queue messages (0x4783DC, shown by the FE loop through 0x477F88(0x11/0x12)): event id (word >> 16 & 0x7FFF)
+4 → FCLG 0x54 "%s has left the game", 5 → hang-up + table reset (0x4666CC) + FCLG 0x418 "Game out of sync.",
+6 → FCLG 0x42 (version mismatch, below). Events 4 and 5 come from the net-layer callback 0x477ED0 (registered with
+0x459B84(0x25), stored at 0x65F808): code 2 → 0x477E0C posts 0x80040000 | machine (a machine left); code 3 →
+0x477E78 resets the owner (0x460E44(9)) and the table (0x4666CC) and posts 0x80050000. Code 3 is raised by 0x458C04
+(from 0x458C5C / 0x458C8C: server, network running, 0x65F664 == 0): for every machine it compares the head queued
+record's bytes +5 / +6 with the server's own and on a mismatch sets 0x65F664 = 2 → callback 3. Those bytes are the
+packet header after the first (tick / sequence [INFERENCE]), so "out of sync" is a transport-sequence check, not a
+game-state comparison. The port maps it onto its state-hash desync (`net::State::Desynced` → FCLG 0x418) and a
+machine's Bye / time-out in a running game (`Session::lostMachine`) onto FCLG 0x54.
+
+### Start synchronisation 0x477D00 (confirmed, code)
+
+MLTIPLYR SM_PURGE with a running game calls 0x477F88(7) = 0x477D00, each step followed by a barrier
+(0x459B84(0x14)): 0x477988 the server draws the input seed (0x466FD0) and every machine seeds 0x466FA0;
+0x4779B4 the machine-name table 0x6692AA; 0x477AAC clients send "$FIFAFEVER$VERSIONV7-2-33" +
+"$FIFAVER$AI-verV21-8-3" + "$FIFAVER$FCDBV12-9-8" + "$FIFAVER$TOURNAMENTV14-5-6" (0x5903F8 / 0x5903FC /
+0x588928 / 0x588930), the server compares and queues event 0x80060000 on a mismatch (FCLG 0x42 "You are
+playing different versions of the game, synchronization may fail." — a warning only); 0x477F88(0x13,
+0x66C640, 0x98) the selection block (team 0x66C642[2], league 0x66C646[2], match team 0x66C64A[2], match
+league 0x66C64E[2], default stadium 0x66C654, two 0x40-byte team names 0x66C658); 0x477C20 the options block
+0x633023 (0x39 bytes; clients copy +0A..+14, +21..+26 — +24 = language through 0x4A8180 — +2C, +2D, +2F/+30,
+then every machine clears 0x65EF54 bits 8..16 and runs 0x44E2E8); 0x439FB0(0xFFFF) the server's user tables
+(0x439B88 container, clients 0x439D18); 0x47498C. Files loaded during a network game (options.sav,
+default.sav, game saves, replays: 0x43B1DD, 0x43B3CF, 0x43A279, 0x436996, 0x43BAB8) are read by the server
+and sent with the bulk commands 0x1F / 0x21. FCDB.DBI and the other CD data are never compared.
+
+### Front-end input in a network game (confirmed, code)
+
+0x460E44(4) (FE loop 0x45B877) copies the record of machine 0x6605EA (set by 0x460E44(0xA), reset to 0 by
+0x460E44(9)) and replaces its word +0 by the merged key word 0x6605EC. 0x6605EA is 0 except while an F11
+(hang-up box, 0x487283) or F12 (quit box, 0x4872C0) box raised by machine 0x6605EB is up (callbacks
+0x477DC8 / 0x48730C reset it) and in the in-game pause (0x41B3E1; 0x43D6CF sets it to the server). The
+F1..F10 targets act only when 0x6605EB is the server (0x487105). So only the host navigates the front end.
+
+Devices (0x42E192 → 0x4813D0(class, type, …, reader)): keyboard class 1 type 1 (0x42E2D0, key 0), mouse class 2
+type 2 (0x42E3E4, key 1, only when 0x4577B0 succeeds), joysticks class 3 with type 6 or the table 0x57DFAC
+type (keys 2..). 0x480D24 skips class 2 and masks class 1's word to 0xC00F (0x480D7D): the keyboard never
+reports start (0x2000) in Controller Select.
+
 ## 6. Chat (F9) and hang-up
 
 - Chat (strong): `FUN_0051E5A8` builds `[own machine id (cmd 9)] + text (≤ 0x1C2 chars, NUL)` and

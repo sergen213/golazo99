@@ -95,10 +95,33 @@ struct CommentaryState {
     std::int32_t laneZ0 = 0;               // 0x6672D0
     std::uint8_t kickKind = 0;             // 0x6672D4
     std::uint8_t pad2d5[3] = {};
+    // Tackle / foul report (0x4D6A40 starts it, 0x4D6BA0 speaks it).
+    std::int32_t tkTouch = 0;              // 0x6672D8 tackle anim with contact flag (0x4D6AE4)
+    std::uint8_t tkStage = 0;              // 0x6672DC 0 missed, 1 fell, 2 foul, 3 injury (0x4D6AAC)
+    std::uint8_t pad2dd[3] = {};
+    std::int32_t tkFoul = 0;               // 0x6672E0 tackle row class 2 (0x4D6AD0)
+    std::uint8_t tkWin = 0;                // 0x6672E4 ball won 1 poked / 2 taken (0x4D6ADC)
+    std::uint8_t pad2e5[3] = {};
+    std::int32_t tkInjured = 0;            // 0x6672E8 victim already injured at the start
+    std::uint8_t tkRef = 0;                // 0x6672EC referee verdict (0x4D6AF0, first one kept)
+    std::uint8_t tkCall = 0;               // 0x6672ED foul decision: 0 none, card + 1 (0x4D6B00)
+    std::uint16_t pad2ee = 0;
+    std::int32_t tkBusy = 0;               // 0x6672F0 report pending (blocks a new 0x4D6A40)
+    std::int32_t tkBooked = 0;             // 0x6672F4 second booking
+    std::uint8_t tkFouls = 0;              // 0x6672F8 fouls with stage >= 2 this match
+    std::uint8_t pad2f9[3] = {};
+    std::int32_t tkLastSaid = 0;           // 0x6672FC totalFrames of the last report
+    std::int32_t tkPlayer = -1;            // 0x667300 tackler
+    std::int32_t tkVictim = -1;            // 0x667304 tackled player
     std::int32_t f308 = 0;                 // 0x667308 commentary ducked (score-line speech 0x4806EC clears it)
     std::int32_t f30c = 0;                 // 0x66730C
     std::int32_t f310 = 0;                 // 0x667310
     std::int32_t f314 = 0;                 // 0x667314
+    std::int32_t f318 = 0;                 // 0x667318 1 when 0x4D6BA0 left a decided foul unsaid (no reader)
+    std::int32_t subLinePlayer = -1;       // 0x66731C substitute awaiting the delayed substitution line
+    std::int32_t f320 = 0;                 // 0x667320 set-piece goal from distance (read by the camera, 0x4698A7)
+    std::uint8_t f32c = 0;                 // 0x66732C 3 = shoot-out decided at 0x4D50E0 (no reader)
+    std::uint8_t pad32d[3] = {};
     std::int32_t f334 = 0;                 // 0x667334
     std::int32_t f33c = 0;                 // 0x66733C rand2 % 0x169 + 0xF0 at match load
     std::int32_t f340 = 0;                 // 0x667340 rand2 % 0xB5 + 0xB4 at match load
@@ -107,6 +130,7 @@ struct CommentaryState {
     std::uint16_t timer58f864 = 0;         // 0x58F864 Rng & 0xF (0x46A704)
     std::uint16_t contestStage = 0;        // 0x58B674 run-past-defender stage (0x4D9C48)
     std::int32_t contestDefender = -1;     // 0x58B670
+    std::int32_t saveLine = 0;             // 0x58B66C last keeper-touch report said the saves-count line
     // Delayed-callback queue (pool 0x6673E4 of 5 nodes, free stack 0x6673E8 with a null sentinel at [0],
     // stack pointer 0x6673EC, list head 0x6673F0). Heap pointers in the exe: not oracle-mapped.
     std::array<CommentaryNode, 5> nodes{};
@@ -128,6 +152,7 @@ public:
     virtual void crowdEvent(int e) = 0;                            // 0x4A2BC4 (EDX is overwritten unread)
     virtual void nameCarrier(int player) = 0;                      // 0x505268
     virtual int lastGroup() = 0;                                   // u16 0x667354 last speech group
+    virtual int candidateCount() { return 0; }                     // u8 0x667344 candidates since clear()
     virtual void frame() = 0;                                      // 0x4A16E0
     // Audio-side exe functions the sim calls by address, with EAX = player id (-1 none) where it has one:
     // 0x4806EC / 0x48082C score-line and clock speech (0x504FE4), 0x4803E0 shoot-out kick, the period-end
@@ -156,5 +181,24 @@ void Commentary_schedule(World& w, std::uint32_t fn, int gap); // 0x46AC74
 void Commentary_ringClear(World& w);             // 0x504FBC (kick-off State180 0x535E29, send-off 0x47361F)
 // CommentarySink::call (1 with no sink) for audio functions called from sim code (0x46C4E4 at 0x535E24...).
 int Commentary_audioCall(World& w, std::uint32_t fn, int pid = -1);
+// Tackle / foul report chain (state tk* above).
+void Commentary_4D6A40(World& w, int tackler, int victim); // 0x534281, 0x5349EE
+void Commentary_4D6AAC(World& w, int stage);    // 0x471D7E.., 0x5355F4, 0x5356A2, 0x535734
+void Commentary_4D6AD0(World& w);               // 0x5356B2
+void Commentary_4D6ADC(World& w, int won);      // 0x5352D1, 0x535337
+void Commentary_4D6AF0(World& w, int verdict);  // Rules_registerFoul / Rules_resolveFoul
+void Commentary_4D6B00(World& w, int call);     // Rules_resolveFoul 0x471A27 / 0x471A91
+void Commentary_4D6BA0(World& w);               // 0x53442A, 0x53514E, 0x5351E0
+void Commentary_4D9D20(World& w);               // script sound 30 (0x463122)
+void Commentary_4D90D8(World& w, int pid);      // 0x453519 wall player: stats [2] flag
+void Commentary_4D444C(World& w, int pid);      // 0x53782D free-kick taker line
+void Commentary_4D53B0(World& w, int pid);      // 0x538356 goal-kick line
+void Commentary_4D5250(World& w, int pid);      // 0x452FCA.. set-piece taker cue
+void Commentary_4D4624(World& w);               // 0x475CDE ball over a line / shot ended
+void Commentary_woodwork(World& w, int which);  // 1 post 0x4D930C (0x4759F4), 2 bar 0x4D9564 (0x475A3B)
+void Commentary_4D9150(World& w, int keeper);   // 0x484E24, 0x4BF6A1 keeper parried a shot
+void Commentary_4D7218(World& w, int keeper, int kind, int flag); // keeper touch (0x5390D9, 0x53A59B, 0x53AE24..)
+void Commentary_480570(World& w, int player); // 0x472052 substitution (player = the one walking off)
+void Commentary_4D7FE8(World& w, int keeper, int scorer); // goal (0x47122A, 0x4718E9; keeper of the conceding team)
 
 } // namespace f99::sim

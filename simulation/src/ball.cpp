@@ -268,7 +268,7 @@ void Ball_markGoal(World& w, BallEntry& e) { // 0x483228
     const int side = b.tpos.z > 0 ? 1 : 0;
     if (b.lastToucher >= 0 && w.teams[w.players[b.lastToucher].team].side != side) {
         b.flags |= 4;
-        // FUN_004D71E0 sets the commentary flag 0x66727C (presentation, skipped).
+        w.commentary.f27c = 1; // 0x4832BA -> 0x4D71E0
     }
 }
 
@@ -1035,7 +1035,7 @@ void Ball_consumeTrajectory(World& w, int n) {
                 b.posAtTouch.z = b.posI.z + (b.posI.z > 0 ? 1 : -1);
                 b.posAtTouch.y = b.posI.y;
                 if (b.stamp[6] != -1) b.flags |= 2;
-                // else (no goal flag yet): FUN_004D4624 commentary (presentation, skipped).
+                if (!(b.flags & 2)) Commentary_4D4624(w); // 0x475CDE
             }
         } else if (b.flags & 1) {
             b.flags &= ~1u;
@@ -1061,7 +1061,16 @@ void Ball_consumeTrajectory(World& w, int n) {
                 if (lt >= 0 && w.teams[w.players[lt].team].index != def && !(f1 & 0x80))
                     ++w.match.stats[def == 0 ? 1 : 0].shotsWide; // 0x65E204 + t*0x60C
             }
-            // Post/bar commentary + thud sound (0x4D930C / 0x4D9564 / 0x4A2818 / [0x581BB0]): skipped.
+            // Ball sound 0x4A2818 (EAX ball pos, EDX 0x1A; EBX is a stale register, untraced) goes to the sink as
+            // call(0x4A2818, 0x1A); trigger [0x581BB0](0x11) when the last toucher's +0x1E0 byte is 3 is untraced.
+            if (f1 & 0x10) { // post
+                Commentary_woodwork(w, 1); // 0x4759F4 -> 0x4D930C
+                Commentary_audioCall(w, 0x4A2818, 0x1a);
+            }
+            if (f1 & 0x20) { // bar
+                Commentary_woodwork(w, 2); // 0x475A3B -> 0x4D9564
+                Commentary_audioCall(w, 0x4A2818, 0x1a);
+            }
         }
         if (f1 & 0x80) { // fun-mode wall
             b.dribbler = -1;

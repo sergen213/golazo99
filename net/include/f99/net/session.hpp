@@ -30,6 +30,9 @@ struct SessionConfig {
     std::uint64_t timeoutMs = 10'000;
     std::uint64_t resendMs = 30;    // idle repeat interval of a Sync to one peer
     std::uint64_t helloMs = 250;
+    // Identity of the game data the lockstep depends on (gameplay::dataIdentity); the host refuses a joining machine
+    // whose hash differs (Reject 3).
+    std::uint64_t dataHash = 0;
 };
 
 enum class State { Joining, Lobby, Running, Ended, Desynced };
@@ -55,6 +58,9 @@ public:
     [[nodiscard]] int machine() const { return machine_; }
     [[nodiscard]] const std::vector<RosterEntry>& roster() const { return roster_; }
     [[nodiscard]] const std::string& endReason() const { return endReason_; }
+    // Running game ended by a machine leaving (its Bye or silence; the exe's machine-left callback code 2, 0x477E0C):
+    // that machine, else -1.
+    [[nodiscard]] int lostMachine() const { return lostMachine_; }
     [[nodiscard]] const std::optional<DesyncInfo>& desync() const { return desync_; }
 
     // Host, in the lobby: freeze the roster and start; `setup` reaches every client unchanged.
@@ -81,6 +87,11 @@ public:
 
     std::size_t packetsSent = 0, packetsReceived = 0;
 
+    // Bulk file transfer (net commands 0x1F / 0x21): the host sends the bytes of a file its front end loaded under
+    // `tag`; a client takes them (nullopt until they have arrived). Ordered with the other control messages.
+    void shareFile(const std::string& tag, const std::vector<std::uint8_t>& bytes);
+    std::optional<std::vector<std::uint8_t>> takeFile(const std::string& tag);
+
     // Every peer has acknowledged everything we sent (records, frames, control): safe to leave.
     [[nodiscard]] bool settled() const;
 private:
@@ -96,6 +107,7 @@ private:
         std::uint32_t remoteAck = 0;      // its ack of our stream
         std::map<std::uint32_t, Record> records; // host: received, not yet merged
         std::map<std::uint32_t, std::uint64_t> hashes; // host: reported hashes
+        std::vector<std::uint8_t> partial; // Ctl::Part data received ahead of the message it belongs to
     };
     void send(Peer& p, std::uint64_t now);
     void sendCtl(Ctl kind, std::vector<std::uint8_t> data);
@@ -121,6 +133,7 @@ private:
     std::uint32_t local_ = 0, nextExec_ = 0, nextBuild_ = 0;
     std::map<std::uint32_t, Record> mine_;     // client: own records not yet acknowledged
     std::map<std::uint32_t, Frame> frames_;    // ready frames (host: built, kept until all clients have them)
+    std::map<std::string, std::vector<std::uint8_t>> files_; // client: received Ctl::File data by tag
     std::map<std::uint32_t, std::uint64_t> ownHashes_;
     std::deque<std::pair<std::uint32_t, std::uint64_t>> hashOut_; // client: recent hashes, repeated
     std::vector<ChatLine> chat_;
@@ -128,6 +141,7 @@ private:
     std::vector<std::size_t> drops_;    // host: machines that said Bye in the lobby (dropped after the receive loop)
     std::optional<DesyncInfo> desync_;
     std::string endReason_;
+    int lostMachine_ = -1;
 };
 
 struct GameInfo {

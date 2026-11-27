@@ -27,6 +27,14 @@ Database Database::load(const std::filesystem::path& gameDir, std::string_view l
     return d;
 }
 
+void Database::loadLanguage(const std::filesystem::path& gameDir, std::uint8_t lang) {
+    static constexpr const char* kCode[8] = {"DUT", "ENG", "FRE", "GER", "ITA", "BRP", "SPA", "SWE"}; // 0x587684 / 0x45C260
+    if (lang >= 8) throw std::runtime_error("language " + std::to_string(lang) + " out of range");
+    auto names = formats::FcdbNames::parse(readGameFile(gameDir, std::string("DATA/CMN/FE/FCDB_") + kCode[lang] + ".DBI"));
+    auto strs = formats::FclgStrings::parse(readGameFile(gameDir, std::string("DATA/CMN/FE/FC") + kCode[lang] + ".BIN"));
+    teamNames = std::move(names), strings = std::move(strs);
+}
+
 std::size_t Database::teamIndex(std::uint16_t id) const {
     for (std::size_t i = 0; i < db.teams.size(); ++i)
         if (db.teams[i].id == id) return i;

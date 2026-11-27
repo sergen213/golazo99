@@ -87,8 +87,11 @@ MatchLoop_selectMode 0x41BA40 / MatchLoop_stepTick:
   event arrives (0x41BB49: 0x460E44(0xD) == 1 — Esc / Start skip the replay instead of pausing; 0x41AF54 with the
   pause and camera keys is not run while the request is set) → 0x41BA00: type 0, speed 0, stop, camera restored
   (0x436D5C); 2 → 3 → 0, again two dead ticks.
-* The sim does not advance during a replay, so the replay is transparent to the match state
-  (`test_replay_match`: identical `stateHash` after the same number of sim frames with and without replays).
+* The sim does not advance during a replay, so the replay leaves the play untouched. It is not invisible to the
+  commentary: the start 0x41B9CC says 0x201 (0x4809D0), whose rule check 0x5044CC draws the commentary rand
+  0x49715C, so later commentary choices differ from a run without replays, as in the exe (`test_replay_match`:
+  identical state but for the commentary block and its rand after the same number of sim frames with and without
+  replays; two runs with replays identical).
 
 Transition 0x40422C (callback 0x41B9CC / 0x41BA00, type 0) → 0x404588 → 0x4051B4: the last frame is captured
 in 128-pixel tiles (0x404C00) and redrawn (0x404F70) modulated by grey 0xFF − (k·0xFF/9) for k = 0..9, then three

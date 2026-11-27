@@ -266,7 +266,8 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
     // 0/1 (else GAME01), then one draw: even -> PLRS01.
     audio::Rand49715c rng = rand ? audio::Rand49715c(*rand) : audio::Rand49715c(setup_.seed << 25);
     const int gameSet = opt.surfaceColumn > 1 ? 1 : 0, plrsSet = (rng.next() & 1) ? 0 : 1;
-    audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_, gameSet, plrsSet));
+    // Decision data only (never throws; missing files leave empty tables): samples load with attachAudio.
+    audioData_ = std::make_unique<audio::match::AudioData>(audio::match::AudioData::load(gameDir_, gameSet, plrsSet, false));
     audio::match::Teams teams;
     for (int t = 0; t < 2; ++t) teams.team[std::size_t(t)] = data_->sheets[t].team.id;
     // Chant league patterns (0x431F78): the league each team was picked from (0x48D610, team select 0x4AE2E4).
@@ -285,6 +286,8 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
     o.gameMode = opt.gameMode;
     o.intro.presentationMode = opt.presentationMode, o.intro.competitionKind = opt.competitionKind; // 0x46B0BC inputs
     o.intro.leagueResult = opt.leagueResult, o.intro.stage = opt.competitionStage;
+    o.intro.ef2c = setup_.introEf2c, o.intro.ef38 = setup_.introEf38, o.intro.ef48 = setup_.introEf48; // 0x52D530
+    o.sfxVolume = setup_.sfxVolume, o.speechVolume = setup_.speechVolume; // options +0x1E / +0x1C
     director_ = std::make_unique<audio::match::Director>(*audioData_, teams, o);
     // The sim runs the commentary detectors and calls the Director in exe order on one rand stream (w.rand2).
     sink_ = std::make_unique<audio::match::DirectorSink>(*director_);
@@ -293,7 +296,9 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
     runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_, sink_.get(), rand2);
     for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
     director_->setTeams(teams);
-    director_->intro(); // Match_run 0x40A4AB, after Match_init and the second 0x46A4F4
+    director_->setSession(audioSession());
+    director_->intro();    // Match_run 0x40A4AB, after Match_init and the second 0x46A4F4
+    director_->preMatch(); // 0x40A4B0
     sink_->drain();
     // Presentation triggers reach the camera director 0x467268 the moment SeqTrigger_fire runs them.
     runner_->world().triggerUser = this;
@@ -324,7 +329,14 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     scene_->prewarm(cur_); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
 }
 
+audio::match::SessionStatics& MatchPlay::audioSession() {
+    static audio::match::SessionStatics s; // the app run = the exe process
+    return s;
+}
+
 void MatchPlay::attachAudio(audio::Mixer* mixer) {
+    // Sample data for the Player / offline render; the Director's decisions never read it.
+    audioData_->loadSamples();
     if (mixer) audioPlayer_ = std::make_unique<audio::match::Player>(*mixer, *audioData_);
 }
 
@@ -495,6 +507,8 @@ render::Camera MatchPlay::viewCamera() const {
 // fade-out first); the fade-cut calls it directly on a black screen. Tick mode 3 then sets 0x404274(5, 7)
 // (0x41BB9D): the fade-in follows 5 counted ticks later.
 void MatchPlay::enterReplay(bool wipe) {
+    // 0x41B9CC (directly, or as the 0x40422C transition callback before the next sim tick): replay line 0x4809D0.
+    if (director_) director_->line4809D0();
     if (wipe) startWipe(false);
     fadeInAt_ = steps_ + 5;
     gameCamera_ = camera;
@@ -665,6 +679,13 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
 
 // ------------------------------------------------------------------------------------- bindings
 
+// Device registry key (0x4813D0 order: keyboard 0, mouse 1, joysticks 2..) -> Input::devices() index (keyboard 0,
+// gamepads 1..); -1 for the mouse or a key without a device.
+static int deviceOfKey(const input::Input& in, int key) {
+    const int i = key == 0 ? 0 : key - 1;
+    return key == 1 || key < 0 || i >= int(in.devices().size()) ? -1 : i;
+}
+
 std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const gameplay::ControllerRef> controllers, std::vector<std::uint32_t>& deviceIds) {
     const auto& devs = in.devices();
     for (const input::Device& d : devs) in.assign(d.id, input::Side::None);
@@ -672,10 +693,11 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const game
     deviceIds.clear();
     for (const gameplay::ControllerRef& c : controllers) {
         if (int(out.size()) >= sim::kMaxControllers) break;
-        if (c.machine != 0 || c.key < 0 || std::size_t(c.key) >= devs.size() || !devs[std::size_t(c.key)].connected) continue;
-        in.assign(devs[std::size_t(c.key)].id, c.side ? input::Side::Away : input::Side::Home);
+        const int di = deviceOfKey(in, c.key);
+        if (c.machine != 0 || di < 0 || !devs[std::size_t(di)].connected) continue;
+        in.assign(devs[std::size_t(di)].id, c.side ? input::Side::Away : input::Side::Home);
         out.push_back({int(out.size()), c.side, 0});
-        deviceIds.push_back(devs[std::size_t(c.key)].id);
+        deviceIds.push_back(devs[std::size_t(di)].id);
     }
     return out;
 }
@@ -692,27 +714,32 @@ std::vector<sim::HumanBinding> netBindings(std::span<const gameplay::ControllerR
 
 std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::RosterEntry>& roster) {
     std::vector<gameplay::ControllerRef> out;
-    for (const net::PadRef& p : net::controllerMap(roster)) out.push_back({p.machine, p.slot, p.slot, p.side, std::uint8_t(p.slot ? 6 : 1)});
+    for (const net::PadRef& p : net::controllerMap(roster)) // device order -> registry key (0 keyboard, 2.. pads)
+        out.push_back({p.machine, p.slot, p.slot ? p.slot + 1 : 0, p.side, std::uint8_t(p.slot ? 6 : 1)});
     return out;
 }
 
-int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs) {
+int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs,
+               const std::function<bool(const net::Frame&)>& before, const std::function<void()>& after) {
     s.poll(nowMs);
     if (local && s.canSubmit()) {
         s.submit(*local);
         s.poll(nowMs); // sends it now
     }
     int n = 0;
-    while (!m.finished()) {
+    while (before || !m.finished()) { // with `before`, frames keep feeding the in-match screens after full time
         const auto f = s.nextFrame();
         if (!f) break; // FUN_0042E618: no frame -> the pending ticks wait
-        for (std::size_t c = 0; c < controllers.size() && c < std::size_t(sim::kMaxControllers); ++c) {
-            const std::size_t mi = std::size_t(controllers[c].machine), si = std::size_t(net::kPadWord + controllers[c].slot);
-            m.setPad(int(c), mi < f->size() && si < (*f)[mi].size() ? (*f)[mi][si] : 0);
-        }
         const std::uint32_t tick = s.executed() - 1;
-        m.tick();
         ++n;
+        if ((!before || before(*f)) && !m.finished()) {
+            for (std::size_t c = 0; c < controllers.size() && c < std::size_t(sim::kMaxControllers); ++c) {
+                const std::size_t mi = std::size_t(controllers[c].machine), si = std::size_t(net::kPadWord + controllers[c].slot);
+                m.setPad(int(c), mi < f->size() && si < (*f)[mi].size() ? (*f)[mi][si] : 0);
+            }
+            m.tick();
+            if (after) after();
+        }
         s.reportHash(tick, sim::stateHash(m.world()));
     }
     return n;
@@ -997,9 +1024,9 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         const auto& devs = in.devices();
         for (const input::Device& d : devs) in.assign(d.id, input::Side::None);
         for (const gameplay::ControllerRef& c : setup.controllers)
-            if (c.machine == opt.net->machine() && c.key >= 0 && std::size_t(c.key) < devs.size()) {
-                in.assign(devs[std::size_t(c.key)].id, c.side ? input::Side::Away : input::Side::Home);
-                devices.push_back(devs[std::size_t(c.key)].id), netSlots.push_back(c.slot);
+            if (const int di = deviceOfKey(in, c.key); c.machine == opt.net->machine() && di >= 0) {
+                in.assign(devs[std::size_t(di)].id, c.side ? input::Side::Away : input::Side::Home);
+                devices.push_back(devs[std::size_t(di)].id), netSlots.push_back(c.slot);
             }
     } else humans = bindHumans(in, setup.controllers, devices);
     std::unique_ptr<gameplay::Game> ownGame;
@@ -1008,6 +1035,9 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
     std::unique_ptr<MatchPlay> match;
     PauseHost pause(gameDir, *game, setup, opt.net);
+    if (opt.net) pause.fe().setFrameDriven(true); // the in-match screens run on the session's frames
+    std::uint32_t netKey = 0; // this machine's in-match key word (record +0 in input mode 2, 0x48135C)
+    int pauseOwner = 0;       // 0x6605EA while an in-match screen is up
     auto keepRand = [&] { // the match's 0x49715C state back into the front end's stream
         if (opt.audioRand && match && match->director()) *opt.audioRand = match->director()->randState();
     };
@@ -1099,6 +1129,10 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                     match->skipReplay();
                     continue;
                 }
+                if (k == SDLK_ESCAPE && opt.net) { // into the record: the merged key word opens it everywhere
+                    netKey = 1; // hotkey index of Esc (table 0x57E030)
+                    continue;
+                }
                 if (k == SDLK_ESCAPE) { // Match_handleKeys 0x41AF54 -> 0x43CB40(1): pause
                     pause.openMenu(1);
                     continue;
@@ -1133,7 +1167,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         const std::uint64_t now = net::nowMs();
         const std::uint64_t dt = now - last;
         last = now;
-        if (pause.open) pause.fe().tick(std::uint32_t(dt));
+        if (pause.open && !opt.net) pause.fe().tick(std::uint32_t(dt));
         if (std::exchange(pause.replayRequest, false)) { // INST: 0x43D5F8(3), pmreplay
             match->startUserReplay();
             if (match->replaying()) inReplay = true, pause.open = false, replayMenu.reset();
@@ -1152,18 +1186,44 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             return leave(c == 2 && match->finished() ? std::optional(match->result()) : std::nullopt);
         }
         if (opt.net) {
-            // One sample per 30 Hz tick (tick timer callback 0x41B704 -> command 0x18); every complete frame
-            // runs. A pause screen only overlays: the other machines keep playing, local pads go idle.
+            // One sample per 30 Hz tick (tick timer callback 0x41B704 -> command 0x18); every complete frame runs.
+            // The merged key word (0x460D58: first non-zero, its machine) Esc opens the pause on every machine
+            // (0x41AF54 -> 0x43CB40(1)) driven by that machine (0x41B3E1: 0x6605EA = 0x6605EB); while an in-match
+            // screen is up the sim holds and each frame is one screen frame (records from the screen's input, mode 0);
+            // half / full time open on the same tick everywhere, driven by machine 0. Closing resets the owner
+            // (0x460E44(9)).
+            auto before = [&](const net::Frame& f) {
+                if (pause.open) {
+                    pause.fe().runFrame(f, pauseOwner);
+                    if (!pause.open) pauseOwner = 0;
+                    return false;
+                }
+                for (std::size_t mi = 0; mi < f.size(); ++mi)
+                    if (f[mi].size() >= std::size_t(net::kRecordWords) && f[mi][3]) {
+                        if (f[mi][3] == 1) {
+                            pause.openMenu(1);
+                            if (pause.open) pauseOwner = int(mi);
+                        }
+                        break;
+                    }
+                return !pause.open;
+            };
+            auto after = [&] {
+                const std::uint32_t st = match->world().match.status; // 0x43CAE8 / 0x43D184 as below
+                if ((st & 0x20) && (st & 0x18) && !periodMenuShown) periodMenuShown = true, pause.openMenu((st & 0x10) ? 3 : 2), pauseOwner = 0;
+                if (!(st & 0x18)) periodMenuShown = false;
+            };
             const int n = clock.advance(dt);
-            net::Record pads(net::kRecordWords);
             for (int k = 0; k < n; ++k) {
+                net::Record rec = pause.open ? pause.fe().frameRecord() : net::Record(net::kRecordWords);
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
-                    pads[std::size_t(net::kPadWord + netSlots[c])] = pause.open ? 0 : bits;
+                    rec[std::size_t(net::kPadWord + netSlots[c])] = pause.open ? 0 : bits;
                 }
-                netAdvance(*match, *opt.net, setup.controllers, &pads, now);
+                if (!pause.open) rec[3] = std::exchange(netKey, 0u);
+                netAdvance(*match, *opt.net, setup.controllers, &rec, now, before, after);
             }
-            if (n == 0) netAdvance(*match, *opt.net, setup.controllers, nullptr, now);
+            if (n == 0) netAdvance(*match, *opt.net, setup.controllers, nullptr, now, before, after);
             for (const net::ChatLine& l : opt.net->takeChat())
                 log::info("chat [{}]: {}", std::size_t(l.machine) < opt.net->roster().size() ? opt.net->roster()[std::size_t(l.machine)].name : "?", l.text);
             if (opt.net->state() == net::State::Ended || opt.net->state() == net::State::Desynced) {
@@ -1172,7 +1232,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 else log::error("net: {}", opt.net->endReason());
                 return leave(std::nullopt);
             }
-            if (match->finished()) break;
+            if (match->finished() && !pause.open) break;
         } else if (!pause.open) {
             for (int n = clock.advance(dt); n > 0 && !match->finished(); --n) {
                 for (std::size_t c = 0; c < devices.size(); ++c) {
@@ -1277,7 +1337,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     MatchPlay match(o.gameDir, setup, humans);
     match.setReplayEnabled(true);
     match.attachRenderer(r, o.camera, o.radar, o.numbers);
-    match.attachAudio(nullptr);
+    if (!o.audioWav.empty()) match.attachAudio(nullptr); // samples for the offline render only
     match.perf = o.perf;
     std::vector<long> shots = o.shotTicks;
     std::sort(shots.begin(), shots.end());
@@ -1388,6 +1448,7 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     net::SessionConfig sc;
     sc.machineName = run.machineName;
     sc.maxMachines = run.netMachines;
+    sc.dataHash = gameplay::dataIdentity(run.gameDir);
     const auto id = std::uint32_t(SDL_GetTicksNS() ^ (std::uint64_t(transport.port()) << 16));
     if (run.netHost) log::info("net: hosting on UDP port {}, waiting for {} machine(s)", transport.port(), run.netMachines - 1);
     else log::info("net: joining {}", hostAddr->str());

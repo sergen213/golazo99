@@ -330,7 +330,7 @@ void State082(World& w, int pid) {
     if (s == 0) {
         Kick_clearPending(w, pid);
         Ball_releaseFromPossessor(w, pid);
-        // 0x4D6A40 (EAX = EDX = pid): commentary chain, not simulated.
+        Commentary_4D6A40(w, pid, pid); // 0x534281
         if (w.opt.funModes & 2) {
             static constexpr std::int32_t kDive[3] = {0x31, 0xa, 0xf3}; // 0x59F24C
             const std::uint32_t r = w.rng.next() % 3;
@@ -356,7 +356,7 @@ void State082(World& w, int pid) {
                     const int kind = (w.rng.next() & 0xf) ? 6 : 2;
                     Rules_registerFoul(w, kind, c, pid, &p.posI, 0);
                     Match_dispatchEvent(w, 7, t.index);
-                    // 0x4D6BA0 (non-fun-mode path only): commentary chain, not simulated.
+                    Commentary_4D6BA0(w); // 0x53442A
                 }
             }
             Anim_start(w, pid, 0xa, 0, p.facingDesired); // 0x53438B
@@ -578,7 +578,10 @@ void knockDown_53547C(World& w, int pid, int o, const Vec3& pos) {
     const auto c3C = static_cast<std::uint8_t>(Tackle_u8(w, row, 0x24) + c48);
     const int cls = Tackle_u8(w, row, 0x1b);
     const std::uint32_t r = w.rng.next() % 100;
-    if (r < b1E && !keeperHold) return; // 0x535732 (commentary 0x4D6AAC(0), not simulated)
+    if (r < b1E && !keeperHold) { // 0x535732
+        Commentary_4D6AAC(w, 0);
+        return;
+    }
     std::int32_t fall;
     if (r < c4C) { // 0x5355E1
         fall = fallA;
@@ -586,7 +589,7 @@ void knockDown_53547C(World& w, int pid, int o, const Vec3& pos) {
     } else {
         fall = fallB;
     }
-    // 0x4D6AAC(1 / 2): commentary chain, not simulated.
+    Commentary_4D6AAC(w, r < c4C ? 1 : 2); // 0x5355F4
     if (fall == -1) return;
     std::int32_t injury = 0, state = 0x81, kind;
     if (P(w, o).slot != 0 && w.rng.next() % 100 < b1F) { // 0x535753
@@ -607,8 +610,9 @@ void knockDown_53547C(World& w, int pid, int o, const Vec3& pos) {
     if (keeperHold) { // 0x535699
         kind = 4;
         injury = 0;
+        Commentary_4D6AAC(w, 0); // 0x5356A2
     }
-    (void)cls; // cls == 2: 0x4D6AD0 commentary, not simulated
+    if (cls == 2) Commentary_4D6AD0(w); // 0x5356B2
     if (p.slot == 0 && (kind == 2 || kind == 5 || kind == 4)) kind = 6;
     Rules_registerFoul(w, kind, pid, o, &P(w, o).posI, injury);
     Player_setState(w, o, state, fall, knock, false, false);
@@ -634,7 +638,7 @@ void State100(World& w, int pid) {
     case 1: { // 0x5349C5
         std::int32_t rowKind = 4; // [esp+0xE4]
         const int tgt = Tackle_target_4D21C4(w, pid, Tackle_kindOf_4D221C(w, pid));
-        // 0x4D6A40(pid, tgt): commentary chain, not simulated.
+        Commentary_4D6A40(w, pid, tgt); // 0x5349EE
         const bool own = Tackle_ownTeamBall_4D2250(w, pid);
         const Vec3* face = &w.ball.posI;
         if (tgt >= 0) { // 0x534DA9
@@ -733,7 +737,7 @@ void State100(World& w, int pid) {
         Sim_scheduleSplit(w, frames);
         Anim_setDrift(w, pid, step.x - p.posI.x, step.z - p.posI.z, frames);
         if (Tackle_flag_4D22E4(w, p.stateSub, 1)) { // 0x534D6F
-            Commentary_audioCall(w, 0x4D6AE4, pid); // sets the Director's 0x6672D8
+            w.commentary.tkTouch = 1; // 0x534D7E -> 0x4D6AE4 (0x6672D8 = 1)
             Commentary_audioCall(w, 0x4A2EA8, pid); // 0x534D89
         }
         p.stateTimer = 0;
@@ -748,7 +752,7 @@ void State100(World& w, int pid) {
             return;
         }
         if ((tgt >= 0 && Player_dodgesTackle_4E03E4(w, tgt, pid)) || (p.anim.flags() & 2)) { // 0x53514E
-            // 0x4D6BA0: commentary chain, not simulated.
+            Commentary_4D6BA0(w); // 0x53514E
             p.stateTimer = 0;
             p.stateSub2 = 3;
             return;
@@ -793,16 +797,16 @@ void State100(World& w, int pid) {
                         Ball_kickGroundPass(w, pid, to, 0x3c, 0);
                         Ball_takePossession(w, pid, 0);
                         Ball_releaseFromPossessor(w, pid);
-                        // 0x4D6ADC(1): commentary chain, not simulated.
+                        Commentary_4D6ADC(w, 1); // 0x5352D1
                     }
                 } else { // 0x535308
                     if (tgt >= 0) knockDown_53547C(w, pid, tgt, at);
                     Ball_takePossession(w, pid, 0);
                     if (pid == w.ball.possessor) w.ball.dribbler = w.ball.possessor;
-                    // 0x4D6ADC(2): commentary chain, not simulated.
+                    Commentary_4D6ADC(w, 2); // 0x535337
                 }
             }
-            // 0x4D6BA0: commentary chain, not simulated.
+            Commentary_4D6BA0(w); // 0x5351E0
             p.stateTimer = 0;
             p.stateSub2 = 3;
             return;

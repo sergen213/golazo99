@@ -1,6 +1,7 @@
 // Instant replay on real match data (docs/REPLAY_CUTSCENES.md): every record the ring plays back
 // (forward and rewinding) is byte-identical to the record FUN_004688CC built in that tick, two runs
-// record identical streams, and an auto replay after a goal leaves the simulation untouched.
+// record identical streams, and an auto replay after a goal leaves the play untouched; only the commentary
+// stream moves (the replay line 0x4809D0 rule-checks with a 0x49715C draw), deterministically.
 #include "check.hpp"
 #include "match_play.hpp"
 #include "replay_record.hpp"
@@ -36,6 +37,8 @@ bool same(const pr::ReplayRecord& a, const pr::ReplayRecord& b) { return std::me
 std::map<std::int32_t, pr::ReplayRecord> run(const gameplay::MatchSetup& s, const std::filesystem::path& root, long ticks, pr::ReplayBuffer& buf) {
     std::map<std::int32_t, pr::ReplayRecord> out;
     MatchPlay m(root, s, {{0, 0, 0}});
+    audio::match::SessionStatics session;
+    m.setAudioSession(session);
     for (long t = 0; t < ticks && m.tick(); ++t) {
         pr::ReplayRecord& r = buf.beginRecord();
         recordOf(m.world(), r);
@@ -74,9 +77,15 @@ int main() {
     CHECK(back >= a.frames() - 1 && checked >= 2 * back - 2);
     a.stop();
 
-    // Auto replay: same sim state after the same number of sim frames with and without replays.
-    MatchPlay off(root, setup, {{0, 0, 0}}), on(root, setup, {{0, 0, 0}}); // idle keyboard human (home)
+    // Auto replay: same play after the same number of sim frames with and without replays. The replay start
+    // 0x41B9CC says 0x201 (0x4809D0), whose rule check 0x5044CC draws the commentary rand 0x49715C (w.rand2),
+    // so the commentary state and later commentary choices differ from the run without replays, as in the exe;
+    // a second run with replays must match the first exactly.
+    MatchPlay off(root, setup, {{0, 0, 0}}), on(root, setup, {{0, 0, 0}}), on2(root, setup, {{0, 0, 0}}); // idle keyboard human (home)
     on.setReplayEnabled(true);
+    on2.setReplayEnabled(true);
+    audio::match::SessionStatics sOff, sOn, sOn2; // equal runs need equal process statics 0x582E44..
+    off.setAudioSession(sOff), on.setAudioSession(sOn), on2.setAudioSession(sOn2);
     long replayTicks = 0;
     struct T { int grey; std::int32_t frames; bool replaying; std::size_t cutTriggers; };
     std::vector<T> trace;
@@ -95,9 +104,18 @@ int main() {
     }
     while (off.world().time.totalFrames < on.world().time.totalFrames && off.tick()) {
     }
+    for (long t = 0; t < on.ticks() && on2.tick(); ++t) {
+    }
     std::printf("auto replay ticks %ld, sim frames %d\n", replayTicks, on.world().time.totalFrames);
     CHECK(replayTicks > 60); // a goal fell and its replay played
-    CHECK(off.world().time.totalFrames == on.world().time.totalFrames && sim::stateHash(off.world()) == sim::stateHash(on.world()));
+    auto playHash = [](const sim::World& w) { // everything stateHash covers but the commentary and its rand
+        sim::World c = w;
+        c.commentary = {};
+        c.rand2 = {};
+        return sim::stateHash(c);
+    };
+    CHECK(off.world().time.totalFrames == on.world().time.totalFrames && playHash(off.world()) == playHash(on.world()));
+    CHECK(on2.ticks() == on.ticks() && sim::stateHash(on2.world()) == sim::stateHash(on.world()));
 
     // Fade-cut 0x41BC5C: the first cut trigger (kick-off cut-scene 0x30) -> 13 frozen presents fading out,
     // 10 hidden sim ticks on a black screen, a tick mode 5 tick, 13 frozen presents fading in, the second

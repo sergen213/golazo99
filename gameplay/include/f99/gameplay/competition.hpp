@@ -125,6 +125,12 @@ public:
     [[nodiscard]] std::vector<CompetitionPhase> phases() const;
     [[nodiscard]] std::uint8_t currentPhase() const; // stage +0x11E
     [[nodiscard]] const CompetitionMatch* currentMatch() const; // stage +0x11C (0x4AAD78)
+    // 0x52D530: the match's team ids. Stage kinds (+0x34E) 5..10: stage 0's human teams +0x10 / +0x12 (kind 8: the
+    // home team twice); other kinds: the current record (+0x11C). Object +0x114E6 set: that team on both sides.
+    [[nodiscard]] std::array<std::uint16_t, 2> matchTeamIds() const;
+    // 0x52D530 intro part (0x52D972..0x52E02F, 0x52E154, 0x52E388): updates g.simIntroEf2c / simLeagueResult /
+    // simCompetitionStage / simIntroEf48 where the competition type sets them and always g.simIntroEf38.
+    void matchIntroGlobals(Game& g) const;
     // Front-end queries: 0x4AACAC structure kind of stage 0 (1 / 2 = league / group phases, else 0),
     // 0x4AAFA4 round class (0..5), 0x4509F4 (via 0x4AAE30) true when no human team holds a qualification mark.
     [[nodiscard]] std::uint8_t structureKind() const;

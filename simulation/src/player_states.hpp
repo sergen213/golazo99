@@ -227,7 +227,6 @@ bool Keeper_attackLost_4C2D80(const World& w, int pid);     // 0x4C2D80
 int Keeper_sideCode_4C2658(std::int32_t code);              // 0x4C2658
 bool Keeper_freeKickAgainst_4BF7D4(const World& w, int pid); // 0x4BF7D4
 void Keeper_position_539FCC(World& w, int pid, Vec3& out);  // 0x539FCC
-void Team_keeperTouch_4D7218(World& w, int pid, int code, int b); // 0x4D7218 commentary only (no-op)
 int Keeper_planShot_4C182C(World& w, int pid, int state, Vec3* a, std::int32_t* frames, Vec3* b);
 bool Keeper_catchPlan_4BFD60(World& w, int pid, Vec3* pos, std::int32_t* frames);
 int Keeper_divePlan_4C0688(World& w, int pid, std::int32_t* state);

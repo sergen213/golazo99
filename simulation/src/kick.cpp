@@ -144,7 +144,7 @@ int Kick_plan(World& w, int pid, std::int32_t vec[4], int mode, int coordMode, c
         hd = p.facing;
         break;
     case 2: {
-        // 0x4D71E0 raises the commentary flag DAT_0066727C (not simulated)
+        w.commentary.f27c = 1; // 0x4D1341 -> 0x4D71E0
         const OctDist d1 = octDistance(p.posI, w.ball.landing);
         const TeamState& O = w.teams[static_cast<std::size_t>(T.opponent)];
         std::int32_t d2 = 0x3e80;
@@ -523,7 +523,7 @@ void Kick_aimSetPiece(World& w, int pid, KickVec* vec, std::int32_t* outB, std::
     int idx = 0;
     const Vec3& origin = vt.dist > 0x140 ? p.posI : w.ball.posI;
     const bool pen = p.state == 0x185 || p.state == 0x189;
-    // (kind != 2: 0x4D71E0 raises the commentary flag DAT_0066727C)
+    if (kind != 2) w.commentary.f27c = 1; // 0x4E3DE9 -> 0x4D71E0
     Vec3 A;
     if (kind == 2) {
         A = {p.posI.x, 0xa0, 0};

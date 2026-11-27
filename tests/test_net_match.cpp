@@ -75,11 +75,12 @@ struct LocalRun {
     std::array<int, 2> firstPlayer{-1, -1};
 };
 
-// Controller Select table with `sides[i]` (-1 home, 0 none, 1 away) for device i (0 keyboard, then pads).
+// Controller Select table with `sides[i]` (-1 home, 0 none, 1 away) for device i (0 keyboard, then pads; registry
+// keys 0, 2.. as the mouse holds key 1).
 std::vector<gameplay::ControllerRef> table(std::span<const std::int8_t> sides) {
     gameplay::ControllerTable t;
     for (std::size_t i = 0; i < sides.size(); ++i)
-        if (sides[i]) t.place(0, int(i), i ? 6 : 1, sides[i] > 0);
+        if (sides[i]) t.place(0, i ? int(i) + 1 : 0, i ? 6 : 1, sides[i] > 0);
     return t.bindings();
 }
 
@@ -159,16 +160,39 @@ void lockstepMatch() {
     constexpr std::uint32_t kTicks = 300;
     net::UdpTransport ht(0), ct(0);
     net::SessionConfig cfg;
+    { // a joining machine with other game data is refused (Reject 3)
+        net::UdpTransport xt(0);
+        net::Session h2(ht, cfg, {0}, nullptr, 7);
+        net::SessionConfig other = cfg;
+        other.dataHash = 1;
+        const net::Addr a = *net::Addr::parse("127.0.0.1", ht.port());
+        net::Session c2(xt, other, {1}, &a, 8);
+        for (int i = 0; i < 2000 && c2.state() == net::State::Joining; ++i) h2.poll(ms()), c2.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(c2.state() == net::State::Ended && c2.endReason() == "different game data" && h2.roster().size() == 1);
+    }
     net::Session host(ht, cfg, {0}, nullptr, 1);
     const net::Addr ha = *net::Addr::parse("127.0.0.1", ht.port());
     net::Session client(ct, cfg, {1}, &ha, 2);
     while (host.roster().size() < 2) host.poll(ms()), client.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    gameplay::NetRecipe r;
+    gameplay::Game hostGame = gameplay::Game::load(gGame);
+    hostGame.selection.sides[0].team = 5, hostGame.selection.sides[1].matchTeam = 7;
+    hostGame.options[gameplay::opt::Difficulty] = 2, hostGame.options[gameplay::opt::MusicVolume] = 3;
+    gameplay::NetRecipe r = gameplay::netStartRecipe(hostGame);
     r.seed = 11, r.halfIndex = 0;
+    const std::size_t tables = r.userTables.size();
+    r.userTables.resize(tables + 3 * net::kCtlChunk, 0); // forces Ctl::Part pieces
     host.start(gameplay::encodeNetRecipe(r));
     while (client.state() != net::State::Running) host.poll(ms()), client.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
-    const auto recipe = gameplay::decodeNetRecipe(client.setup());
-    CHECK(recipe && recipe->seed == 11);
+    auto recipe = gameplay::decodeNetRecipe(client.setup());
+    CHECK(recipe && recipe->seed == 11 && recipe->userTables == r.userTables && recipe->picks == r.picks);
+    { // 0x477D00 client side: selection block, the 0x477C20 option fields only, the user tables
+        recipe->userTables.resize(tables);
+        gameplay::Game cg = gameplay::Game::load(gGame);
+        cg.options[gameplay::opt::MusicVolume] = 9;
+        gameplay::applyNetStart(cg, *recipe);
+        CHECK(cg.selection.sides[0].team == 5 && cg.selection.sides[1].matchTeam == 7);
+        CHECK(cg.options[gameplay::opt::Difficulty] == 2 && cg.options[gameplay::opt::MusicVolume] == 9);
+    }
     const auto controllers = rosterControllers(client.roster());
     const auto humans = netBindings(controllers);
     CHECK(humans.size() == 2 && humans[0].team == 0 && humans[1].team == 1);

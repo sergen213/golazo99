@@ -17,6 +17,10 @@ Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the
   may be black ([REPLAY_CUTSCENES.md](REPLAY_CUTSCENES.md)).
 * **Presentation** — weather particles, floodlight flares, shadow detail levels 0/1, crowd chants and
   the grass tint are not implemented.
+* **Match audio data** — commentary decides part of the sim state (the speech player's busy time comes
+  from the real stream lengths, as in the executable), so an install with stub or missing speech files
+  (e.g. the RIP version) plays a different match from the full CD for the same seed. `--no-audio` or no
+  audio device does not change the match ([MATCH_AUDIO.md](MATCH_AUDIO.md#data)).
 * **Performance** — profiled per frame on one machine; full-match, network and replay performance are
   not profiled ([PERFORMANCE.md](PERFORMANCE.md)).
 * **Editions** — only the Europe CD 1.0 (+ patch 1.1) is known to Validate; other regional editions

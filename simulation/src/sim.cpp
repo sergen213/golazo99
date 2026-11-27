@@ -263,8 +263,14 @@ SimRunner::SimRunner(const MatchData& data, const Options& opt, std::uint32_t se
     w_.rand2 = rand2;
     if (sink) sink->attach(w_);
     Match_init(w_, seed);
-    Commentary_matchLoad(w_); // Match_run 0x40A4A1 (after Match_buildPeriodTable)
-    Script_loadAll(w_); // 0x40A240 (match loader, after the match objects are set up)
+    // Match_loadAIData 0x40A354: after 0x4546F8 (0x40A3B1) the audio init 0x40A5D4 -> 0x40A5B8 allocates the
+    // queue pool (0x46A2B0) and runs 0x46A4F4 (0x40A5CD); the scripts load (0x40A240) at its end. Match_run
+    // 0x40A79E -> 0x40A414 then builds the period table (0x454888) and runs 0x46A4F4 again (0x40A4A1). Both
+    // skipped when replay state 0x436500() == 3 (a replay, not simulated here). The second run resets all the
+    // first one set; what survives is its two rand2 draws and its audio call.
+    Commentary_matchLoad(w_); // 0x40A5CD
+    Script_loadAll(w_);       // 0x40A240
+    Commentary_matchLoad(w_); // 0x40A4A1
     if (w_.opt.gameMode != 2) // 0x40A6D3
         for (const HumanBinding& h : humans) Input_assignController(w_, h.controller, h.team, h.devType);
     if (w_.opt.gameMode == 1) // Match_run 0x40A7C7: drill 0 with every player plus a keeper per side

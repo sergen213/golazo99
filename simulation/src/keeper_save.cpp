@@ -54,9 +54,7 @@ void Ball_deflectOffBody(World& w, int pid) {
     else v.y = fx(speed, sinCos(esi).s);
     const bool goal = ballGoalAhead(w);
     Ball_kickWithVelocity(w, pid, v, 0, 0, 1); // 0x484E19 (EBX spin 0, stack kind 0, ECX result 1)
-    if (goal) {
-        // exe calls 0x4D9150 (save commentary, 0x4A2818/0x667294 state): not simulated
-    }
+    if (goal) Commentary_4D9150(w, pid); // 0x484E24
     if (p.slot != 0) {
         w.match.restartTaker = -1; // DAT_0065F2AC
         w.match.penaltyTaker = -1; // DAT_0065F2B0
@@ -280,7 +278,7 @@ void Keeper_reactToBall(World& w, int pid) {
     if (!shot) return;
     if (ballGoalAhead(w)) return;
     if (b.flags & 8) return;
-    // exe calls 0x4D9150 (save commentary): not simulated
+    Commentary_4D9150(w, pid); // 0x4BF6A1
     if (w.match.periodType == 3) return;
     w.match.stats[t == 0 ? 1 : 0].goals++; // 0x65E1FC + opponent*0x60C (shots on target)
     w.match.stats[t].f200++;               // 0x65E200 + team*0x60C (saves)

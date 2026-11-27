@@ -50,16 +50,27 @@ Ported (exact, oracle-checked; `F99_ORACLE_*` match runs compare `commentary.*` 
   detector 0x4D9968 / 0x4D9C48, queue runner (0x46AC08 / 0x46AC74 / 0x46ACFC) with 0x4D5FB0 and 0x46C544.
 - Inits 0x46A4F4 / 0x46A534 / 0x46A6B4, 0x46A704 / 0x46A728, 0x46A760 / 0x46A790 / 0x504F54; period end 0x46A7D4 /
   0x46C5B8 with the match-over bonus 0x46C60C; stats 0x46AB24; bounce thud reset of 0x667018 (0x4A2ED4).
-- Audio-side calls from sim code go through `CommentarySink::call`: 0x4806EC, 0x48082C, 0x4803E0, period-end
-  table 0x46B010, 0x46C4E4, 0x4A2DB0, 0x4A2E20, 0x4A2EA8, 0x4D6AE4, 0x4A2F20, 0x480570, script sounds 0x463004.
+- Event detectors, all with their sim call sites: tackle/foul chain 0x4D6A40 / 0x4D6AAC / 0x4D6AD0 / 0x4D6ADC /
+  0x4D6AF0 / 0x4D6B00 / 0x4D6BA0 (queued report 0x4D70C4) / 0x4D9D20 (script sound 30, seq5/6 via 0x4D9D14),
+  set pieces 0x4D444C / 0x4D5250 / 0x4D53B0 / 0x4D90D8, shot ended 0x4D4624, woodwork 0x4D930C / 0x4D9564,
+  keeper parry 0x4D9150, keeper touch 0x4D7218 (0x4D7B84, 0x4D7BF4, 0x4D7D94, 0x4D9870; all six keeper-state
+  sites), goal 0x4D7FE8 (0x4D8BC8, 0x4D8C18, 0x4D8ED8; 0x47122A and the shoot-out 0x4718E9 outside training),
+  substitution 0x480570 with its queued line 0x4805B0, 0x4D71E0 (f27c = 1, inlined), 0x4D9F70 (cache memset).
+- Audio-side calls from sim code go through `CommentarySink::call`: 0x4806EC, 0x48082C, 0x4803E0, 0x48067C,
+  0x480958, 0x504348, period-end table 0x46B010, 0x46C4E4, 0x4A2DB0, 0x4A2E20, 0x4A2EA8, 0x4D6AE4, 0x4A2F20,
+  ball sounds 0x4A2818, crowd 0x4A2D68 / 0x4A2CD4 / 0x4A2470, script sounds 0x463004. Two return a value the sim
+  branches on: 0x4D7E30 (saves-count line said -> saveLine 0x58B66C) and 0x4D9000 (goal-tally line said); the
+  null sink returns 1, as the oracle's exe-side stubs do. 0x4805B0 reads the sink's lastGroup (0x667354).
 
-Not ported yet (the oracle stubs them on the exe side, so it checks the rest given the state these leave alone):
-detectors 0x4D444C, 0x4D4624, 0x4D5250, 0x4D53B0, 0x4D6A40, 0x4D6AAC, 0x4D6AD0, 0x4D6ADC, 0x4D6AF0, 0x4D6B00,
-0x4D6BA0, 0x4D71E0, 0x4D7218, 0x4D7FE8, 0x4D90D8, 0x4D9150, 0x4D930C, 0x4D9564, 0x4D9D14, 0x4D9F70 (they write
-kicker / f27c..f284 / f278 / stats and read Director flags 0x6672D8..), and 0x504348 at 0x463E16 / 0x463EDA.
-Untraced: the exe runs 0x46A4F4 twice (Match_run 0x40A4A1 and the audio loader 0x40A5CD); the order of those
-loader stages is not traced, the port runs it once after Match_init. Queue nodes are heap pointers in the exe
-and are not oracle-mapped.
+Match load: 0x46A4F4 runs twice. Match_loadAIData 0x40A354 calls 0x4546F8 (0x40A3B1), then the audio init
+0x40A5D4 -> 0x40A5B8, which allocates the queue pool (0x46A2B0) and runs 0x46A4F4 (0x40A5CD); scripts load
+(0x40A240) at its end. Match_run 0x40A79E -> 0x40A414 then builds the period table (0x454888) and runs 0x46A4F4
+again (0x40A4A1). Both are skipped when replay state 0x436500() == 3. SimRunner and the oracle run it twice; the
+second run resets everything but the first one's two rand2 draws.
+
+Untraced / not modelled: EBX volume at the woodwork 0x4A2818 sites is a stale register. Queue nodes are heap
+pointers in the exe and are not oracle-mapped. The Director (sink) writes f308 / f314 / f368 inside call(); the
+oracle stubs those functions on both sides.
 
 ## Ball and kicks (src/ball.cpp, flight.cpp, ball_tables.inc)
 
@@ -211,7 +222,7 @@ player_states_run.cpp, player_states_mark.cpp, player_states_keeper.cpp. Done:
     values and chooser out-writes checked), so `Player_animChooser` has no untraced default any more.
   - Exe faults kept out: where the exe dereferences a null ball winner / chaser / nearest team-mate (0x4BE33C,
     0x4BFC7C, 0x4C182C, 0x4DF2CC), the port skips that test (marked `ponytail:` in the source).
-- Commentary detectors: src/commentary.cpp (Core section). Team_keeperTouch_4D7218 (save detector) is still empty.
+- Commentary detectors: src/commentary.cpp (Core section); every detector is ported (see "Commentary detectors").
 
 ## Referee, squad, motion (SimPorter3)
 

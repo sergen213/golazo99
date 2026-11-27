@@ -794,7 +794,7 @@ void State183(World& w, int pid) {
         SeqTrigger_fire(w, 0x20); // 0x5377F2
         p.flags22c &= ~0x10u;
         p.headAim = cornerHead();
-        // phase 5: 0x4D444C commentary, not simulated.
+        if (m.phase == 5) Commentary_4D444C(w, pid); // 0x53782D
         nextSub(p);
         return;
     case 4: // 0x537860
@@ -1114,9 +1114,10 @@ void State188(World& w, int pid) {
         p.flags22c |= 0x80;
         ++p.stateSub2;
         return;
-    case 1: // 0x53833F (0x4D53B0: commentary)
+    case 1: // 0x53833F
         if (timer(p) < 0x3c) return;
         m.flags278 |= 0x4000;
+        Commentary_4D53B0(w, pid); // 0x538356
         Team_resetPlayersPeriod(w, p.team, 0);
         ffOn(w, 1);
         nextSub(p);

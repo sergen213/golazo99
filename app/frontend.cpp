@@ -285,11 +285,14 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
             mo.radar = ob[gameplay::opt::Radar] != 0, mo.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
             if (feAudio) feAudio->attach(nullptr), mixer.reset(); // the match opens its own Mixer
-            std::optional<audio::Rand49715c::State> rand; // one 0x49715C stream: jukebox -> match audio -> jukebox
-            if (feAudio) rand = feAudio->randState(), mo.audioRand = &*rand;
             net::Session* ns = scene.fe().netGame && scene.fe().netGame->session && scene.fe().netGame->session->state() == net::State::Running
                                    ? scene.fe().netGame->session.get() : nullptr;
             if (ns) mo.net = ns; // playMatch binds this machine's devices from the Controller Select table
+            // One 0x49715C stream: jukebox -> match audio -> jukebox. Its draws feed the sim (w.rand2), and each machine's
+            // jukebox state is its own, so a network match starts every machine from the match's default state.
+            std::optional<audio::Rand49715c::State> rand;
+            if (feAudio) rand = feAudio->randState();
+            if (rand && !ns) mo.audioRand = &*rand;
             const auto r = playMatch(*renderer, window, input, run.gameDir, *m, mo);
             if (ns) scene.fe().endNetGame();
             if (feAudio) {

@@ -12,6 +12,7 @@
 #include <cctype>
 #include <charconv>
 #include <chrono>
+#include <thread>
 
 using f99::formats::iequals;
 using f99::formats::LayoutMessage;
@@ -214,7 +215,8 @@ int FrontEnd::hotkeyIndex(int scan) {
 // F12 quit box FCLG 0x11C (0x487650, callback 0x48730C). A target equal to the current screen is dropped (0x460B20);
 // from Match Select (mode byte 0) it is entered at once (0x4872EC: 0x48DE2C, back = "matchsel" 0x45B59C, 0x45B618),
 // else after the Yes/No box FCLG 0x115 (0x4876A0, callback 0x487334). The key's machine must be the server (0x487105:
-// pad 0xE == net 8), always true off-network.
+// 0x6605EB == net 8), always true off-network. The F11 / F12 boxes make the key's machine the input owner (0x487283 /
+// 0x4872C0: 0x6605EA = 0x6605EB) until either answer (0x477DC8 / 0x48730C: 0x460E44(9) -> machine 0).
 void FrontEnd::hotkeyDefault(int k) {
     if (inGame_ || pending_ || stack_.empty() || screen().layout().isPopup) return; // FE kind 0 only (0x4870BF)
     if (k != 0xC && k != 0xD && net.lobby && net.lobbyBusy) return;
@@ -230,17 +232,22 @@ void FrontEnd::hotkeyDefault(int k) {
     case 0xC:
         hotkeyTarget_ = nullptr;
         if (net.gameRunning) { // callback 0x477DC8: yes -> event 0x477F88(9) + hang-up (net command 6)
-            messageBox(game().data.string(0x2E8), 1, 0, [this](int r) { if (r == 1) net.gameRunning = false, net.lobby = false; });
+            messageBox(game().data.string(0x2E8), 1, 0, [this](int r) {
+                if (r == 1) net.gameRunning = false, net.lobby = false;
+                inputOwner_ = 0;
+            });
+            inputOwner_ = hotkeyMachine_;
             return;
         }
         break;
     case 0xD:
         hotkeyTarget_ = nullptr;
-        messageBox(game().data.string(0x11C), 1, 0, [this](int r) { if (r == 1) quit(); }); // 0x48730C -> 0x45C1C0
+        messageBox(game().data.string(0x11C), 1, 0, [this](int r) { inputOwner_ = 0; if (r == 1) quit(); }); // 0x48730C -> 0x45C1C0
+        inputOwner_ = hotkeyMachine_;
         return;
     default: return;
     }
-    if (!hotkeyTarget_) return;
+    if (!hotkeyTarget_ || hotkeyMachine_ != 0) return; // 0x487105: machine 0 is the server
     if (iequals(hotkeyTarget_, currentName())) { hotkeyTarget_ = nullptr; return; }
     auto go = [this] { gotoScreen(hotkeyTarget_), previous_ = "MATCHSEL"; };
     if (game().mode == gameplay::GameMode::MatchSelect) go();
@@ -927,13 +934,16 @@ void FrontEnd::setInputMode(int mode) {
     kbTap_ = 0, dirLatch_ = {}, btnLatch_ = {};
 }
 
-// 0x481264 -> 0x480D24 per local device (key k = registry index; at most the 4 record slots): the device word after
-// the 0x480B40 latches (mode 1: 0x480AD4 on left 8 / right 4; always 0x480A40 on 0x2000 / 0x1000) gives the slot word
-// type | key << 5 | direction nibble << 10 | 0x4000 when 0x2000 (start) comes up.
+// 0x481264 -> 0x480D24 per local device; key = registry index (0x4813D0 at start-up 0x42E192: the keyboard, class 1
+// type 1, reader 0x42E2D0 = key 0; the mouse, class 2 type 2 = key 1, never written (0x480D43); joysticks, class 3,
+// type 6 = keys 2.. — only keys 0..3 fit the record). The device word after the 0x480B40 latches (mode 1: 0x480AD4 on
+// left 8 / right 4; always 0x480A40 on 0x2000 / 0x1000), class 1 masked to 0xC00F (0x480D7D, so the keyboard never
+// reports start), gives the slot word type | key << 5 | direction nibble << 10 | 0x4000 when 0x2000 comes up.
 void FrontEnd::deviceWords(net::Record& r) {
-    const std::size_t n = std::min<std::size_t>(net::kRecordWords - net::kPadWord, 1 + padLevels_.size());
+    const std::size_t n = std::min<std::size_t>(net::kRecordWords - net::kPadWord, 2 + padLevels_.size());
     for (std::size_t k = 0; k < n; ++k) {
-        std::uint32_t w = k == 0 ? (kbPad_ | std::exchange(kbTap_, 0u)) : padLevels_[k - 1];
+        if (k == 1) continue; // the mouse
+        std::uint32_t w = k == 0 ? (kbPad_ | std::exchange(kbTap_, 0u)) : padLevels_[k - 2];
         for (const std::uint32_t b : {8u, 4u}) {
             if (w & b) dirLatch_[k] = std::uint8_t(dirLatch_[k] | b), w &= ~b;
             else if (dirLatch_[k] & b) dirLatch_[k] = std::uint8_t(dirLatch_[k] & ~b), w |= b;
@@ -942,7 +952,7 @@ void FrontEnd::deviceWords(net::Record& r) {
             if (w & b) btnLatch_[k] = std::uint16_t(btnLatch_[k] | b), w &= ~b;
             else if (btnLatch_[k] & b) btnLatch_[k] = std::uint16_t(btnLatch_[k] & ~b), w |= b;
         }
-        if (k == 0) w &= 0xC00F; // 0x480D7D: device class 1 keeps only the d-pad [INFERENCE: class 1 = the keyboard]
+        if (k == 0) w &= 0xC00F;
         r[std::size_t(net::kPadWord) + k] = (k ? 6u : 1u) | std::uint32_t(k) << 5 | (w & 0xF) << 10 | (w & 0x2000 ? 0x4000u : 0u);
     }
 }
@@ -963,17 +973,17 @@ net::Record FrontEnd::buildRecord() {
     return r;
 }
 
-// One session frame: [INFERENCE] every input field is merged like the button word (0x460DDA: the first machine with a
-// non-zero word); the exe takes pointer / keys from the own record only (0x460E44(4)), which would let the machines'
-// screens diverge. Controller Select first (0x45B88E), then the hotkey, buttons (held repeat 0x45B860), pointer, key word.
+// One session frame (0x460E44(4)): the record of the input owner machine 0x6605EA (0 = the host; the machine whose
+// F11 / F12 box is up, 0x487283 / 0x4872C0, reset by the box callbacks 0x477DC8 / 0x48730C) gives buttons, pointer
+// and key word; only the hotkey word is merged across machines (0x460D58: the first non-zero, its machine 0x6605EB).
+// Controller Select first (0x45B88E), then the hotkey, buttons (held repeat 0x45B860), pointer, key word.
 void FrontEnd::applyFrame() {
     std::uint32_t fej = 0, ptr = 0, word = 0, hk = 0;
-    for (const net::Record& r : frame_) {
-        if (r.size() < std::size_t(net::kRecordWords)) continue;
-        if (!fej) fej = r[0];
-        if (!(ptr >> 21 & 1)) ptr = r[1];
-        if (!word) word = r[2];
-        if (!hk) hk = r[3];
+    for (std::size_t m = 0; m < frame_.size(); ++m)
+        if (!hk && frame_[m].size() >= std::size_t(net::kRecordWords) && frame_[m][3]) hk = frame_[m][3], hotkeyMachine_ = int(m);
+    if (std::size_t(inputOwner_) < frame_.size() && frame_[std::size_t(inputOwner_)].size() >= std::size_t(net::kRecordWords)) {
+        const net::Record& r = frame_[std::size_t(inputOwner_)];
+        fej = r[0], ptr = r[1], word = r[2];
     }
     applying_ = true;
     if (inputMode_ == 1 && !stack_.empty()) send(ScreenMsg{.id = SM_CONTROLLER_SELECT});
@@ -1001,20 +1011,25 @@ void FrontEnd::applyFrame() {
 }
 
 // Session running (host after the lobby start, client on the Start): every machine starts from the same state — the
-// host's seed and options (the Start setup), an empty Controller Select table (0x4666CC on connect), FE clock 0, Match
-// Select entered afresh from MLTIPLYR.
+// host's 0x477D00 sync (the Start setup: seed, selection block, options fields, user tables; gameplay::applyNetStart),
+// an empty Controller Select table (0x4666CC on connect), input owner machine 0 (0x6605EA), FE clock 0, Match Select
+// entered afresh from MLTIPLYR.
 void FrontEnd::beginLockstep() {
     net::Session& s = *netGame->session;
     netGame->lockstep = netGame->started = true, net.gameRunning = true, netGame->frames = 0;
-    if (const auto r = gameplay::decodeNetRecipe(s.setup())) {
-        if (r->options.size() == game_->options.raw.size()) std::copy(r->options.begin(), r->options.end(), game_->options.raw.begin());
+    try {
+        const auto r = gameplay::decodeNetRecipe(s.setup());
+        if (!r) throw std::runtime_error("malformed start setup from host");
+        if (!s.isHost()) gameplay::applyNetStart(*game_, *r);
         game_->useMatchOptions = false;
-        game_->seed = r->seed, game_->inputRng_.seed(game_->inputSeed_ = r->seed);
-    } else log::error("net: malformed start setup from host");
+        game_->seed = r->seed, game_->inputRng_.seed(game_->inputSeed_ = r->seed); // 0x477988 -> 0x466FA0
+    } catch (const std::exception& e) {
+        log::error("net: {}", e.what());
+    }
     game_->selection.controllers.reset();
     clock_ = clockMs_ = lastInput_ = 0;
     held_ = {}, heldWord_ = 0, cap_ = {}, sample3_ = 0, pressed_ = -1, pointerMode_ = false;
-    mergedFej_ = mergedWord_ = 0, mergedBtn_ = false, mergedX_ = mergedY_ = -1;
+    mergedFej_ = mergedWord_ = 0, mergedBtn_ = false, mergedX_ = mergedY_ = -1, inputOwner_ = hotkeyMachine_ = 0;
     setInputMode(0);
     pending_.reset();
     switchNow("MATCHSEL", false);
@@ -1038,6 +1053,19 @@ void FrontEnd::lockstepTick(std::uint32_t ms) {
     }
 }
 
+void FrontEnd::setFrameDriven(bool on) {
+    frameDriven_ = on, drivenFrames_ = 0, inputOwner_ = hotkeyMachine_ = 0;
+    cap_ = {}, held_ = {}, heldWord_ = 0, pressed_ = -1;
+    mergedFej_ = mergedWord_ = 0, mergedBtn_ = false, mergedX_ = mergedY_ = -1;
+}
+
+void FrontEnd::runFrame(net::Frame f, int owner) {
+    frame_ = std::move(f), inputOwner_ = owner;
+    const std::uint32_t k = drivenFrames_++;
+    applyFrame();
+    logicTick((k + 1) * 100 / 3 - k * 100 / 3);
+}
+
 void FrontEnd::tick(std::uint32_t ms) {
     if (netGame && netGame->session) {
         net::Session& s = *netGame->session;
@@ -1049,6 +1077,7 @@ void FrontEnd::tick(std::uint32_t ms) {
             gotoScreen("MATCHSEL");
         } else if (netGame->lockstep) return lockstepTick(ms);
     }
+    if (!netNotice_.empty() && !pending_ && !match_ && !stack_.empty() && !inGame_) messageBox(std::exchange(netNotice_, {}), 0);
     if (inputMode_ == 1 && !stack_.empty()) { // this machine alone: its record is the frame
         net::Record r(net::kRecordWords);
         deviceWords(r);
@@ -1083,11 +1112,42 @@ void FrontEnd::requestMatch(gameplay::MatchSetup s) {
     match_ = std::move(s);
 }
 
+std::vector<std::uint8_t> FrontEnd::sharedFile(const std::string& tag, const std::function<std::vector<std::uint8_t>()>& read) {
+    if (!lockstep() || !netGame->session) return read();
+    net::Session& s = *netGame->session;
+    if (s.isHost()) { // 0x1F: size then data to every client, delivered before the front end goes on
+        auto b = read();
+        s.shareFile(tag, b);
+        do {
+            s.poll(NetGame::now());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        } while (!s.settled() && s.state() != net::State::Ended);
+        return b;
+    }
+    for (;;) { // 0x21: blocks until the server's copy has arrived (like the exe's receive loop)
+        s.poll(NetGame::now());
+        if (auto b = s.takeFile(tag)) return std::move(*b);
+        if (s.state() == net::State::Ended) throw std::runtime_error("network game ended while receiving " + tag);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+}
+
+// Event-queue boxes of a running game (0x4783DC): a machine left (event 4, posted by the net callback code 2 via
+// 0x477E0C) -> FCLG 0x54 "%s has left the game"; out of sync (event 5, code 3 via 0x477E78: hang-up, table reset)
+// -> FCLG 0x418 "Game out of sync.", here on the session's state-hash desync. Shown at the next front-end tick.
 void FrontEnd::endNetGame() {
+    if (netGame && netGame->session && netGame->lockstep) {
+        const net::Session& s = *netGame->session;
+        if (s.state() == net::State::Desynced) netNotice_ = game().data.string(0x418);
+        else if (s.state() == net::State::Ended && s.lostMachine() >= 0 && std::size_t(s.lostMachine()) < s.roster().size()) {
+            netNotice_ = game().data.string(0x54);
+            if (const auto p = netNotice_.find("%s"); p != std::string::npos) netNotice_.replace(p, 2, s.roster()[std::size_t(s.lostMachine())].name);
+        }
+    }
     if (netGame && netGame->session && netGame->session->state() != net::State::Ended) netGame->session->hangUp(NetGame::now());
     netGame.reset();
     game_->selection.controllers.reset(); // 0x4666CC on leaving the network game (0x4782B6)
-    ownMachine_ = 0;
+    ownMachine_ = inputOwner_ = hotkeyMachine_ = 0;
     net = {};
 }
 

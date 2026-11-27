@@ -48,6 +48,18 @@ chant fade, p4=0x432F88, p6=0x43506C duck)`. Per-frame entry: `Sim_frame` -> 0x4
 Generator: `reverse/audio/aiaud_tables.py FIFA99.EXE [AUDSPC.WB] > audio/src/match/aiaud_tables.inc`
 (also emits the crowd phase table 0x4A1AAC, ball-sound class gaps 0x4A1230, kind lists 0x4A1298).
 
+**Decision data vs sample data.** The Director is the sim's commentary sink, so everything it reads decides sim
+state (through `w.rand2` draws): SPEECH.INF, the .OFF indexes, AUDSFX.W, the chant bank names, CRWD.BIG / COMO.BIG
+and the speech stream lengths. The exe's speech player reports busy from the real stream (status 0x49E660), so
+lengths gate later requests; `AudioData::load` reads only each stream's SCHl/PT header (numSamples / rate, rounded
+up to sim frames) into `streamFrames`. Samples (whole .STR files, BNKs, CROWD.CRD, CHANT.EAM, CMIDI.BNK) load only in
+`AudioData::loadSamples`, called by `MatchPlay::attachAudio` (window with a device, or `--match-audio`). Nothing
+throws: a missing / unparsable file leaves its table empty, a stream without a readable header takes
+`fallbackFrames` (60), and a cue whose samples cannot be decoded stays silent. Hence `--no-audio`, no output device
+and an install without sample files give the same match (`test_matchplay` audioIndependence). Missing or stub
+.STR files (the RIP version ships 1664-byte stubs) change the stream lengths and so the commentary-driven state —
+the exe does the same. How the exe times a stub stream is not traced; the fallback length is ours.
+
 ## Commentary rules (traced)
 
 **Request `say(group, ctx)` = 0x5042F8.** Group remap 0x504648, rule check 0x5044CC, variant
@@ -117,6 +129,10 @@ crowd bed (`CrowdVolume` = 0x4354D0(0, base)), crowd sequences, chants and ball 
 by it (channel 0 uses the current factor, channels 1 / 2 the target, table 0x4354B8). Nothing in training.
 
 ## Detectors
+
+In sink mode (MatchPlay) the goal, save / catch, foul / card and post / crossbar rows are the sim's ports of
+those exe detectors, speaking through the sink; the Director's event-driven versions below run only without a
+World (f99-commentary-sim, tests).
 
 | Sim event | Exe routine | Behaviour |
 |---|---|---|
@@ -317,8 +333,68 @@ handlers and sink calls keep the exe's interleaving of draws; the rest are hande
 MatchPlay always runs it (sim state depends on rand2), so every lockstep peer / replay needs the same seed.
 Calls: 0x46A4F4 (`loadReset`: 0x4A1114, 0x503F2C, 0x4A1418, 0x505240), 0x46A704 (0x4A1114), 0x46A760
 (`periodStart`), 0x4A16E0 (`frame` → `simFrame`), 0x505268, 0x4A2F20, 0x4A2DB0 / 0x4A2E20 / 0x4A2EA8,
-0x4A2ED4, 0x480570 + queue callback 0x4805B0, queue callback 0x4A3128; candidates / pick / say / crowd event
-/ last group. The match intro 0x46B0BC runs after SimRunner (Match_run 0x40A4AB, after the second 0x46A4F4).
+0x4A2ED4, 0x480570 + queue callback 0x4805B0, queue callback 0x4A3128, the AI-script sound event 0x463004,
+0x48067C / 0x4806EC / 0x48082C / 0x4803E0 / 0x480958, 0x46C4E4, the period-end table 0x46B010 [0..4], queue
+callbacks 0x46C544 / 0x46C7DC and 0x504348; candidates / pick / say / crowd event / last group / candidate
+count (0x667344). The match intro 0x46B0BC runs after SimRunner (Match_run 0x40A4AB, after the second 0x46A4F4).
+
+**AI-script sound event 0x463004** (event type 0x13, id 1..30, jump table 0x462F8C), volumes AUDSFX u16 scaled
+step by step `(a * b / 100) & 0xFFFF`: crowd-event callback 0x5872C4 = 0x432F14 (ids 1 / 17 event 0 from 0xC8,
+2 / 3 event 0xE from 0xE4 at 65 / 85 %, 4 event 4 from 0xD0 at 90 %, 5 event 0xC from 0xE0, 18 / 19 / 20 events
+2 / 6 / 1 from 0xCC / 0xD4 / 0xCA; all · u16 0xE8 / 100, then 85 % unless stated); GAME ball patches 0x433C30
+(9: kinds 0x4A129E[rand & 3], volume and patch drawn separately, 65 %; 10 / 11 / 12: 0x4A12A6[rand & 7] at 90 /
+75 / 60 %; 13: 0x4A12B6[rand % 5] at 65 %; each then 85 % of AUDSFX 0x16A + 2 · kind); PLRS shouts 14 / 15 / 16
+(rand % 17 then 0x433C30's own patch draw; volumes 0x33 / 0x26 / 0x22); 21 COMO sequence 0x432F88 (u16 0x6C,
+85 %); 22 chant for the leader 0x4323B8 (type by 0x46D2C8, fades u32 0x10 / 0x20, hold u32 0x1C, u16 0x48 at 85
+%); 23 0x46D314 final lines 0x433 + 0x206..0x209; 24 / 25 0x3E8 / 0x3E7 unless the last group is 0x381 / 0x37E
+(0x384 / 0x385 / 0x37D); 26..29 after period 0 when the holder's team leads: 0x15A / 0x446 / 0x1E3 / 0x1A9; 30
+(0x4D9D20) is the sim's. Registration 0x4A12F8 (from 0x4352C6) leaves the crowd / chant callbacks at their no-op
+defaults in game mode 1 (all after 0x5872C8) and mode 3 (0x5872D0..0x5872E0); `cbStub` applies that.
+
+**Score line** 0x48067C (goal): unless in a shoot-out, with golden goal, period 0, an untimed period or
+progress (elapsed · 0xA8C / duration) <= 0x97E, arm 0x667308 and wait until now + 8 + rand % 3. 0x4806EC (per
+frame, ball zone not 0 / 1): progress >= 0x960 or one goal from the golden-goal target disarms; else 0x41B above
+5 goals, the "margin" row 0x480370 (higher >= 2, lower >= 1, lower differs from the last line's, static
+0x582E50) or the 0x480346 row. **Clock** 0x48082C (open play, |ball z| <= halfLength / 2, halves > 2 min):
+period 0 at progress 0xA50..0xA64 → 0x44B (+ 0x1D7 at 0-0); period 1 with a decided score at 0x960..0x97E →
+0x449 when rand & 7 > 1. 0x480958 (0x470066) → 0x44A. **Shoot-out kick** 0x4803E0: once per kick (0x667314), row
+0x4803A2 [higher][lower] when the round changed (static 0x582E4C), 0x41C at 5-5 after round 5, 0x41E at 0-0 or
+0x41F when the kicker's team has none, 0x420 / 0x41D by the shoot-out flags 2 / 4, always 0x19A; pick.
+**Kick-off** 0x46C4E4 (first 2 s): 0x1CF in period 0, 0x1D3 in period 1 (not golden goal), 0x6673F4 = now.
+Queue callback 0x46C544 (0x2D frames into a period): 0x1DC / 0x1D8 / 0x1DA / 0x1DD for periods 1..4.
+**Period end** (0x46C5B8 sets 0x667368, so every line is parked by the say() deferral until the AI-script runner
+calls 0x504348): half-time 0x46C704 = table 0x46AEF0 [higher][lower] (two groups; 0x198 + 0xE1 above 5) and a
+generic chant 0xF0 frames later (0x46C7DC); 0x46C81C / 0x46C874 / 0x46C8B4 = 0x2D4 / 0x1C6 / 0x1CD when the phase
+0x65F22C is 0xE (0x46C81C: cup modes only); 0x46C8F4 (shoot-out) = 0x1C3 / 0x1C4 / 0x1C5 by the leader's keeper; otherwise
+0x46C9AC: golden-goal crowd event 0xA, extra-time 0x1AA, the competition outcome 0x46CC44 (league table lines
+0x2F4..0x2F7 by the team setup flags 0x65F070, cup lines 0x2E5..0x2F3 by stage / result / language; crowd event
+0xD after a line, else 0xA) or the full-time summary 0x46CAA0 (tables 0x46AF80 / 0x46AFC8). A refused
+player-less phrase while 0x667330 is set re-enters 0x46CAA0 (0x5044BA). That re-entry nests at most once: the
+summary's lines carry the leader's keeper, except 0x1AA / 0x43 (periods 2 / 3), whose streams all use handler 0
+(phrase only; 0x434980 refuses those only in mode 0 while speech plays, and they are modes 2 / 1). Measured with
+a depth counter over 144 headless friendlies (seeds 1..24 at half setting 0, 1..40 at 1 / 3 / 6; friendlies never
+set 0x667330) and 72 competition matches (modes 4 and 5, stages 2 / 3 / 7 / 8, 12 seeds each): 0 re-entries; no cap.
+**Deferral** 0x5043BC: while 0x667368 is set and 0x667324 is clear, say() parks the raw group / player in
+0x66736C / 0x667374 (both busy: dropped); 0x504348 sets 0x667324 and replays them. **Session statics**
+0x582E44..0x582E50 (score line 0x4806EC: last lower score; shoot-out kick 0x4803E0: higher, lower, round) are
+.data, 0 at start and never reset: `audio::match::SessionStatics`, one per app run (`MatchPlay::audioSession()`),
+shared by every match of the process; tests pass their own. **Replay** 0x41B9CC (auto replay start,
+MatchPlay::enterReplay) says 0x201 (0x4809D0).
+**Pre-match summary** 0x46B7F4 (Match_run 0x40A4B0, right after the intro; `Director::preMatch`): 0x667368 = 0;
+nothing with 0 s played and a side short of players, or in a presentation (0x65EF00). Otherwise a pair of
+0x50459C phrases chosen by game mode 0x65EEC8 (4 cup by stage 0x65EF34 / 0x65EF38 / 0x65EF3C; 5 by competition
+0x65EF28, result 0x65EF30, stage, 0x65EF48 and language 0x65EF08; 6 golden goal: target 0x65EEF0 via table
+0x46AEDA, else 0x340; otherwise the pitch-surface lines 0x46AEC8 / 0x46AED2 by 0x65EED4 on 3 of 4 rand draws
+unless the surface is 0 / 1 and 0x65EF10 != 1). The second phrase is skipped when 0x65EF4C bit 1 is set (cleared
+again on a 31 % draw in the mode-6 / default paths), which ends with 0x11D instead; then the duck 0x4A38F8.
+Checked against a unicorn emulation of 0x46B7F4 over 3,144,960 input combinations (modes, competition kinds,
+results, stages, 0x65EF38 / 0x65EF3C / 0x65EF48, languages, flag, surfaces, 0x65EF10, rand values): identical
+phrase sequences and rand draws. 0x65EF10 / 0x65EF4C are front-end settings (`Options::Intro::ef10` / `ef4c`).
+**Keeper touch** 0x4D7218 is the sim's (Commentary_4D7218); its sink calls: 0x4A2818 (ball sound by kind), 0x4A2D68
+(crowd reset: level / target 80, pre-roar off) and 0x4D7E30 (saves line: the keeper's FCDB id, a registered keeper
+by 0x4D7F04 = position byte +0x13 for clubs (team +0x6E), else +0x14, saves 0x65E200 + t*0x60C; keeper touches
+0x667150 + t*0x114 != 1 with one save, or the opponents scored: only the stitched name and its result; else name +
+0x4D54B4[min(saves, 16)] → 1).
 
 ## Tool
 
@@ -335,9 +411,5 @@ fragments is ~9000 against ~5000 for crowd-only stretches.
 
 ## Not modelled
 
-Speech deferral while `DAT_00667368` is set (0x5043BC / 0x504348), the score-line fallback 0x46CAA0,
-pre-match/half-time summaries (0x46B7F4, 0x46C4E4..0x46CC44, period-end table 0x46C704..0x46B2E6), the
-score-line / clock speech 0x4806EC / 0x48082C, the shoot-out line 0x4803E0 and the AI-script sound executor
-0x463004 (table 0x462F8C → 0x4A316C..0x4A38C8, 0x46D314, 0x4D9F10 / 0x4D9F38, 0x4D53CC..0x4D545C, 0x4D9D20):
-`DirectorSink::call` returns 1 for them without drawing rand2, so the exe's draws there are missing from the
-shared stream. The save / catch detector 0x4D7218 is still event-driven (see the table).
+The 0x48082C candidate's player is the caller's EBX (Sim_frame context, unknown; none here — its group uses
+handler 0, so only the 0x46CAA0 re-entry could differ).

@@ -25,7 +25,8 @@ Default port **1106 = 0x452**, the original IPX socket number.
 | sampling stops when 5 frames are queued (cmd 0x10) | `lead` = 5: a machine submits at most 5 ticks ahead of the last executed tick |
 | missing frame → `FUN_0042E618` returns 0, pending ticks wait | `Session::nextFrame()` returns nullopt; the caller runs nothing |
 | controller c = c-th table entry with a side, machine-major (0x466600); pad word from `record[machine] + 4 + 2·slot` (0x4664F8) | `MatchSetup::controllers` (`gameplay::ControllerTable::bindings`; `--scene match` uses the roster, `app::rosterControllers`); `app::netAdvance` sets controller c from `frame[machine][kPadWord + slot]` |
-| the whole front end runs on the session after the lobby start: the first non-zero button word of the frame drives every machine (0x460DDA / 0x460E44(4)); Controller Select reads every machine's slot words (0x465EDA) | `FrontEnd` lockstep: one 1/30 s front-end frame per session frame, every input field merged (first machine with a non-zero word / a valid pointer) **[INFERENCE: the exe takes pointer and keys from the own record, which would let screens diverge]** |
+| the whole front end runs on the session after the lobby start (0x460E44(4)): buttons, pointer and key word come from the record of the input owner 0x6605EA (machine 0 = the host; the machine whose F11 / F12 box is up, 0x487283 / 0x4872C0, until it is answered, 0x477DC8 / 0x48730C); only the hotkey word is merged (first non-zero, its machine 0x6605EB, 0x460D58) and F1..F10 act only for the server's key (0x487105); Controller Select reads every machine's slot words (0x465EDA) | `FrontEnd` lockstep: one 1/30 s front-end frame per session frame, `applyFrame` exactly so (`inputOwner_`, `hotkeyMachine_`) |
+| at the start (MLTIPLYR SM_PURGE → 0x477F88(7) = 0x477D00): input seed from the server (0x477988), build version strings compared (0x477AAC: FE / AI / FCDB / tournament; a mismatch shows FCLG 0x42 "You are playing different versions of the game, synchronization may fail."), selection block 0x66C640 (0x98 bytes, 0x477F88(0x13)), options (0x477C20: the client copies +0A..+14, +21..+26, +2C/+2D, +2F/+30), all user tables (0x439FB0(0xFFFF) → 0x439D18) | Start payload = `gameplay::netStartRecipe` (seed, options, selection block, the 0x439B88 user-table container), applied on clients by `gameplay::applyNetStart`; instead of version strings the Hello carries `gameplay::dataIdentity` (FCDB.DBI, speech .OFF / SPEECH.INF / AUDSFX.W / CRWD.BIG / COMO.BIG contents, the speech .STR sizes, chant bank names) and the host refuses a different one (Reject 3; the joiner shows FCLG 0x42): different data cannot stay in lockstep, where the exe only warned |
 | no state check | **added**: state-hash comparison every 30 ticks, desync reported to every machine |
 | F9 chat blob `[machine] + text` (0x51E5A8) | Chat control message `[machine] + text` (≤ 200 bytes), relayed by the host |
 | hang-up (cmd 6, TAPI lineDrop) | Bye control message; silence for 10 s = connection lost |
@@ -44,7 +45,7 @@ Little-endian. Every datagram starts with a 12-byte header:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | magic `F99N` |
-| 4 | 1 | version = 1 |
+| 4 | 1 | version = 2 |
 | 5 | 1 | type: 1 Discover, 2 Offer, 3 Hello, 4 Welcome, 5 Reject, 6 Sync |
 | 6 | 1 | sender machine id (0xFF = not yet assigned) |
 | 7 | 1 | 0 |
@@ -56,9 +57,9 @@ Strings are u8 length + bytes (≤ 255). `sides` = u8 count (≤ 4) + one byte p
 |---|---|
 | Discover | u32 nonce — broadcast to 255.255.255.255:port and ff02::1:port (every interface) |
 | Offer | u32 nonce, u8 machines, u8 max machines, u8 running, str game name, str host machine name |
-| Hello | u32 nonce, str machine name, sides — repeated every 250 ms until answered |
+| Hello | u32 nonce, str machine name, sides, u64 data identity (`gameplay::dataIdentity`) — repeated every 250 ms until answered |
 | Welcome | u32 nonce, u8 assigned machine id |
-| Reject | u32 nonce, u8 reason (1 full, 2 already running) |
+| Reject | u32 nonce, u8 reason (1 full, 2 already running, 3 different game data) |
 | Sync | see below |
 
 Sync (the only in-game packet, sent whenever there is new data and at least every 30 ms):
@@ -81,7 +82,8 @@ reordering need no extra machinery: receivers keep entries with tick ≥ their `
 Control messages (kind): 1 Roster (u8 count, per machine: str name, sides), 2 Start (opaque match
 setup, see below), 3 Chat (u8 machine, text), 4 Bye, 5 Desync (u32 tick, u8 machine, u64 host hash,
 u64 machine hash), 6 Event (u32 lobby event word), 7 Assign (u8 new machine id, before the Roster that
-follows a lobby drop).
+follows a lobby drop), 8 Part (a leading piece of the next message: messages longer than 1000 bytes are
+sent as Parts plus the final piece of their own kind and joined on receipt, at most 4 MiB).
 They are delivered in order per peer: seq starts at 1, a message is taken only
 when its seq equals the receiver's expected seq, and it is dropped from the sender's queue once
 `ctlAck` passes it. Start is preceded by the final Roster.
@@ -96,27 +98,33 @@ dropped.
 40-byte header `i32 home, i32 away, i32 home kit, i32 away kit, i32 stadium, i32 time of day, i32
 weather, u32 seed, i32 half-length index (-1 = options), u32 n`, then n bytes options block
 (`gameplay::OptionsBlock::raw`; the match options when the host's game uses them, else options.sav;
-n = 0 → defaults). Kits must be 0/1 and the half index -1..6, else the payload is rejected. Every
+n = 0 → defaults), then the selection block (8 × i32: team 0x66C642[2], league 0x66C646[2], match team
+0x66C64A[2], match league 0x66C64E[2]) and `u32 m` + m bytes user tables (the 0x439B88 container; m = 0 →
+none). Kits must be 0/1 and the half index -1..6, else the payload is rejected. Every
 machine rebuilds the `gameplay::MatchSetup` through the same path (`Game::load` + options +
 `makeMatchSetup`, `gameplay::netRecipeSetup`), so the line-ups and the seed are identical; any
 difference shows up in the first hash comparison (tick 0). `--scene match --net-*` uses it as the
-Start payload. A front-end game uses the same encoding for its Start (seed + options only, see below)
-and builds the match setup on every machine from the lockstepped front end.
+Start payload. A front-end game sends the exe's start sync in it (`gameplay::netStartRecipe`: seed,
+options, selection block, user tables; see below) and builds the match setup on every machine from the
+lockstepped front end.
 
 ## Front end (MLTIPLYR, `ui/src/screens/multiplayer.cpp`)
 
 Network type: INIT opens a hosted `Session` on `--net-port` (default 1106; when another local
 instance holds it the screen falls back to an ephemeral port: it can browse and join but is not found
 by broadcast), JOIN joins the selected GAML row. Host IC03 sends event 0x20000: every machine goes to
-MATCHSEL and the host starts the session with its input seed and options (`NetRecipe`). From the Start
+MATCHSEL and the host starts the session with its 0x477D00 sync data (`netStartRecipe`). From the Start
 on the front end is lockstep (`FrontEnd::beginLockstep`): every machine takes the host's seed (input
-RNG reseeded) and options, empties the Controller Select table (0x4666CC on connect), resets the FE
-clock and enters MATCHSEL afresh (back = MLTIPLYR). `FrontEnd::tick` then submits one record per
-1/30 s (presses, clicks and taps latched until sampled; none banked while the lead is full) and runs one
-frame per session frame: SM_CONTROLLER_SELECT while FCONTROL is up (input mode 0x6605E9 = 1), the
-hotkey, the merged button word through the held-button repeat, pointer moves / presses and the key word,
-then a 33/33/34 ms logic tick. In FCONTROL each machine's keyboard (device 0, type 1) and gamepads
-(devices 1.., type 6) send slot words; left / right are reported on release (latch 0x480AD4) and the
+RNG reseeded); clients take its selection block, the options fields 0x477C20 copies and its user tables
+(`gameplay::applyNetStart`); every machine empties the Controller Select table (0x4666CC on connect),
+sets the input owner to machine 0, resets the FE clock and enters MATCHSEL afresh (back = MLTIPLYR).
+`FrontEnd::tick` then submits one record per 1/30 s (presses, clicks and taps latched until sampled;
+none banked while the lead is full) and runs one frame per session frame: SM_CONTROLLER_SELECT while
+FCONTROL is up (input mode 0x6605E9 = 1), the merged hotkey, then the input owner's button word through
+the held-button repeat, pointer moves / presses and key word, then a 33/33/34 ms logic tick: only the
+host navigates; any machine's F11 (hang up) / F12 (quit) box is driven by that machine until answered.
+In FCONTROL each machine's keyboard (key 0, type 1) and gamepads (keys 2..3 behind the mouse's key 1,
+type 6) send slot words; left / right are reported on release (latch 0x480AD4) and the
 table (`gameplay::ControllerTable`, 0x6648CC) is updated identically everywhere; TMM1..4 show the side
 counts. Every machine reaches FLOAD on the same frame and requests its own (identical) match; the app
 continues the frame stream into it (`runNetMatchHeadless(session, setup, …)` counts ticks from the
@@ -145,8 +153,26 @@ an error naming the tick and the machine, the headless run returns no hash.
   frames), headless `runNetMatchHeadless`, windowed `playMatch` with `MatchPlayOptions::net`, `--net-*`.
 
 Limits (shortcuts): humans are bound up to the exe's 20 controller slots (0x664C5C); there is no in-game
-chat entry box yet (received lines go to the log); the pause menu does not pause a network match (the
-other machines keep playing, local pads go idle).
+chat entry box yet (received lines go to the log).
+
+In-match screens: Esc goes into this machine's record (word 3 = hotkey index 1); the first non-zero key word of a
+frame (0x460D58) opens the pause menu on every machine on the same tick, driven by the machine that pressed it
+(0x41B3E1: owner 0x6605EA = 0x6605EB); half / full time open on every machine driven by machine 0. While a screen is
+up the sim holds and each session frame runs one screen frame from the owner's record (`FrontEnd::runFrame`,
+`netAdvance` `before` / `after` hooks); closing resets the owner (0x460E44(9)). The pad-start pause is not sent.
+
+Bulk files (net commands 0x1F / 0x21, control `File` = 9, protocol version 3): a file the lockstepped front end
+loads comes from the server: the save list ("gamelist", 0x43B67A) and the game save (0x43A279) on LOADGAME. The
+host reads and sends it, each client blocks until it arrives (`FrontEnd::sharedFile`). In a network game MATCHSEL
+disables MLBN / HLBN / IC07 (0x4EC03E), so highlights and replays are never loaded there.
+
+Leaving: a client whose host ends the game with a state-hash desync shows FCLG 0x418 "Game out of sync."; a machine
+that hangs up or times out in a running game ends it with FCLG 0x54 "%s has left the game" (event 4; the exe keeps
+playing with the rest, 0x4664B8 — the port ends the session). Language: a client takes the host's options
+language (+0x24) and reloads FC<lang>.BIN / FCDB_<lang>.DBI (0x4A8180).
+
+Tests pick their ports: the in-process tests bind port 0, the two-process scripts start the host with
+`--net-port 0` and give the client the port the host logs, so parallel runs and build directories never collide.
 
 ## Tests (`tests/net.cmake`)
 

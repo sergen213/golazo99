@@ -430,7 +430,7 @@ void State205(World& w, int pid) {
         p.flags22c &= ~0x10u;
         p.headAim = p.angleBall;
         p.facing = p.angleBall;
-        Team_keeperTouch_4D7218(w, pid, 0xa, 0);
+        Commentary_4D7218(w, pid, 0xa, 0); // 0x5390D9
         Player_setState(w, pid, pos.y > 0x55 ? 0x304 : 0x307, 0, 0, false, true);
         return;
     }
@@ -618,7 +618,7 @@ void State20C(World& w, int pid) {
             }
             kb.k00c = Keeper_d8(R + 0x25);
             static constexpr int kCode[7] = {4, 3, 2, 5, 1, 10, 10};
-            Team_keeperTouch_4D7218(w, pid, e >= 0 && e < 7 ? kCode[e] : 11, Keeper_d8(R + 0x30));
+            Commentary_4D7218(w, pid, e >= 0 && e < 7 ? kCode[e] : 11, Keeper_d8(R + 0x30)); // 0x53AE24 (EBX 0x580FD0 row)
         }
         if (a) nextSub(p, 3);
         return;
@@ -701,7 +701,7 @@ void State209(World& w, int pid) {
             return;
         }
         if (b) {
-            const int bb = d24(Q + 0x15);
+            const int bb = Keeper_d8(Q + 0x15); // 0x53B3B9 `mov bl,[ebp+0x589BB5]` (unsigned byte)
             const std::int32_t cc = Keeper_d32(Q + 0x1c);
             const auto ahead = [&](int k) {
                 return w.ball.stamp[k] != -1 && Ball_ringIndex(w, w.ball.stamp[k] - w.ball.consumed) >= 0;
@@ -716,7 +716,7 @@ void State209(World& w, int pid) {
                 Keeper_parryBall(w, pid);
             }
             kb.k00c = 8;
-            Team_keeperTouch_4D7218(w, pid, cc == 0 ? 2 : cc == 1 ? 1 : 11, bb);
+            Commentary_4D7218(w, pid, cc == 0 ? 2 : cc == 1 ? 1 : 11, bb); // 0x53B49A (EBX 0x589BB5 row)
         }
         if (a) nextSub(p, 3);
         return;
@@ -853,7 +853,7 @@ void State206(World& w, int pid) {
             }
             takeAndDribble(w, pid);
             w.emit(EventType::Catch, p.team, pid);
-            Team_keeperTouch_4D7218(w, pid, 6, 2);
+            Commentary_4D7218(w, pid, 6, 2); // 0x53C0B4
         }
         if (a) { // 0x53C0C1 -> 0x53C14A
             nextSub(p, 2);
@@ -929,7 +929,7 @@ void State207(World& w, int pid) {
         if (b) {
             takeAndDribble(w, pid);
             w.emit(EventType::Catch, p.team, pid);
-            Team_keeperTouch_4D7218(w, pid, 7, 0);
+            Commentary_4D7218(w, pid, 7, 0); // 0x53C45C
         }
         if (a) nextSub(p, 2);
         return;
@@ -1343,7 +1343,7 @@ void State204(World& w, int pid) {
             Ball_releaseFromPossessor(w, pid);
             Keeper_parryBall(w, pid);
             kb.k00c = 8;
-            Team_keeperTouch_4D7218(w, pid, 0, 2);
+            Commentary_4D7218(w, pid, 0, 2); // 0x53A59B
         }
         if (a) nextSub(p, 2);
         return;
@@ -1370,12 +1370,5 @@ void State204(World& w, int pid) {
     default: return;
     }
 }
-
-} // namespace f99::sim
-
-namespace f99::sim {
-// 0x4D7218: commentary event chain (0x667150 counter, 0x4D7B84, 0x4A2D68, 0x50510C...); commentary is
-// not simulated, no match state touched.
-void Team_keeperTouch_4D7218(World&, int, int, int) {}
 
 } // namespace f99::sim

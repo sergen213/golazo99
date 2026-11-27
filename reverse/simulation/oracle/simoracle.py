@@ -563,13 +563,20 @@ def match_setup(o, home, away, seed):
     # score/clock speech 0x4806EC / 0x48082C, shoot-out line 0x4803E0, period-end table 0x46B010, audio inits).
     for a in (0x503FB8, 0x503FEC, 0x504128, 0x5042F8, 0x4A2BC4, 0x505268, 0x4A16E0, 0x4806EC, 0x48082C, 0x4803E0,
               0x46C704, 0x46C81C, 0x46C874, 0x46C8B4, 0x46C8F4, 0x46B2E6, 0x4A1114, 0x503F2C, 0x4A1418, 0x505240,
-              0x4A1498, 0x46C4E4, 0x4A2DB0, 0x4A2E20, 0x4A2EA8, 0x4A2F20, 0x480570, 0x4D6AE4, 0x504348, 0x463004):
+              0x4A1498, 0x46C4E4, 0x4A2DB0, 0x4A2E20, 0x4A2EA8, 0x4A2F20, 0x504348,
+              # script sound callees (table 0x462F8C) except id 30 0x4D9D20, which the sim runs
+              0x4A31C0, 0x4A3214, 0x4A325C, 0x4A32B4, 0x4A3310, 0x4A3594, 0x4A3628, 0x4A36BC, 0x4A3750, 0x4A37DC,
+              0x4A3868, 0x4A3898, 0x4A38C8, 0x4A316C, 0x4A3368, 0x4A33C0, 0x4A3418, 0x4A3470, 0x4A34C8, 0x46D314,
+              0x4D9F10, 0x4D9F38, 0x4D53CC, 0x4D53FC, 0x4D542C, 0x4D545C):
         e.stubs[a] = lambda e: None
-    # Detectors not ported yet (docs/MATCH_AUDIO.md "Sim-side commentary"): skipped on both sides, so the oracle
-    # covers the ported detectors given the state these leave alone.
-    for a in (0x4D444C, 0x4D4624, 0x4D5250, 0x4D53B0, 0x4D6A40, 0x4D6AAC, 0x4D6AD0, 0x4D6ADC, 0x4D6AF0, 0x4D6B00,
-              0x4D6BA0, 0x4D71E0, 0x4D7218, 0x4D7FE8, 0x4D90D8, 0x4D9150, 0x4D930C, 0x4D9564, 0x4D9D14, 0x4D9F70):
+    # Audio callees of the keeper-touch 0x4D7218 and goal 0x4D7FE8 detectors (the sink's call()): crowd-noise
+    # resets 0x4A2D68 / 0x4A2CD4 (call [0x5872CC]), crowd state 0x4A2470, the Director's goal clock 0x48067C
+    # (draws rand2 for 0x667364); speech-availability checks 0x4D7E30 / 0x4D9000 ([0x5872A4] + say) return 1 as
+    # the port's null sink does. Every commentary detector is ported now, so none is skipped.
+    for a in (0x4A2D68, 0x4A2CD4, 0x4A2470, 0x48067C):
         e.stubs[a] = lambda e: None
+    e.stubs[0x4D7E30] = lambda e: 1
+    e.stubs[0x4D9000] = lambda e: 1
     o.to_port(['rand2.s'])  # both sides start from the exe's .data state of the 0x49715C stream
     for t in (0, 1):
         b = 0x65EF58 + t * 0x134
@@ -600,12 +607,14 @@ def match_setup(o, home, away, seed):
         e.stubs[a] = lambda e: None
     e.call(0x454888, eax=0, edx=4 if drill else 0)  # Match_run 0x40A414: table mode 4 for training, else 0
     p.call('match_init', seed)
-    # 0x46A4F4 (Match_run 0x40A4A1; the audio loader 0x40A5B8 runs it again after 0x46A2B0 allocates the
-    # delayed-callback pool 0x6673E4 of 5 x 0x14 bytes and its free stack 0x6673E8): pool allocated first.
+    # 0x46A4F4 runs twice per match (SimRunner): the audio loader 0x40A5B8 (0x40A5CD, after 0x46A2B0 allocates the
+    # delayed-callback pool 0x6673E4 of 5 x 0x14 bytes and its free stack 0x6673E8), then Match_run 0x40A4A1.
+    # The scripts load (0x40A240) in between in the exe; it touches neither commentary state nor rand2.
     e.w32(0x6673E4, e.halloc(bytes(5 * 0x14)))
     e.w32(0x6673E8, e.halloc(bytes(6 * 4)))
-    e.call(0x46A4F4)
-    p.call('comm_load')
+    for _ in range(2):
+        e.call(0x46A4F4)
+        p.call('comm_load')
     # Script_loadAll 0x40A240 (end of Match_loadAIData 0x40A354): AISCRIPT.VIV as a memory image; 0x40A16C
     # (open VIV file 0x35) only returns the image, the exe then reads it with 0x461F90 like MOAI.VIV.
     viv = e.halloc(game_file(o.game, 'DATA/CMN/AI/AISCRIPT.VIV'))

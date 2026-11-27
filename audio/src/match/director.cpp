@@ -2,10 +2,13 @@
 #include "f99/audio/match_audio.hpp"
 #include "f99/formats/big.hpp"
 #include "f99/sim/ball.hpp"
+#include "f99/sim/data.hpp"
 #include "f99/sim/rules.hpp"
+#include "f99/sim/aiscript.hpp"
 #include "f99/sim/world.hpp"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <fstream>
 
@@ -17,10 +20,35 @@ enum class CrowdAction : std::uint8_t { Calm, Hold, InPlay, Peak15, Follow60, Lo
 
 constexpr int kFallbackGroup = 0x433; // queued after every 0x50459C phrase (0x43496A)
 
+// Whole file, or null when it is missing / unreadable (the caller keeps that table empty).
 AudioData::Bytes readFile(const std::filesystem::path& p) {
     std::ifstream f(p, std::ios::binary);
-    if (!f) throw std::runtime_error("cannot open " + p.string());
+    if (!f) return nullptr;
     return std::make_shared<const std::vector<std::uint8_t>>(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+}
+template <class F> auto tryParse(const AudioData::Bytes& b, F&& parse) -> std::optional<decltype(parse(*b))> {
+    if (!b) return std::nullopt;
+    try { return parse(*b); } catch (const std::exception&) { return std::nullopt; }
+}
+
+// Sim frames of the SCHl stream at `off` from its header alone (numSamples / sampleRate rounded up), or none.
+std::optional<std::uint32_t> schlFrames(std::ifstream& f, std::uint64_t off) {
+    f.clear();
+    f.seekg(std::streamoff(off));
+    std::uint8_t h[8];
+    if (!f.read(reinterpret_cast<char*>(h), 8) || std::memcmp(h, "SCHl", 4) != 0) return std::nullopt;
+    const std::uint32_t size = h[4] | h[5] << 8 | h[6] << 16 | std::uint32_t(h[7]) << 24;
+    if (size < 12 || size > 0x10000) return std::nullopt;
+    std::vector<std::uint8_t> b(size);
+    std::memcpy(b.data(), h, 8);
+    if (!f.read(reinterpret_cast<char*>(b.data() + 8), std::streamsize(size - 8))) return std::nullopt;
+    try {
+        auto pt = formats::PtHeader::parse(b, 8);
+        const auto rate = pt.sampleRate ? pt.sampleRate : 22050;
+        return std::uint32_t((std::uint64_t(pt.numSamples) * kFps + rate - 1) / rate);
+    } catch (const std::exception&) {
+        return std::nullopt;
+    }
 }
 
 // AUDSFX.W fields (offsets = exe address - 0x58F688).
@@ -48,26 +76,27 @@ const char* cueName(Cue c) {
 
 // ---- data ---------------------------------------------------------------------------------------
 
-AudioData AudioData::load(const std::filesystem::path& gameDir, int gameSet, int plrsSet) {
+AudioData AudioData::load(const std::filesystem::path& gameDir, int gameSet, int plrsSet, bool samples) {
     AudioData d;
+    d.gameDir = gameDir, d.gameSet = gameSet, d.plrsSet = plrsSet;
     auto a = gameDir / "DATA" / "AUDIO";
-    auto inf = readFile(a / "SPEECH" / "SPEECH.INF");
-    d.inf = formats::SpeechInf::parse(*inf);
-    d.speech = readFile(a / "SPEECH" / "SPEECH.STR");
-    d.players = readFile(a / "SPEECH" / "PLAYERS.STR");
-    d.teams = readFile(a / "SPEECH" / "TEAMS.STR");
-    d.stitched = readFile(a / "SPEECH" / "STITCHED.STR");
-    d.playersOff = formats::SpeechOffIndex::parse(*readFile(a / "SPEECH" / "PLAYERS.OFF"));
-    d.teamsOff = formats::SpeechOffIndex::parse(*readFile(a / "SPEECH" / "TEAMS.OFF"));
-    d.stitchedOff = formats::SpeechOffIndex::parse(*readFile(a / "SPEECH" / "STITCHED.OFF"));
-    d.audsfx = *readFile(gameDir / "DATA" / "CMN" / "AIAUD" / "AUDSFX.W");
-    d.game = readFile(a / "SFXS" / (std::string("GAME0") + (gameSet ? '1' : '0') + ".BNK"));
-    d.plrs = readFile(a / "SFXS" / (std::string("PLRS0") + (plrsSet ? '1' : '0') + ".BNK"));
-    d.crowdBnk = readFile(a / "CRWD" / "CROWD.BNK");
-    d.gameBnk = formats::Bnk::parse(*d.game);
-    d.plrsBnk = formats::Bnk::parse(*d.plrs);
-    d.crowdBank = formats::Bnk::parse(*d.crowdBnk);
-    d.crowdCrd = formats::Crd::parse(*readFile(a / "CRWD" / "CROWD.CRD"));
+    if (auto v = tryParse(readFile(a / "SPEECH" / "SPEECH.INF"), formats::SpeechInf::parse)) d.inf = std::move(*v);
+    auto off = [&](const char* n) { return tryParse(readFile(a / "SPEECH" / n), formats::SpeechOffIndex::parse).value_or(formats::SpeechOffIndex{}); };
+    d.playersOff = off("PLAYERS.OFF"), d.teamsOff = off("TEAMS.OFF"), d.stitchedOff = off("STITCHED.OFF");
+    if (auto b = readFile(gameDir / "DATA" / "CMN" / "AIAUD" / "AUDSFX.W")) d.audsfx = *b;
+    // Stream lengths: the speech player's busy state (stream status 0x49E660) gates later requests, so the
+    // lengths are decision data; only the SCHl headers are read.
+    auto lengths = [&](Src src, const char* file, std::span<const std::uint32_t> offsets) {
+        std::ifstream f(a / "SPEECH" / file, std::ios::binary);
+        auto& v = d.streamFrames[std::size_t(src)];
+        for (auto o : offsets)
+            if (auto n = f ? schlFrames(f, o) : std::nullopt) v.emplace_back(o, *n);
+        std::ranges::sort(v);
+    };
+    lengths(Src::Phrase, "SPEECH.STR", d.inf.offsets);
+    lengths(Src::TeamName, "TEAMS.STR", d.teamsOff.offsets);
+    lengths(Src::PlayerName, "PLAYERS.STR", d.playersOff.offsets);
+    lengths(Src::Stitched, "STITCHED.STR", d.stitchedOff.offsets);
     // 0x4320B8: findfirst "<chants>\*.bnk" (ISO 9660 directory order = sorted), at most 300 banks.
     d.chantDir = a / "CHANTS";
     std::error_code ec;
@@ -78,20 +107,48 @@ AudioData AudioData::load(const std::filesystem::path& gameDir, int gameSet, int
     }
     std::ranges::sort(d.chantBanks);
     if (d.chantBanks.size() > 300) d.chantBanks.resize(300);
-    if (!d.chantBanks.empty()) d.chantEam = readFile(d.chantDir / "CHANT.EAM");
-    // 0x4331A8: CMIDI.BNK, then CRWD.BIG / COMO.BIG (table 0x57E734) via 0x432C54.
-    d.cmidi = readFile(a / "CRWD" / "CMIDI.BNK");
-    d.cmidiBnk = formats::Bnk::parse(*d.cmidi);
+    // 0x4331A8: CRWD.BIG / COMO.BIG (table 0x57E734) via 0x432C54.
     d.crwdBig = readFile(a / "CRWD" / "CRWD.BIG");
     d.comoBig = readFile(a / "CRWD" / "COMO.BIG");
     auto entries = [](std::span<const std::uint8_t> b) { // 0x462040 count / 0x461F60 entry i
         std::vector<std::span<const std::uint8_t>> v;
-        for (const auto& e : formats::BigArchive::parse(b).entries) v.push_back(formats::BigArchive::payload(b, e));
+        try {
+            for (const auto& e : formats::BigArchive::parse(b).entries) v.push_back(formats::BigArchive::payload(b, e));
+        } catch (const std::exception&) {
+            v.clear();
+        }
         return v;
     };
-    for (auto g : entries(*d.crwdBig)) d.crowdSeqs.push_back(entries(g));
-    d.crowdSeqs.push_back(entries(*d.comoBig));
+    if (d.crwdBig && d.comoBig) {
+        for (auto g : entries(*d.crwdBig)) d.crowdSeqs.push_back(entries(g));
+        d.crowdSeqs.push_back(entries(*d.comoBig));
+    }
+    if (samples) d.loadSamples();
     return d;
+}
+
+void AudioData::loadSamples() {
+    auto a = gameDir / "DATA" / "AUDIO";
+    speech = readFile(a / "SPEECH" / "SPEECH.STR");
+    players = readFile(a / "SPEECH" / "PLAYERS.STR");
+    teams = readFile(a / "SPEECH" / "TEAMS.STR");
+    stitched = readFile(a / "SPEECH" / "STITCHED.STR");
+    game = readFile(a / "SFXS" / (std::string("GAME0") + (gameSet ? '1' : '0') + ".BNK"));
+    plrs = readFile(a / "SFXS" / (std::string("PLRS0") + (plrsSet ? '1' : '0') + ".BNK"));
+    crowdBnk = readFile(a / "CRWD" / "CROWD.BNK");
+    gameBnk = tryParse(game, formats::Bnk::parse);
+    plrsBnk = tryParse(plrs, formats::Bnk::parse);
+    crowdBank = tryParse(crowdBnk, formats::Bnk::parse);
+    crowdCrd = tryParse(readFile(a / "CRWD" / "CROWD.CRD"), formats::Crd::parse);
+    if (!chantBanks.empty()) chantEam = readFile(chantDir / "CHANT.EAM");
+    cmidi = readFile(a / "CRWD" / "CMIDI.BNK");
+    cmidiBnk = tryParse(cmidi, formats::Bnk::parse);
+}
+
+std::uint32_t AudioData::frames(Src src, std::uint32_t offset) const {
+    const auto& v = streamFrames[std::size_t(src)];
+    auto it = std::ranges::lower_bound(v, std::pair{offset, 0u});
+    return it != v.end() && it->first == offset ? it->second : fallbackFrames;
 }
 
 std::uint32_t AudioData::variants(int group) const {
@@ -179,14 +236,18 @@ void Director::attachWorld(sim::World& w) {
 }
 
 void Director::loadReset() {
-    // 0x46A4F4 after the sim's 0x46A534 / 0x504FBC: 0x4A1114; 0x503F2C: last group 0x667354 = 0xFFFF, last
-    // speech 0x667358 = 0 (0x66736C / 0x667374 = 0xFFFF, 0x667356 = 0x8000, 0x667360..0x667378 = 0: deferral
-    // globals not ported); 0x4A1418: crowd level / target 0x667388 / 0x667384 = 20 %, step 0, 0x66739C = 0,
-    // 0x6673D9 = 0, last level 0x667390 = 0xFFFF, ball-sound times 0x667380[0x35] and crowd-event times
-    // 0x6673D4[16] = 0; 0x505240: carrier naming 0x6673F8 / 0x6673FC / 0x667400 / 0x6673F4 = 0.
+    // 0x46A4F4 after the sim's 0x46A534 / 0x504FBC: 0x4A1114; 0x46A557 / 0x46A625: 0x667330 = 0x667324 = 0;
+    // 0x503F2C: last group 0x667354 = 0xFFFF, last speech 0x667358 = 0, deferral slots 0x66736C / 0x667374 =
+    // 0xFFFF (players 0), score-line time 0x667364 = 0, 0x667368 = 0; 0x4A1418: crowd level / target 0x667388 /
+    // 0x667384 = 20 %, step 0, 0x66739C = 0, 0x6673D9 = 0, last level 0x667390 = 0xFFFF, ball-sound times
+    // 0x667380[0x35] and crowd-event times 0x6673D4[16] = 0; 0x505240: carrier naming 0x6673F8 / 0x6673FC /
+    // 0x667400 / 0x6673F4 = 0.
     shuffleVariants();
     if (world_) opt_.halfWidth = world_->pitch.halfWidth, opt_.halfLength = world_->pitch.halfLength; // 0x65F368 / 0x65F36C (Match_init)
+    f330_ = 0, deferOff_ = false;
     lastGroup_ = 0xFFFF, lastSpeech_ = 0;
+    defer_ = {};
+    scoreLineAt_ = 0;
     if (world_) world_->commentary.f368 = 0;
     level_ = target_ = 0x140000, step_ = 0;
     setJumped(false);
@@ -202,8 +263,10 @@ void Director::initReset() { shuffleVariants(); } // 0x46A704 -> 0x4A1114
 void Director::periodStart(int index) {
     // 0x46A760 -> 0x4A1498: crowd mode = table 0x4A12D0[0x65F224] = {0, 1, 1, 1, 2} via the setter table
     // 0x4A12D8, 0x6673CC / 0x6673D0 (shout timer) = 0, 0x667394 = 0, pre-roar 0x667399 = 2, crowd state
-    // 0x667398 = 1, then 0x4A24A0. 0x504F54 (globals 0x667370 / 0x667378 / 0x667368 / 0x667334 ...) is the
-    // sim's CommentaryState plus deferral globals not ported.
+    // 0x667398 = 1, then 0x4A24A0. 0x504F54: deferral slots free, 0x667324 = 0x667330 = 0 here; its 0x667368 /
+    // 0x667334 / 0x6672FC / 0x6672B8.. and the 0x46C544 schedule are the sim's (Commentary_periodInit).
+    defer_ = {};
+    deferOff_ = false, f330_ = 0;
     static constexpr int kMode[] = {0, 1, 1, 1, 2};
     int m = index >= 0 && index < 5 ? kMode[index] : 0;
     setCrowdMode(m);
@@ -525,36 +588,28 @@ int Director::variant(int g) {
 }
 
 std::uint32_t Director::fragmentFrames(const Fragment& f) const {
-    const AudioData::Bytes* file = nullptr;
-    std::size_t off = 0;
+    std::optional<std::uint32_t> off;
     switch (f.src) {
     case Src::Phrase:
-        file = &data_.speech;
         if (f.id < data_.inf.offsets.size()) off = data_.inf.offsets[f.id];
         break;
     case Src::TeamName: {
-        file = &data_.teams;
         auto c = data_.teamsOff.clips(f.id);
         if (f.clip < c.size()) off = c[f.clip];
         break;
     }
     case Src::PlayerName: {
-        file = &data_.players;
         auto c = data_.playersOff.clips(f.id);
         if (f.clip < c.size()) off = c[f.clip];
         break;
     }
     case Src::Stitched: {
-        file = &data_.stitched;
         auto c = data_.stitchedOff.clips(f.id);
         if (!c.empty()) off = c[0];
         break;
     }
     }
-    if (!file || !*file || (*file)->empty()) return data_.fallbackFrames;
-    auto s = formats::parseSchl(**file, off);
-    auto rate = s.header.sampleRate ? s.header.sampleRate : 22050;
-    return std::uint32_t((std::uint64_t(s.header.numSamples) * kFps + rate - 1) / rate);
+    return off ? data_.frames(f.src, *off) : data_.fallbackFrames;
 }
 
 bool Director::enqueue(const std::vector<Fragment>& frags, std::uint8_t mode, const char* why) {
@@ -742,13 +797,23 @@ void Director::chantDuck(std::uint32_t ticks, bool down) {
 }
 
 bool Director::say(int g, int pid) {
-    // 0x5042F8 (the deferral to 0x66736C/0x667374 while DAT_00667368 is set is not modelled).
+    // 0x5042F8. While 0x667368 is set and 0x504348 has not run (0x667324), the request is parked in the first free
+    // slot 0x66736C / 0x667374 (group 0xFFFF = free; both full: dropped) and replayed by 0x504348.
+    if (world_ && world_->commentary.f368 && !deferOff_) {
+        for (auto& d : defer_)
+            if (d.group == 0xFFFF) { d.group = std::uint16_t(g), d.pid = pid; break; }
+        return false;
+    }
     g = remap(g);
     if (check(g) != Check::Ok) return false;
     int v = variant(g);
     duck();
     bool ok = playGroup(g, v, pid, kAudspc[g][1]);
     if (ok) lastGroup_ = g;
+    // 0x5044BA: a refused phrase without a player while 0x667330 is set says the score summary 0x46CAA0 again. Its
+    // lines carry the leader's keeper (no re-entry) except 0x1AA / 0x43 in periods 2 / 3, whose streams all use
+    // handler 0 (phrase only, never refused by 0x434980 in modes 2 / 1): the nesting is at most one level.
+    if (!ok && pid < 0 && f330_) scoreSummary();
     auto& s = groups_[std::size_t(g)];
     s.last = frame_;
     ++s.count;
@@ -837,9 +902,13 @@ void Director::crowdEvent(int code) {
     cbSince_ = frame_ + delay[rnd(3)];
     int v = int(sfxU16(data_.audsfx, 0xC8 + 2 * std::size_t(code))) * int(sfxU16(data_.audsfx, 0xE8)) / 100;
     if (code == 4) v = v * 75 / 100;
+    crowdEventCb(code, v);
+}
+
+void Director::crowdEventCb(int code, int v) {
     // 0x432F14: needs the crowd sequences and channel-2 volume 0x4354D0(2, v) > 0; random sequence of the event's
     // group (0x461F60 / 0x462040), SNDcrowdevent 0x49D000 swell, sequence start 0x432D9C.
-    if (data_.crowdSeqs.size() <= std::size_t(code) || chan(2, v, true) <= 0) return;
+    if (cbStub(0x5872C4) || data_.crowdSeqs.size() <= std::size_t(code) || chan(2, v, true) <= 0) return;
     auto& g = data_.crowdSeqs[std::size_t(code)];
     auto pick = rnd(std::uint32_t(g.size()));
     emit(mk(Cue::CrowdEvent, code, "0x49D000 crowd event"));
@@ -856,9 +925,99 @@ void Director::crowdSeq(int sel, int raw) {
 
 void Director::crowdSfx(int raw) {
     // p4 0x432F88: channel-2 volume > 0, then a random COMO.BIG sequence.
-    if (data_.crowdSeqs.size() < 17 || chan(2, raw, true) <= 0) return;
+    if (cbStub(0x5872D8) || data_.crowdSeqs.size() < 17 || chan(2, raw, true) <= 0) return;
     auto pick = rnd(std::uint32_t(data_.crowdSeqs[16].size()));
     crowdSeq(16 << 8 | int(pick), raw);
+}
+
+bool Director::cbStub(std::uint32_t slot) const {
+    // 0x4A12F8 stores the callbacks registered by 0x4352C6 (0x5872C4 = 0x432F14 crowd event, 0x5872D0 = 0x4323B8
+    // chant, 0x5872D8 = 0x432F88 COMO sequence, ...) except: game mode 0x65EEC8 1 keeps every slot after 0x5872C8
+    // at its no-op default 0x4A1410 / 0x4A1414; mode 3 keeps 0x5872D0..0x5872E0.
+    if (!world_) return false;
+    const int mode = world_->opt.gameMode;
+    if (mode == 1) return slot != 0x5872C0 && slot != 0x5872C8 && slot != 0x5872BC;
+    if (mode == 3) return slot >= 0x5872D0 && slot != 0x5872DC;
+    return false;
+}
+
+int Director::leader() const {
+    // 0x46D2C8: shoot-out (0x65F220 == 3) compares the shoot-out goals 0x65EE64 / 0x65EE68, else the score 0x65E050.
+    const auto& m = world_->match;
+    const auto a = std::uint32_t(m.periodType == 3 ? m.so.goals[0] : m.score[0]);
+    const auto b = std::uint32_t(m.periodType == 3 ? m.so.goals[1] : m.score[1]);
+    return a > b ? 0 : a < b ? 1 : 2;
+}
+
+void Director::scriptSound(int id) {
+    // 0x463004: AI-script event type 0x13, id 1..30 through jump table 0x462F8C (id 30 = 0x4D9D20 is the sim's).
+    // Volumes are u16 AUDSFX words (offset = address - 0x58F688) scaled step by step: (a * b / 100) & 0xFFFF.
+    const auto& a = data_.audsfx;
+    auto u16 = [&](std::size_t o) { return int(sfxU16(a, o)); };
+    auto m = [](int x, int pct) { return (x * pct / 100) & 0xFFFF; };
+    auto crowd = [&](int code, std::size_t o, int pct) { crowdEventCb(code, m(m(u16(o), u16(0xE8)), pct)); }; // 0x5872C4
+    auto ball = [&](int first, std::uint32_t r, int pct) { // GAME patch volume AUDSFX u16 0x16A + 2 * kind
+        const int k = kBallKinds[std::size_t(first) + r];
+        return std::pair{k, m(m(m(u16(0x16A + 2 * std::size_t(k)), 100), pct), 85)};
+    };
+    const char* why = "0x463004 script sound";
+    switch (id) {
+    case 1: case 17: crowd(0, 0xC8, 85); break;     // 0x4A31C0 / 0x4A316C
+    case 2: crowd(0xE, 0xE4, 65); break;            // 0x4A3214
+    case 3: crowd(0xE, 0xE4, 85); break;            // 0x4A325C
+    case 4: crowd(4, 0xD0, 90); break;              // 0x4A32B4
+    case 5: crowd(0xC, 0xE0, 100); break;           // 0x4A3310
+    case 9: {                                       // 0x4A3594: the volume's kind and the played kind are drawn apart
+        const int v = ball(3, draw() & 3, 65).second;
+        sfx(0, kBallKinds[3 + (draw() & 3)], v, 0, why);
+        break;
+    }
+    case 10: case 11: case 12: {                    // 0x4A3628 / 0x4A36BC / 0x4A3750
+        auto [k, v] = ball(7, draw() & 7, id == 10 ? 90 : id == 11 ? 75 : 60);
+        sfx(0, k, v, 0, why);
+        break;
+    }
+    case 13: {                                      // 0x4A37DC
+        auto [k, v] = ball(15, draw() % 5, 65);
+        sfx(0, k, v, 0, why);
+        break;
+    }
+    case 14: sfx(1, int(draw() % 0x11), 0x33, 0, why); break; // 0x4A3868 (0x433C30 draws the PLRS patch again)
+    case 15: sfx(1, int(draw() % 0x11), 0x26, 0, why); break; // 0x4A3898
+    case 16: sfx(1, int(draw() % 0x11), 0x22, 0, why); break; // 0x4A38C8
+    case 18: crowd(2, 0xCC, 85); break;             // 0x4A3368
+    case 19: crowd(6, 0xD4, 85); break;             // 0x4A33C0
+    case 20: crowd(1, 0xCA, 85); break;             // 0x4A3418
+    case 21: crowdSfx(m(m(u16(0x6C), 100), 85)); break; // 0x4A3470 -> 0x5872D8
+    case 22: {                                      // 0x4A34C8 -> 0x5872D0: chant for the leader (level: generic)
+        const int v = m(m(u16(0x48), 100), 85), l = leader();
+        chantRequest(l == 1 ? 1 : l == 0 ? 0 : 2, sfxU32(a, 0x10), sfxU32(a, 0x20), sfxU32(a, 0x1C), v);
+        break;
+    }
+    case 23: {                                      // 0x46D314: final (0x65EF34 == 8) not yet decided
+        const auto& o = world_->opt;
+        if (o.competitionStage != 8 || sim::Script_decideMatch(*world_) == 2) break;
+        say(0x433);
+        const int lang = int(data_.inf.languageIndex); // 0x65EF08
+        if (o.gameMode == 4) say(lang == 3 ? 0x209 : 0x208);
+        else if (o.gameMode == 5 && o.competitionKind == 3) {
+            if (o.leagueResult == 1) say(lang == 1 || lang == 4 ? 0x209 : 0x207);
+            else say(o.leagueResult != 0 || lang == 3 ? 0x209 : 0x206);
+        } else if (o.gameMode == 5 && o.competitionKind == 1) say(0x209);
+        break;
+    }
+    case 24: if (lastGroup() != 0x381 && lastGroup() != 0x37E) say(0x3E8); break; // 0x4D9F10
+    case 25: if (lastGroup() != 0x384 && lastGroup() != 0x385 && lastGroup() != 0x37D) say(0x3E7); break; // 0x4D9F38
+    case 26: case 27: case 28: case 29: {           // 0x4D53CC / 0x4D53FC / 0x4D542C / 0x4D545C
+        // after the first period: the holder's (0x669254) team leads (team block +0 vs 0x46D2C8)
+        const int h = world_->ball.possessor;
+        if (world_->match.periodIndex == 0 || h < 0) break;
+        constexpr int g[] = {0x15A, 0x446, 0x1E3, 0x1A9};
+        if (leader() == world_->players[std::size_t(h)].team) say(g[id - 26]);
+        break;
+    }
+    default: break; // 6..8: nothing; 30: 0x4D9D20 (sim)
+    }
 }
 
 void Director::ballSound(int kind, const MatchEvent& e) {
@@ -1207,7 +1366,7 @@ void Director::chantTrigger(std::uint32_t hold) {
 bool Director::chantRequest(int type, std::uint32_t fadeIn, std::uint32_t fadeOut, std::uint32_t hold, int vol) {
     // 0x4323B8: a free pool node (3), a bank by type (table 0x431E50: home 0x432510(2), away 0x432510(3),
     // generic 0x4324B8(1); fallback generic), frame times -> timer ticks (* 100 / 60), deadline now + 350.
-    if (chantBanks_.empty() || chantPending_.size() + chantActive_.size() >= 3) return false;
+    if (cbStub(0x5872D0) || chantBanks_.empty() || chantPending_.size() + chantActive_.size() >= 3) return false;
     auto now = std::int64_t(sndTick(frame_));
     int bank = -1;
     auto generic = [&] { // 0x4324B8: descending walk, restarting at count - 1
@@ -1397,16 +1556,49 @@ void Director::goal(const MatchEvent& e) {
     pick();
 }
 
+void Director::crowdReset() {
+    // 0x4A2D68: 0x667399 = 0 (pre-roar), 0x667398 = 1, 0x66738C = 0, level / target 0x667384 / 0x667388 = 80
+    // (16.16), 0x667390 = 80, then [0x5872CC](80, 80).
+    level_ = target_ = 0x500000;
+    step_ = 0;
+    preRoar_ = 0, crowdState_ = 1;
+    emit(mk(Cue::Crowd, 80, "0x4A2D68 crowd reset"));
+    levelOut_ = 80;
+}
+
+int Director::keeperSaves(int pid) {
+    // 0x4D7E30 (keeper-touch detector 0x4D7218 at 0x4D75B1): with the keeper's FCDB id (record +2), a keeper by
+    // registration (0x4D7F04: record +0x13 = position for a club side, team record +0x6E, else +0x14 = second
+    // position, == 0) and saves 0x65E200 + t*0x60C: with keeper touches 0x667150 + t*0x114 != 1 and 1 save, or
+    // when the opponents have scored, only the name [0x5872A4](id, 2) and its result; otherwise
+    // the name and, if it played, the saves-count line 0x4D54B4[min(saves, 16)] (0x5042F8), result 1.
+    if (!world_ || pid < 0 || pid >= sim::kPlayers) return 0;
+    const auto& w = *world_;
+    const sim::PlayerState& p = w.players[std::size_t(pid)];
+    if (fcdb(pid) == 0) return 0;
+    const int t = p.team & 1;
+    const auto& sheet = w.data->sheets[std::size_t(t)];
+    if (p.dbPlayer < 0 || std::size_t(p.dbPlayer) >= sheet.squad.size()) return 0;
+    const auto& rec = sheet.squad[std::size_t(p.dbPlayer)];
+    if ((sheet.team.isClub ? rec.position : rec.position2) != 0) return 0;
+    int saves = w.match.stats[t].f200;
+    if (saves == 0) return 0;
+    if ((w.commentary.stats[t][22][1] != 1 && saves == 1) || w.match.score[t == 0 ? 1 : 0] != 0)
+        return sayName(pid, 2) ? 1 : 0;
+    static constexpr std::uint16_t kSaves[17] = {0x3E5, 0x2DB, 0x2DC, 0x2DD, 0x2DE, 0x2DF, 0x2E0, 0x2E1, 0x2E2,
+                                                 0x2E3, 0x2D5, 0x2D6, 0x2D7, 0x2D8, 0x2D9, 0x2DA, 0x2E4}; // 0x4D54B4, dword stride
+    saves = std::min(saves, 16);
+    if (!sayName(pid, 2)) return 0;
+    say(kSaves[saves]);
+    return 1;
+}
+
 void Director::keeper(const MatchEvent& e, int code) {
     // 0x4D7218: keeper SFX 0x4D7B84, crowd to 80 (0x4A2D68), outcome jump table 0x4D71EC.
     static constexpr int kind[] = {0x1B, 0x1B, 3, 0x1B, 3, 4, 0x21, 0x21, 3, 0x1B, 0x21};
     if (code < 0 || code > 10) return;
     ballSound(kind[code], e);
-    level_ = target_ = 0x500000; // 0x4A2D68: also pre-roar state 0x667399 = 0, crowd state 1
-    step_ = 0;
-    preRoar_ = 0, crowdState_ = 1;
-    emit(mk(Cue::Crowd, 80, "0x4A2D68 save"));
-    levelOut_ = 80;
+    crowdReset();
     int pid = e.ev.player;
     clearCandidates();
     switch (code) {
@@ -1494,13 +1686,16 @@ void Director::onEvent(const MatchEvent& e) {
         int t = e.ev.team;
         if (t == 0 || t == 1) ++score_[std::size_t(t)];
         if (e.ev.type == T::Goal && e.ev.player >= 0 && e.ev.player < 22) ++goals_[std::size_t(e.ev.player)];
-        goal(e);
+        if (!world_) goal(e); // sink mode: the sim runs 0x4D7FE8 / 0x4D9000 through the sink
         break;
     }
-    case T::Save: keeper(e, e.outcome >= 0 ? e.outcome : 0); break;
-    case T::Catch: keeper(e, e.outcome >= 0 ? e.outcome : 4); break;
-    case T::Foul: phase_ = 0xA; whistle(0x22, "0x47334C foul whistle"); foul(e); break;
+    // Sink mode: the keeper (0x4D7218), foul / card (0x4D9D20) and woodwork (0x4D930C / 0x4D9564) detectors are
+    // the sim's ports, which speak through candidate / pick / say / crowdEvent.
+    case T::Save: if (!world_) keeper(e, e.outcome >= 0 ? e.outcome : 0); break;
+    case T::Catch: if (!world_) keeper(e, e.outcome >= 0 ? e.outcome : 4); break;
+    case T::Foul: phase_ = 0xA; whistle(0x22, "0x47334C foul whistle"); if (!world_) foul(e); break;
     case T::YellowCard: case T::RedCard:
+        if (world_) break;
         // 0x4D9D20 card branch: second booking -> 0x3E9 (said directly), else 0x1A1 / 0x1A0.
         clearCandidates();
         if (e.ev.type == T::YellowCard && e.ev.b) say(0x3E9, e.ev.player);
@@ -1513,8 +1708,8 @@ void Director::onEvent(const MatchEvent& e) {
     case T::FreeKick: phase_ = 4; break;
     case T::Penalty: phase_ = 5; break;
     case T::Offside: phase_ = 0xB; whistle(0x22, "0x4736F8 offside whistle"); break;
-    case T::PostHit: woodwork(e, false); break;
-    case T::BarHit: woodwork(e, true); break;
+    case T::PostHit: if (!world_) woodwork(e, false); break;
+    case T::BarHit: if (!world_) woodwork(e, true); break;
     case T::Pass: case T::Cross: case T::Shot: case T::Header: case T::Clearance: case T::KeeperThrow: case T::KeeperKick:
         open();
         if (!world_) kick(e); // sink mode: 0x4A2F20 is called by Kick_execute (DirectorSink::call)
@@ -1597,6 +1792,7 @@ void DirectorSink::say(int group, int player) { drain(), d_.say(group, player); 
 void DirectorSink::crowdEvent(int e) { drain(), d_.crowdEvent(e); }
 void DirectorSink::nameCarrier(int player) { drain(), d_.nameCarrier(player); }
 int DirectorSink::lastGroup() { drain(); return d_.lastGroup(); }
+int DirectorSink::candidateCount() { drain(); return d_.candidateCount(); }
 void DirectorSink::frame() { drain(), d_.simFrame(live()); }
 int DirectorSink::call(std::uint32_t fn, int player) {
     drain();
@@ -1608,6 +1804,7 @@ int DirectorSink::call(std::uint32_t fn, int player) {
     case 0x4A2DB0: case 0x4A2E20: case 0x4A2EA8: d_.playerThud(fn, player); return 0;
     case 0x480570: d_.substitution(player); return 0;
     case 0x4805B0: return d_.subSpeech();
+    case 0x463004: d_.scriptSound(player); return 0x13; // AI-script sound event (player = id); EAX = event type
     case 0x4A3128: { // queued by 0x4A2F20: ball sound 0x24 at the ball, done
         sim::SimEvent e{};
         e.frame = std::uint32_t(w_->time.totalFrames);
@@ -1620,10 +1817,26 @@ int DirectorSink::call(std::uint32_t fn, int player) {
         d_.thud(matchEvent(*w_, e), w_->commentary.maxApex);
         return 0;
     }
+    case 0x4A2818: { // ball sound `player` = kind at the ball (post / bar 0x1A after 0x4759F4 / 0x475A3B)
+        sim::SimEvent e{};
+        e.frame = std::uint32_t(w_->time.totalFrames);
+        d_.ballSound(player, matchEvent(*w_, e));
+        return 0;
+    }
+    case 0x48067C: d_.goalTime(); return 0;
+    case 0x4806EC: d_.scoreLine(); return 0;
+    case 0x48082C: d_.clockLine(); return 0;
+    case 0x4803E0: d_.shootoutKick(player); return 0;
+    case 0x480958: d_.line480958(); return 0;
+    case 0x46C4E4: d_.earlyPeriod(); return 0;
+    case 0x504348: d_.flushDeferred(); return 0;
+    case 0x4A2D68: d_.crowdReset(); return 0;
+    case 0x4D7E30: return d_.keeperSaves(player);
+    case 0x46C704: case 0x46C81C: case 0x46C874: case 0x46C8B4: case 0x46C8F4: d_.periodEnd(fn); return 0;
+    case 0x46C544: case 0x46C7DC: return d_.queueCallback(fn);
     default:
-        // Not ported (docs/MATCH_AUDIO.md "Not modelled"): score-line / clock speech 0x4806EC / 0x48082C,
-        // shoot-out line 0x4803E0, early-period line 0x46C4E4, period-end table 0x46C704..0x46B2E6 and their
-        // queue callbacks. They speak nothing here; a queue callback is dropped (1).
+        // 0x46B2E6 (table 0x46B010 [5]) is a label inside the intro 0x46B0BC (its stage cases start at 0x46B024 =
+        // [5]), not a period-end function; nothing else reaches the sink.
         return 1;
     }
 }

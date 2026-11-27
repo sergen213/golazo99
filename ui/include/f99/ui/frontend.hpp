@@ -181,6 +181,17 @@ public:
     // frame with the merged input.
     void tick(std::uint32_t ms = 20);
     [[nodiscard]] bool lockstep() const { return netGame && netGame->lockstep; }
+    // The in-match screens of a network game (0x45C224 FE kind 1 on the session, 0x460E44(4)): input is captured
+    // into this machine's record (frameRecord, one per 30 Hz tick) and the screens run only from runFrame: the input
+    // owner machine's buttons / pointer / keys (0x6605EA: the machine that opened the screen, 0x41B3E1, else machine 0).
+    void setFrameDriven(bool on);
+    [[nodiscard]] net::Record frameRecord() { return buildRecord(); }
+    void runFrame(net::Frame f, int owner);
+    // A file the front end loads (`read`: its bytes, empty when absent). In a running network game the server's copy
+    // is used on every machine (net commands 0x1F / 0x21: the server reads and sends it under `tag`, each client
+    // waits for it, e.g. the save list 0x43B67A and the game save 0x43A279); otherwise read() itself. Throws when the
+    // session ends while waiting.
+    std::vector<std::uint8_t> sharedFile(const std::string& tag, const std::function<std::vector<std::uint8_t>()>& read);
     // Input mode 0x6605E9 (net command 7, read by command 8): 1 while Controller Select is up (FCONTROL SM_INIT 0x4660E5
     // / SM_PURGE 0x465E75); the FE loop 0x45B88E then sends SM_CONTROLLER_SELECT each input frame and the record
     // carries the device slot words (0x481264 -> 0x480D24).
@@ -274,11 +285,16 @@ private:
         std::deque<int> hotkeys;
     } cap_;
     bool applying_ = false; // applyFrame drives the public input entry points
-    [[nodiscard]] bool capturing() const { return lockstep() && !applying_; }
+    [[nodiscard]] bool capturing() const { return (lockstep() || frameDriven_) && !applying_; }
+    bool frameDriven_ = false;
+    std::uint32_t drivenFrames_ = 0;
     std::uint32_t sample3_ = 0; // record clock in 1/3 ms (one record per 100)
     std::uint32_t mergedFej_ = 0, mergedWord_ = 0;
     bool mergedBtn_ = false;
     int mergedX_ = -1, mergedY_ = -1;
+    int inputOwner_ = 0;    // 0x6605EA: machine whose record drives buttons / pointer / keys (0x460E44(4))
+    int hotkeyMachine_ = 0; // 0x6605EB: machine of the frame's merged hotkey word (0x460D58)
+    std::string netNotice_; // event-queue box of the ended network game, shown at the next tick (endNetGame)
     void beginLockstep();
     void lockstepTick(std::uint32_t ms);
     net::Record buildRecord();

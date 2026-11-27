@@ -5,6 +5,7 @@
 
 #include <array>
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <optional>
 #include <span>
@@ -37,6 +38,10 @@ struct MatchSetup {
     // >= 0: play back highlight reel <dataDir>/user/replay%02d.sav instead of a match (LOADHIGH 0x4FE648 ->
     // 0x436788, type-3 replay); the match player loads it with MatchPlay::loadHighlight / playHighlight.
     std::int32_t highlightSlot = -1;
+    // Match audio inputs (audio::match::Options): options +0x1E / +0x1C volumes (0x43AFA4 / 0x43AF98) and the intro
+    // globals 0x65EF2C / 0x65EF38 / 0x65EF48 (Game::simIntro*, 0x52D530).
+    std::int32_t sfxVolume = 80, speechVolume = 70;
+    std::int32_t introEf2c = 0, introEf38 = 0, introEf48 = 0;
 };
 
 struct GoalEvent {
@@ -83,6 +88,11 @@ struct NetRecipe {
     std::uint32_t seed = 0;
     int halfIndex = -1;                // options +0x23 half length index 0..6 (-1 = the options block's)
     std::vector<std::uint8_t> options; // options block image (OptionsBlock::raw); empty = defaults
+    // Network game sync 0x477D00 (MLTIPLYR start, 0x4FBEA8): the host's selection block 0x66C640 (team 0x66C642[s],
+    // league 0x66C646[s], matchTeam 0x66C64A[s], matchLeague 0x66C64E[s]; sent by 0x477F88(0x13), 0x98 bytes) and
+    // its user tables (0x439FB0(0xFFFF): the 0x439B88 container, applied by 0x439D18; empty = not sent).
+    std::array<std::int32_t, 8> picks{-1, -1, 0, 0, -1, -1, 0, 0};
+    std::vector<std::uint8_t> userTables;
 };
 std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r);
 std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b); // nullopt when malformed (untrusted)
@@ -91,5 +101,15 @@ MatchSetup netRecipeSetup(Game g, const NetRecipe& r);
 // The recipe of a front-end match request: teams, kits, stadium / time / weather and the options block the match
 // applies (0x44E908: the x STADIUM block when set).
 NetRecipe netRecipeFrom(const Game& g, const MatchSetup& s);
+// The host's network start recipe: seed, options block, selection block, all user tables.
+NetRecipe netStartRecipe(const Game& g);
+// A client applying the host's start recipe (0x477D00; the input seed 0x477988 -> 0x466FA0 is the caller's): the selection block,
+// the options fields 0x477C20 copies (+0A..+14, +21..+26, +2C, +2D, +2F..+30; the rest stays this machine's) and the
+// user tables (0x439D18 + the 0x4ABD90 rosters). Throws std::runtime_error on a malformed table blob.
+void applyNetStart(Game& g, const NetRecipe& r);
+// Identity of the game data the lockstep match depends on beyond what the start recipe carries (the exe compares
+// only its build version strings, 0x477AAC): FCDB.DBI, the speech .OFF / SPEECH.INF / AUDSFX.W / CRWD.BIG /
+// COMO.BIG contents, the four speech .STR sizes and the chant bank names. FNV-1a 64; a missing file hashes as absent.
+std::uint64_t dataIdentity(const std::filesystem::path& gameDir);
 
 } // namespace f99::gameplay

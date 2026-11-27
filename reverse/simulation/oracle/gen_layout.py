@@ -36,7 +36,7 @@ PLAYER_REFS = {
     'match.penaltyTaker', 'match.setPieceTaker', 'match.setPiecePartner', 'match.offender', 'match.victim',
     'match.injuredPlayer', 'match.skillPlayer',
     'commentary.trackHolder', 'commentary.lastDribbler', 'commentary.kicker', 'commentary.prevKicker',
-    'commentary.contestDefender',
+    'commentary.contestDefender', 'commentary.tkPlayer', 'commentary.tkVictim', 'commentary.subLinePlayer',
 }
 # Fields that are not exe state at that address (port bookkeeping or different representation).
 # Controller references stored as exe pointers 0x664C5C + c*0x1A4 (port: c + 1, 0 = none): kind 4.

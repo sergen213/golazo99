@@ -18,7 +18,9 @@ namespace f99::gameplay {
 struct Game;
 
 inline constexpr int kSaveSlots = 100;  // game%04.4d.sav slots of LOADGAME/SAVEGAME
-inline constexpr std::uint32_t kSaveVersion = 2; // 2: TMGT = 0x439B88 container of all four user tables
+// 2: TMGT = 0x439B88 container of all four user tables; 3: SELC ends with matchTeam / matchLeague per side
+// (0x66C64A / 0x66C64E).
+inline constexpr std::uint32_t kSaveVersion = 3;
 
 std::filesystem::path dataDir();
 std::filesystem::path savesDir();
@@ -26,6 +28,7 @@ std::filesystem::path slotPath(int slot);
 
 void writeSave(const std::filesystem::path& p, const Game& g, std::string_view name);
 void readSave(const std::filesystem::path& p, Game& g); // throws std::runtime_error; g untouched on failure
+void readSave(std::span<const std::uint8_t> file, Game& g); // the same from the file's bytes
 
 struct SaveInfo {
     int slot = 0;
@@ -34,6 +37,9 @@ struct SaveInfo {
     std::string home, away; // current match teams (NEXT chunk; original header +0 / +0x21)
 };
 std::vector<SaveInfo> listSaves(); // occupied slots in slot order
+// The list as the server sends it in a network game (the "gamelist" transfer, 0x43B67A); decode throws when malformed.
+std::vector<std::uint8_t> encodeSaveList(std::span<const SaveInfo> list);
+std::vector<SaveInfo> decodeSaveList(std::span<const std::uint8_t> data);
 
 void saveOptions(const OptionsBlock& b, const std::filesystem::path& p = dataDir() / "options.sav");
 std::optional<OptionsBlock> loadOptions(const std::filesystem::path& p = dataDir() / "options.sav");

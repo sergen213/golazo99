@@ -6,6 +6,9 @@
 #include "f99/gameplay/team_select.hpp"
 
 #include <algorithm>
+#include <cctype>
+
+#include "f99/file.hpp"
 
 #include <stdexcept>
 
@@ -33,10 +36,13 @@ MatchSetup makeMatchSetup(Game& g) {
     s.mode = std::uint8_t(g.mode);
     for (int side = 0; side < 2; ++side) {
         const auto& sel = g.selection.sides[std::size_t(side)];
-        // shortcut: Training's one-off record carries only the home team (0x4AE79C) and the away sheet's source in
-        // 0x52D530 is not traced; an unset 0x66C64A[1] takes the home team. Upgrade when 0x52D530 is traced.
-        const bool trainingAway = g.mode == GameMode::Training && side == 1 && g.matchTeam(1) < 0;
-        const std::int32_t team = trainingAway ? g.matchTeam(0) : g.matchTeam(side);
+        // Training: the one-off competition (0x4AE79C: one human team) gives the teams through 0x52D530
+        // (Competition::matchTeamIds); other modes keep Game::matchTeam.
+        std::int32_t team = g.matchTeam(side);
+        if (g.mode == GameMode::Training && g.competition.active()) {
+            const std::size_t i = g.data.teamIndex(g.competition.matchTeamIds()[std::size_t(side)]);
+            team = i == std::size_t(-1) ? -1 : std::int32_t(i);
+        }
         if (team < 0 || std::size_t(team) >= g.data.db.teams.size()) throw std::invalid_argument("match setup: side without a team");
         s.teams[std::size_t(side)] = team;
         s.kits[std::size_t(side)] = sel.kit;
@@ -60,10 +66,16 @@ MatchSetup makeMatchSetup(Game& g) {
     // the next draw at Match start (0x40A3A2 -> 0x5AA8D8 -> Rng_seed).
     s.options = toSimOptions(g.useMatchOptions ? g.matchOptions : g.options, s.mode, &g.input());
     s.options.goldenGoalTarget = g.selection.goldenGoalTarget;
-    if (g.competition.active()) competitionSimMode(g, g.competition.type()); // 0x52D989
+    if (g.competition.active()) {
+        g.competition.matchIntroGlobals(g);       // 0x52D972..0x52D98E (0x52E154), 0x52D9A6..0x52E02F
+        competitionSimMode(g, g.competition.type()); // 0x52D989
+    }
     s.options.gameMode = g.simGameMode;                     // 0x65EEC8
     s.options.competitionKind = g.simCompetitionKind;       // 0x65EF28
     s.options.competitionStage = g.simCompetitionStage;     // 0x65EF34
+    s.options.leagueResult = g.simLeagueResult;             // 0x65EF30
+    s.introEf2c = g.simIntroEf2c, s.introEf38 = g.simIntroEf38, s.introEf48 = g.simIntroEf48;
+    s.sfxVolume = g.options.raw[0x1E], s.speechVolume = g.options.raw[0x1C]; // 0x43AFA4 / 0x43AF98 (global options)
     if (g.competition.active() && g.competition.type() == 0x17) { // trophy match (0x52DB27 .. 0x52DB57, 0x52E0D3)
         const std::uint16_t team = std::uint16_t(g.competition.object[0x114E6] | g.competition.object[0x114E7] << 8);
         const std::uint16_t side = std::uint16_t(g.competition.object[0x114E8] | g.competition.object[0x114E9] << 8);
@@ -87,6 +99,9 @@ std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r) {
     for (int v : {r.home, r.away, r.kitHome, r.kitAway, r.stadium, r.timeOfDay, r.weather}) u32(std::uint32_t(v));
     u32(r.seed), u32(std::uint32_t(r.halfIndex)), u32(std::uint32_t(r.options.size()));
     b.insert(b.end(), r.options.begin(), r.options.end());
+    for (std::int32_t v : r.picks) u32(std::uint32_t(v));
+    u32(std::uint32_t(r.userTables.size()));
+    b.insert(b.end(), r.userTables.begin(), r.userTables.end());
     return b;
 }
 
@@ -97,9 +112,88 @@ std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b) {
     NetRecipe r;
     r.home = int(u32(0)), r.away = int(u32(4)), r.kitHome = int(u32(8)), r.kitAway = int(u32(12));
     r.stadium = int(u32(16)), r.timeOfDay = int(u32(20)), r.weather = int(u32(24)), r.seed = u32(28), r.halfIndex = int(u32(32));
-    if (b.size() != kHead + std::size_t(u32(36)) || r.halfIndex < -1 || r.halfIndex > 6 || (r.kitHome | r.kitAway) & ~1) return std::nullopt;
-    r.options.assign(b.begin() + kHead, b.end());
+    const std::size_t opts = kHead + std::size_t(u32(36));
+    if (opts < kHead || b.size() < opts + 36 || r.halfIndex < -1 || r.halfIndex > 6 || (r.kitHome | r.kitAway) & ~1) return std::nullopt;
+    for (std::size_t i = 0; i < r.picks.size(); ++i) r.picks[i] = std::int32_t(u32(opts + 4 * i));
+    if (b.size() - opts - 36 != std::size_t(u32(opts + 32))) return std::nullopt;
+    r.options.assign(b.begin() + std::ptrdiff_t(kHead), b.begin() + std::ptrdiff_t(opts));
+    r.userTables.assign(b.begin() + std::ptrdiff_t(opts + 36), b.end());
     return r;
+}
+
+NetRecipe netStartRecipe(const Game& g) {
+    NetRecipe r;
+    r.seed = g.seed;
+    r.options.assign(g.options.raw.begin(), g.options.raw.end());
+    for (int s = 0; s < 2; ++s) {
+        const SideSelection& p = g.selection.sides[std::size_t(s)];
+        r.picks[std::size_t(s)] = p.team, r.picks[std::size_t(2 + s)] = p.league;
+        r.picks[std::size_t(4 + s)] = p.matchTeam, r.picks[std::size_t(6 + s)] = p.matchLeague;
+    }
+    r.userTables = userDbBlob(g.teamManagement, kUserAll); // 0x439B88 with mask 0xFFFF: every table
+    return r;
+}
+
+void applyNetStart(Game& g, const NetRecipe& r) {
+    const auto teams = std::int32_t(g.data.db.teams.size()), leagues = std::int32_t(g.data.db.leagues.size());
+    for (int s = 0; s < 2; ++s) {
+        const std::int32_t t = r.picks[std::size_t(s)], l = r.picks[std::size_t(2 + s)], mt = r.picks[std::size_t(4 + s)];
+        if (t < -1 || t >= teams || l < 0 || l >= leagues || mt < -1 || mt >= teams) throw std::runtime_error("net: selection out of range");
+    }
+    bool rosters = false;
+    if (r.options.size() == kOptionsBlockSize) { // 0x477C81..0x477CF6
+        if (const std::uint8_t lang = r.options[opt::Language]; lang != g.options[opt::Language]) { // 0x4A8180 (skips an unchanged language)
+            g.data.loadLanguage(g.gameDir, lang), g.original.loadLanguage(g.gameDir, lang);
+            rosters = true; // custom.db names over the new language's names
+        }
+        auto copy = [&](std::size_t from, std::size_t n) { std::copy_n(r.options.begin() + std::ptrdiff_t(from), n, g.options.raw.begin() + std::ptrdiff_t(from)); };
+        copy(0x0A, 11), copy(opt::Stadium, 6), copy(opt::Cinemas, 2), copy(0x2F, 2);
+    }
+    if (!r.userTables.empty()) { // 0x439FB0 client: 0x439D18 on the received container, then the rosters
+        TeamManagementState tm = g.teamManagement;
+        applyUserDbBlob(r.userTables, tm);
+        g.teamManagement = std::move(tm);
+        rosters = true;
+    }
+    if (rosters) syncRosters(g);
+    for (int s = 0; s < 2; ++s) { // 0x477F88(0x13): the 0x98-byte block 0x66C640
+        SideSelection& p = g.selection.sides[std::size_t(s)];
+        p.team = r.picks[std::size_t(s)], p.league = r.picks[std::size_t(2 + s)];
+        p.matchTeam = r.picks[std::size_t(4 + s)], p.matchLeague = r.picks[std::size_t(6 + s)];
+    }
+    g.useMatchOptions = false;
+}
+
+std::uint64_t dataIdentity(const std::filesystem::path& gameDir) {
+    std::uint64_t h = 0xCBF29CE484222325ull;
+    auto mix = [&](std::span<const std::uint8_t> d) { for (std::uint8_t c : d) h = (h ^ c) * 0x100000001B3ull; };
+    auto mixStr = [&](std::string_view s) { mix({reinterpret_cast<const std::uint8_t*>(s.data()), s.size()}), mix(std::array<std::uint8_t, 1>{}); };
+    auto mixU64 = [&](std::uint64_t v) { std::array<std::uint8_t, 8> b; for (int i = 0; i < 8; ++i) b[std::size_t(i)] = std::uint8_t(v >> (8 * i)); mix(b); };
+    for (const char* rel : {"DATA/CMN/FE/FCDB.DBI", "DATA/AUDIO/SPEECH/SPEECH.INF", "DATA/AUDIO/SPEECH/PLAYERS.OFF", "DATA/AUDIO/SPEECH/TEAMS.OFF",
+                            "DATA/AUDIO/SPEECH/STITCHED.OFF", "DATA/CMN/AIAUD/AUDSFX.W", "DATA/AUDIO/CRWD/CRWD.BIG", "DATA/AUDIO/CRWD/COMO.BIG"}) {
+        mixStr(rel);
+        const auto p = findCaseInsensitive(gameDir, rel);
+        if (p.empty()) mixU64(~0ull);
+        else { const auto d = readFile(p); mixU64(d.size()), mix(d); }
+    }
+    for (const char* rel : {"DATA/AUDIO/SPEECH/SPEECH.STR", "DATA/AUDIO/SPEECH/PLAYERS.STR", "DATA/AUDIO/SPEECH/TEAMS.STR", "DATA/AUDIO/SPEECH/STITCHED.STR"}) {
+        mixStr(rel);
+        const auto p = findCaseInsensitive(gameDir, rel);
+        std::error_code ec;
+        mixU64(p.empty() ? ~0ull : std::uint64_t(std::filesystem::file_size(p, ec)));
+    }
+    std::vector<std::string> banks;
+    if (const auto dir = findCaseInsensitive(gameDir, "DATA/AUDIO/CHANTS"); !dir.empty()) {
+        std::error_code ec;
+        for (const auto& e : std::filesystem::directory_iterator(dir, ec)) {
+            std::string n = e.path().filename().string();
+            std::ranges::transform(n, n.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+            if (n.ends_with(".BNK")) banks.push_back(std::move(n));
+        }
+    }
+    std::ranges::sort(banks);
+    for (const std::string& n : banks) mixStr(n);
+    return h;
 }
 
 MatchSetup netRecipeSetup(Game g, const NetRecipe& r) {

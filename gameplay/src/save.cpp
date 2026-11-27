@@ -60,8 +60,7 @@ void readPlayer(Reader& r, formats::FcdbPlayer& p) {
     for (auto& x : p.raw) x = r.u32();
 }
 
-std::map<std::string, std::vector<std::uint8_t>> readChunks(const fs::path& p, std::uint32_t* version) {
-    auto data = readFile(p);
+std::map<std::string, std::vector<std::uint8_t>> readChunks(std::span<const std::uint8_t> data, std::uint32_t* version) {
     Reader r{data};
     auto magic = r.bytes(8);
     if (std::memcmp(magic.data(), kMagic, 8) != 0) throw std::runtime_error("save: not a fifa99-native save");
@@ -76,6 +75,7 @@ std::map<std::string, std::vector<std::uint8_t>> readChunks(const fs::path& p, s
     }
     return chunks;
 }
+std::map<std::string, std::vector<std::uint8_t>> readChunks(const fs::path& p, std::uint32_t* version) { return readChunks(readFile(p), version); }
 
 } // namespace
 
@@ -107,6 +107,7 @@ void writeSave(const fs::path& p, const Game& g, std::string_view name) {
         for (const auto& side : g.selection.sides) s.u32(std::uint32_t(side.league)), s.u32(std::uint32_t(side.team)), s.u32(std::uint32_t(side.kit));
         s.u32(std::uint32_t(g.selection.stadium)), s.u32(std::uint32_t(g.selection.timeOfDay)), s.u32(std::uint32_t(g.selection.weather));
         s.u32(std::uint32_t(g.selection.goldenGoalTarget)), s.u32(std::uint32_t(g.selection.trainingDrill));
+        for (const auto& side : g.selection.sides) s.u32(std::uint32_t(side.matchTeam)), s.u32(std::uint32_t(side.matchLeague)); // v3
         chunk(w, "SELC", s.b);
     }
     chunk(w, "COMP", g.competition.active() ? g.competition.save(g) : std::vector<std::uint8_t>{});
@@ -133,9 +134,11 @@ void writeSave(const fs::path& p, const Game& g, std::string_view name) {
     writeFile(p, w.b);
 }
 
-void readSave(const fs::path& p, Game& g) {
+void readSave(const fs::path& p, Game& g) { readSave(readFile(p), g); }
+
+void readSave(std::span<const std::uint8_t> file, Game& g) {
     std::uint32_t version = 0;
-    auto c = readChunks(p, &version);
+    auto c = readChunks(file, &version);
     for (const char* need : {"OPTS", "MODE", "SELC", "COMP", "TMGT", "TEAM", "PLYR"})
         if (!c.contains(need)) throw std::runtime_error(std::string("save: missing chunk ") + need);
     if (c["OPTS"].size() != kOptionsBlockSize || c["MODE"].size() != 1) throw std::runtime_error("save: bad OPTS/MODE");
@@ -146,6 +149,11 @@ void readSave(const fs::path& p, Game& g) {
     for (auto& side : n.selection.sides) side.league = int(s.u32()), side.team = int(s.u32()), side.kit = int(s.u32());
     n.selection.stadium = int(s.u32()), n.selection.timeOfDay = int(s.u32()), n.selection.weather = int(s.u32());
     n.selection.goldenGoalTarget = int(s.u32()), n.selection.trainingDrill = int(s.u32());
+    if (version >= 3)
+        for (auto& side : n.selection.sides) {
+            side.matchTeam = int(s.u32()), side.matchLeague = int(s.u32());
+            if (side.matchTeam < -1 || side.matchTeam >= int(n.data.db.teams.size())) throw std::runtime_error("save: bad match team");
+        }
     if (version == 1) { // v1 TMGT: the packed xfer records only (u32le each); the other user tables start empty
         if (c["TMGT"].size() % 4) throw std::runtime_error("save: bad v1 TMGT");
         n.teamManagement = {};
@@ -194,6 +202,26 @@ std::vector<SaveInfo> listSaves() {
             // unreadable slot: listed as empty, like a failed checksum in the exe's list
         }
     }
+    return out;
+}
+
+std::vector<std::uint8_t> encodeSaveList(std::span<const SaveInfo> list) {
+    Writer w;
+    auto str = [&](const std::string& s) { w.u16(std::uint16_t(s.size())), w.bytes({reinterpret_cast<const std::uint8_t*>(s.data()), s.size()}); };
+    w.u16(std::uint16_t(list.size()));
+    for (const SaveInfo& s : list) w.u8(std::uint8_t(s.slot)), w.u8(s.mode), str(s.name), str(s.home), str(s.away);
+    return w.b;
+}
+
+std::vector<SaveInfo> decodeSaveList(std::span<const std::uint8_t> data) {
+    Reader r{data};
+    auto str = [&] { const std::uint16_t n = r.u16(); auto b = r.bytes(n); return std::string(b.begin(), b.end()); };
+    std::vector<SaveInfo> out(r.u16());
+    for (SaveInfo& s : out) {
+        s.slot = r.u8(), s.mode = r.u8(), s.name = str(), s.home = str(), s.away = str();
+        if (s.slot >= kSaveSlots) throw std::runtime_error("save list: bad slot");
+    }
+    if (r.p != data.size()) throw std::runtime_error("save list: trailing bytes");
     return out;
 }
 

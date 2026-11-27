@@ -14,7 +14,7 @@
 namespace f99::net {
 
 inline constexpr std::uint16_t kDefaultPort = 0x452; // the original IPX socket number (Net_ipxBind 0x548330)
-inline constexpr std::uint8_t kVersion = 1;
+inline constexpr std::uint8_t kVersion = 3; // 2: Hello carries the data identity, control Part; 3: control File
 inline constexpr int kMaxMachines = 8;     // 8 machine slots (FUN_00459814; frame = 8 records, 0x460D58)
 inline constexpr int kMaxPads = 4;         // devices per machine (machine block 0x6648CC + 0x38: 4 x 0xC)
 inline constexpr std::size_t kMaxPacket = 1200; // stays below common path MTUs
@@ -31,8 +31,13 @@ using Frame = std::vector<Record>;         // the records of all machines for on
 
 // Event: the 4-byte event word of net commands 0x1A / 0x1C (type 2, 0x458518): MLTIPLYR lobby signals
 // (0x10000 game gone, 0x20000 start, 0x30000 | machine eject). Assign: a client's new machine id after a
-// machine left the lobby (net_killplayer 0x559220.. renumbers the gathering).
-enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5, Event = 6, Assign = 7 };
+// machine left the lobby (net_killplayer 0x559220.. renumbers the gathering). Part: a leading piece of the next
+// control message (bulk data of net commands 0x1F / 0x21 such as the user tables, 0x439FB0), prefixed on receipt.
+// File: the server's copy of a file the front end loads during the game (0x1F after the server's read, 0x21 on
+// the clients: save list 0x43B67A, game save 0x43A279), u8 tag length + tag + bytes.
+enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5, Event = 6, Assign = 7, Part = 8, File = 9 };
+inline constexpr std::size_t kCtlChunk = 1000;        // control data bytes per message (fits kMaxPacket)
+inline constexpr std::size_t kMaxCtlData = 1u << 22;  // reassembled control message cap (untrusted input)
 struct CtlMsg {
     std::uint32_t seq = 0;
     Ctl kind = Ctl::Chat;
@@ -50,9 +55,10 @@ struct Hello {
     std::uint32_t nonce = 0;
     std::string machineName;
     std::vector<std::int8_t> sides; // per local device: 0 home, 1 away (devices without a side are not listed)
+    std::uint64_t dataHash = 0;     // SessionConfig::dataHash of the joining machine
 };
 struct Welcome { std::uint32_t nonce = 0; std::uint8_t machine = 0; };
-struct Reject { std::uint32_t nonce = 0; std::uint8_t reason = 0; }; // 1 full, 2 running, 3 version
+struct Reject { std::uint32_t nonce = 0; std::uint8_t reason = 0; }; // 1 full, 2 running, 3 different game data
 struct Sync {
     std::uint32_t ctlAck = 0;            // next control seq the sender expects from the receiver
     std::vector<CtlMsg> ctl;             // unacknowledged control messages

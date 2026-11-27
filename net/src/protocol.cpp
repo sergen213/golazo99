@@ -97,7 +97,7 @@ std::vector<std::uint8_t> encode(const Packet& p) {
             else if constexpr (std::is_same_v<T, Offer>) {
                 w.u32(b.nonce), w.u8(b.machines), w.u8(b.maxMachines), w.u8(b.running);
                 w.str(b.gameName), w.str(b.machineName);
-            } else if constexpr (std::is_same_v<T, Hello>) w.u32(b.nonce), w.str(b.machineName), w.sides(b.sides);
+            } else if constexpr (std::is_same_v<T, Hello>) w.u32(b.nonce), w.str(b.machineName), w.sides(b.sides), w.u64(b.dataHash);
             else if constexpr (std::is_same_v<T, Welcome>) w.u32(b.nonce), w.u8(b.machine);
             else if constexpr (std::is_same_v<T, Reject>) w.u32(b.nonce), w.u8(b.reason);
             else {
@@ -135,7 +135,7 @@ std::optional<Packet> decode(std::span<const std::uint8_t> bytes) {
     }
     case 3: {
         Hello h;
-        h.nonce = r.u32(), h.machineName = r.str(), h.sides = r.sides();
+        h.nonce = r.u32(), h.machineName = r.str(), h.sides = r.sides(), h.dataHash = r.u64();
         p.body = std::move(h);
         break;
     }

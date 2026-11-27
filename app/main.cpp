@@ -45,7 +45,7 @@ constexpr const char* kUsage =
     "  --scene match: playable match (FCDB team indices --home/--away, default 110 v 69); with\n"
     "  --screenshot or --match-ticks it runs offscreen: N ticks (0 = full time), PNGs <stem>_t<tick>.png.\n"
     "  network (docs/NETWORK_PROTOCOL.md): --scene match --net-host | --net-join ADDR[:PORT]|lan\n"
-    "              [--net-port 1106] [--net-machines 2..8] [--net-sides h,a] [--net-name NAME];\n"
+    "              [--net-port 1106 (0: any free port, logged)] [--net-machines 2..8] [--net-sides h,a] [--net-name NAME];\n"
     "  with --match-ticks N the lockstep match runs headless and logs the final state hash.\n"
     "  --scene frontend: the MLTIPLYR lobby uses --net-port and asks each --net-join ADDR[:PORT] directly;\n"
     "  fe-script steps sleep:MS / waitmatch:MS tick in real time (waitmatch stops at a kick-off request).\n"
@@ -139,7 +139,12 @@ int run(int argc, char** argv) {
         else if (a == "--no-audio") matchRun.audio = false;
         else if (a == "--net-host") matchRun.netHost = true;
         else if (a == "--net-join") matchRun.netJoin = next(), feJoin.push_back(matchRun.netJoin);
-        else if (a == "--net-port") matchRun.netPort = std::uint16_t(parseUint(next()));
+        else if (a == "--net-port") {
+            const std::string_view s = next();
+            const std::uint32_t v = s == "0" ? 0 : parseUint(s); // 0: the system picks a free port
+            if (v > 0xFFFF) throw std::invalid_argument("--net-port out of range: " + std::string(s));
+            matchRun.netPort = std::uint16_t(v);
+        }
         else if (a == "--net-machines") matchRun.netMachines = int(parseUint(next()));
         else if (a == "--net-sides") matchRun.netSides = next();
         else if (a == "--net-name") matchRun.machineName = next();

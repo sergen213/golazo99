@@ -17,6 +17,7 @@
 
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <span>
@@ -91,6 +92,10 @@ public:
     void attachRenderer(render::Renderer& r, presentation::CameraMode mode, bool radar = false, bool numbers = false);
     // Audio output: voices for the director's cue timeline on `mixer`.
     void attachAudio(audio::Mixer* mixer);
+    // The exe's commentary statics 0x582E44..0x582E50 live for the whole process: every match uses
+    // audioSession() (one per app run) unless given another session before its first tick.
+    static audio::match::SessionStatics& audioSession();
+    void setAudioSession(audio::match::SessionStatics& s) { director_->setSession(s); }
 
     void setPad(int controller, std::uint32_t bits) { runner_->setPadBits(controller, bits); }
     // Instant replay (docs/REPLAY_CUTSCENES.md): recording + auto replay after goals (options +0x25).
@@ -270,12 +275,14 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
 // f99/gameplay/match_setup.hpp) and the controllers are the roster's devices (rosterControllers). A front-end network
 // game builds the setup on every machine from the lockstepped front end (Controller Select table).
 std::vector<sim::HumanBinding> netBindings(std::span<const gameplay::ControllerRef> controllers); // controller c = c-th entry
-// Roster devices with a side as controllers (machine-major, slot = key = device index; 0x466600 order).
+// Roster devices with a side as controllers (machine-major, slot = device index, key = registry key; 0x466600 order).
 std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::RosterEntry>& roster);
 // Lockstep step: submit `local` (if non-null and the lead allows), poll, then run every complete frame
 // (pad of controller c from frame[machine][kPadWord + slot], Input_readPadBits 0x4664F8) and report state hashes.
-// Returns the number of ticks run.
-int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs);
+// `before` (optional) sees each frame first and returns false to hold the sim for it (an in-match screen is up);
+// `after` runs after each sim tick. Returns the number of frames taken.
+int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs,
+               const std::function<bool(const net::Frame&)>& before = {}, const std::function<void()>& after = {});
 // Headless lockstep match on a Running session (from its current tick): local pads from `inputScript`
 // ("<tick> <slot> <bits hex>"), `maxTicks` ticks (0 = full time). Returns the final sim::stateHash (nullopt on
 // hang-up / desync).

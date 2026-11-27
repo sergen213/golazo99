@@ -31,38 +31,52 @@ inline constexpr int kGroups = 1100;    // 0x44C speech groups the AIAUD library
 inline constexpr std::uint16_t kNoFollow = 0x8000;
 inline constexpr std::uint32_t kFps = 60; // sim frames per second
 
-// Speech, name, crowd and SFX data of an original install (DATA/AUDIO, DATA/CMN/AIAUD).
+enum class Src : std::uint8_t { Phrase, TeamName, PlayerName, Stitched };
+const char* srcName(Src s);
+
+// Speech, name, crowd and SFX data of an original install (DATA/AUDIO, DATA/CMN/AIAUD). Decision data (read by
+// the Director, so it decides commentary-driven sim state through w.rand2) is always loaded: SPEECH.INF, the .OFF
+// indexes, AUDSFX.W, the chant bank names, CRWD.BIG / COMO.BIG and the .STR stream lengths (SCHl headers only).
+// Sample data (whole .STR files, banks, CROWD.CRD, CHANT.EAM) is only for the Player (`loadSamples`). Missing or
+// unreadable files leave the tables empty; nothing throws.
 struct AudioData {
     using Bytes = std::shared_ptr<const std::vector<std::uint8_t>>;
+    std::filesystem::path gameDir;
+    int gameSet = 0, plrsSet = 0;
     formats::SpeechInf inf;
-    Bytes speech, players, teams, stitched;            // .STR files (empty in synthetic tests)
     formats::SpeechOffIndex playersOff, teamsOff, stitchedOff;
     std::vector<std::uint8_t> audsfx;                  // AUDSFX.W, loaded over 0x58F688 by 0x46A38C
+    // Sim frames of each stream by Src and SCHl offset (header numSamples / sampleRate, rounded up); a stream
+    // whose header cannot be read takes `fallbackFrames`.
+    std::array<std::vector<std::pair<std::uint32_t, std::uint32_t>>, 4> streamFrames; // sorted {offset, frames}
+    // DATA/AUDIO/CHANTS: lowercase 8-char bank names in directory order (0x4320B8 findfirst "*.bnk", <= 300).
+    std::filesystem::path chantDir;
+    std::vector<std::string> chantBanks;
+    // DATA/AUDIO/CRWD crowd sequences (loader 0x4331A8): MIDx sequences of CRWD.BIG (0x62BFA0: nested archive per
+    // crowd event 0..15) and COMO.BIG (0x62BFA4, index 16 here).
+    Bytes crwdBig, comoBig;
+    std::vector<std::vector<std::span<const std::uint8_t>>> crowdSeqs; // into crwdBig / comoBig
+    // Duration of untimed fragments (no readable .STR header).
+    std::uint32_t fallbackFrames = 60;
+
+    // ---- sample data (loadSamples) ----
+    Bytes speech, players, teams, stitched;            // .STR files
     Bytes game, plrs, crowdBnk;                        // SFXS/GAME0x.BNK, PLRS0x.BNK, CRWD/CROWD.BNK
     std::optional<formats::Bnk> gameBnk, plrsBnk, crowdBank;
     std::optional<formats::Crd> crowdCrd;
-    // DATA/AUDIO/CHANTS: lowercase 8-char bank names in directory order (0x4320B8 findfirst "*.bnk", <= 300),
-    // CHANT.EAM (the MIDx sequence every chant bank plays, 0x4326B0). Banks are read when a chant starts.
-    std::filesystem::path chantDir;
-    std::vector<std::string> chantBanks;
-    Bytes chantEam;
-    // DATA/AUDIO/CRWD crowd sequences (loader 0x4331A8): CMIDI.BNK patches (SND bank 0x62BF9C), MIDx sequences of
-    // CRWD.BIG (0x62BFA0: nested archive per crowd event 0..15) and COMO.BIG (0x62BFA4, index 16 here).
-    Bytes cmidi, crwdBig, comoBig;
+    Bytes chantEam;                                    // CHANT.EAM, the MIDx sequence every chant bank plays (0x4326B0)
+    Bytes cmidi;                                       // CMIDI.BNK patches (SND bank 0x62BF9C)
     std::optional<formats::Bnk> cmidiBnk;
-    std::vector<std::vector<std::span<const std::uint8_t>>> crowdSeqs; // into crwdBig / comoBig
-    // Duration of untimed fragments (synthetic data without .STR files).
-    std::uint32_t fallbackFrames = 60;
 
     // `gameDir` contains DATA/. 0x433D0C: GAME00 for pitch surface 0x65EED4 0/1 else GAME01 (`gameSet`);
     // PLRS01 when a rand 0x49715C draw is even, else PLRS00 (`plrsSet`).
-    static AudioData load(const std::filesystem::path& gameDir, int gameSet = 0, int plrsSet = 0);
+    static AudioData load(const std::filesystem::path& gameDir, int gameSet = 0, int plrsSet = 0, bool samples = true);
+    void loadSamples();
+    [[nodiscard]] std::uint32_t frames(Src src, std::uint32_t offset) const;
     [[nodiscard]] std::uint32_t variants(int group) const; // Speech callback 0x434F18
     [[nodiscard]] std::uint8_t streamFlags(int group, int variant) const;
 };
 
-enum class Src : std::uint8_t { Phrase, TeamName, PlayerName, Stitched };
-const char* srcName(Src s);
 
 // One commentary fragment of the speech queue (node 0x62C1F4 pool, filled by 0x434F30..0x434FB0).
 struct Fragment {
@@ -122,6 +136,13 @@ struct SeqVolume {
     [[nodiscard]] int level() const { return cur >> 16; }
 };
 
+// The exe's commentary statics in .data (initial 0, never reset): they carry over from one match to the next for
+// the whole process. The app owns one per session and hands it to every match's Director.
+struct SessionStatics {
+    std::int32_t lastLower = 0;   // 0x582E50 score line 0x4806EC: lower score of the last line
+    std::int32_t shootout[3] = {}; // 0x582E44 / 0x582E48 / 0x582E4C shoot-out kick 0x4803E0: higher, lower, round
+};
+
 // Lineups of the two teams in FCDB ids (Speech_loadNames 0x4341C8 / 0x434390 read the same).
 struct Teams {
     std::array<std::uint32_t, 2> team{};
@@ -169,10 +190,16 @@ struct Options {
         std::int32_t ef38 = 0;             // 0x65EF38
         std::int32_t ef3c = 0;             // 0x65EF3C
         std::int32_t ef48 = 0;             // 0x65EF48
+        std::int32_t ef10 = 0;             // 0x65EF10 (pre-match summary 0x46B7F4: 1 = surface lines allowed on 0 / 1)
+        std::int32_t ef4c = 0;             // 0x65EF4C (0x46B7F4: bit 1 = closing line 0x11D instead of the second phrase)
         bool tooFewPlayers = false;        // 0x4D03A4(0) || 0x4D03A4(1) (with 0x65F1C4 == 0: no intro at all)
     } intro;
     std::int32_t gameMode = 0;      // 0x65EEC8 (player shouts 0x4A171C skip modes 1 and 3)
-    std::array<std::uint8_t, 2> setupFlags{}; // 0x65F070 + t * 0x134 (team setup block +0x118), bits 0x40 / 1 read by 0x4A24A0
+    // Team setup block 0x65EF58 + t * 0x134 (front end -> match): u16 flags at +0x118 (0x65F070; bits 0x40 / 1 read by
+    // 0x4A24A0, 1 / 4 / 8 / 0x10 / 0x20 / 0x40 / 0x80 / 0x100 / 0x200 by 0x46CC44) and the u32 at +0xC0 (0x65F018,
+    // 0x46CC44: <= 2).
+    std::array<std::uint16_t, 2> setupFlags{};
+    std::array<std::uint32_t, 2> setupC0{};
 };
 
 // The commentary state machine of the AIAUD library (0x5042F8 .. 0x505268) plus the game-side
@@ -213,7 +240,9 @@ public:
     // The constructor is the loader 0x40A5D4 (chants 0x431E68, first 0x46A4F4). Match intro 0x46B0BC (0x40A4AB,
     // after Match_init and the second 0x46A4F4): call once the match is set up.
     void intro();
+    void preMatch();                // pre-match summary 0x46B7F4 (Match_run 0x40A4B0, right after the intro); sink mode
     void setTeams(const Teams& t) { teams_ = t; } // FCDB player ids once the sim has placed the squads
+    void setSession(SessionStatics& s) { session_ = &s; } // before the first sim tick
     // ---- commentary sink mode (simulation/include/f99/sim/commentary.hpp, see DirectorSink) ----
     // Rand 0x49715C becomes w.rand2; the action ring 0x666FE8, 0x66739C and the duck flags come from
     // w.commentary; ActionKind events and the 0x53F2A2 crowd event are the sim's; the 0x4A16E0 part of update()
@@ -230,6 +259,17 @@ public:
     void substitution(int pid);     // 0x480570 (0x472052)
     int subSpeech();                // queue callback 0x4805B0 (1 = done)
     void crowdEvent(int code);      // 0x4A2BC4
+    void scriptSound(int id);       // AI-script sound event 0x463004 (table 0x462F8C), ids 1..29
+    void goalTime();                // 0x48067C (goal detector 0x4D8115): arm the score line
+    void scoreLine();               // 0x4806EC (per frame, 0x504FE4)
+    void clockLine();               // 0x48082C (per frame, 0x504FE9)
+    void shootoutKick(int pid);     // 0x4803E0 (0x4D4435)
+    void line480958();              // 0x480958 (0x470066)
+    void line4809D0();              // 0x4809D0 (0x41B9CD)
+    void periodEnd(std::uint32_t fn); // period-end table 0x46B010[0..4]: 0x46C704 / 0x46C81C / 0x46C874 / 0x46C8B4 / 0x46C8F4
+    void earlyPeriod();             // 0x46C4E4 (kick-off 0x535E24)
+    int queueCallback(std::uint32_t fn); // queue callbacks 0x46C544 / 0x46C7DC (1 = done)
+    void flushDeferred();           // 0x504348 (AI-script runner 0x463E16 / 0x463EDA)
     [[nodiscard]] int lastGroup() const { return lastGroup_ & 0xFFFF; } // u16 0x667354
 
     // ---- AIAUD primitives (public for rule tests) ----
@@ -238,6 +278,7 @@ public:
     bool say(int group, int pid = -1);                  // 0x5042F8: rule-checked request
     void candidate(int group, std::uint16_t follow, int pid = -1); // 0x503FEC
     void pick();                                        // 0x504128
+    [[nodiscard]] int candidateCount() const { return int(cand_.size()); } // u8 0x667344 (kept until clear)
     void clearCandidates() { cand_.clear(); }           // 0x503FB8
     bool sayFallback(int group);                        // 0x50459C
     bool sayName(int pid, int kind);                    // 0x434A04: 0/1 name clip, 2 stitched
@@ -281,11 +322,20 @@ private:
     void crowdFn();                                     // 0x6673A4: 0x4A1954 / 0x4A19A4 / 0x4A19D8 per mode
     void crowdExcitement();                             // 0x4A1AF8
     void crowdCallback();                               // 0x6673C4: 0x4A2598 / 0x4A2624 / 0x4A2680 per mode
+    void crowdEventCb(int code, int raw);               // callback 0x5872C4 = 0x432F14
     void crowdSfx(int raw);                             // p4 0x432F88: random COMO.BIG sequence
+    [[nodiscard]] int leader() const;                   // 0x46D2C8: 0 home leads, 1 away, 2 level
+    [[nodiscard]] bool cbStub(std::uint32_t slot) const; // registration 0x4A12F8: callback left at its no-op default
     void crowdSeq(int group, int raw);                  // 0x432D9C
     void shout();                                       // 0x4A171C
     void crowdJump();                                   // 0x4A19D8 possession jump
     bool preRoar(int exc);                              // 0x4A1CE4
+    // end-of-period speech
+    void periodFinal();                                 // 0x46C9AC
+    void scoreSummary();                                // 0x46CAA0
+    bool outcomeLine();                                 // 0x46CC44 (true: a competition line was said)
+    [[nodiscard]] std::pair<int, int> sortedScore() const; // 0x505058: (max, min) of 0x65E050 / 0x65E054
+    [[nodiscard]] int keeperOf(int team) const;         // [team block 0x65A454 + t * 0x3C8] (players[0])
     void ringWrite(int pid, int kind, int slot);        // 0x505084 (kind -1: append only, 0x505188)
     [[nodiscard]] bool ringHas(int pid, int kind) const; // 0x50510C(1, pid, kind)
     // chants
@@ -306,6 +356,8 @@ private:
     void goal(const MatchEvent& e);                     // 0x4D7FE8 / 0x4A2CD4
     bool goalName(int pid);                             // 0x4D9000
     void keeper(const MatchEvent& e, int code);         // 0x4D7218
+    void crowdReset();                                   // 0x4A2D68
+    int keeperSaves(int pid);                            // 0x4D7E30 (1: the saves-count line was said)
     void foul(const MatchEvent& e);                     // 0x4D9D20
     void woodwork(const MatchEvent& e, bool bar);       // 0x4D930C / 0x4D9564
     void kick(const MatchEvent& e);                     // 0x4A2F20
@@ -324,6 +376,16 @@ private:
     std::vector<Cand> cand_;                            // 0x66734C (20) sorted via 0x667348
     std::int32_t lastGroup_ = -1;                       // 0x667354
     std::uint32_t lastSpeech_ = 0;                      // 0x667358
+    // say() deferral while 0x667368 is set (0x5042F8 -> 0x5043BC): slots 0x66736C/0x667370, 0x667374/0x667378
+    // (group 0xFFFF = free), replayed by 0x504348 which sets 0x667324 (no more deferral until 0x504F54).
+    struct Deferred { std::uint16_t group = 0xFFFF; int pid = -1; };
+    std::array<Deferred, 2> defer_{};
+    bool deferOff_ = false;                             // 0x667324
+    std::int32_t f330_ = 0;                             // 0x667330 (0x46CAA0 after a refused phrase without a player)
+    std::uint32_t scoreLineAt_ = 0;                     // 0x667364 earliest score line (0x48067C)
+    // Process-lifetime statics of the exe (0x582E44..0x582E50), kept by the app across matches.
+    SessionStatics ownSession_;
+    SessionStatics* session_ = &ownSession_;
     std::uint32_t lastName_ = 0;                        // 0x6673F4
     int namePid_ = -1, nameLast_ = -1;                  // 0x6673FC / 0x667400
     bool nameAttack_ = false;                           // 0x6673F8
@@ -416,6 +478,7 @@ public:
     int lastGroup() override;
     void frame() override;
     int call(std::uint32_t fn, int player) override;
+    int candidateCount() override;
 
 private:
     Director& d_;

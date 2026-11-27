@@ -1,9 +1,8 @@
 // Match rules: lifecycle, clock, phase state machine, event dispatchers, ball out of play, fouls,
 // cards, offside, penalty shoot-out and the statistics block. Ported from FIFA99.EXE v1.1 (addresses
 // in the comments). Presentation-only callees (camera 0x470C80/0x4CB778/0x4CB904/0x4BC124, sounds
-// 0x4A273C/0x4A2798, commentary 0x4D6AF0/0x4D6B00/0x4D6AAC/0x4D7FE8, replay 0x454E3C/0x454E74/0x4D9D14/
-// 0x4D45A0, popups 0x480958, SeqTrigger_arm 0x581BB0) are dropped; none of them touches the RNG or
-// simulation state.
+// 0x4A273C/0x4A2798, popups 0x480958, SeqTrigger_arm 0x581BB0) are dropped; none of them touches the RNG or
+// simulation state. Commentary detectors (0x4D6AF0/0x4D6B00/0x4D6AAC, 0x4D45A0, 0x4D9D14) run in commentary.cpp.
 #include <algorithm>
 
 #include "f99/sim/sim.hpp"
@@ -642,7 +641,10 @@ void MatchClock_update(World& w) {
     } else {
         m.deadFrames = 0;
     }
-    if (m.elapsedSec == m.durationSec && m.injurySec != 0 && !(m.status & 4)) m.status |= 4; // + added-time board
+    if (m.elapsedSec == m.durationSec && m.injurySec != 0 && !(m.status & 4)) { // + added-time board
+        m.status |= 4;
+        Commentary_audioCall(w, 0x480958); // 0x470066: added-time line
+    }
     if (static_cast<u32>(m.durationSec + m.injurySec) > static_cast<u32>(m.elapsedSec)) return;
     if (m.phase != 9) return;
     if (w.opt.clockMode != 1 && MatchClock_canEndPeriod(w)) return;
@@ -894,8 +896,7 @@ void Match_onEvent(World& w, int event, int team) {
         const int st = teamOf(w, m.scorer);
         recordGoal(w, st, w.players[m.scorer].index, og ? 1 : 0, pen, time);
         if (!og) Team_afterGoal(w, st);
-        // FUN_0045299C(team phaseTeam) + FUN_004D7FE8: goal commentary (presentation).
-        (void)findKeeper(w, m.phaseTeam);
+        Commentary_4D7FE8(w, findKeeper(w, m.phaseTeam), m.scorer); // 0x471225 0x45299C + 0x47122A
         if (!og) ++m.stats[st].goals;
         m.flags278 &= ~0x200u;
         { // event time only: 0x437BF8 is the HUD clock and must not touch DAT_0057EC24 from here
@@ -1057,8 +1058,7 @@ void Match_onShootoutEvent(World& w, int event, int team) {
         m.phaseTeam = s.flags & 1;
         w.emit(EventType::ShootoutGoal, kicker >= 0 ? teamOf(w, kicker) : -1, kicker, s.goals[0], s.goals[1]);
         if (r == 2) {
-            // FUN_0045299C + FUN_004D7FE8 (commentary) when not training.
-            if (w.opt.gameMode != 1) (void)findKeeper(w, m.phaseTeam);
+            if (w.opt.gameMode != 1) Commentary_4D7FE8(w, findKeeper(w, m.phaseTeam), m.scorer); // 0x4718BF..0x4718E9
             m.restartType = 6;
             Match_lineUpRestart(w, 6);
             MatchSeq_push(w, 7);
@@ -1312,12 +1312,16 @@ void Rules_registerFoul(World& w, int kind, int offender, int victim, const Vec3
         m.injury = 0;
     } else {
         const u32 r = w.rng.next() % 100;
+        Commentary_4D6AAC(w, 2); // 0x471D7E
         if (r < 40 || w.opt.gameMode == 1 || !(w.opt.rules & 4)) {
             m.injury = 1;
+            Commentary_4D6AAC(w, 2); // 0x471DC3
         } else if (r < 70) {
             m.injury = 2;
+            Commentary_4D6AAC(w, 2); // 0x471DA9
         } else {
             m.injury = 3;
+            Commentary_4D6AAC(w, 3); // 0x471DD7
             m.injuredPlayer = victim;
             if (!(w.attrs[w.players[victim].attr].at(0x40) & 1)) {
                 Player_injure(w, victim);
@@ -1341,6 +1345,7 @@ void Rules_registerFoul(World& w, int kind, int offender, int victim, const Vec3
             if (m.phase != 9 || w.opt.gameMode == 1 || w.opt.refereeStrictness != 0) {
                 m.foulClass = 4;
                 m.cardRange = range;
+                Commentary_4D6AF0(w, 3); // 0x471E8A
                 return;
             }
             m.foulClass = 6;
@@ -1348,13 +1353,18 @@ void Rules_registerFoul(World& w, int kind, int offender, int victim, const Vec3
         } else {
             m.foulClass = (w.rng.next() & 3) ? 5 : 4;
             m.cardRange = range;
+            Commentary_4D6AF0(w, 2); // 0x471ED7
             return;
         }
     }
-    if (victim >= 0 && static_cast<u32>(m.injury) >= 3) range = 50;
+    if (victim >= 0 && static_cast<u32>(m.injury) >= 3) {
+        range = 50;
+        Commentary_4D6AF0(w, 3); // 0x471CFF
+    }
     m.cardRange = range;
     if (w.rng.next() % static_cast<u32>(range) >= static_cast<u32>(w.opt.refereeStrictness)) {
         m.foulClass = 0; // not given
+        Commentary_4D6AF0(w, 1); // 0x471F0A
         return;
     }
     if (m.foulClass == 6) return;
@@ -1363,39 +1373,46 @@ void Rules_registerFoul(World& w, int kind, int offender, int victim, const Vec3
     if (half < 45) thr = 0x640 - static_cast<std::int32_t>(45 - half) * 31;
     if ((w.rng.next() & 0x7ff) >= static_cast<u32>(thr)) return;
     m.foulClass = 6;
+    Commentary_4D6AF0(w, 2); // 0x471D55
 }
 
-int Rules_resolveFoul(World& w) {
+int Rules_resolveFoul(World& w) { // 0x4719BC
     MatchState& m = w.match;
     m.card = 0;
     const int v = m.victim;
     const bool keeperHolding = w.players[v].slot == 0 && w.ball.possessor >= 0 && v == w.ball.possessor &&
                                (w.ball.flags & 0x20);
+    const auto notGiven = [&] { // 0x471A09
+        if (w.opt.refereeStrictness == 0 && m.foulClass != 0) Commentary_4D6AF0(w, 1);
+        Commentary_4D6B00(w, 0);
+        return 0;
+    };
     if (keeperHolding) {
-        if (m.phase != 9 || w.opt.gameMode == 1 || m.offender < 0) return 0;
+        if (m.phase != 9 || w.opt.gameMode == 1 || m.offender < 0) return notGiven();
     } else {
         if (m.phase != 9 || m.offender < 0 || m.victim < 0 || w.opt.gameMode == 1 || w.opt.refereeStrictness == 0 ||
             m.foulClass == 0)
-            return 0;
+            return notGiven();
     }
     const int cls = m.foulClass;
     if (cls != 3 && (w.opt.rules & 1) && w.players[m.offender].slot != 0 && w.opt.refereeStrictness != 0) {
-        if (cls == 6) {
-            countFoul(w);
-            return 1;
-        }
-        int given = 1;
-        if (m.cardRange > 0 && w.rng.next() % static_cast<u32>(m.cardRange) >= static_cast<u32>(w.opt.refereeStrictness))
-            given = 0;
-        switch (cls) {
-        case 1: if (given) m.card = 1; break;
-        case 2: m.card = given ? 2 : 1; break;
-        case 4: m.card = 2; break;
-        case 5: m.card = 1; break;
-        default: break; // 3 unreachable
+        if (cls != 6) {
+            int given = 1;
+            if (m.cardRange > 0 && w.rng.next() % static_cast<u32>(m.cardRange) >= static_cast<u32>(w.opt.refereeStrictness))
+                given = 0;
+            switch (cls) { // jump table 0x4719A8
+            case 1: if (given) m.card = 1; Commentary_4D6AF0(w, 1); break;
+            case 2: m.card = given ? 2 : 1; Commentary_4D6AF0(w, 2); break;
+            case 4: m.card = 2; Commentary_4D6AF0(w, 3); break;
+            case 5: m.card = 1; break;
+            default: break; // 3 unreachable
+            }
         }
         countFoul(w);
+    } else if (cls != 6 && cls != 3) { // 0x471A6B
+        Commentary_4D6AF0(w, 2);
     }
+    Commentary_4D6B00(w, (m.card + 1) & 0xff); // 0x471A85
     return 1;
 }
 
@@ -1594,8 +1611,8 @@ void Referee_onPhase_470C80(World& w, int kind) {
 // ---------------------------------------------------------------------------------------------
 // Restart sequences: queue 0x6675BC (MatchSeq_push 0x471F78 / clear 0x471FA8 / startNext 0x472344)
 // and the 16 frame-driven handlers of table 0x581008, ported from the disassembly. Presentation
-// calls inside them are dropped: sounds (0x4A273C/0x4A3214), replay (0x4D9D14), commentary
-// (0x4D45A0), SeqTrigger fire (PTR 0x581BB0). Referee calls (0x470C80/0x4CB7FC/0x4CB904) are kept.
+// calls inside them are dropped: sounds (0x4A273C/0x4A3214), SeqTrigger fire (PTR 0x581BB0). Commentary
+// (0x4D45A0, 0x4D9D14) goes to commentary.cpp. Referee calls (0x470C80/0x4CB7FC/0x4CB904) are kept.
 // Cut-scene requests go to the script engine (aiscript.cpp): CutScene_playForEvent 0x4643F0.
 
 namespace {
@@ -1615,12 +1632,14 @@ void ffOff(World& w, int a) {
     if (a & 2) w.match.flags278 &= ~0x80u;
 }
 // Common handler prologue: a pause/skip press (0x2000) while skippable (0x4000) skips the scene.
-void seqSkipCheck(World& w) {
+bool seqSkipCheck(World& w) { // true when it fast-forwarded
     MatchState& m = w.match;
     if ((m.flags278 & 0x4000) && !(m.flags278 & 0x80) && (m.flags278 & 0x2000)) {
         ffOn(w, 2);
         m.flags278 &= ~0x4000u;
+        return true;
     }
+    return false;
 }
 void seqNext(MatchState& m) {
     ++m.seqStep;
@@ -1641,7 +1660,7 @@ void untraced_Competition_fullTime_46CDE0(World&) {}
 // 0x471FD4: substitution between restarts; 1 = a substitution is being made. The leaving player
 // walks off in state 0x186, which carries the substitution out (Team_removeInjured_49F684) and clears
 // flag 4. Trigger 0xC fires at the first substitution of a run (0x581050); its immediate handler 0x41BC50
-// (presentation flag 0x57C64C, shared with triggers 0x21/0x24/0x30) is not sim. Commentary 0x480570 is presentation.
+// (presentation flag 0x57C64C, shared with triggers 0x21/0x24/0x30) is not sim.
 int seqSubstitution(World& w) {
     MatchState& m = w.match;
     if (m.flags278 & 4) return 1;
@@ -1657,7 +1676,7 @@ int seqSubstitution(World& w) {
     m.flags278 |= 4;
     const int p = w.teams[t].players[idx];
     m.subPlayer = p;
-    Commentary_audioCall(w, 0x480570, p); // 0x472052 substitution line
+    Commentary_480570(w, p); // 0x472052 count + delayed substitution line
     Player_setState(w, p, 0x186, 0, 0, false, true); // 0x4BDCD8(EDX 0x186, EBX 1, ECX 0, 0, 0)
     return 1;
 }
@@ -2033,7 +2052,7 @@ void seq4TakeRestart(World& w) { // 0x472ED8
 void seq5FoulAndBooking(World& w) { // 0x4732A8
     MatchState& m = w.match;
     refRequest(w, 1); // 0x4732AE
-    seqSkipCheck(w); // (replay pump 0x4D9D14 each frame: presentation)
+    if (seqSkipCheck(w) && w.commentary.f318) Commentary_4D9D20(w); // 0x4732F0 -> 0x4D9D14
     switch (m.seqStep) {
     case 0:
         m.flags278 |= 0x20;
@@ -2088,6 +2107,7 @@ void seq5FoulAndBooking(World& w) { // 0x4732A8
     case 6:
         if (scriptDone(w)) {
             if (!(m.flags278 & 0x80)) ffOn(w, 1);
+            if (w.commentary.f318) Commentary_4D9D20(w); // 0x473564 -> 0x4D9D14
             seqNext(m);
         }
         return;

@@ -139,6 +139,17 @@ int main() {
     click(fe, "IC05");
     ok(fe);
     CHECK(std::filesystem::exists(gameplay::slotPath(3)));
+    { // the network "gamelist" transfer: the list survives encode / decode; malformed input is refused
+        const auto list = gameplay::listSaves();
+        const auto bytes = gameplay::encodeSaveList(list);
+        const auto back = gameplay::decodeSaveList(bytes);
+        CHECK(back.size() == list.size() && !back.empty());
+        for (std::size_t i = 0; i < back.size(); ++i)
+            CHECK(back[i].slot == list[i].slot && back[i].name == list[i].name && back[i].home == list[i].home && back[i].away == list[i].away);
+        bool threw = false;
+        try { gameplay::decodeSaveList(std::span(bytes).first(bytes.size() - 1)); } catch (const std::exception&) { threw = true; }
+        CHECK(threw);
+    }
     { // native save v1 (TMGT = packed xfer records only) still loads after the v2 container change
         auto v2 = f99::readFile(gameplay::slotPath(3));
         std::vector<std::uint8_t> v1(v2.begin(), v2.begin() + 8);

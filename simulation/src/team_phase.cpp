@@ -168,7 +168,7 @@ void Team_lineUpWall(World& w, int team) {
         std::int32_t dist;
         const int pid = Team_nearestTargetToPoint(w, spot, team, 0, &dist);
         if (pid < 0) continue;
-        // 0x4D90D8(pid): post-match rating "involved" flag (0x66704C), stats module, not modelled.
+        Commentary_4D90D8(w, pid); // 0x453519: wall player flag (stats [2])
         ++placed;
         Player_setState(w, pid, 0x18c, 0, 0, false, false);
         P(w, pid).flags22c |= 6;
@@ -193,8 +193,7 @@ void Input_controlNearestToBall(World& w) {
 }
 
 // FUN_00452D10 (EAX = team index): set the team up for the phase just entered (Match_setPhase).
-// The calls to 0x4D5250 (commentary cue for throw-ins/corners/free kicks) have no simulation state
-// and are not ported.
+// The taker gets the commentary cue 0x4D5250 (throw-in / corner lines).
 void Team_onPhaseChange(World& w, int t) {
     TeamState& T = w.teams[t];
     MatchState& m = w.match;
@@ -237,13 +236,18 @@ void Team_onPhaseChange(World& w, int t) {
     case 1:
         T.f1e0 = -1;
         Team_setPlayersState(w, t, 1, 0xff, 0xff);
-        if (taking) setStateRun(w, s4, 0x182);
+        if (taking) {
+            setStateRun(w, s4, 0x182);
+            Commentary_4D5250(w, s4); // 0x452FCA
+        }
         break;
     case 2: {
         Team_setPlayersState(w, t, 1, 0xff, 0xff);
         if (!taking) break;
         const std::int32_t prod = static_cast<std::int32_t>(static_cast<std::uint32_t>(r.x) * static_cast<std::uint32_t>(r.z));
-        setStateRun(w, Team_playerForSlotTag(w, t, prod > 0 ? 1 : 0), 0x183);
+        const int k = Team_playerForSlotTag(w, t, prod > 0 ? 1 : 0);
+        setStateRun(w, k, 0x183);
+        Commentary_4D5250(w, k); // 0x45302E
         break;
     }
     case 3:
@@ -264,8 +268,11 @@ void Team_onPhaseChange(World& w, int t) {
             Team_lineUpWall(w, t);
         } else if (keeper >= 0 && (r.z >= 0 ? 1 : 0) == w.teams[P(w, keeper).team].side && Pitch_inPenaltyArea(w, r)) {
             setStateRun(w, keeper, 0x184);
+            Commentary_4D5250(w, keeper); // 0x453186
         } else {
-            setStateRun(w, Team_playerForSlotTag(w, t, 2), 0x184);
+            const int k = Team_playerForSlotTag(w, t, 2);
+            setStateRun(w, k, 0x184);
+            Commentary_4D5250(w, k); // 0x4531BE
         }
         break;
     case 6:

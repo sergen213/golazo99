@@ -49,7 +49,10 @@ void Session::sendCtl(Ctl kind, std::vector<std::uint8_t> data) {
     for (std::size_t i = host_ ? 1 : 0; i < peers_.size(); ++i) {
         Peer& p = peers_[i];
         if (!p.used) continue;
-        p.out.push_back({p.outSeq++, kind, data});
+        std::size_t o = 0;
+        for (; data.size() - o > kCtlChunk; o += kCtlChunk) // leading pieces as Part messages (ordered channel)
+            p.out.push_back({p.outSeq++, Ctl::Part, {data.begin() + std::ptrdiff_t(o), data.begin() + std::ptrdiff_t(o + kCtlChunk)}});
+        p.out.push_back({p.outSeq++, kind, {data.begin() + std::ptrdiff_t(o), data.end()}});
         p.dirty = true;
     }
 }
@@ -167,6 +170,22 @@ void Session::event(std::uint32_t word) {
 
 std::vector<std::uint32_t> Session::takeEvents() { return std::exchange(events_, {}); }
 
+void Session::shareFile(const std::string& tag, const std::vector<std::uint8_t>& bytes) {
+    if (!host_ || tag.size() > 255) return;
+    std::vector<std::uint8_t> d{std::uint8_t(tag.size())};
+    d.insert(d.end(), tag.begin(), tag.end());
+    d.insert(d.end(), bytes.begin(), bytes.end());
+    sendCtl(Ctl::File, std::move(d));
+}
+
+std::optional<std::vector<std::uint8_t>> Session::takeFile(const std::string& tag) {
+    const auto it = files_.find(tag);
+    if (it == files_.end()) return std::nullopt;
+    auto b = std::move(it->second);
+    files_.erase(it);
+    return b;
+}
+
 void Session::dropMachine(std::size_t m) {
     if (m == 0 || m >= peers_.size()) return;
     roster_.erase(roster_.begin() + std::ptrdiff_t(m));
@@ -250,7 +269,7 @@ void Session::handleCtl(int m, const CtlMsg& c) {
         break;
     case Ctl::Bye:
         if (host_ && state_ == State::Lobby) drops_.push_back(std::size_t(m)); // net_killplayer: the game stays open
-        else end(State::Ended, host_ ? "machine " + std::to_string(m) + " hung up" : "host hung up");
+        else lostMachine_ = host_ ? m : 0, end(State::Ended, host_ ? "machine " + std::to_string(m) + " hung up" : "host hung up");
         break;
     case Ctl::Event:
         if (c.data.size() == 4) {
@@ -270,6 +289,10 @@ void Session::handleCtl(int m, const CtlMsg& c) {
                 desync_ = *d;
                 if (state_ != State::Ended) state_ = State::Desynced;
             }
+        break;
+    case Ctl::File:
+        if (!host_ && !c.data.empty() && c.data.size() >= 1u + c.data[0])
+            files_[std::string(c.data.begin() + 1, c.data.begin() + 1 + c.data[0])].assign(c.data.begin() + 1 + c.data[0], c.data.end());
         break;
     }
 }
@@ -291,6 +314,11 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
         Packet r;
         r.machine = 0, r.session = session_;
         if (m == 0) {
+            if (state_ == State::Lobby && h->dataHash != cfg_.dataHash) {
+                r.body = Reject{h->nonce, 3};
+                t_.send(from, encode(r));
+                return;
+            }
             if (state_ != State::Lobby || int(roster_.size()) >= cfg_.maxMachines) {
                 r.body = Reject{h->nonce, std::uint8_t(state_ == State::Lobby ? 1 : 2)};
                 t_.send(from, encode(r));
@@ -317,7 +345,7 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
     }
     if (const auto* rj = std::get_if<Reject>(&p.body)) {
         if (!host_ && state_ == State::Joining && rj->nonce == id_ && from == peers_[0].addr)
-            end(State::Ended, rj->reason == 1 ? "game full" : rj->reason == 2 ? "game already started" : "rejected");
+            end(State::Ended, rj->reason == 1 ? "game full" : rj->reason == 2 ? "game already started" : rj->reason == 3 ? "different game data" : "rejected");
         return;
     }
     const auto* s = std::get_if<Sync>(&p.body);
@@ -328,12 +356,20 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
     Peer& peer = peers_[std::size_t(m)];
     peer.lastRecv = now;
     // control channel: drop what the peer acknowledged, take the next in-order messages
-    std::erase_if(peer.out, [&](const CtlMsg& c) { return c.seq < s->ctlAck; });
+    // a bulk transfer goes on at once when the peer acknowledged part of it
+    if (std::erase_if(peer.out, [&](const CtlMsg& c) { return c.seq < s->ctlAck; }) && !peer.out.empty()) peer.dirty = true;
     for (const CtlMsg& c : s->ctl)
         if (c.seq == peer.inSeq) {
             ++peer.inSeq;
             peer.dirty = true;
-            handleCtl(host_ ? m : int(p.machine), c);
+            if (c.kind == Ctl::Part) {
+                if (peer.partial.size() + c.data.size() > kMaxCtlData) return end(State::Ended, "oversized control message");
+                peer.partial.insert(peer.partial.end(), c.data.begin(), c.data.end());
+            } else if (!peer.partial.empty()) {
+                CtlMsg whole{c.seq, c.kind, std::exchange(peer.partial, {})};
+                whole.data.insert(whole.data.end(), c.data.begin(), c.data.end());
+                handleCtl(host_ ? m : int(p.machine), whole);
+            } else handleCtl(host_ ? m : int(p.machine), c);
         }
     peer.remoteAck = std::max(peer.remoteAck, s->ack);
     if (host_) {
@@ -379,7 +415,7 @@ void Session::poll(std::uint64_t nowMs) {
     if (state_ == State::Joining) {
         if (lastHello_ == 0 || nowMs - lastHello_ >= cfg_.helloMs) {
             Packet h;
-            h.body = Hello{id_, cfg_.machineName, roster_[0].sides};
+            h.body = Hello{id_, cfg_.machineName, roster_[0].sides, cfg_.dataHash};
             t_.send(peers_[0].addr, encode(h));
             lastHello_ = nowMs;
             if (peers_[0].lastRecv == 0) peers_[0].lastRecv = nowMs;
@@ -396,7 +432,7 @@ void Session::poll(std::uint64_t nowMs) {
                 dropMachine(i);
                 return;
             }
-            end(State::Ended, host_ ? "connection to machine " + std::to_string(i) + " lost" : "connection to host lost");
+            lostMachine_ = int(i), end(State::Ended, host_ ? "connection to machine " + std::to_string(i) + " lost" : "connection to host lost");
             return;
         }
         if (p.dirty || nowMs - p.lastSend >= cfg_.resendMs) send(p, nowMs);

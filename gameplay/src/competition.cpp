@@ -2859,6 +2859,42 @@ const CompetitionMatch* Competition::currentMatch() const { // 0x4AAD78: stage(+
     cur = match(rd16(object, kStage0 + 0x11C));
     return &cur;
 }
+std::array<std::uint16_t, 2> Competition::matchTeamIds() const { // 0x52D530 (0x52D55E..0x52DC38)
+    const std::uint8_t kind = object[kStage0 + 0x34E];
+    std::array<std::uint16_t, 2> ids{};
+    if (kind >= 5 && kind <= 10) { // 0x52D5AE: 0x4C6090(obj, 0) +0x10 / +0x12
+        ids = {rd16(object, kStage0 + 0x10), rd16(object, kStage0 + 0x12)};
+        if (kind == 8) ids[1] = ids[0]; // 0x52D5D8
+    } else { // 0x52DBF6: stage + 0x68D4 + 0x14 * [+0x11C]
+        const std::uint32_t r = kStage0 + 0x68D4 + std::uint32_t(rd16(object, kStage0 + 0x11C)) * 0x14;
+        ids = {rd16(object, r), rd16(object, r + 2)};
+    }
+    if (const std::uint16_t t = rd16(object, 0x114E6)) ids = {t, t}; // 0x52DC2F
+    return ids;
+}
+void Competition::matchIntroGlobals(Game& g) const {
+    Competition copy = *this; // stage reads write the stage back-pointer
+    CompetitionEngine e(copy, g);
+    const u8 type = e.b(kObj + 0x11444);
+    const A st = e.stageOf(kObj, e.h(kObj + 0x11448)); // 0x52D549
+    const u8 kind = e.b(st + 0x34E);
+    // 0x52E154: types 4..15 -> 0x65EF2C (table 0x52E114), 17 / 18 / 19 -> 0x65EF30 = 0 / 1 / 2
+    static constexpr std::int8_t kRow[12] = {0, 9, 1, 4, 3, 6, 11, 5, 2, 7, 8, 10};
+    if (type >= 4 && type <= 15) g.simIntroEf2c = kRow[type - 4];
+    else if (type >= 17 && type <= 19) g.simLeagueResult = type - 17;
+    // 0x52D98E (table 0x52D4E8) -> 0x65EF34; 0x52E388: round class 1..5 -> 4..8
+    auto late = [&] {
+        // shortcut: round class 0 returns the caller's stale DL (0x52E3A2); kept as the previous value here
+        if (const u8 c = e.roundClass(kObj); c >= 1 && c <= 5) g.simCompetitionStage = c + 3;
+    };
+    if ((type >= 4 && type <= 15) || type == 21) g.simCompetitionStage = 1;
+    else if (type == 16 || type == 20) { if (kind == 1) g.simCompetitionStage = 1; else if (kind == 2) late(); } // 0x52DFD3
+    else if (type == 17) { if (kind == 1) g.simCompetitionStage = 1; else if (kind == 2) late(); else if (kind == 3) g.simCompetitionStage = 0; } // 0x52DF45
+    else if (type == 18 || type == 19) { if (kind == 2) late(); } // 0x52DF89 / 0x52DFAE
+    if (type >= 4 && type <= 0x15 && e.h(kObj + 0x1148E) == 0) g.simIntroEf48 = g.simCompetitionStage; // 0x52D9B0 (0x4AAC74)
+    // 0x52D9CF: stage kind < 2 -> 2; 2 / 3 -> current phase (+0x11E) word +0x10 != 0; else 2
+    g.simIntroEf38 = kind == 2 || kind == 3 ? (e.h(CompetitionEngine::phase(st, e.h(st + 0x11E)) + 0x10) != 0 ? 1 : 0) : 2;
+}
 std::vector<CompetitionMatch> Competition::matchesInDateOrder() const { // stage +0x103E8, count +0x1CA (0x4C9C48)
     std::vector<CompetitionMatch> v;
     for (std::uint32_t i = 0; i < rd16(object, kStage0 + 0x1CA); ++i) v.push_back(match(rd16(object, kStage0 + 0x103E8 + i * 2)));
