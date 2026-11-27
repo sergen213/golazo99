@@ -49,6 +49,9 @@ struct PlayerView {
     bool hasPose = false;
     std::array<ExePose, 2> pose{};
     std::int32_t bodyScale = 0x10000; // 16.16: player +0xB0 when +0xB4 is set, else 1.0 (0x468220)
+    // 0x468220's return, render slot +0x304: clip channel 0 at the drawn key (live: 0x460854; replays:
+    // record word +4 >> 16). Bits 3..5 / 6..8 hand shapes; 4 on the referee = the card in that hand.
+    std::int32_t handFlags = 0;
     bool visible = true;
     // Indicator_drawGroundMarker 0x412D34 inputs: the controller marker's brightness in percent,
     // max(25, 100 - fatigue) with fatigue = attr[0x3E] * 100 / attr[0x3D] (0x478FF8), 25 when injured
@@ -160,6 +163,7 @@ struct MatchSnapshot {
     std::uint8_t pitchSize = 2; // Pitch_setDimensions index (0..3; 4 = 2)
     HudView hud;
     int phase = 9; // match phase DAT_0065F22C (0 = kick-off waiting, 9 = in play); gates the camera's possession lead
+    int card = 0;  // DAT_0065E01C: 0 none, 1 yellow, 2 red (the referee's card colour, 0x411824)
     DirectorView dir;
     AimView aim;
 };

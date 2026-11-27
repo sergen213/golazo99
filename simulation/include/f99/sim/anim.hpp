@@ -184,6 +184,8 @@ void Anim_evalSkeleton(World& w, int pid, Vec3 bones[16]);
 // player's instances, then 0x503220 body scale (ctl +0x4C when ctl +0x50, referee 1.0). In the exe
 // 0x503220 also leaves its slot 1/11/14 writes in the shared scratch; that renderer-only side effect
 // is not modelled (the oracle runs without the renderer).
-void Anim_renderPose(const World& w, int pid, bool newestOnly, AnimPose& out);
+// Returns the exe's EAX, the render slot's +0x304 flags: clip channel 0 of the newest instance's key
+// (bits 3..5 / 6..8 hand shapes, 4 = holding the referee's card).
+std::int32_t Anim_renderPose(const World& w, int pid, bool newestOnly, AnimPose& out);
 
 } // namespace f99::sim

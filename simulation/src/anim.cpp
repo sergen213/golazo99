@@ -232,7 +232,7 @@ std::int32_t mirrorFeet(std::int32_t f) {
     return (f & 1) | (((f >> 2) & 1) << 1) | (((f >> 1) & 1) << 2) | (((f >> 6) & 7) << 3) | (((f >> 3) & 7) << 6) |
            (((f >> 9) & 3) << 9);
 }
-std::int32_t footFlags(World& w, AnimInstance& a) { // 0x460818
+std::int32_t footFlags(const World& w, AnimInstance& a) { // 0x460818
     if (!(a.cache & 8)) keys(w, a);
     const std::int32_t f = keyCh(*clipOf(w, a.clip), a.keyA, 0);
     return (a.flags & 1) ? mirrorFeet(f) : f;
@@ -1244,19 +1244,23 @@ void Anim_evalSkeleton(World& w, int pid, Vec3 bones[16]) { // 0x460ACC
     for (int i = 0; i < 16; ++i) bones[i] = b[i].pos;
 }
 
-void Anim_renderPose(const World& w, int pid, bool newestOnly, AnimPose& out) { // 0x468220 live branch
+std::int32_t Anim_renderPose(const World& w, int pid, bool newestOnly, AnimPose& out) { // 0x468220 live branch
     out = w.anim.pose; // the shared scratch 0x6757FC (slots no MOAI clip writes keep AAAAAA key 0)
     const AnimCtl& ctl = w.players[static_cast<std::size_t>(pid)].anim;
+    std::int32_t flags = 0;
     if (ctl.inst > 0 && ctl.inst <= kAnimInstances) {
         AnimInstance a = I(w, ctl.inst), o{};
         if (newestOnly) poseStore(w, a, out); // 0x460854
         else poseEval(w, a, out, [&](int p) -> AnimInstance& { return o = I(w, p); });
+        // Both return 0x460854's EAX: channel 0 of the newest instance's key A, mirrored (0 without a clip).
+        if (a.clip >= 0) flags = footFlags(w, a);
     }
     // EAX 0x16 (referee): 0x10000; players: +0xB0 (ctl +0x4C) when +0xB4 (ctl +0x50) is set.
     const Fixed scale = pid == kReferee || !ctl.f50 ? 0x10000 : ctl.rateScale;
     // Reference 0x580A18+0x3C = AAAAAA key 0 (0x45F960). Slots 1/11/14 positions are in no MOAI
     // triplet mask (always 0x2491), so the sim scratch still holds AAAAAA's values there.
     Pose_bodyScale(out, w.anim.pose, scale);
+    return flags;
 }
 
 void Anim_poseExtent(World& w, int animId, int dir, std::int8_t* outX, std::int8_t* outY, std::int8_t* outZ) { // 0x4CDD54

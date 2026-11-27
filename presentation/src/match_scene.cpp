@@ -260,7 +260,7 @@ struct MatchScene::Impl {
     Dress dressOf(const PlayerView& p, int slot) const;
     const std::vector<std::size_t>& partsFor(int lod, int hairGroupIndex, bool gk);
     float lodMetric(const PlayerView& p, const render::Camera& cam, float focal) const;
-    void drawPlayer(const PlayerView& p, int slot, int lod, float metric);
+    void drawPlayer(const PlayerView& p, int slot, int lod, float metric, int card);
     void drawBall(const BallView& b, const render::Camera& cam, int camYaw16);
     void drawLines(const render::Camera& cam, float focal);
     void drawLinesEnhanced(const render::Camera& cam);
@@ -890,7 +890,7 @@ float MatchScene::Impl::lodMetric(const PlayerView& p, const render::Camera& cam
     return v.z > 1 ? 112.0f * focal / v.z : 0;
 }
 
-void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float metric) {
+void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float metric, int card) {
     if (!p.visible || (!p.hasPose && p.clip >= simClips.size())) return;
     ExePose own;
     const ExePose* pose = &own;
@@ -948,6 +948,19 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
             d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
             draws.push_back(d);
         }
+    // Referee card (0x411824 -> 0x417C14 -> 0x41858C): when the clip's hand shape is 4 (render +0x304 bits
+    // 3..5, else bits 6..8) a flat quad x 0..30, y 10..50 moved by (98, 0, 8) (left) or (98, 0, -8) (right,
+    // models 0x57C46C / 0x57C4B0 built by 0x417A40) rides the LLowArm / RLowArm matrix; colour 0xFFC80000
+    // when 0x65E01C == 2, else 0xFFC8C800 (3D path; the software path converts the same bytes).
+    if (p.role == Role::Referee && (((p.handFlags >> 3) & 7) == 4 || ((p.handFlags >> 6) & 7) == 4)) {
+        const bool left = ((p.handFlags >> 3) & 7) == 4;
+        const glm::mat4 arm = model * pal[left ? 6 : 8]; // rig joints LLowArm / RLowArm
+        const float z = left ? 8.0f : -8.0f;
+        auto at = [&](float x, float y) { return glm::vec3(arm * glm::vec4(98.0f + x, y, z, 1.0f)); };
+        Material cm{white};
+        cm.doubleSided = true;
+        world.quad(cm, {at(0, 10), at(0, 50), at(30, 50), at(30, 10)}, {0, 0, 1, 1}, argbToRgba(card == 2 ? 0xFFC80000u : 0xFFC8C800u));
+    }
     if (shadowCount) return; // enhanced: the visible mesh casts into the shadow maps instead of the planar shadows
 
     // Planar shadows per light (Player_drawShadow 0x415024), colour rparms +0x1C. Levels by the metric with
@@ -1487,7 +1500,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         ++used[L];
         int lod = fullDetail ? 3 : L;
         if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
-        m.drawPlayer(*it.p, it.slot, lod, it.metric);
+        m.drawPlayer(*it.p, it.slot, lod, it.metric, s.card);
     }
     if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 0); // 3darrow after the players (0x412CCC)
     m.drawBall(s.ball, cam, camYaw16);

@@ -94,7 +94,7 @@ void animOf(const sim::World& w, int pid, const ClipMap& clips, pr::PlayerView& 
     v.bodyScale = pid == sim::kReferee || !ctl.f50 ? 0x10000 : ctl.rateScale;
     sim::AnimPose pose;
     for (int k = 0; k < 2; ++k) {
-        sim::Anim_renderPose(w, pid, k == 1, pose);
+        v.handFlags = sim::Anim_renderPose(w, pid, k == 1, pose);
         v.pose[std::size_t(k)] = pr::toExePose(pose);
     }
     v.hasPose = true;
@@ -198,6 +198,7 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
     s.ball.heading = float(w.ball.heading & 0x3FF);
     s.possessor = w.ball.possessor; // 0x669254 (Cam_getPossessor 0x4C2E50)
     s.phase = w.match.phase;        // DAT_0065F22C (camera kick-off lead gate)
+    s.card = w.match.card;          // DAT_0065E01C (referee card colour)
     s.dir = directorViewOf(w);
     // HUD (HUD_drawScoreClock 0x4379FC): score 0x65E050, game time 0x437BF8, half 0x65F224.
     s.hud.score = {w.match.score[0], w.match.score[1]};

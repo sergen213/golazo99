@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.3.6 — 2026-11-27
+
+### Fixed
+- **The referee's card was never in his hand**: bookings showed the card popup but the referee raised an
+  empty fist. The card (a flat yellow or red quad on the lower arm, as in the original) now appears while
+  the booking animation holds it, live and in replays.
+
 ## 0.3.5 — 2026-11-27
 
 ### Added

@@ -138,6 +138,7 @@ MatchSnapshot snapshotOfRecord(const ReplayRecord& a, const ReplayRecord& b, int
     const auto anim = [&](std::size_t o, PlayerView& v) {
         v.hasPose = animData != nullptr;
         if (animData) v.pose[0] = v.pose[1] = toExePose(recordPose(scratch, *animData, a, b, o, interp, alpha16, v.bodyScale));
+        v.handFlags = std::int32_t((interp ? b : a).u32(o + 4)) >> 16; // 0x504A18 / 0x504BBC return (0x504BBC: record b)
         const RecordAnim d = decodeRecordAnim(a, o);
         v.clip = 0, v.clipTime = 0, v.mirror = false;
         if (d.kind == 0) return;
