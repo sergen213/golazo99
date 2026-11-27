@@ -111,8 +111,8 @@ character, case-insensitive). Sections apply in file order; later ones win. Only
 | `lit` | `false` draws the texture without lighting |
 
 Names the match uses besides the stadium data: players use mesh `player` and their kit texture tags (`hifa`,
-`harm`, `hulg`, …); the ball sprite is texture and mesh `ball` (unlit by default: the frames carry their own
-shading); the enhanced pitch lines are `lines`; goals `net`, corner flags `cflag`, planar shadows `shadow` /
+`harm`, `hulg`, …); the 3D ball (lit matches draw a truncated-icosahedron ball in the B08_90 colours instead of
+the 1998 sprite) is texture and mesh `ball` (roughness 0.45, specular 0.05 by default); the enhanced pitch lines are `lines`; goals `net`, corner flags `cflag`, planar shadows `shadow` /
 `netshado`. The sky gradient, HUD markers, aiming arrows and planar shadow decals are always unlit.
 
 Built-in material sections: `adboards` (glossier advertising boards), `floodlight_glow` (night: the stadium

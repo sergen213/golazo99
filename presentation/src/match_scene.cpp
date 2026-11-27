@@ -24,6 +24,7 @@
 #include <cstring>
 #include <format>
 #include <numbers>
+#include <numeric>
 #include <stdexcept>
 #include <unordered_map>
 
@@ -230,6 +231,12 @@ struct MatchScene::Impl {
     std::size_t shadowCount = 0;
     MeshId ballSphere = 0;
     void setupShadows(); // load time: the ball's shadow-caster sphere
+    // Enhanced lit matches: a real 3D ball (truncated icosahedron panels in the B08_90 colours) rolling
+    // with the ball's travel instead of the 1998 billboard frames.
+    MeshId ball3d = 0;
+    TextureId ballPanels = 0;
+    glm::mat4 ballSpin{1.0f}, lastBallModel{1.0f};
+    void setupBall3d();
     void fitShadows(const render::Camera& cam); // per frame: shadowLights fitted to the visible pitch
     std::array<glm::vec3, render::ShadowLight::kMax> shadowEyes{}; // per frame: where each shadow map looks from
 
@@ -401,7 +408,7 @@ void MatchScene::Impl::restyle() {
         for (std::size_t k = 0; k < mats.size(); ++k) applyMaterial(R, trimTag(mats[k].texture), "player", playerLook[l][k]);
     }
     ballLook = Material{};
-    ballLook.lit = false; // the sprite frames carry their own shading
+    ballLook.roughness = 0.45f, ballLook.specular = 0.05f; // the 3D ball's leather
     applyMaterial(R, "ball", "ball", ballLook);
     linesLook = Material{};
     applyMaterial(R, "lines", "lines", linesLook);
@@ -469,6 +476,66 @@ void MatchScene::Impl::setupShadows() {
     for (glm::vec3 p : v) mesh.vertices.push_back({p, p});
     mesh.indices = std::move(sub);
     ballSphere = r.createMesh(mesh, "enhanced:ball-sphere");
+}
+
+void MatchScene::Impl::setupBall3d() {
+    // Panel colours: navy pentagons (#1C1A6E, the sprite's dominant colour) and white hexagons, as two texel
+    // halves so the lit path's vertex-colour baked-light mix doesn't wash them out.
+    Image tex{16, 8, std::vector<std::uint8_t>(16 * 8 * 4)};
+    for (std::uint32_t y = 0; y < 8; ++y)
+        for (std::uint32_t x = 0; x < 16; ++x) {
+            std::uint8_t* p = &tex.rgba[(y * 16 + x) * 4];
+            const bool navy = x >= 8;
+            p[0] = navy ? 0x1C : 0xEE, p[1] = navy ? 0x1A : 0xEE, p[2] = navy ? 0x6E : 0xEE, p[3] = 255;
+        }
+    ballPanels = texture(tex, render::Wrap::Clamp, "enhanced:ball-panels");
+
+    // Truncated icosahedron: points at 1/3 and 2/3 of every icosahedron edge; a pentagon around each
+    // icosahedron vertex, a hexagon per icosahedron face. Each face is fanned from its centre and subdivided
+    // on the sphere, with its own vertices (crisp panel borders) and the sphere normal (smooth shading).
+    const float t = (1.0f + std::sqrt(5.0f)) / 2.0f;
+    std::vector<glm::vec3> ico;
+    for (glm::vec3 p : {glm::vec3(-1, t, 0), {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t}, {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1},
+                        {-t, 0, -1}, {-t, 0, 1}})
+        ico.push_back(glm::normalize(p));
+    const std::array<std::uint32_t, 60> faces{0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+                                              3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+    auto third = [&](std::uint32_t a, std::uint32_t b) { return glm::mix(ico[a], ico[b], 1.0f / 3.0f); };
+    render::MeshData mesh;
+    auto addFace = [&](std::vector<glm::vec3> poly, glm::vec2 uv) {
+        const glm::vec3 c = glm::normalize(std::accumulate(poly.begin(), poly.end(), glm::vec3(0)));
+        // Order the polygon counter-clockwise seen from outside.
+        const glm::vec3 ax = glm::normalize(poly[0] - c * glm::dot(poly[0], c)), ay = glm::cross(c, ax);
+        std::ranges::sort(poly, {}, [&](glm::vec3 p) { return std::atan2(glm::dot(p, ay), glm::dot(p, ax)); });
+        constexpr int kN = 6; // subdivisions per fan triangle edge
+        for (std::size_t e = 0; e < poly.size(); ++e) {
+            const glm::vec3 a = c, b = poly[e], d = poly[(e + 1) % poly.size()];
+            const auto base = std::uint32_t(mesh.vertices.size());
+            for (int i = 0; i <= kN; ++i)
+                for (int j = 0; j <= kN - i; ++j) {
+                    const glm::vec3 n = glm::normalize(a + (b - a) * (float(i) / kN) + (d - a) * (float(j) / kN));
+                    mesh.vertices.push_back({n, n, uv});
+                }
+            auto at = [&](int i, int j) { return base + std::uint32_t(i * (kN + 1) - i * (i - 1) / 2 + j); };
+            for (int i = 0; i < kN; ++i)
+                for (int j = 0; j < kN - i; ++j) {
+                    mesh.indices.insert(mesh.indices.end(), {at(i, j), at(i + 1, j), at(i, j + 1)});
+                    if (j + 1 < kN - i) mesh.indices.insert(mesh.indices.end(), {at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)});
+                }
+        }
+    };
+    for (std::uint32_t v = 0; v < 12; ++v) {
+        std::vector<glm::vec3> poly;
+        for (std::size_t f = 0; f < faces.size(); f += 3)
+            for (int k = 0; k < 3; ++k)
+                if (faces[f + k] == v) poly.push_back(third(v, faces[f + (k + 1) % 3]));
+        addFace(std::move(poly), {0.75f, 0.5f});
+    }
+    for (std::size_t f = 0; f < faces.size(); f += 3) {
+        const std::uint32_t a = faces[f], b = faces[f + 1], c = faces[f + 2];
+        addFace({third(a, b), third(b, a), third(b, c), third(c, b), third(c, a), third(a, c)}, {0.25f, 0.5f});
+    }
+    ball3d = r.createMesh(mesh, "enhanced:ball-3d");
 }
 
 void MatchScene::Impl::loadStadium() {
@@ -1167,15 +1234,32 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
     std::uint8_t fr = exe::kBallFrame[std::clamp(b.rollPhase, 0, 3)][oct];
     glm::vec4 uv = (fr & 0x80) ? glm::vec4{1, 0, 0, 1} : glm::vec4{0, 0, 1, 1};
     std::uint32_t col = argbToRgba(rp.lerp(0x24, brightness({b.pos.x, b.pos.z})));
+    if (litFrame) {
+        // 3D ball, sized like the 1998 sprite (which grows with distance to stay readable); spins about the
+        // horizontal axis across its travel by the distance rolled.
+        const float radius = half * 0.75f;
+        const glm::vec3 c = b.pos + glm::vec3(0, radius, 0);
+        const bool keep = keepHistory(lastBallSeen);
+        if (keep) {
+            const glm::vec2 d{c.x - lastBall.x, c.z - lastBall.z};
+            const float dist = glm::length(d);
+            if (dist > 1e-4f && dist < 200.0f) // larger jumps are teleports (restarts), not rolling
+                ballSpin = glm::rotate(glm::mat4(1.0f), dist / radius, glm::cross(glm::vec3(0, 1, 0), glm::vec3(d.x, 0, d.y) / dist)) * ballSpin;
+        }
+        Material bm{ballPanels};
+        bm.roughness = ballLook.roughness, bm.specular = ballLook.specular, bm.emissive = ballLook.emissive, bm.lit = ballLook.lit;
+        bm.receiveShadow = true;
+        render::DrawItem d{.mesh = ball3d, .material = bm, .model = glm::scale(glm::translate(glm::mat4(1.0f), c), glm::vec3(radius)) * ballSpin};
+        d.prevModel = keep ? lastBallModel : d.model;
+        d.shadow = render::DrawItem::kCastShadow;
+        lastBall = c, lastBallSeen = frameNo, lastBallModel = d.model;
+        draws.push_back(d);
+        return;
+    }
     if (shadowCount) { // enhanced: an invisible sphere casts a real shadow (follows the ball's height and the lights)
         Material sm{white};
         const glm::vec3 c = b.pos + glm::vec3(0, lift, 0);
         render::DrawItem d{.mesh = ballSphere, .material = sm, .model = glm::scale(glm::translate(glm::mat4(1.0f), c), glm::vec3(half * 0.8f))};
-        if (litFrame) {
-            const glm::vec3 pc = keepHistory(lastBallSeen) ? lastBall : c;
-            d.prevModel = glm::scale(glm::translate(glm::mat4(1.0f), pc), glm::vec3(half * 0.8f));
-            lastBall = c, lastBallSeen = frameNo;
-        }
         d.shadow = render::DrawItem::kCastShadow | render::DrawItem::kShadowOnly;
         draws.push_back(d);
     } else {
@@ -1196,7 +1280,6 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
     Material bm{ball[fr & 0x0F], render::Blend::Alpha};
     bm.alphaCutoff = kAlphaTest;
     bm.doubleSided = true;
-    if (litFrame) bm.roughness = ballLook.roughness, bm.specular = ballLook.specular, bm.emissive = ballLook.emissive, bm.lit = ballLook.lit;
     world.billboard(bm, b.pos + glm::vec3(0, lift, 0), {half, half}, right, up, uv, col);
 }
 
@@ -1538,6 +1621,7 @@ MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSet
     m.loadHud();
     m.loadWeather();
     m.setupShadows();
+    m.setupBall3d();
     m.staticBase.clear(), m.glowBase.clear();
     for (const auto& d : m.statics) m.staticBase.push_back(d.material);
     for (const auto& d : m.glows) m.glowBase.push_back(d.material);
