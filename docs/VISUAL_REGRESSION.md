@@ -112,6 +112,18 @@ Kick-off ball screen position (blue ball pixels, 640x480): action/end/stadium/sh
 233–235), native (318–319, 233–236), i.e. within 2 px (before: +64…+152 px off). The edge-correlation framing
 fit now reports 1.000 / +0 / +0 for every camera (ncc 0.46–0.71, before 0.17–0.22).
 
+**Kick-off line-up (re-baselined 2026-11-28, Presentation3; golden match_* all 9 entries).** The match-demo
+assumed 4-4-2 for both sides; AC Milan plays 3-4-3, so its back line and forwards sat off the original capture
+(cam_5_stadium overlay: pitch lines and centre circle coincide, players did not). `app/match_demo.cpp` now uses
+the ported simulation's settled kick-off positions/facings (`--scene match --seed 1`, tick 600:
+Formation_kickoffSlotPosition 0x4CFA18 per team formation, kick-off pair at their State180/State181 targets).
+Reference report (PSNR dB / SSIM, before → after): tele 23.81/0.711 → 23.79/0.711, sideline 22.11/0.739 →
+23.74/0.752, action 22.91/0.764 → 24.03/0.777, end 22.99/0.785 → 24.95/0.800, stadium 22.73/0.770 →
+23.37/0.779, shoulder 21.15/0.715 → 21.83/0.726, ball 18.14/0.670 → 18.69/0.689, tower 25.17/0.736 →
+25.34/0.738. Golden grid deltas of the change: sideline 20.4, end 16.9, shoulder 15.1, ball 14.0, tele /
+tele_enhanced_wide 8.8, stadium 8.5, action 6.9, tower 2.8. The match-demo does not run the simulation, so
+`simulation/` edits cannot move these entries.
+
 1. **Kick-off look-at — fixed.** The exe applies no possession lead while a kick-off waits: on director event
    0x14 with restart type 0 the exe queues camera mode 19 (0x467268 → 0x4672C4), whose init 0x48C334 sets the
    lead gate 0x589EA0 = frame + 60 (0x48C37D); `FollowCam_computeLookat` 0x4C30D8 skips the lead until the frame

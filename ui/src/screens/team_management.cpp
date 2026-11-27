@@ -153,6 +153,13 @@ bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
 // Attribute columns of TMSTART (0x586640: runtime slot, long name, short name); values are slot + 1 (0x4914B4).
 constexpr int kAttrCols[11][3] = {{12, 2261, 2262}, {10, 2213, 2199}, {11, 2207, 2198}, {0, 229, 229}, {13, 2357, 2364}, {7, 1159, 1156},
                                   {4, 380, 346}, {1, 264, 264}, {6, 953, 954}, {5, 642, 642}, {14, 261, 261}};
+// 0x4914B4 row: the 11 attribute values of player `id` ("%d" 0x570C48 of slot + 1, table order) for the NUMITEMSH 11
+// grids (TMTRANFR LAT1 / LAT2, TMSTART LST3, TMKICKRS LAT1).
+void attrRow(const Game& g, Screen::ListModel& v, std::uint16_t id) {
+    auto pi = g.data.playerIndex(id);
+    for (const auto& c : kAttrCols)
+        v.add({pi == std::size_t(-1) ? std::string() : std::to_string(g.data.db.players[pi].attributes[std::size_t(c[0])] + 1)});
+}
 // ---- TMTRANFR 0x4EE12C: club-to-club transfers (checks 0x52D084, confirm 0x4EEB00) -------------------------
 std::size_t g_otherTeam = 1;
 // 0x4A68BC: money in the display currency of language `lang` (16.16 factor, rounded).
@@ -178,18 +185,16 @@ void paintSquad(FrontEnd& fe, const char* list, const char* bank, const char* la
         std::string pos = rec->position < 17 ? g.data.string(std::size_t(kPosName[rec->position])) : std::string();
         l.add({name, pos, std::to_string(money(rec->value, lang))});
     }
-    // 0x4EEE1C / 0x4EEE50 -> 0x4914B4 (EBX 1): LAT1 / LAT2 hold the 11 attribute values (slot + 1, table 0x586640) per
-    // player, scrolled sideways with ATTR by ARR1 / ARR2 (OMLIST_CURLEFT / CURRIGHT). shortcut: the port's lists have no
-    // NUMITEMSH grid, so the list holds the ATTR column only, aligned with the squad list's scroll.
-    const int col = std::clamp(s.list("ATTR").selected, 0, 10);
+    // 0x4EEE1C / 0x4EEE50 -> 0x4914B4 (EBX 1): LAT1 / LAT2 get the 11 attribute values (slot + 1, "%d" 0x570C48, table
+    // 0x586640 order) of every squad player into their NUMITEMSH 11 grid; the cursor keeps its column (GETSELECTED
+    // % NUMITEMSH, set back on item 0's row), so ARR1 / ARR2 (OMLIST_CURLEFT / CURRIGHT to ATTR, LAT1, LAT2) scroll
+    // the one visible column sideways.
     auto& v = s.list(lat);
+    const int col = v.selected % 11;
     v.reset();
-    for (auto p : gameplay::squad(g, team)) {
-        if (!gameplay::playerRecord(g, p)) continue;
-        auto pi = g.data.playerIndex(p);
-        v.add({pi == std::size_t(-1) ? std::string() : std::to_string(g.data.db.players[pi].attributes[std::size_t(kAttrCols[col][0])] + 1)});
-    }
-    v.selected = l.selected, v.top = l.top;
+    for (auto p : gameplay::squad(g, team))
+        if (gameplay::playerRecord(g, p)) attrRow(g, v, p);
+    v.selected = v.top = col; // OMLIST_SETSELECTED 0x74 on row 0
     // 0x4EE684: BNK3 / BNK4 = FCLG 0xA43 ("£%s") of "%d" bankroll (+0x38) via 0x4A68BC.
     std::string fmt = g.data.string(0xA43), amount = std::to_string(money(gameplay::bankroll(g, team), lang));
     if (auto at = fmt.find("%s"); at != std::string::npos) fmt.replace(at, 2, amount);
@@ -266,9 +271,22 @@ bool tmTransfer(FrontEnd& fe, const ScreenMsg& m) {
         return true;
     case SM_BUTTON_UP: dragDrop(fe); return false; // 0x4EE2C1: default first, then the drop
     case SM_PROCESS_SELECTION:
-        if (m.from("LST1") || m.from("LST2")) {
+        if (m.from("LST1") || m.from("LST2") || m.from("LAT1") || m.from("LAT2")) {
             if (m.param1 == 0) dragDrop(fe);
-        } else paintTransfers(fe);
+            return true;
+        }
+        { // BTL1..BTR4 only (other senders: 0x4EE16A). 0x4EEDB0: both widgets on one team -> 0x4EEDF0 steps that
+          // picker's team list once more (EBX 1 = 0x7B OMLIST_CURLEFT, 0 = 0x7A CURRIGHT): BTL2 / BTL4 left; BTR2 /
+          // BTR4 and the league steps BTL1..BTR3 right
+            const char* tl = m.from("BTL1") || m.from("BTR1") || m.from("BTL2") || m.from("BTR2") ? "TEAM"
+                             : m.from("BTL3") || m.from("BTR3") || m.from("BTL4") || m.from("BTR4") ? "TEA2" : nullptr;
+            if (!tl) return true;
+            paintTransfers(fe);
+            if (g_tmTeam == g_otherTeam && fe.screen().find(tl) >= 0) {
+                fe.listOp(fe.screen().find(tl), m.from("BTL2") || m.from("BTL4") ? "OMLIST_CURLEFT" : "OMLIST_CURRIGHT");
+                paintTransfers(fe);
+            }
+        }
         return true;
     case SM_FORWARD: case SM_BACKWARD: fe.gotoScreen("TMMENU"); return true;
     case SM_GOTO_SCREEN:
@@ -289,9 +307,11 @@ bool tmTransfer(FrontEnd& fe, const ScreenMsg& m) {
 
 // ---- Sub screens: TMSTART 0x490D0C, TMFORMA 0x49012C, TMSTRATG 0x490980, TMPOSITN 0x48F8C4, TMKICKRS 0x48F054 -----
 
-// Team widget player entries (0x54F770, mode 0): the used slots of the current preset (starters, status 0, +0x40 =
-// slot), then squad players that are neither starters nor subs (status 1), then the subs of block +0x166 (status 2).
-// +0x48 flags: bit 0 injured, bit 2 suspended (rows greyed by 0x4919C0 and refused by 0x491C98).
+// Team widget player entries (0x54F770, mode 0): the used slots of the current preset (starters, +0x44 status 0,
+// +0x40 = slot), then squad players that are not in block +0x166 (status 1), then the 9 players of block +0x166
+// (status 2); +0x40 of statuses 1 / 2 = the player's position byte (club +0x15, national +0x16; 0x54FA8C).
+// +0x48 flags from 0x4A7B10 (0x54FD18 -> 0x54FA43): bit 0 suspended (+0xA), bit 1 injured (+0xB), bit 2 the +9
+// flag (suspension field 7); rows greyed by 0x4919C0 (& 7), swaps refused by 0x491C98 (& 5).
 struct TmPlayer {
     std::uint16_t id = 0;
     int status = 0, slot = -1;
@@ -316,11 +336,17 @@ std::vector<TmPlayer> tmPlayers(const Game& g) {
         if (rd16(o)) out.push_back({rd16(o), 2});
     for (auto& p : out) {
         auto st = g.competition.playerStats(p.id);
-        p.flags = (st.injuryGames > 0 ? 1u : 0u) | (st.suspended ? 4u : 0u);
+        p.flags = (st.suspended ? 1u : 0u) | (st.injuryGames ? 2u : 0u) | (st.suspended == 7 ? 4u : 0u);
     }
     return out;
 }
 std::string tmName(const Game& g, std::uint16_t id) { return g.data.playerName(g.data.playerIndex(id)); }
+// "%c." initial (runtime +0x3A when set and not ' ', 0x570C28 / 0x570B88) + name (+0x28), as the row callbacks build it.
+std::string tmInitialName(const Game& g, std::uint16_t id) {
+    auto rec = gameplay::playerRecord(g, id);
+    const char initial = rec ? char(rec->raw[4] >> 20 & 0xFF) : 0;
+    return (initial && initial != ' ' ? std::format("{}.", initial) : std::string()) + tmName(g, id);
+}
 
 // FELD positions: 0x525918 (default slot 0x592FB4 + line option offset 0x59303C) through 0x525804 (0.001 field
 // units over the FELD rect), plus the slot offset in 1/32 player-shape units (+0x384 = -x * w / 32, +0x388 = y * h / 32).
@@ -426,7 +452,6 @@ void formaRead(FrontEnd& fe) { // 0x48FF3C(EDX 1) -> 0x525A80
     g_tm.setLines(fe.game(), g_lines);
 }
 
-int g_attrCol = 0;
 bool g_pitch = false; // 0x586630
 void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 header (0x49142C) and LST3 grid (0x4914B4)
     Screen& s = fe.screen();
@@ -441,42 +466,57 @@ void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 hea
     for (const auto& p : ps) {
         auto pi = g.data.playerIndex(p.id);
         auto info = gameplay::playerSetupInfo(g, p.id);
-        int pos = club ? info.clubPosition : info.natPosition;
+        // +0x40: the slot for starters, else the position byte; names via 0x48F64C (table 0x48F600).
+        int pos = p.status == 0 ? p.slot : club ? info.clubPosition : info.natPosition;
         std::string shirt = pi == std::size_t(-1) ? std::string() : std::to_string(g.data.db.players[pi].shirtNumber);
-        std::string posName = pos < 17 ? g.data.string(std::size_t(kPosName[pos])) : std::string();
+        std::string posName = pos >= 0 && pos < 17 ? g.data.string(std::size_t(kPosName[pos])) : std::string();
         if (fe.currentName() == "TMSTART") {
-            // [inferred] status column: Injured 0x4B6 / Suspended 0x90E / Substitute 0x900 / Reserve 0x78F.
-            int st = (p.flags & 1) ? 0x4B6 : (p.flags & 4) ? 0x90E : p.status == 2 ? 0x900 : p.status == 1 ? 0x78F : -1;
-            l.add({shirt, tmName(g, p.id), posName, "", st < 0 ? std::string() : g.data.string(std::size_t(st)), "", ""});
-        } else if (fe.currentName() == "TMPOSITN") l.add({"", shirt, tmName(g, p.id), posName});
-        else l.add({shirt, tmName(g, p.id), posName, ""});
+            // Row callback 0x491154: "%d;%s%s;%s;%s;%s;%s%s" (0x570C2C) = shirt, initial + name, position, status text
+            // (flags & 2 Injured 0x4B6, & 5 Suspended 0x90E, else table 0x5866C4[status]: Playing 0x6F9 / Substitute
+            // 0x900 / Reserve 0x78F), the card object names "YE%.2d" / "RE%.2d" (0x570C18) or "NULL" for the %o
+            // columns, then ";FA%.2d" only in the in-game context (0x586548; the front end passes 0, so empty).
+            // YE<row> is shown when +0x4C (yellow cards % 2 in competition types 0x11..0x14, 0x54FD87; else 0) is
+            // set, RE<row> when +0x50 (suspension field +0xA) is; OM_SHOW 0x35 / OM_HIDE 0x36 via 0x4910A8 ids.
+            static constexpr int kStatus[3] = {0x6F9, 0x900, 0x78F};
+            const int row = l.size();
+            const int st = (p.flags & 2) ? 0x4B6 : (p.flags & 5) ? 0x90E : kStatus[std::clamp(p.status, 0, 2)];
+            const auto ss = g.competition.playerStats(p.id);
+            const std::uint8_t ct = g.competition.active() ? g.competition.type() : 0;
+            const bool ye = ct >= 0x11 && ct <= 0x14 && ss.yellow % 2, re = ss.suspended != 0;
+            const std::string yn = std::format("YE{:02}", row), rn = std::format("RE{:02}", row);
+            if (s.find(yn) >= 0) s.show(yn, ye);
+            if (s.find(rn) >= 0) s.show(rn, re);
+            l.add({shirt, tmInitialName(g, p.id), posName, g.data.string(std::size_t(st)), ye ? yn : "NULL", re ? rn : "NULL"});
+        } else if (fe.currentName() == "TMPOSITN") {
+            // Row callback 0x48F670: only starters (+0x44 0) off slot 0 (+0x40 != 0) get a row, "%d;%s%s;%s"
+            // (0x570B8C) = shirt, initial + name, slot position name. LST1 has no Format, so the list draws no text.
+            if (p.status != 0 || p.slot == 0) continue;
+            l.add({"", shirt, tmInitialName(g, p.id), posName});
+        } else l.add({shirt, tmName(g, p.id), posName, ""});
         if (fe.currentName() == "TMSTART" && (p.flags & 7)) l.status.back() |= 4; // 0x4919C0 -> 0x4915C4(status 4)
     }
     l.selected = std::clamp(keep, 0, std::max(0, l.size() - 1));
-    if (fe.currentName() == "TMKICKRS") { // ATTR column names, LAT1 the chosen attribute per player (0x4914B4 EBX 1)
+    // OMLIST_RESETITEMS (0x513EB4) keeps the scroll position and cursor of the NUMITEMSH 11 grids, which only
+    // OMSBAR_SCROLLLEFT / SCROLLRIGHT (ARR1 / ARR2, AR01 / AR02) move sideways.
+    auto grid = [&](const char* name) {
+        auto& v = s.list(name);
+        const int top = v.top, sel = v.selected;
+        v.reset();
+        for (const auto& p : ps) attrRow(g, v, p.id);
+        v.top = std::clamp(top, 0, std::max(0, v.size() - 1)), v.selected = std::clamp(sel, 0, std::max(0, v.size() - 1));
+    };
+    if (fe.currentName() == "TMKICKRS") { // ATTR column names, LAT1 the 11-value grid (0x4914B4)
         auto& at = s.list("ATTR");
         if (at.size() == 0)
             for (const auto& c : kAttrCols) at.add({g.data.string(std::size_t(c[1]))});
-        int col = std::clamp(at.selected, 0, 10);
-        auto& v = s.list("LAT1");
-        v.reset();
-        for (const auto& p : ps) {
-            auto pi = g.data.playerIndex(p.id);
-            v.add({pi == std::size_t(-1) ? std::string() : std::to_string(g.data.db.players[pi].attributes[std::size_t(kAttrCols[col][0])] + 1)});
-        }
+        grid("LAT1");
     }
     if (fe.currentName() != "TMSTART") return;
-    // LST2 / LST3 show 4 of the 11 columns (NumColumns 4); AR01 / AR02 scroll them (OMSBAR_SCROLLRIGHT/LEFT).
+    // 0x49142C: LST2 = the 11 short attribute names, LST3 the 11-value grid (NUMITEMSH 11, NumColumns 3).
     auto& h = s.list("LST2");
-    h.reset();
-    for (int c = g_attrCol; c < g_attrCol + 4; ++c) h.add({g.data.string(std::size_t(kAttrCols[c][2]))});
-    auto& a = s.list("LST3");
-    a.reset();
-    for (const auto& p : ps) {
-        auto pi = g.data.playerIndex(p.id);
-        for (int c = g_attrCol; c < g_attrCol + 4; ++c)
-            a.add({pi == std::size_t(-1) ? std::string() : std::to_string(g.data.db.players[pi].attributes[std::size_t(kAttrCols[c][0])] + 1)});
-    }
+    if (h.size() == 0)
+        for (const auto& c : kAttrCols) h.add({g.data.string(std::size_t(c[2]))});
+    grid("LST3");
 }
 // 0x4917E0: ICON toggles the pitch (FELD) and the attribute grid.
 void startView(FrontEnd& fe, bool pitch) {
@@ -486,7 +526,7 @@ void startView(FrontEnd& fe, bool pitch) {
 }
 
 // TMSTART pick/swap (0x491A60 / 0x491B70 / 0x491C98 / 0x491ECC): first pick marks a row, picking it again clears,
-// a second row swaps the two players (0x525FD8) unless one is injured/suspended or both are subs / both reserves.
+// a second row swaps the two players (0x525FD8) unless one is suspended (flags & 5) or both share status 1 / 2.
 int g_pick = -1;
 void startPick(FrontEnd& fe, int row) {
     Game& g = fe.game();
@@ -583,8 +623,8 @@ bool tmSub(FrontEnd& fe, const ScreenMsg& m) {
                 for (int k : kOpt[l]) opt.add({g.data.string(k == 0 ? 0x3BD : k == 1 ? 0x2DE : 0x915)});
             }
         }
-        if (name == "TMSTART") { // card shapes YE<n>/RE<n>: per-row placement for booked players (0x4917E0) not ported; hidden
-            g_attrCol = 0, g_pitch = false, startView(fe, false);
+        if (name == "TMSTART") { // card objects YE<n> / RE<n> start hidden; the row callback 0x491154 shows booked rows
+            g_pitch = false, startView(fe, false);
             for (const auto& o : s.layout().objects)
                 if ((o.name.starts_with("YE") || o.name.starts_with("RE")) && o.name.size() == 4) s.show(o.name, false);
         }
@@ -608,8 +648,14 @@ bool tmSub(FrontEnd& fe, const ScreenMsg& m) {
             g_tm.setMentality(g_tm.mentality(g_preset) + (m.from("BUT1") ? 1 : -1));
             repaint();
         } else if (name == "TMSTART" && (m.from("LST1") || m.from("LST3"))) startPick(fe, m.from("LST3") ? s.list("LST3").selected / 11 : s.list("LST1").selected);
-        else if (name == "TMPOSITN" && m.from("LST1")) g_fieldHilite = s.list("LST1").selected, repaint(); // 0x48FBB0
-        else if (name == "TMSTART" && (m.from("AR01") || m.from("AR02"))) g_attrCol = std::clamp(g_attrCol + (m.from("AR01") ? 1 : -1), 0, 7), fillPlayers(fe);
+        else if (name == "TMPOSITN" && m.from("LST1")) { // 0x48FBB0: the selected row's entry (rows skip non-starters / slot 0)
+            auto ps = tmPlayers(fe.game());
+            int row = s.list("LST1").selected;
+            g_fieldHilite = -1;
+            for (int i = 0; i < int(ps.size()); ++i)
+                if (ps[std::size_t(i)].status == 0 && ps[std::size_t(i)].slot != 0 && row-- == 0) { g_fieldHilite = i; break; }
+            repaint();
+        }
         else if (name == "TMSTART" && m.from("ICON")) g_pitch = !g_pitch, startView(fe, g_pitch);
         else if (name == "TMKICKRS" && (m.from("ARR1") || m.from("ARR2") || m.from("ATTR"))) fillPlayers(fe);
         else if (name == "TMKICKRS") kickPick(fe, m);

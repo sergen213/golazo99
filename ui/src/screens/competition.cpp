@@ -953,50 +953,245 @@ bool fixtures(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
-// ---- results 0x4FDC04 / 0x4FD534: played matches (TM02 dates, TM03 "home;score;away") ------------------------
-bool results(FrontEnd& fe, const ScreenMsg& m) {
-    Game& g = fe.game();
-    if (m.id == SM_INIT) {
-        Screen& s = fe.screen();
-        if (s.find("TM03") < 0) return false;
-        auto& dates = s.list("TM02");
-        auto& rows = s.list("TM03");
-        dates.reset(), rows.reset();
-        for (const auto& mt : g.competition.matchesInDateOrder())
-            if (mt.played) {
-                dates.add({std::format("{:2d}. {}", mt.day, fclg(fe, kMonths[mt.month % 12]))});
-                rows.add({teamName(g, mt.home), std::format("{}-{}", mt.homeGoals, mt.awayGoals), teamName(g, mt.away)});
-            }
-        return false;
+// ---- results cross tables: SRESULTS 0x4FDC04 (builder 0x4FDD38) / ERESULTS 0x4FD534 (builder 0x4FD74C) -----------
+// Exe items are ';'-separated column strings (the list's FORMAT columns).
+std::vector<std::string> fields(std::string_view s) {
+    std::vector<std::string> out;
+    for (std::size_t p = 0;;) {
+        const auto q = s.find(';', p);
+        out.emplace_back(s.substr(p, q == std::string_view::npos ? std::string_view::npos : q - p));
+        if (q == std::string_view::npos) return out;
+        p = q + 1;
     }
-    if (m.id == SM_BACKWARD || (m.id == SM_GOTO_SCREEN && (m.from("IC02") || m.from("IC03")))) { fe.back(); return true; }
-    if (m.id == SM_GOTO_SCREEN && m.from("IC01")) { quitDialog(fe); return true; }
-    if (m.id == SM_DIALOG_RETURN) return quitReturn(fe, m);
-    return m.id == SM_FORWARD ? (fe.back(), true) : false;
+}
+// One cell (0x4AB36C played byte, 0x4AB454 goals): "%d-%d;" (0x575A14 / 0x575A44) or "-----;" (0x575A1C / 0x575A4C).
+std::string resultCell(const gameplay::Competition::ResultsTable::Cell& c) {
+    return c.played ? std::format("{}-{};", c.first, c.second) : std::string("-----;");
+}
+// Column label of team row r: "T1".."T9" ("T0" 0x575A30 / 0x5759F4 with the digit patched), then "%d" (SRESULTS
+// 0x575A3C) or "10" (ERESULTS 0x5759F8, its ten columns TM01..TM10).
+std::string resultLabel(int r, bool eresults) {
+    if (r < 9) return std::format("T{}", char('1' + r));
+    return eresults ? std::string("10") : std::format("{}", r + 1);
 }
 
-// ---- charts 0x4F0564 / 0x4EF594: top scorers and cards from table 8 --------------------------------------
-bool charts(FrontEnd& fe, const ScreenMsg& m) {
+void buildSResults(FrontEnd& fe) { // 0x4FDD38
     Game& g = fe.game();
-    if (m.id == SM_INIT) {
-        Screen& s = fe.screen();
-        auto st = g.competition.playerStats();
-        std::ranges::stable_sort(st, [](const auto& a, const auto& b) { return a.goals > b.goals; });
-        for (const char* n : {"NMBR", "PLY1", "TEM1", "GOL2", "YCRD", "RCRD"})
-            if (s.find(n) >= 0) s.list(n).reset();
-        int k = 0;
-        for (const auto& p : st) {
-            auto pi = g.data.playerIndex(p.player);
-            if (s.find("NMBR") >= 0) s.list("NMBR").add({std::to_string(++k)});
-            if (s.find("PLY1") >= 0) s.list("PLY1").add({pi == std::size_t(-1) ? std::string() : g.data.playerName(pi)});
-            if (s.find("TEM1") >= 0) s.list("TEM1").add({p.team < g.data.db.teams.size() ? shortName(g, g.data.db.teams[p.team].id) : std::string()});
-            if (s.find("GOL2") >= 0) s.list("GOL2").add({std::to_string(p.goals)});
-            if (s.find("YCRD") >= 0) s.list("YCRD").add({std::to_string(p.yellow)});
-            if (s.find("RCRD") >= 0) s.list("RCRD").add({std::to_string(p.redCards)});
+    Screen& s = fe.screen();
+    if (s.find("TM01") < 0 || s.find("TM02") < 0 || s.find("TM03") < 0) return;
+    const auto t = g.competition.resultsTable(g, 0);
+    auto& tm1 = s.list("TM01");
+    auto& tm2 = s.list("TM02");
+    auto& tm3 = s.list("TM03");
+    tm3.itemsH = t.count, tm3.reset(); // OMLIST_SETNUMITEMSV count * legs, SETNUMITEMSH count, RESETITEMS
+    tm2.reset();                        // SETNUMITEMSV count * legs
+    tm1.itemsH = t.count, tm1.reset();  // SETNUMITEMSH count
+    for (int r = 0; r < t.count; ++r)
+        for (int leg = 0; leg < t.legs; ++leg) {
+            if (leg == 0) {
+                const std::string colour = t.human[std::size_t(r)] ? "{c2}" : ""; // 0x575A34 for 0x4AAF6C teams
+                tm2.add(fields(colour + shortName(g, t.teams[std::size_t(r)])));
+                tm1.add(fields(colour + resultLabel(r, false)));
+            } else tm2.add(fields(" ")); // 0x575A40
+            for (int c = 0; c < t.count; ++c) tm3.add(fields(resultCell(t.cell(leg, r, c))));
         }
+}
+
+int g_eresultsGroup = 0; // [0x679914]
+void buildEResults(FrontEnd& fe) { // 0x4FD74C(group)
+    Game& g = fe.game();
+    Screen& s = fe.screen();
+    if (s.find("TEAM") < 0) return;
+    const auto t = g.competition.resultsTable(g, g_eresultsGroup);
+    auto& team = s.list("TEAM");
+    team.reset();
+    for (int r = 0; r < t.count; ++r)
+        for (int leg = 0; leg < t.legs; ++leg) {
+            std::string row;
+            if (leg == 0) {
+                const bool human = t.human[std::size_t(r)];
+                if (human) row = "{c2}"; // 0x5759FC
+                // 0x4FDB9C: OMTEXT_SETTEXT "T<n>" on TM0<n> ("TM10" / "10" for the tenth), colour 2 for a human team
+                const std::string obj = r < 9 ? std::format("TM0{}", char('1' + r)) : std::string("TM10");
+                if (s.find(obj) >= 0) {
+                    s.setText(obj, resultLabel(r, true));
+                    if (human) s.setTextColour(obj, 2);
+                }
+                row += shortName(g, t.teams[std::size_t(r)]) + ";{c4} ;"; // record +0x26, 0x575A04
+            } else row = "; ; "; // 0x575A0C
+            for (int c = 0; c < t.count; ++c) row += resultCell(t.cell(leg, r, c));
+            team.add(fields(row));
+        }
+}
+
+bool results(FrontEnd& fe, const ScreenMsg& m) {
+    const bool e = fe.currentName() == "ERESULTS";
+    switch (m.id) {
+    case SM_INIT: {
+        Screen& s = fe.screen();
+        s.show("IL01", false), s.show("IL03", false); // 0x4FD704 / 0x4FDCF0
+        if (!e) {
+            buildSResults(fe);
+            return false;
+        }
+        g_eresultsGroup = 0;
+        if (s.find("GRUP") >= 0) { // 0x4FD6B4: FCLG 0x3FA / 0x3FB
+            auto& l = s.list("GRUP");
+            l.reset();
+            l.add({fclg(fe, 0x3FA)}), l.add({fclg(fe, 0x3FB)});
+        }
+        buildEResults(fe);
         return false;
     }
-    return results(fe, m);
+    case SM_FORWARD:
+    case SM_BACKWARD: fe.back(); return true; // 0x45B5C8
+    case SM_PROCESS_SELECTION: // ERESULTS AR03 / ARO4: the other group (0x4FD5A4)
+        if (e && (m.from("AR03") || m.from("ARO4"))) {
+            g_eresultsGroup = g_eresultsGroup != 0 ? 0 : 1;
+            buildEResults(fe);
+        }
+        return true;
+    case SM_PROCESS_HIGHLIGHT: return true;
+    case SM_GOTO_SCREEN:
+        if (m.from("IC01")) quitDialog(fe); // 0x487650
+        else if (m.from("IC03")) fe.back();
+        return true;
+    case SM_DIALOG_RETURN: return quitReturn(fe, m);
+    default: return false;
+    }
+}
+
+// ---- charts EPCHART 0x4EF594 / SPCHARTS 0x4F0564: top scorers / bookings of the league or one team ----------------
+// LEAG 0 = whole competition (EPCHART: league 0xC5, SPCHARTS: the stage teams), 1 = the TEAM list's team; GLTX 0 =
+// goals, 1 = cards. Builders: init 0x4EF954 / 0x4F08D0, team list 0x4EFCEC / 0x4F0C68, visibility 0x4EF7F8 /
+// 0x4F0774, labels 0x4EFBA0 / 0x4F0B1C, chart 0x4EFE4C / 0x4F0DC4.
+std::vector<u16> g_chartTeams; // the TEAM list's ids (list 0x5875FC as left by the team-list builder)
+bool chartsDream(FrontEnd& fe) { return fe.currentName() == "EPCHART"; }
+int selected(Screen& s, std::string_view n) { return s.find(n) >= 0 ? s.list(n).selected : 0; } // OMLIST_GETSELECTED 0x75
+
+void chartTeamList(FrontEnd& fe) {
+    Game& g = fe.game();
+    Screen& s = fe.screen();
+    if (s.find("TEAM") < 0) return;
+    auto& l = s.list("TEAM");
+    // EPCHART 0x4AD05C(0xC5) / SPCHARTS 0x4CA8A4, sorted by name 0x4A8FD4
+    g_chartTeams = g.competition.chartTeams(g, chartsDream(fe));
+    int human = -1;
+    for (std::size_t i = 0; i < g_chartTeams.size(); ++i) {
+        const u16 t = g_chartTeams[i];
+        // 0x4ABD90 record: +0x26 short name when the language byte 0x633047 is 3, else the full name +0
+        l.add({g.options[gameplay::opt::Language] == 3 ? shortName(g, t) : teamName(g, t)});
+        if (human < 0 && g.competition.isHuman(g, t)) human = int(i);
+    }
+    l.selected = std::max(human, 0); // OMLIST_SETSELECTED 0x74
+}
+void chartVisibility(FrontEnd& fe) { // TEAM / ALG5 / ALG6 / TMBR shown for LEAG 1 (OM_SHOW 0x35 / OM_HIDE 0x36)
+    Screen& s = fe.screen();
+    const bool team = selected(s, "LEAG") != 0;
+    for (const char* n : {"TEAM", "ALG5", "ALG6", "TMBR"}) s.show(n, team);
+}
+void chartLabels(FrontEnd& fe, bool leag) {
+    Screen& s = fe.screen();
+    if (leag) {
+        if (s.find("TEM2") >= 0) s.setText("TEM2", selected(s, "LEAG") == 0 ? fclg(fe, 0x93D) : std::string());
+    } else if (s.find("REDD") >= 0 && s.find("YELO") >= 0) {
+        const bool cards = selected(s, "GLTX") != 0;
+        s.setText("REDD", fclg(fe, cards ? 0x785 : 0x429));
+        s.setText("YELO", cards ? fclg(fe, 0x9FD) : std::string());
+    }
+}
+void chartBuild(FrontEnd& fe) {
+    Game& g = fe.game();
+    Screen& s = fe.screen();
+    const bool cards = selected(s, "GLTX") == 1, leag = selected(s, "LEAG") == 1;
+    int team = -1;
+    if (leag && s.find("TEAM") >= 0) {
+        const int i = s.list("TEAM").selected;
+        team = i >= 0 && i < int(g_chartTeams.size()) ? g_chartTeams[std::size_t(i)] : -1;
+    }
+    const auto players = g.competition.chartPlayers(g, team, chartsDream(fe), cards);
+    for (const char* n : {"RCRD", "YCRD", "TEM1", "NMBR", "PLY1"}) // OMLIST_RESETITEMS + SETSELECTED 0
+        if (s.find(n) >= 0) s.list(n).reset();
+    if (s.find("PLY1") < 0) return;
+    auto noStats = [&] { // FCLG 0x646, SCOR hidden
+        s.list("PLY1").add({fclg(fe, 0x646)});
+        s.show("SCOR", false);
+    };
+    if (g.competition.stats.empty()) return noStats(); // 0x4A73A4: table 8 count
+    const int n = std::min(int(players.size()), 20);
+    int k = 0;
+    for (; k < n; ++k) {
+        const u16 id = players[std::size_t(k)];
+        const auto st = g.competition.playerStats(id); // 0x4A7B10
+        if (cards ? (st.redCards == 0 && st.yellow == 0) : st.goals == 0) {
+            if (k == 0) noStats();
+            break;
+        }
+        const int colour = !leag && g.competition.isHuman(g, st.team) ? 2 : 9;
+        const auto pi = g.data.playerIndex(id); // 0x5202B0 record +0x28
+        s.list("PLY1").add({std::format("{{c{}}}{}", colour, pi == std::size_t(-1) ? std::string() : g.data.playerName(pi))});
+        if (s.find("NMBR") >= 0) s.list("NMBR").add({std::format("{}", k + 1)});
+        if (s.find("TEM1") >= 0) s.list("TEM1").add({leag ? std::string(" ") : std::format("{{c{}}}{}", colour, teamName(g, st.team))});
+        if (s.find("YCRD") >= 0 && s.find("RCRD") >= 0) {
+            if (cards) {
+                s.list("RCRD").add({std::format("{{c{}}}{}", colour, st.redCards)});
+                s.list("YCRD").add({std::format("{{c{}}}{}", colour, st.yellow)});
+            } else {
+                s.list("YCRD").add({" "});
+                s.list("RCRD").add({std::format("{{c{}}}{}", colour, st.goals)});
+            }
+        }
+    }
+    s.show("SCOR", k > 9); // the exe asks for 'SCOR' (the layouts name the scroller SCRO, so this finds nothing)
+}
+
+bool charts(FrontEnd& fe, const ScreenMsg& m) {
+    Screen& s = fe.screen();
+    const bool e = chartsDream(fe);
+    auto hideIl = [&] { for (const char* n : {"IL01", "IL04", "IL03"}) s.show(n, false); }; // 0x4EF780 / 0x4F06FC
+    switch (m.id) {
+    case SM_INIT: // 0x4EF954 / 0x4F08D0
+        if (s.find("PLY2") >= 0) s.setText("PLY2", fclg(fe, 0x6E8));
+        if (s.find("REDD") >= 0) s.setText("REDD", fclg(fe, 0x429));
+        if (s.find("YELO") >= 0) s.setText("YELO", " ");
+        if (s.find("TEM2") >= 0) s.setText("TEM2", fclg(fe, 0x93D));
+        if (s.find("LEAG") >= 0) {
+            auto& l = s.list("LEAG");
+            l.reset(), l.add({fclg(fe, 0x68D)}), l.add({fclg(fe, 0x940)});
+        }
+        if (s.find("GLTX") >= 0) {
+            auto& l = s.list("GLTX");
+            l.reset(), l.add({fclg(fe, 0x429)}), l.add({fclg(fe, 0x1ED)});
+        }
+        chartTeamList(fe);
+        chartVisibility(fe);
+        chartBuild(fe);
+        hideIl();
+        return false;
+    case SM_FORWARD:
+    case SM_BACKWARD: fe.back(); return true;
+    case SM_PROCESS_SELECTION: {
+        const auto& n = m.senderName;
+        if (n == "IC01") { quitDialog(fe); return true; } // 0x487650
+        if (e && m.param1 != 0) return true; // EPCHART acts on param 0 only
+        const bool leagSel = n == "ALG1" || n == "ALG2" || (e && n == "LEAG");
+        const bool gltxSel = n == "ALG3" || n == "ALG4" || (e && n == "GLTX");
+        const bool teamSel = n == "ALG5" || n == "ALG6" || (e && n == "TEAM");
+        if (leagSel) chartVisibility(fe), chartLabels(fe, true), chartBuild(fe);
+        else if (gltxSel) chartLabels(fe, false), chartBuild(fe);
+        else if (teamSel && e) chartBuild(fe), chartVisibility(fe), chartLabels(fe, true), chartBuild(fe);
+        else if (teamSel) chartBuild(fe);
+        return true;
+    }
+    case SM_GOTO_SCREEN:
+        if (m.from("IC03")) fe.back();
+        else if (m.from("IC04")) mainMenuDialog(fe); // 0x4876A0(1)
+        return true;
+    case SM_DIALOG_RETURN:
+        if (quitReturn(fe, m) && m.param1 != 0) hideIl(); // "No": the help pane lines hidden again
+        return true;
+    default: return false;
+    }
 }
 
 // ---- SCGROUP 0x4F9774 / SCPBRACK 0x4F8EE4: group draw and knock-out draw after creation --------------------

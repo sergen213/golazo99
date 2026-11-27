@@ -156,6 +156,8 @@ public:
     void requestMatch(gameplay::MatchSetup s);
     std::optional<gameplay::MatchSetup> takeMatchRequest() { return std::exchange(match_, std::nullopt); }
     [[nodiscard]] bool hasMatchRequest() const { return match_.has_value(); }
+    // OMLIST_* cursor / scroll operation on list object `object` (as a layout message would send it).
+    void listOp(int object, std::string_view op);
     // The app calls this after the match scene returns (after gameplay::ingestResult when played): goes to the
     // screen the front end resumes on (competition modes: the mode's table screen; else Match Select).
     void matchFinished(bool played);
@@ -209,9 +211,12 @@ private:
     std::map<std::string, int> groupFocus_; // GROUPID -> last hilited member
     void deliver(int object, std::string_view trigger, std::uint32_t key);
     void dispatch(int object, const formats::LayoutMessage& m, std::uint32_t key);
-    void listOp(int object, std::string_view op);
     void listPointer(int object, int x, int y); // list OM_TICK pointer pick 0x5138F0
     int listPointerRow_ = -1;                   // 0x67C798
+    // Scroll bar pointer: press action 0x519554 (region test 0x518DFC) and thumb drag 0x518FF7 (+0x170 / +0x178).
+    void scrollBarPress(int object, int x, int y);
+    void scrollTargets(const Screen::ScrollBarGeom& g, std::string_view op);
+    int sbDrag_ = -1, sbLast_ = 0;
     void pumpVideoAudio(Screen& s);
     // 0x4AE054: one sound per frame, the highest priority (ties: the latest) wins; object sounds need a
     // visible, enabled object of a class with sounds on (ctor flag 0x2000) whose `Sound` mask allows `fesfx`.

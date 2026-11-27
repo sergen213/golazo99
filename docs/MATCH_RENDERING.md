@@ -135,17 +135,50 @@ Auto replays render from the exe's per-tick record (`snapshotOfRecord` = FUN_004
 between records by the playback fraction) with camera mode 0 and the replay frame delta as camera time; see
 docs/REPLAY_CUTSCENES.md.
 
+## Weather particles (`presentation/src/weather.cpp`, `f99::presentation::Weather`)
+Exact port of the x87 code (single-precision FPU, float ops in exe order, built with `-ffp-contract=off`).
+Init 0x421F70(weather): 2 → type 1 (0x186 streaks, D3D count), 3 → type 2 (0x177), 4 → type 3 (0x37 flakes);
+500 particles spawned by 0x422CD8 (streaks) / 0x422ADC (flakes) into records of 0x24 bytes (0x626F60:
+speed, colour, alpha, life, layer 0..4, x, y) in 640×480 screen space; rand = Watcom LCG 0x41C64E6D/0x3039
+(private state, seed 1). Per frame 0x4221A4 shifts layer i by (lateral + Δyaw)/(4 + 0.75i) from the camera
+deltas (0x5A3E50 yaw, 0x5A3E64/6C eye), moves by speed × frame ms (0x57D4E0, only when < 200: 0x41B84D;
+replay screen speed >> 11, 0 at clip end: 0x41B7C9), wraps and respawns, direction table 0x57D578. Streaks:
+0x423030 line pair (v0 alpha 0 → v1 alpha; type 2 adds a +1 px line); flakes 0x422934 with `WEATHER.FSH`
+shapes 0000..0004 (10, 10, 8, 5, 3 px). Drawn after the ball and Goal_drawForeground 0x41D9E0, before the HUD
+(0x403ABF / 0x403B5F), anchored to the central 4:3 area in wide mode. `SpriteBatch::quad` takes the 1-px line
+quads. Test: `test_weather` (counts, spawns, layer shift, wrap). Init reads the camera at scene load and the
+first frame's camera as "previous" (the exe reads stale camera globals there).
+
+## Shadow levels (`MatchScene::Impl::drawPlayer`)
+Levels follow Lod_assignLevels 0x42596C with the detail-3 shadow budgets {23, 8, 6, 4, 3} (0x57D5D0).
+Level 0 = Shadow_drawQuad 0x414EF8: the upright world-aligned rectangle x ±80, y −10..600 (render units)
+sheared by Shadow_buildProjMatrix 0x4147F0, texture `lshd`, white (the rectangle spans world x, so it
+narrows when the light lies along x — exe behaviour). Level 1 = Shadow_drawFeet 0x414958: rectangle x ±60,
+y 300..560 with `mshd`, then three flat triangles (rparms +0x1C) between the sheared bottom corners, the
+feet (`LFoot`/`RFoot` 0x57C0FC/0x57C100 of the pose, y = 0) and their centre; crossing leg lines swap the
+feet (0x415668 intersection, 0x4156B8 / 0x415728 tests). Levels 2–4 as before (shmed / shhig / +arms).
+Not modelled: the near-plane skip of 0x40AFFC (a level-0/1 shadow with a vertex behind the eye is dropped;
+these levels only occur far from the camera) and the per-player PowerVR height step 0x4147DC.
+
+## Night floodlights
+Nothing beyond the ported pieces: the night model set, prelit floodlight pools in the pitch vertex colours
+(and through them the brightness grid), the 4 floodlight shadow lights and the `glow` material of the
+`drawl*` nodes drawn last with the default alpha blend (docs/reverse/MATCH_STADIUM.md §6.7). No flare code
+was found: the time-of-day getter 0x41C818 is read only by file selection 0x41C3C8, Shadow_init 0x4145F3,
+the skin grade 0x4163B5 (gamma 205 at night) and the match-info copy 0x40318C.
+
+## Grass tint (open)
+Traced and matching the port: D3D (driver 4, the oracle's `dxa`) loads `PITCH_<w><t>.FSH` (`pitch%c%c%c` with
+'_' because 0x579D10 is set only for driver 7), 8-bit `gras` with an ARGB palette (alpha 255 on every used
+texel); prelit vertex colours of `PITCH__D.PC` are near grey (mean 222/218/219); the rparms +0x44 grade is
+identity (0x40D890 hue 0, 0x40D8D4 curve 255/0/255); 0x40678A's constant white applies only to driver 5;
+MODULATEALPHA 1×. Yet `cam_5_stadium.png` has less blue than the port in 3D only: grass B/G 0.55 vs 0.64
+(texture mean 64/94/60), the white kits 202/202/182 vs 225/226/232, while the 2D HUD box matches within 3.
+No step of the traced game code explains it (untraced candidates: THRASH dxa texture / vertex colour
+conversion, or the Wine ddraw path used for the capture); the port is left at the traced values.
+
 ## Not done / open
-Weather particles (`FUN_004221A4`), player tint from the brightness grid, shadow levels 0/1 (quad/feet) drawn
-with `shmed`, replay transition wipe 0x4051B4 type 7 / the fade-cut 0x41BC50, set-piece aiming arrow,
-off-screen indicator arrows, linesmen. (Automatic cameras 12–24 and the cut-scene camera are ported.)
-Weather RE so far (not ported; x87 code, needs the asm): init 0x421F70(EAX = weather) picks type 1 (weather 2:
-0x122 particles, 0x186 with D3D 0x5A30A8), 2 (weather 3: 0x113 / 0x177) or 3 (weather 4: 0x37 snow), each
-spawned by 0x422CD8 (streaks) / 0x422ADC (snow); particle records of 0x24 bytes at 0x626F60 {speed f32,
-colour, alpha, life, layer 0..4, x f32, y f32} in screen space (viewport 0x5B36EC..F8). Per frame
-0x4221A4 shifts each of the 5 depth layers by the camera's screen/yaw/pitch deltas (0x5A3E50/54/64/6C →
-0x62B5BC[i]), moves particles by speed × frame ms 0x57D4E0, wraps x, respawns off-screen or expired ones and
-draws streaks with 0x423030 (D3D line pair, or `drawline` in software) and snow with 0x422934 (shape
-"0000"+n of the weather FSH via 0x41FC88).
+Player tint from the brightness grid, set-piece aiming arrow, off-screen indicator arrows, linesmen.
+(Automatic cameras 12–24, the cut-scene camera, the replay wipes and the fade-cut are ported.)
 Animated crowd textures (`FUN_0041E954`, set up by 0x41E4EC from FSH shape comments `TANIM`, 0x56CC38): none of
 the 416 shipped FSH files carries a `TANIM` comment, so nothing animates with the original data either.

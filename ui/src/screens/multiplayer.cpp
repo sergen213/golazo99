@@ -176,11 +176,12 @@ void refresh(FrontEnd& fe) {
     fe.net.lobbyBusy = false;
 }
 
-// 0x4FB3C4: GAML from the browser, "%s (%d)" game name / machines; JOIN with a selected game.
-void refreshGames(FrontEnd& fe) {
+// 0x4FB3C4: GAML from the service's game list, "%s (%d)" game name / machines; JOIN with a selected game. The timed
+// refresh also starts the next discovery round (`discover`); a selection only rebuilds from the list it has.
+void refreshGames(FrontEnd& fe, bool discover) {
     Screen& s = fe.screen();
     if (fe.netGame && fe.netGame->browser) {
-        fe.netGame->browser->refresh();
+        if (discover) fe.netGame->browser->refresh();
         g.games = fe.netGame->browser->games();
     } else g.games.clear();
     auto& l = s.list("GAML");
@@ -305,7 +306,7 @@ void lobbyTick(FrontEnd& fe) {
     if (g.connected) {
         refreshPlayers(fe);
         if (auto* ss = session(fe); ss && ss->roster().size() > 1) fe.screen().show("CHT1");
-    } else refreshGames(fe);
+    } else refreshGames(fe, true);
 }
 
 bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
@@ -389,7 +390,7 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
         } else if (m.from("WAIT")) startLink(fe, 0x9DD);
         else if (m.from("SERL")) startLink(fe, 0x33E);
         else if (m.from("EDTB")) { /* +0xE = 1: directory in-place editing, not ported with modem play */ }
-        else if (m.from("GAML")) { choose(s.list("GAML"), g.game); refreshGames(fe); }
+        else if (m.from("GAML")) { choose(s.list("GAML"), g.game); refreshGames(fe, false); }
         else if (m.from("NAM2")) {
             auto& l = s.list("NAM2");
             choose(l, g.player);

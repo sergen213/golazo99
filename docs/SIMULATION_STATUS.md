@@ -234,13 +234,9 @@ Still open:
    ends with nothing queued and the fast-forward loop 0x454F49 never sees phase 9. This hung seed 9 at
    45-minute halves while SeqTrigger_busy was a stub returning 0. With the exact busy (AIScript, 0x474A44 +
    ticked handlers), that match and all 30 seeds finish. The path is exe-identical instruction by instruction.
-4. Oracle divergence, unresolved: teams 0/1, seed 9, 45-minute halves, at Sim_advance tick 84107 (period 2).
-   In one tick, the exe's outfield players are all in State18C (idle stoppage) with stateTimer 0x78 and its RNG
-   has moved on. The port keeps playing (state 4). So in that one Sim_advance the exe ran a stoppage plus about
-   120 fast-forwarded frames that the port did not. It reproduces unchanged with every fix in this round, so it
-   is upstream of them. Next step: dump match.phase/seq/flags278/status at tick 84107 (`F99_ORACLE_SHOW=600`
-   prints only the first rows per group; use scratch hook.py on 0x454F2B / 0x471F78) to find which event the
-   exe dispatched.
+4. (done) Seed 9 / 45-minute halves tick 84107: a foul's free kick re-runs Match_setPhase(5) in the same tick.
+   The second Team_lineUp (cb 5, fkPosition) wrote nothing for the wall players, and the port used a fresh zero
+   position where the exe keeps the previous player's spot; so the second wall picked another player. Fix 42.
 
 ## Differential oracle (reverse/simulation/oracle)
 
@@ -276,8 +272,8 @@ Verified identical:
   - teams 5/7, seed 3, 6-minute halves: 22001 ticks.
   These cover kick-offs, throw-ins, corners, goal kicks, fouls, free kicks, offsides, cards, substitutions,
   booking/goal cut-scene script runs, keeper play and shoot-outs.
-  Teams 0/1, seed 9, 45-minute halves: identical for the first 84106 ticks (first half and 2600 ticks of the
-  second). Tick 84107 diverges; see "Remaining work".
+  Teams 0/1, seed 9, 45-minute halves: the old tick-84107 divergence was Team_lineUp's shared position slot
+  (fixed item 42); see the measured run below.
   Training (`F99_ORACLE_DRILL=T,N0,N1,K0,K1`): Match_run's 0x46D420(0, 10, 10, 1, 1), then the drill's
   0x46D420 + 0x46D570, then Sim_advance. Drills 0,4,4,0,1 / 1,4,4,0,1 / 2,5,5,1,1 / 3,0,0,1,1 are identical for
   8000 ticks each, through several drill-end / next-drill cycles. ctest runs 3000 ticks of each
@@ -289,6 +285,10 @@ Masked or pinned, each with its reason in the source:
 - match.skillPlayer: cleared by the possession-stats tracker 0x46A9C4 (presentation, not ported); no sim code reads it.
 - State309 0x541468 target local [esp+0x1C]: an uninitialised stack read on the "opponent in 0x304" path.
   The port uses {0,0,0} (`untraced_staleTarget_541468`) and the oracle writes the same value into the exe frame.
+- State201 step 6 0x53991C: kick kinds 5..11 pass the never-written record [ebp-0x40] to Kick_planToPoint
+  (pointer-sized stack leftovers in the exe). The port zeroes it and the oracle writes zeros into the exe frame.
+- Team_lineUp 0x453628 before its first player: a callback that writes nothing (State18C) leaves stack garbage;
+  the port uses {0,0,0}. For later players the previous player's spot is kept, exactly.
 - Anim clip/key pointers (+0x94/+0xA4/+0xA8 of each instance).
 - The exe gets the ticked SeqTrigger handlers that the match loader registers (0x474C20: 5/6/8/0x1A/0x14 ->
   0x4678DC camera director, 2 -> 0x4680F4, 0x14 -> 0x46810C replay recorder), so SeqTrigger_busy is
@@ -370,6 +370,8 @@ Bugs found by the oracle and fixed, with the exe evidence:
     swapped.
 41. Ball_takePossession 0x475194 stores the new possessor (0x4752D0) before calling 0x4BF708 for a keeper
     who lost the ball, so that call's switch and busy-clear see the new possessor.
+42. Team_lineUp 0x453628 keeps one position slot for the whole loop ([esp], 0x453667/0x45367B): fkPosition
+    0x4CFD00 writes nothing for a player in State18C, so he is sent to the previous player's spot.
 Earlier, from the leaf and short-match runs: State300 esi loop reset, fixed.hpp iabs/octLength wrap, the
 ball hitPost/hitBar `better()` argument order, and CutScene_play scriptState=4 (0x4644E5).
 
@@ -382,9 +384,9 @@ holds DB ids (byte +2 = 0), it converts the slot tags and taker words to squad i
 - Teams 0/1, 4-minute halves, seeds 1..80: all 80 finish both periods (14727..15424 ticks, about 0.1 s each);
   29 have a goal. test_sim_full_match plays seeds 1..16: each must finish with kick-offs, passes and shots, and
   the set as a whole must contain goals, fouls, free kicks, throw-ins, corners and goal kicks. Offsides, cards
-  and penalties are only reported (current totals: goal 8, foul 4, offside 1, yellow 1). Seed 1 with
+  and penalties are only reported (current totals: goal 7, foul 4, offside 2, yellow 1). Seed 1 with
   `--tie-break 1` draws, plays extra time and wins the shoot-out 1-0 (5 periods, 21770 ticks).
-- 45-minute halves, seeds 1..30 (30 matches, 162278..163836 ticks, about 1 s each). Per match: goals 4.03
+- 45-minute halves, seeds 1..30, measured before fixes 34..42 (30 matches, 162278..163836 ticks, about 1 s each). Per match: goals 4.03
   (own goals 0.23; max 10; 2 goalless), shots 189.9, saves 12.8, posts 9.7, crossbars 3.6, corners 7.3,
   throw-ins 22.8, goal kicks 3.8, fouls 2.5, free kicks 2.4, penalties 0.10, offsides 0.47, yellow cards 0.20,
   red cards 0.07, substitutions 2.0, crosses 39.0, headers 22.8, catches 21.9. `pass` (1680/match) and `shot`

@@ -2913,4 +2913,91 @@ PlayerSeasonStats Competition::playerStats(std::uint16_t player) const {
     return {.player = player};
 }
 
+Competition::ResultsTable Competition::resultsTable(const Game& g, int group) const {
+    Competition copy = *this; // stage reads write the stage back-pointer
+    CompetitionEngine e(copy, g);
+    ResultsTable t;
+    const bool dream = e.b(kObj + 0x11444) == 0x10;
+    // 0x4AB2DC: 2 in the Dream League, else phase 0's byte +1 / 2 (at least 1)
+    t.legs = dream ? 2 : std::max(1, e.b(CompetitionEngine::phase(e.stageOf(kObj, 0), 0) + 1) / 2);
+    // 0x4AB31C: league 0xC5's team count / 2 in the Dream League, else the stage list count (0x4CA8A4)
+    e.list.clear();
+    if (dream) t.count = int(e.queryLeague(0xC5) / 2);
+    else t.count = e.h(0x65A176);
+    e.list.clear();
+    if (dream) // 0x4AB7E0: the group's 10 team slots
+        for (u32 i = 0; i < 10; ++i) e.list.push_back(e.h(kObj + 0x114F8 + u32(group) * 0x14 + i * 2));
+    else // 0x4CA8A4
+        for (u32 i = 0; i < e.h(0x65A176); ++i) e.list.push_back(e.h(0x65A178 + i * 2));
+    e.sortListByName();
+    for (int r = 0; r < t.count; ++r) {
+        const u16 team = std::size_t(r) < e.list.size() ? e.list[std::size_t(r)] : 0;
+        t.teams.push_back(team);
+        t.human.push_back(e.isHumanObj(kObj, team));
+    }
+    for (int leg = 0; leg < t.legs; ++leg) {
+        const u32 k = u32(leg + (dream ? 2 * group : 0));
+        for (int r = 0; r < t.count; ++r)
+            for (int c = 0; c < t.count; ++c) {
+                const A cell = kObj + 0x118CC + k * 0x12C0 + u32(c) * 0x78 + u32(r) * 3;
+                t.cells.push_back({e.b(cell + 2) != 0, e.b(cell), e.b(cell + 1)});
+            }
+    }
+    return t;
+}
+
+std::vector<std::uint16_t> Competition::chartPlayers(const Game& g, int team, bool dreamLeague, bool cards) const {
+    Competition copy = *this;
+    CompetitionEngine e(copy, g);
+    std::vector<u16> ids;
+    auto addSquad = [&](u16 t) { for (u16 p : e.squadOf(t)) ids.push_back(p); }; // record +0x8A count, +0x8C ids
+    if (team >= 0) addSquad(u16(team)); // 0x520DCC
+    else if (dreamLeague) { // 0x520D58(0xC5): sub-leagues recursively, else each team's squad
+        e.queryLeague(0xC5);
+        const auto teams = e.list;
+        for (u16 t : teams) addSquad(t);
+    } else // 0x4CA7D8: the stage list 0x65A176
+        for (u32 i = 0; i < e.h(0x65A176); ++i) addSquad(e.h(0x65A178 + i * 2));
+    // 0x4A9098 (table 8 type, binary search 0x4A8A48 by player id)
+    auto key = [&](u16 id) -> int {
+        const auto s = playerStats(id);
+        if (std::ranges::none_of(stats, [&](const auto& r) { return std::uint16_t((r[4] | r[5] << 8) >> 2) == id; })) return 0;
+        return cards ? -(int(s.yellow) + 2 * int(s.redCards)) : -int(s.goals);
+    };
+    // 0x4A943C(list, lo, hi, field): pivot = middle element's key; ascending
+    auto sort = [&](auto& self, int lo, int hi) -> void {
+        while (lo < hi) {
+            const int pivot = key(ids[std::size_t((lo + hi) >> 1)]);
+            int i = lo, j = hi;
+            while (j >= i) {
+                while (key(ids[std::size_t(i)]) < pivot && i < hi) ++i;
+                while (key(ids[std::size_t(j)]) > pivot && j > lo) --j;
+                if (j >= i) std::swap(ids[std::size_t(i)], ids[std::size_t(j)]), --j, ++i;
+            }
+            if (j > lo) self(self, lo, j);
+            lo = i;
+        }
+    };
+    if (!ids.empty()) sort(sort, 0, int(ids.size()) - 1);
+    return ids;
+}
+
+std::vector<std::uint16_t> Competition::chartTeams(const Game& g, bool dreamLeague) const {
+    Competition copy = *this;
+    CompetitionEngine e(copy, g);
+    if (dreamLeague) e.queryLeague(0xC5);
+    else {
+        e.list.clear();
+        for (u32 i = 0; i < e.h(0x65A176); ++i) e.list.push_back(e.h(0x65A178 + i * 2));
+    }
+    e.sortListByName();
+    return e.list;
+}
+
+bool Competition::isHuman(const Game& g, std::uint16_t team) const {
+    Competition copy = *this;
+    CompetitionEngine e(copy, g);
+    return e.isHumanObj(kObj, team);
+}
+
 } // namespace f99::gameplay

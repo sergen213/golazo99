@@ -140,9 +140,35 @@ interpolated by ball z between AUDSFX 0xB0..0xB6, scaled by [0xB8] %.
 
 Player (playback): the CRD lists bank slots 0..3 as looping layers; layer i's gain is CRD curve i
 at the controller value *[inferred: curves 0..3 = layer volumes, 4..7 unused]*; the SND library's
-own crowd mixer (100 Hz server 0x5276A0) was not traced. Chants (CHANTS/C<team><nn>.BNK with the
-MIDx sequence CHANT.EAM, started by 0x4A2374 via callback 0x4323B8) are not played yet: the
-selection 0x4320B8/0x43228C and sequencer were only partly traced.
+own crowd mixer (100 Hz server 0x5276A0) was not traced. Chants are traced below but not played.
+
+## Chants (traced, not played)
+
+Bank list (0x4320B8, at match load): `findfirst("<chant dir>\*.bnk")`, up to 300 files; each lower-cased
+8-char name (0x43228C) is matched against table 0x57E6E4 = {`cgener` type 2, `cl<home>` 0, `cl<away>` 1,
+`c<home>` 0, `c<away>` 1} (team ids from 0x48D610 via 0x432384 into 0x62BD9C/0x62BDA0) and filed into
+lists 0x62BF04 + 0x1C·n: n = 1 generic (shuffled at load), 2 home, 3 away. Selection 0x432490 by chant type
+through table 0x431E50: home / away = 0x432510 (random entry passing 0x432548: not replayed too soon,
+`rand % count == 0`), generic = 0x4324B8 (next of the shuffled list), falling back to generic.
+Start 0x4323B8 (callback p2) queues a request {bank, fade-in, fade-out, hold (each × 0x57F3E4 / 60),
+volume, load deadline now + 350}; 0x43279C loads `<dir>\<name>.bnk` asynchronously, 0x4326B0 starts the
+CHANT.EAM sequence (0x49C354; programs 0/1 = the bank's two slots panned 0/127, note 60, vol 127, a note-off
+after ≈ 4.7k ticks and the second 200 ticks later) with a volume ramp 0x49AC60 over the fade-in, holds,
+then fades out (0x432580, callback p3: ramp to 0, stop 200 ticks later). Timebase 0x65FAA4 / rate 0x57F3E4
+(set by the SND timer 0x45D1B8..0x45D5F1).
+Trigger 0x4A2374(hold): fade-in rand[AUDSFX 0x10, 0x14], fade-out rand[0x20, 0x24], volume AUDSFX u16 0x48
+(a +20/+10 boost after state 4 is computed and then discarded), state 1; next type: `rand%100 < 60` →
+generic, else `rand%100 < 63` → home, else away. Chant state machine per crowd mode (mode table 0x4A12D8,
+mode setters 0x4A1508 / 0x4A1598 / 0x4A15F0 / 0x4A1628 install the chant callbacks 0x4A2048 / 0x4A20BC /
+none / 0x4A21EC): states 0..4 (0x6673A8) with timers in sim frames (0x6673AC). State 0: mode A → 0x4A22B4
+(state 2 after rand[0x00, 0x04]); mode D (crowd forced to 100) → 0x4A2244 (state 2 after rand[0x30, 0x34],
+type 0 or 1 from 0x46D2C8). 1 → 2 after rand[0x08, 0x0C] (0x4A22F0); 2 → chant (hold rand[0x18, 0x1C])
+when the timer expires and 0x455D98(0x669148) == 0 or phase 0x65F22C == 3; 3 → 4 after rand[0x28, 0x2C]
+(0x4A2338); 4 → chant. Modes A / D chant from state 2 with holds rand[0x38, 0x3C] / [0x40, 0x44] unless
+flag 0x6673D9 & 2. In mode B, 0x455D98(0x669148) != 0 outside phase 3 for more than 240 frames fades the
+chants over 0x1A4 once (0x4A20BC → callback p3).
+Not ported because playback needs the SND library's MIDx sequencer tick rate and ramp units (0x49C354,
+0x49AC60, timer 0x45D1B8) and the crowd mode machine 0x4A12D8, none of which is traced yet.
 
 ## Ball sounds (traced)
 

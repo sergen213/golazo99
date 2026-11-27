@@ -144,6 +144,29 @@ public:
     [[nodiscard]] std::uint16_t matchDay() const;    // object +0x1145A
     [[nodiscard]] std::vector<PlayerSeasonStats> playerStats() const;
     [[nodiscard]] PlayerSeasonStats playerStats(std::uint16_t player) const;
+    // Results cross table (SRESULTS 0x4FDD38 / ERESULTS 0x4FD74C): `teams` = the table's teams sorted by name
+    // (0x4A8FD4) — the stage list 0x65A176 (0x4CA8A4), or for the Dream League (type 0x10) group `group`'s 10 teams
+    // at object +0x114F8 (0x4AB7E0); `count` = 0x4AB31C (rows and columns shown), `legs` = 0x4AB2DC. Cell (leg, col,
+    // row) = object +0x118CC + k * 0x12C0 + col * 0x78 + row * 3 with k = leg (+ 2 * group in the Dream League):
+    // bytes {first goals, second goals, played} (0x4AB454 / 0x4AB36C).
+    struct ResultsTable {
+        std::vector<std::uint16_t> teams;
+        std::vector<bool> human; // 0x4AAF6C per team
+        int count = 0, legs = 1;
+        struct Cell { bool played = false; std::uint8_t first = 0, second = 0; };
+        std::vector<Cell> cells; // [(leg * count + row) * count + col]
+        [[nodiscard]] const Cell& cell(int leg, int row, int col) const { return cells[std::size_t((leg * count + row) * count + col)]; }
+    };
+    [[nodiscard]] ResultsTable resultsTable(const Game& g, int group) const;
+    // Player charts (EPCHART 0x4EFE4C / SPCHARTS 0x4F0DC4): list 0x587628 of player ids, then 0x520F68 sorts it with
+    // the field quicksort 0x4A943C on table 8 keys (0x4A9098 type 8: field 3 = -goals, field 4 = -(yellow + 2 * red),
+    // 0 without a record). Source: `team` >= 0 = that team's squad (0x520E40); else the Dream League's league 0xC5
+    // squads (0x520E24 -> 0x520D58) when `dreamLeague`, or the stage teams' squads (0x4CA7D8).
+    [[nodiscard]] std::vector<std::uint16_t> chartPlayers(const Game& g, int team, bool dreamLeague, bool cards) const;
+    // Chart TEAM list (0x4EFCEC / 0x4F0C68): league 0xC5's teams (0x4AD05C) when `dreamLeague`, else the stage list
+    // 0x65A176 (0x4CA8A4); sorted by name (0x4A8FD4).
+    [[nodiscard]] std::vector<std::uint16_t> chartTeams(const Game& g, bool dreamLeague) const;
+    [[nodiscard]] bool isHuman(const Game& g, std::uint16_t team) const; // 0x4AAF6C (stage 0 human list)
 
     // Raw exe memory regions (exact layout; tests compare them with the original engine).
     std::vector<std::uint8_t> object, globals, script;

@@ -9,19 +9,37 @@ using namespace f99::presentation;
 
 namespace {
 
-// Kick-off line-up, 4-4-2, pitch size 2, side 0 (defends -z). Computed from G99KO.FMT (GEN4TBLS.T)
-// with the exact integer recipe of Formation_kickoffSlotPosition 0x4CFA18 (scales 38.6126 / 30.2632,
-// Formation_spread 0x4CE758); see docs/MATCH_RENDERING.md. Side 1 is (-x, -z). Order: GK, D0..D3, M0..M3, F0, F1.
+// Kick-off line-up of the default friendly (Manchester Utd 4-4-2 kicking off, AC Milan 3-4-3), the settled
+// positions and facings (1024/turn) of the ported simulation while it waits at the kick-off (phase 0,
+// SimRunner seed 1, tick 600): Formation_kickoffSlotPosition 0x4CFA18 per team formation, the kick-off pair
+// at their walk targets (taker State180 0x535F4A, partner State181 0x536088). The demo used to assume 4-4-2
+// for both sides, which put AC Milan's back line and forwards off the original capture (cam_5_stadium).
+// Order: GK, then outfield players by formation slot.
 struct Slot {
-    int x, z, faceBall; // faceBall: angle (1024/turn) toward the centre spot for side 0
+    int x, z, facing;
 };
-// F0/F1 are then replaced by the kick-off pair's walk targets: taker State180 0x535F4A (ball +-0x20 x toward
-// his own side, -6 z; the clip-0x151 branch is skipped when that clip exists), partner State181 0x536088
-// (x -+0x80 away from the taker's target, -0x10 z). Both face the ball.
-constexpr Slot kKicking[11] = {{0, -2300, 0},    {541, -1271, 958}, {232, -1271, 995}, {-270, -1301, 33}, {-618, -1271, 74}, {1081, -605, 851},
-                               {309, -636, 950}, {-270, -726, 58},  {-1081, -605, 173}, {32, -6, 798},    {-128, -16, 236}};
-constexpr Slot kDefending[11] = {{0, -2361, 0},    {656, -1392, 952}, {232, -1453, 998}, {-193, -1422, 22}, {-618, -1392, 68}, {965, -666, 866},
-                                 {386, -757, 947}, {-193, -726, 42},  {-1043, -666, 163}, {348, -212, 857}, {-270, -303, 119}};
+constexpr Slot kLineUp[2][11] = {{{0, -2191, 0},
+                                  {888, -1271, 925},
+                                  {232, -1271, 994},
+                                  {-270, -1301, 33},
+                                  {-965, -1271, 106},
+                                  {1274, -605, 840},
+                                  {309, -636, 950},
+                                  {-270, -726, 58},
+                                  {-1274, -605, 184},
+                                  {32, -6, 798},
+                                  {-128, -16, 236}},
+                                 {{0, 2191, 512},
+                                  {-581, 1451, 450},
+                                  {-77, 1301, 502},
+                                  {537, 1421, 571},
+                                  {-966, 664, 354},
+                                  {-386, 757, 435},
+                                  {193, 726, 554},
+                                  {1047, 665, 676},
+                                  {-730, 211, 302},
+                                  {0, 404, 512},
+                                  {653, 302, 698}}};
 
 } // namespace
 
@@ -34,11 +52,10 @@ MatchDemo::MatchDemo(render::Renderer& r, const std::filesystem::path& gameDir, 
     snapshot.attackDir = {1, -1};
     for (int t = 0; t < 2; ++t)
         for (int i = 0; i < 11; ++i) {
-            const Slot& s = (t == 0 ? kKicking : kDefending)[i];
+            const Slot& s = kLineUp[t][i];
             PlayerView& p = snapshot.players[std::size_t(t * 11 + i)];
-            float sign = t == 0 ? 1.0f : -1.0f;
-            p.pos = {sign * float(s.x), 0, sign * float(s.z)};
-            p.facing = float(t == 0 ? s.faceBall : (s.faceBall + 512) & 1023);
+            p.pos = {float(s.x), 0, float(s.z)};
+            p.facing = float(s.facing);
             p.team = std::uint8_t(t);
             p.role = i == 0 ? Role::Goalkeeper : Role::Outfield;
             p.clip = idle;

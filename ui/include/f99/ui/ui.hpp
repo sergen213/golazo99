@@ -198,9 +198,28 @@ public:
         std::vector<std::vector<Tie>> rounds;
         std::optional<std::string> winner; // 0x67C7A4 != -1
         bool winnerHuman = false;
-        int scrollX = 0, scrollY = 0;
+        int scrollX = 0, scrollY = 0; // +0xDC / +0xE0
+        // Builder 0x51B85C geometry: content size +0x12C / +0x130 (OMSBAR_TELLWIDTH / TELLHEIGHT) and the scroll limits
+        // 0x67C7AC / 0x67C7A8; set by Screen::draw (and before a scroll message) from the bubble shape.
+        int contentW = 0, contentH = 0, maxX = 0, maxY = 0;
     };
     BracketModel& bracket(std::string_view name); // throws std::out_of_range when absent
+    // OMSBAR_* on a scroll target: the TELL answers {content, window, position} along one axis of a list (0x5129BC /
+    // 0x512A00 / 0x512A2F / 0x512A65 / 0x512A9F / 0x512AB1) or bracket (0x51B4F9..0x51B63E); nullopt for other objects.
+    struct ScrollExtent { int content = 0, window = 0, pos = 0; };
+    [[nodiscard]] std::optional<ScrollExtent> scrollExtent(int object, bool vertical);
+    void scrollSet(int object, bool vertical, int pos);    // OMSBAR_SETPOSV 0xA3 / SETPOSH 0xA2 (pixels)
+    void bracketScroll(int object, std::string_view op);  // OMSBAR_SCROLL* / PAGE* on a bracket (0x51B2A1..)
+    // Scroll bar (objecttype 6, ctor 0x51831C, tick 0x5189D8): track along DIRECTION (default 1 = vertical) from
+    // 6 px (+0xF8) over DIMBAR - 12 px (+0x120), thumb DIMTHUMB long (+0x140) at +0x118; targets = TARGETID objects.
+    struct ScrollBarGeom {
+        bool vertical = true;
+        float start = 6, track = 0, thumbLen = 0, thumb = 6, cross = 0, barCross = 0; // cross = +0xF4, barCross = +0x11C
+        ScrollExtent ext;                                                          // first target's TELL answers
+        std::vector<int> targets;
+    };
+    [[nodiscard]] ScrollBarGeom scrollBar(int object);
+    void setScrollThumb(int object, std::optional<float> thumb); // held thumb (the tick leaves it while dragged)
     // Fade text (objecttype 22, class 0x51D004): lines drawn LINEHEIGHT apart with FONTID / ALIGN / TEXTCOLOURID,
     // alpha (step+1)*255/FADESPEED (0x51D140); the step moves one per frame (0x51D220).
     struct FadeModel {
@@ -243,6 +262,7 @@ public:
     void setText(std::string_view name, std::string text); // OMTEXT_SETTEXT / OMBUT_SETTEXT (cp1252)
     [[nodiscard]] std::string text(std::string_view name) const; // last setText ("" when none)
     void setTextId(std::string_view name, int stringIndex); // OMTEXT_SETTEXTID / OMBUT_SETTEXTID (FCLG string index)
+    void setTextColour(std::string_view name, int colourId); // a text object's colour byte +0x96
     void setShapeNo(std::string_view name, int index);     // OMPICT_SETSHAPENO / OMBAR_SETSHAPENO (FSH entry index)
     void setShapeName(std::string_view name, std::string tag); // image msg 0x57 (0x51753C): entry by 4-char tag
     // OMPICT_SETSHAPE 0x5B (screen code hands the picture another loaded shape): draw `tag` of FSH `file` instead.
@@ -266,6 +286,7 @@ private:
         bool disabled = false;
         std::optional<std::string> text;
         int textId = -1, shapeNo = -1, value = 0, mode = 0, shapeSet = 0;
+        int textColour = -1; // text object colour id written at +0x96 (e.g. 0x4FDB9C); -1 = layout TEXTCOLOURID
         std::optional<std::string> shapeTag, shapeFile;
         std::vector<std::pair<int, std::uint32_t>> palette; // replaced palette entries of a paletted shape
         std::optional<bool> checked;
@@ -275,6 +296,7 @@ private:
         FadeModel fade;
         ChatModel chat;
         std::shared_ptr<VideoPlayer> video; // shared: Screen stays copyable
+        std::optional<float> thumb;         // scroll bar thumb held by the pointer
     };
     std::optional<VideoAudio> videoAudio_;
     std::vector<ObjState> state_;
@@ -293,6 +315,7 @@ private:
     std::shared_ptr<const formats::FshFile> resolveFsh(const std::string& fname);
     const formats::FshBitmap* shape(const formats::FshFile& f, const std::string& tag, int index) const;
     int findObjectOrGroup(std::string_view name) const;
+    void bracketMetrics(std::size_t object); // builder 0x51B85C geometry into BracketModel (needs the bubble shape)
 };
 
 // RGBA8 640x480 software composite (alpha blending), used by f99-ui-render and the tests.

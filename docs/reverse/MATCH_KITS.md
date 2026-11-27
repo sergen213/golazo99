@@ -365,8 +365,10 @@ d = round(player.xz - L.xz); r = min(|d| / L.y, 2.0); (sx,sz) = r * d/|d|
 world = (x + y*sx, groundY, z + y*sz) + (player.x, 0, player.z)   // groundY = 0
                                        (PowerVR only: -3,-4,… per player via 0x4147DC)
 ```
-Level → shape: 0 textured quad (`lshd` shape) with local corners (±80, 600) (±80, −10) in (x, height);
-1 triangles from the feet (`LFoot`/`RFoot` node positions, constants ±60/300; `mshd` shape);
+Level → shape: 0 textured quad (`lshd` shape, `Shadow_drawQuad` 0x414EF8) with local corners (±80, 600)
+(±80, −10) in (x, height), white; 1 (`Shadow_drawFeet` 0x414958): quad (±60, 560..300) with `mshd`, then
+flat triangles from its sheared bottom corners to `LFoot`/`RFoot` (0x57C0FC/0x57C100) through their centre
+(details docs/MATCH_RENDERING.md "Shadow levels");
 2 `shmed.xxx`; 3 `shhig.xxx` body (`obj5`, arms unlinked); 4 `shhig.xxx` body + `arms`.
 Meshes are posed with the player's animation then flattened by the matrix; drawn once per light.
 Shadow material colour = rparms record +0x1C (ARGB incl. alpha, `FUN_004157E0`); alpha < 50 →

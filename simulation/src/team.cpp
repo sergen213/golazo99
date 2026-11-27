@@ -470,9 +470,11 @@ int Team_playerBySquad(const World& w, int team, int squadIdx) {
 // 0x453628 (EAX = team, EDX = positioning callback index).
 void Team_lineUp(World& w, int team, int cb) {
     const TeamState& t = w.teams[team];
+    // One stack slot [esp] for the whole loop: a callback that writes nothing (fkPosition for a player in
+    // State18C) leaves the previous player's spot. Before the first player it is stack garbage; zero here.
+    Vec3 pos{};
     for (int i = 0; i < t.playerCount; ++i) {
         const int pid = t.players[i];
-        Vec3 pos;
         w.players[pid].posCb = Formation_evalSlotCallback(w, cb, pid, pos, -1, 0x40, 1);
         Player_moveToward_4BE804(w, pid, pos);
         Player_lineUp_4BCDE0(w, pid);

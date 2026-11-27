@@ -55,16 +55,19 @@ seq 4 step ≥ 3 → 0x14, `pollingTrigger`). Seq 4 now waits on the exact `SeqT
 resume handler 0x4680EC only unpauses (it no longer cancels a pending 0x14 poll, a workaround from when the
 busy query returned 0).
 
-Fade-cut (not ported): triggers 0xC, 0x21, 0x24 and 0x30 run the immediate handler 0x41BC50, which sets
-0x57C64C = 1. After a tick, MatchLoop 0x41B822 calls 0x41BC5C when 0x57C64C && !0x57C650 and tick mode
-0x57C618 == 0 (play): 0x404588(0) fades out (0x4051B4: 10 steps, grey 255 − k·255/9 when 0x404D48() == 0,
-then 3 black presents), 30 timer ticks of MatchLoop_stepTick 0x41B8AC run hidden, then either the auto
-replay (0x436500() == 1 → 0x41B9CC, tick mode 3) or 0x404274(1, 7) (wait one frame, 0x404550(7) → 0x4051B4
-type 7: 10 brightening steps + 3 full presents) and 0x41B628(0, 2) (two dead ticks, tick mode 5).
-MatchPlay has only the 13-present type-0 wipe (`startWipe`); the hidden ticks and the type-7 fade-in
-interleave with the auto-replay selection 0x436500, which the port's ReplayDirector decides at a
-different point of the loop, so the cut is left out rather than approximated. The kick-off cut-scene
-fires 0x30 (tick ≈ 498 of a default match), so the original shows a fade to black there.
+Fade-cut (ported, `MatchPlay::tick`/`finishCut`): triggers 0xC, 0x21, 0x24 and 0x30 run the immediate handler
+0x41BC50, which sets 0x57C64C = 1. After a tick that ran, MatchLoop 0x41B822 calls 0x41BC5C when 0x57C64C &&
+!0x57C650 and tick mode 0x57C618 == 0 (play): 0x404588(0) fades out (0x4051B4: 10 steps, grey 255 − k·255/9
+when 0x404D48() == 0, then 3 black presents), 30 timer units (0x42E618 adds 3 per tick, so 10 sim ticks of
+MatchLoop_stepTick 0x41B8AC) run hidden, then either the auto replay (0x436500() == 1 → 0x41B9CC, tick mode 3;
+a replay that starts during the hidden ticks is entered at the end) or 0x404274(1, 7) (wait one tick, then
+0x404550(7) → 0x4051B4 type 7: 10 brightening steps + 3 full presents) and 0x41B628(0, 2) (tick mode 5: two
+dead ticks plus the change tick). Entering / leaving a replay waits 5 steps (0x404274(5, 7), 0x41BB9D) before
+the fade-in. The port keeps one present per tick: the start tick shows k = 0, then 12 ticks block. Lockstep
+net play leaves the cut out (`replayEnabled_` false: its presents would cost lockstep frames; the sim is
+unaffected because hidden ticks are ordinary sim ticks). `test_replay_match` traces the first cut of a default
+match (trigger at tick 279, sim frame 558): 13 fade-out greys, 10 hidden ticks, one dead tick, 13 fade-in
+greys, two dead ticks, then play.
 
 Camera director triggers (0, 0x14..0x20, 0x25, 0x26, 0x2D, 0x2E) reach `MatchCamera::onTrigger` through
 `World::triggerHook`; see `docs/reverse/MATCH_CAMERAS.md` §3b.
@@ -142,7 +145,8 @@ the exe. Camera events drive camera mode 25 (`presentation::ScriptCam`, update 0
   trigger handlers, auto replay length and the tick-mode switch.
 * `test_replay_match` (F99_GAME_DIR): two runs record identical streams; the ring rewound from the newest to the
   oldest record and played forward again decodes every record byte-identical; an auto replay after a goal
-  plays and leaves the sim state hash unchanged (seed 0x4242: goal before tick 900, replay from tick 1096).
+  plays and leaves the sim state hash unchanged (seed 0x4242: auto replay of 216 records at tick 2014, with the
+  fade-cuts in place), and the first fade-cut follows the exe's sequence (above).
 * `test_highlight` (no game data): CRC value, block export from a wrapped ring, file encode/decode, rejected
   corrupt checksum / missing magic, type-3 playback reproducing every exported record.
 * `test_aiscript` (F99_GAME_DIR): all 139 scripts parse, every clip resolves in MOAI, two runs with Cinemas on

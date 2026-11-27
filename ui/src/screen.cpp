@@ -252,7 +252,8 @@ std::vector<DrawCommand> Screen::draw() {
             break;
         }
         case LayoutObjectType::Text:
-            text(o.intProp("TEXTID", 0) > 0 || !iequals(o.name, helpPane) ? o.intProp("TEXTID", 0) : helpText, o.intProp("FONTID", 0), o.intProp("TEXTCOLOURID", 0), o.intProp("ALIGN", 0),
+            text(o.intProp("TEXTID", 0) > 0 || !iequals(o.name, helpPane) ? o.intProp("TEXTID", 0) : helpText, o.intProp("FONTID", 0),
+                 s.textColour >= 0 ? s.textColour : o.intProp("TEXTCOLOURID", 0), o.intProp("ALIGN", 0),
                  {o.x, o.y, o.width, o.height});
             break;
         case LayoutObjectType::Button:
@@ -301,6 +302,10 @@ std::vector<DrawCommand> Screen::draw() {
                 }
             }
             if (const std::string* bar = firstProp(o, {"NBARSHAPEID", "BARSHAPEID"})) image(o.fname, *bar, -1, o.x + bx, o.y + by, blend);
+            if (LayoutObjectType(o.type) == LayoutObjectType::ScrollBar) { // thumb at (+0x114, +0x118) set by the tick
+                const ScrollBarGeom g = scrollBar(int(i));
+                tx = int(g.vertical ? g.cross : g.thumb), ty = int(g.vertical ? g.thumb : g.cross);
+            }
             if (const std::string* th = firstProp(o, {"THUMBSHAPEID"})) image(o.fname, *th, -1, o.x + tx, o.y + ty, blend);
             break;
         }
@@ -416,6 +421,7 @@ std::vector<DrawCommand> Screen::draw() {
                 break;
             }
             ++resolved_;
+            bracketMetrics(i);
             // ctor 0x51ACE4 defaults, keys parsed by 0x51AE64
             const int teamY = o.intProp("TEAMYSPACING", -5), bracketY = o.intProp("BRACKETYSPACING", 2);
             const int roundX = o.intProp("ROUNDXSPACING", 0x26), textX = o.intProp("TEXTXOFFSET", 10), textY = o.intProp("TEXTYOFFSET", 8);
@@ -562,6 +568,7 @@ void Screen::setText(std::string_view name, std::string text) { if (auto* s = st
 void Screen::setTextId(std::string_view name, int textId) {
     if (auto* s = st(name)) s->text.reset(), s->textId = textId;
 }
+void Screen::setTextColour(std::string_view name, int colourId) { if (auto* s = st(name)) s->textColour = colourId; }
 void Screen::setShapeNo(std::string_view name, int index) { if (auto* s = st(name)) s->shapeNo = index, s->shapeTag.reset(); }
 void Screen::setShapeName(std::string_view name, std::string tag) { if (auto* s = st(name)) s->shapeTag = std::move(tag); }
 void Screen::setShapeFile(std::string_view name, std::string file, std::string tag) {
@@ -604,6 +611,144 @@ Screen::FieldModel& Screen::field(std::string_view name) {
     if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
     return s->field;
 }
+void Screen::bracketMetrics(std::size_t i) {
+    const LayoutObject& o = layout_.objects.at(i);
+    state_.resize(layout_.objects.size());
+    BracketModel& bm = state_[i].bracket;
+    const std::string* bf = o.prop("BUBBLEFILE");
+    auto f = bf ? resolveFsh(*bf) : nullptr;
+    const std::string* bs = o.prop("BUBBLESHAPE");
+    const formats::FshBitmap* bub = f ? shape(*f, bs ? *bs : std::string(), -1) : nullptr;
+    if (!bub) return;
+    const int teamY = o.intProp("TEAMYSPACING", -5), bracketY = o.intProp("BRACKETYSPACING", 2), roundX = o.intProp("ROUNDXSPACING", 0x26);
+    const int bw = bub->width, bh = bub->height;
+    // 0x51BA0A: column 0 fits -> content = its height, no vertical scroll; else content = height + bubble / 2
+    // (0x51BC3D), limit 0x67C7A8 = content - object height, then TELLHEIGHT loses 100 (round 0 > 8 brackets, i.e.
+    // the 32- and 64-team draws) or 20 (8 brackets) after the limit was taken (0x51BCB7, table 0x592B96).
+    int h = 0;
+    if (!bm.rounds.empty()) {
+        for (std::size_t k = 0; k < bm.rounds[0].size(); ++k) h += bh * 2 + teamY + bracketY;
+        h -= bracketY;
+    }
+    if (o.height > h) bm.contentH = h, bm.maxY = 0;
+    else {
+        bm.contentH = int(h + bh * 0.5), bm.maxY = bm.contentH - o.height;
+        const std::size_t first = bm.rounds.empty() ? 0 : bm.rounds[0].size();
+        if (first > 8) bm.contentH -= 100;
+        else if (first == 8) bm.contentH -= 20;
+    }
+    // 0x51C06A: width = columns * (bubble width + ROUNDXSPACING) + ROUNDXSPACING over the drawn rounds and the
+    // champion bubble; limit 0x67C7AC = width - object width, 0 when negative (0x51C17E).
+    int n = 0;
+    while (n < int(bm.rounds.size()) && !bm.rounds[std::size_t(n)].empty() && bm.rounds[std::size_t(n)][0].drawn) ++n;
+    if (bm.winner) ++n;
+    bm.contentW = n * (bw + roundX) + roundX;
+    bm.maxX = std::max(0, bm.contentW - o.width);
+}
+
+std::optional<Screen::ScrollExtent> Screen::scrollExtent(int object, bool vertical) {
+    if (object < 0 || object >= int(layout_.objects.size())) return std::nullopt;
+    const LayoutObject& o = layout_.objects[std::size_t(object)];
+    state_.resize(layout_.objects.size());
+    ObjState& s = state_[std::size_t(object)];
+    if (o.type == int(LayoutObjectType::List)) {
+        const ListModel& l = s.list;
+        const int stride = l.stride(o.intProp("NUMITEMSH", 1)), n = l.size();
+        const int ih = std::max(1, o.intProp("ITEMHEIGHT", o.height)), iw = std::max(1, o.intProp("ITEMWIDTH", o.width));
+        if (vertical) // rows * ITEMHEIGHT; window NUMLINES rows while NUMITEMSV > 1 (+0x8C bit 0), else the height
+            return ScrollExtent{(n + stride - 1) / stride * ih,
+                                o.intProp("NUMITEMSV", 1) > 1 ? std::max(1, o.intProp("NUMLINES", 1)) * ih : o.height, l.top / stride * ih};
+        return ScrollExtent{std::min(n, stride) * iw, stride > 1 ? std::max(1, o.intProp("NUMCOLUMNS", 1)) * iw : o.width,
+                            l.top % stride * iw};
+    }
+    if (o.type == int(LayoutObjectType::Bracket)) {
+        bracketMetrics(std::size_t(object));
+        const BracketModel& b = s.bracket;
+        return vertical ? ScrollExtent{b.contentH, o.height, b.scrollY} : ScrollExtent{b.contentW, o.width, b.scrollX};
+    }
+    return std::nullopt;
+}
+
+void Screen::scrollSet(int object, bool vertical, int pos) {
+    if (object < 0 || object >= int(layout_.objects.size())) return;
+    const LayoutObject& o = layout_.objects[std::size_t(object)];
+    state_.resize(layout_.objects.size());
+    ObjState& s = state_[std::size_t(object)];
+    if (o.type == int(LayoutObjectType::Bracket)) { // 0x51B424 / 0x51B7CC: stored as given
+        (vertical ? s.bracket.scrollY : s.bracket.scrollX) = pos;
+        return;
+    }
+    if (o.type != int(LayoutObjectType::List)) return;
+    // 0x513EF8 / 0x513F38 then the clamps 0x51403C / 0x513F78.
+    // shortcut: lists scroll by whole rows / columns here, the pixel offset is truncated to the item it falls in
+    ListModel& l = s.list;
+    const int stride = l.stride(o.intProp("NUMITEMSH", 1)), n = l.size();
+    int tr = l.top / stride, tc = l.top % stride;
+    if (vertical) {
+        const int maxr = std::max(0, (n + stride - 1) / stride - std::max(1, o.intProp("NUMLINES", 1)));
+        tr = std::clamp(pos / std::max(1, o.intProp("ITEMHEIGHT", o.height)), 0, maxr);
+    } else if (stride > 1) {
+        const int maxc = std::max(0, std::min(n, stride) - std::max(1, o.intProp("NUMCOLUMNS", 1)));
+        tc = std::clamp(pos / std::max(1, o.intProp("ITEMWIDTH", o.width)), 0, maxc);
+    }
+    l.top = tr * stride + tc;
+}
+
+void Screen::bracketScroll(int object, std::string_view op) {
+    if (object < 0 || object >= int(layout_.objects.size()) || layout_.objects[std::size_t(object)].type != int(LayoutObjectType::Bracket)) return;
+    const LayoutObject& o = layout_.objects[std::size_t(object)];
+    bracketMetrics(std::size_t(object));
+    BracketModel& b = state_[std::size_t(object)].bracket;
+    // Steps 0x67C7B0 / 0x67C7B4 = 0x14 (init 0x51B7E4 overrides X/YSCROLLAMOUNT), pages +0x124 / +0x128 = 100 (ctor 0x51ACE4).
+    constexpr int kStep = 0x14, kPage = 100;
+    if (iequals(op, "OMSBAR_SCROLLUP")) b.scrollY = std::max(0, b.scrollY - kStep);                    // 0xA4 0x51B481
+    else if (iequals(op, "OMSBAR_SCROLLDOWN")) b.scrollY = std::min(b.scrollY + kStep, b.maxY);      // 0xA5 0x51B684
+    else if (iequals(op, "OMSBAR_SCROLLRIGHT")) b.scrollX = std::min(b.scrollX + kStep, b.maxX);     // 0xA6 0x51B2D3
+    else if (iequals(op, "OMSBAR_SCROLLLEFT")) b.scrollX = std::max(0, b.scrollX - kStep);           // 0xA7 0x51B33D
+    else if (iequals(op, "OMSBAR_PAGEUP")) b.scrollY = std::max(0, b.scrollY - kPage);               // 0xA8 0x51B440
+    else if (iequals(op, "OMSBAR_PAGEDOWN")) b.scrollY = std::min(b.scrollY + kPage, b.contentH - o.height); // 0xA9 0x51B775
+    else if (iequals(op, "OMSBAR_PAGERIGHT")) b.scrollX = std::min(b.scrollX + kPage, b.contentW - o.width); // 0xAA 0x51B37E
+    else if (iequals(op, "OMSBAR_PAGELEFT")) b.scrollX = std::max(0, b.scrollX - kPage);             // 0xAB 0x51B3E5
+}
+
+Screen::ScrollBarGeom Screen::scrollBar(int object) {
+    ScrollBarGeom g;
+    const LayoutObject& o = layout_.objects.at(std::size_t(object));
+    state_.resize(layout_.objects.size());
+    g.vertical = o.intProp("DIRECTION", 1) != 0; // +0xF0 (default 1, 0x517F4C)
+    auto [bw, bh] = pairProp(o, "DIMBAR");
+    auto [tw, th] = pairProp(o, "DIMTHUMB");
+    if (g.vertical) g.cross = 0, g.start = 6, g.barCross = float(bw), g.track = float(bh - 12), g.thumbLen = float(th);
+    else g.cross = 0, g.start = 6, g.barCross = float(bh), g.track = float(bw - 12), g.thumbLen = float(tw);
+    // TARGETID lines (0x5182C2, one target each) from every source section of this object
+    for (const Source& src : sources_)
+        for (const auto& sec : src.doc.sections) {
+            if (!(sec.platform.empty() || iequals(sec.platform, "PC"))) continue;
+            if (!iequals(sec.name, o.name) && !iequals(sec.name, std::format("object {}", o.index))) continue;
+            for (const auto& p : sec.props)
+                if (iequals(p.key, "TARGETID") && (p.platform.empty() || iequals(p.platform, "PC")))
+                    if (int t = find(p.value); t >= 0) g.targets.push_back(t);
+        }
+    if (!g.targets.empty())
+        if (auto e = scrollExtent(g.targets[0], g.vertical)) g.ext = *e;
+    if (state_[std::size_t(object)].thumb) { // dragged: 0x518B5A leaves the thumb where the pointer put it
+        g.thumb = *state_[std::size_t(object)].thumb;
+        return g;
+    }
+    // 0x518A33 / 0x518BC1: content below the window counts as the window; thumb = start + pos * (track - thumb) /
+    // (content - window) (0x518DAA). [INFERENCE] nothing to scroll (the exe divides 0 by 0) leaves it at the start.
+    const int content = std::max(g.ext.content, g.ext.window);
+    if (content > g.ext.window) g.thumb = g.start + float(g.ext.pos) * (g.track - g.thumbLen) / float(content - g.ext.window);
+    else g.thumb = g.start;
+    return g;
+}
+
+void Screen::setScrollThumb(int object, std::optional<float> thumb) {
+    if (object < 0 || object >= int(layout_.objects.size())) return;
+    state_.resize(layout_.objects.size());
+    state_[std::size_t(object)].thumb = thumb;
+}
+
 Screen::BracketModel& Screen::bracket(std::string_view name) {
     auto* s = st(name);
     if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));

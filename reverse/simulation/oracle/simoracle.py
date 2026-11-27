@@ -544,6 +544,9 @@ def match_setup(o, home, away, seed):
     # Uninitialised stack reads: the port pins them (untraced_staleTarget_541468 = {0,0,0}); the exe gets the
     # same value so later frames stay comparable. State309 0x541468 target local [esp+0x1C] (entry esp - 0x44).
     e.watch[0x541468] = lambda e: e.u.mem_write(e.u.reg_read(UC_X86_REG_ESP) - 0x44, bytes(12))
+    # State201 step 6 0x53991C: kick kinds 5..11 hand the never-written record [ebp-0x40] to Kick_planToPoint
+    # (the port zeroes it, State201 in player_states_keeper.cpp).
+    e.watch[0x53991C] = lambda e: e.u.mem_write(e.u.reg_read(UC_X86_REG_EBP) - 0x40, bytes(12))
     nsq = [int(x) for x in p.cmd('load_data %s %d %d' % (o.game, home, away)).split()]
     p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
     p.load('opt.halfLengthMinutes', struct.pack('<i', int(os.environ.get('F99_ORACLE_HALF', '4'))))
