@@ -263,8 +263,21 @@ SimRunner::SimRunner(const MatchData& data, const Options& opt, std::uint32_t se
     Script_loadAll(w_); // 0x40A240 (match loader, after the match objects are set up)
     if (w_.opt.gameMode != 2) // 0x40A6D3
         for (const HumanBinding& h : humans) Input_assignController(w_, h.controller, h.team, h.devType);
-    Match_startPeriod(w_);
+    if (w_.opt.gameMode == 1) // Match_run 0x40A7C7: drill 0 with every player plus a keeper per side
+        Training_start_46D420(w_, 0, w_.opt.teamPlayers[0] - 1, w_.opt.teamPlayers[1] - 1, 1, 1);
+    else
+        Match_startPeriod(w_);
     period_ = 1;
+}
+
+bool SimRunner::startTrainingDrill(int type, int n0, int n1, int keepers0, int keepers1) {
+    const auto inRange = [](int v, int hi) { return v >= 0 && v <= hi; };
+    if (!inRange(type, 3) || !inRange(n0, 10) || !inRange(n1, 10) || !inRange(keepers0, 1) || !inRange(keepers1, 1) ||
+        n0 + keepers0 == 0) // 0x46DD5C needs a team-0 player
+        return false;
+    Training_start_46D420(w_, type, n0, n1, keepers0, keepers1);
+    Training_restart_46D570(w_);
+    return true;
 }
 
 bool SimRunner::tick() {

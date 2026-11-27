@@ -50,6 +50,8 @@ struct MatchResult {
 
 // Builds the setup for the current selections / mode / options of `g`.
 MatchSetup makeMatchSetup(Game& g); // draws from g.input() (0x466FD0) like the exe
+// 0x52E280: sim game mode 0x65EEC8 / competition kind 0x65EF28 from a competition type (into g.sim*).
+void competitionSimMode(Game& g, std::uint8_t type);
 // TITLE attract mode 0x4AE548: two different random teams of league 0xC5 (input RNG).
 void pickDemoTeams(Game& g);
 // 0x4AE6C4: single-match modes (demo 0x16, friendly/highlights 0, golden goal 3, training 2) create a one-off

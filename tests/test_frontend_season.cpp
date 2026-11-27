@@ -3,9 +3,11 @@
 // play-match hand-off (MatchSetup with the competition fixture, result folded back by ingestResult).
 #include "check.hpp"
 #include "f99/ui/frontend.hpp"
+#include "f99/formats/png.hpp"
 
 #include <cstdio>
 #include <format>
+#include <fstream>
 
 using namespace f99;
 
@@ -106,9 +108,19 @@ int main() {
     }
     fe.gotoScreen("SLEASTND");
     fe.tick(20);
-    fe.send({.id = ui::SM_FORWARD}); // finished -> 0x4AF920 -> matchsel
+    fe.send({.id = ui::SM_FORWARD}); // finished -> 0x4AF920: trophy match (sfload) for a human champion, else matchsel
     fe.tick(20);
-    CHECK(fe.currentName() == "MATCHSEL");
+    const bool trophy = game.trophyState == 2; // the trophy decision itself: test_frontend_gameplay
+    CHECK(fe.currentName() == (trophy ? "SFLOAD" : "MATCHSEL"));
+    if (trophy) { // 0x4AAAA8: type 0x17; SFLOAD's match: the trophy team on both sides, presentation 1
+        CHECK(game.competition.type() == 0x17 && game.trophyTeam == game.competition.humanTeams()[0]);
+        auto t = fe.takeMatchRequest();
+        CHECK(t && t->competitionFixture < 0 && t->teams[0] == t->teams[1]);
+        CHECK(t->options.presentationMode == 1 && t->options.presentationResult == (game.trophySide == 0 ? 2 : 0));
+        fe.matchFinished(true);
+        fe.tick(20);
+        CHECK(fe.currentName() == "MATCHSEL");
+    }
 
     // ---- custom league: SLECREAT (8 teams) -> STEAM, CPU select fills, -> SLEASTND; play path ------------
     click(fe, "SEBN");
@@ -166,6 +178,62 @@ int main() {
     steps = simulateToEnd(fe, game, 300);
     std::printf("custom cup finished after %d steps\n", steps);
     CHECK(game.competition.finished());
+    { // SCPKNOC AREA bracket (0x51B85C / 0x51C24C) of the finished cup's knock-out stage
+        const int kind = game.competition.structureKind();
+        fe.gotoScreen("SCPKNOC");
+        fe.tick(20);
+        const auto& bm = fe.screen().bracket("AREA");
+        std::size_t drawn = 0, bubbles = 0, lines = 0;
+        for (const auto& r : bm.rounds) drawn += r.size() && r[0].drawn;
+        for (const auto& c : fe.screen().draw()) {
+            if (c.object < 0 || fe.screen().name(c.object) != "AREA") continue;
+            bubbles += std::holds_alternative<ui::DrawImage>(c.cmd), lines += std::holds_alternative<ui::DrawRect>(c.cmd);
+        }
+        std::printf("bracket: kind %d, %zu rounds (%zu drawn), winner %s, %zu bubbles, %zu lines\n", kind, bm.rounds.size(), drawn,
+                    bm.winner ? bm.winner->c_str() : "-", bubbles, lines);
+        if (const char* dir = std::getenv("F99_SHOT_DIR")) { // visual check: <dir>/scpknoc.png
+            const auto png = formats::encodePng(ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe.draw()));
+            std::ofstream(std::string(dir) + "/scpknoc.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+        }
+        // the finished group stage is no knock-out stage (kind != 1): one column of 16 brackets (0x51BA9E)
+        CHECK(kind != 1 && bm.rounds.size() == 1 && bm.rounds[0].size() == 16 && bubbles > 0 && lines > 0);
+    }
+    { // knock-out only cup (SCPCREAT LST1 1, 16 teams): SCPKNOC AREA bracket before and after the rounds
+        fe.gotoScreen("MATCHSEL");
+        fe.tick(20);
+        click(fe, "SEBN");
+        click(fe, "CUP2");
+        fe.screen().list("LST1").selected = 1;
+        fe.screen().list("LST3").selected = 2;
+        click(fe, "IC03");
+        CHECK(fe.currentName() == "STEAM");
+        click(fe, "CPUS");
+        yes(fe);
+        click(fe, "IC03");
+        std::printf("knock-out cup: %s, kind %d\n", fe.currentName().c_str(), game.competition.structureKind());
+        CHECK(game.competition.structureKind() == 1);
+        fe.gotoScreen("SCPKNOC");
+        fe.tick(20);
+        {
+            const auto& bm = fe.screen().bracket("AREA");
+            CHECK(bm.rounds.size() == 4 && bm.rounds[0].size() == 8 && bm.rounds[3].size() == 1); // 0x592B96 row 3
+            CHECK(bm.rounds[0][0].drawn && !bm.rounds[1][0].drawn && !bm.winner);
+            CHECK(bm.rounds[0][0].homeScore[0] == -1 && !bm.rounds[0][0].home.empty());
+        }
+        simulateToEnd(fe, game, 300);
+        CHECK(game.competition.finished());
+        fe.gotoScreen("SCPKNOC");
+        fe.tick(20);
+        const auto& bm = fe.screen().bracket("AREA");
+        CHECK(bm.rounds.size() == 4 && bm.rounds[3][0].drawn && bm.rounds[3][0].homeScore[0] >= 0 && bm.winner && !bm.winner->empty());
+        const auto& f = bm.rounds[3][0]; // the final's winner is the champion
+        const int hg = f.homeScore[0] + std::max(f.homeScore[1], 0), ag = f.awayScore[0] + std::max(f.awayScore[1], 0);
+        if (hg != ag) CHECK(*bm.winner == (hg > ag ? f.home : f.away));
+        if (const char* dir = std::getenv("F99_SHOT_DIR")) {
+            const auto png = formats::encodePng(ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe.draw()));
+            std::ofstream(std::string(dir) + "/scpknoc_ko.png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+        }
+    }
 
     // ---- European Dream League: ETEAM -> EGROUP (RANDOMISE) -> ESTAND -> simulated to the end -----------
     fe.gotoScreen("MATCHSEL");

@@ -31,6 +31,8 @@ struct VulkanConfig {
     std::function<std::pair<std::uint32_t, std::uint32_t>()> drawableSize;
     // Swapchain present mode; FIFO (vsync) is the default and the fallback when the surface lacks it.
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
+    // present() paces itself to this many frames per second (render::FramePacer); 0 = unlimited.
+    double frameLimit = 0;
 };
 
 [[nodiscard]] bool validationRequestedByEnv();

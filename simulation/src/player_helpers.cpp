@@ -322,7 +322,8 @@ int Player_switchControl(World& w, int pid, int manual) {
         { // 0x4BD88F
             const Vec3 v = t.f1e0 >= 0 ? P(w, t.f1e0).posI : w.ball.landing;
             const int poss = w.ball.possessor;
-            if (w.match.phase == 9 && (poss < 0 || P(w, poss).state == 0x188) &&
+            // 0x4BD8B5..0x4BD8CA / 0x4BD963: a possessor in State188 goes to 0x4522B0
+            if (w.match.phase == 9 && (poss < 0 || P(w, poss).state != 0x188) &&
                 static_cast<std::uint32_t>(t.humans) < 2)
                 cand = Team_nearestPlayer_4522A0(w, v, t.index, p.curSlot, 1);
             else

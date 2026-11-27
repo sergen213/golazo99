@@ -730,6 +730,14 @@ void paintTable(FrontEnd& fe) { // 0x4F1D28: "{c2}%s;%d;%d;%d;%d;%d;%d;%d" rows 
     }
 }
 
+// 0x4AF920: after the competition: the trophy match (0x4AF7C0 / 0x4AAAA8; EFLOAD in the Dream League, else SFLOAD)
+// when a human team won it (or lost a cup final), else MATCHSEL.
+void leaveCompetition(FrontEnd& fe) {
+    Game& g = fe.game();
+    if (g.competition.trophyCheck(g)) fe.gotoScreen(g.mode == GameMode::DreamLeague ? "EFLOAD" : "SFLOAD");
+    else fe.gotoScreen("MATCHSEL");
+}
+
 bool standings(FrontEnd& fe, const ScreenMsg& m) {
     Game& g = fe.game();
     auto& c = g.competition;
@@ -768,7 +776,10 @@ bool standings(FrontEnd& fe, const ScreenMsg& m) {
         if (!seasonMode(md)) return true;
         switch (g_tableState) {
         case 0: c.advance(g), fe.gotoScreen(md == 3 ? "ESTADIUM" : "SSTADIUM"); break; // next human match
-        case 1: fe.gotoScreen("MATCHSEL"); break; // 0x4AF920: matchsel (human champion: trophy cut-scene via sfload/efload, untraced)
+        case 1: // 0x4F1897: seasons mark the trophy state first (unless 3); the Dream League goes straight on (0x4F1808)
+            if (md != 3 && g.trophyState != 3) g.trophyState = 1;
+            leaveCompetition(fe);
+            break;
         case 2: c.continueAfterTable(g), fe.gotoScreen(md == 3 ? "ESTDPLAY" : "SCPKNOC"); break;
         case 3: c.continueAfterTable(g), fe.gotoScreen("SCUPSTND"); break;
         }
@@ -882,6 +893,7 @@ bool fixtures(FrontEnd& fe, const ScreenMsg& m) {
     auto& c = g.competition;
     switch (m.id) {
     case SM_INIT: { // 0x4AF65C + advance 0x4AAA00 + painters; 0x5879FC = round class at entry
+        g.trophyState = 0; // 0x4AE8BD
         g_fixRound = c.roundClass();
         c.advance(g);
         // 0x4AE8EB: +0x1144E (records played); type 0x11 with stage byte +7 == 1 counts 0x20 fewer
@@ -894,6 +906,7 @@ bool fixtures(FrontEnd& fe, const ScreenMsg& m) {
         paintPlayChecks(fe);
         return false;
     }
+    case SM_PURGE: g.trophyState = 1; return false; // 0x4AEA37
     case SM_TICK: // 0x4AE9FE: checkboxes follow the list scroll
         if (fe.screen().find("LIST") >= 0 && fe.screen().list("LIST").top != g_fixTop) paintPlayChecks(fe);
         return false;
@@ -1033,14 +1046,30 @@ bool groupDraw(FrontEnd& fe, const ScreenMsg& m) {
 }
 
 // ---- SCPKNOC / SCPFKNOC 0x4F5C54: knock-out rounds; EFSTPLAY / ESTDPLAY 0x4F1F24: Dream League play-offs ----
-// The AREA bracket (objecttype 17, class 0x51B254, painter 0x51C24C) is traced but not ported (docs/FRONTEND.md); the
-// round's ties are shown in SUBT.
+// SCPKNOC / SCPFKNOC carry the AREA bracket (objecttype 17): its rounds come from Competition::bracket (0x51B85C).
 bool knockout(FrontEnd& fe, const ScreenMsg& m) {
     Game& g = fe.game();
     auto& c = g.competition;
     std::uint8_t md = mode(fe);
     if (m.id == SM_INIT) {
         Screen& s = fe.screen();
+        if (s.find("AREA") >= 0) {
+            auto& bm = s.bracket("AREA");
+            const auto b = c.bracket(g);
+            bm.rounds.clear();
+            for (const auto& round : b.rounds) {
+                auto& out = bm.rounds.emplace_back();
+                for (const auto& t : round) {
+                    Screen::BracketModel::Tie tie{t.home != -1, t.home != -1 ? shortName(g, u16(t.home)) : std::string(),
+                                                  t.away != -1 ? shortName(g, u16(t.away)) : std::string(),
+                                                  {t.homeScore[0], t.homeScore[1]}, {t.awayScore[0], t.awayScore[1]},
+                                                  t.homeHuman, t.awayHuman};
+                    out.push_back(std::move(tie));
+                }
+            }
+            bm.winner.reset();
+            if (b.winner != -1) bm.winner = shortName(g, u16(b.winner)), bm.winnerHuman = b.winnerHuman;
+        }
         auto ph = c.phases();
         std::size_t p = std::min<std::size_t>(c.currentPhase(), ph.empty() ? 0 : ph.size() - 1);
         int row = 1;
@@ -1055,7 +1084,9 @@ bool knockout(FrontEnd& fe, const ScreenMsg& m) {
         return false;
     }
     if (m.id == SM_FORWARD || (m.id == SM_GOTO_SCREEN && m.from("IC03"))) {
-        if (c.finished()) { fe.gotoScreen("MATCHSEL"); return true; } // 0x4AF920
+        // 0x4F5DA4 / 0x4F20FB: the final-stage screens SCPFKNOC / EFSTPLAY leave the competition (0x4AF920)
+        if (fe.currentName() == "SCPFKNOC" || fe.currentName() == "EFSTPLAY") { leaveCompetition(fe); return true; }
+        if (c.finished()) { fe.gotoScreen("MATCHSEL"); return true; }
         c.advance(g);
         fe.gotoScreen(md == 3 ? "ESTADIUM" : "SSTADIUM");
         return true;
@@ -1080,10 +1111,13 @@ bool knockout(FrontEnd& fe, const ScreenMsg& m) {
 void FrontEnd::matchFinished(bool played) {
     (void)played;
     std::uint8_t m = std::uint8_t(game_->mode);
-    if (!game_->competition.active() || !seasonMode(m)) { gotoScreen("MATCHSEL"); return; }
-    if (m == 3) gotoScreen("ESTAND");
+    // after the trophy presentation (type 0x17) the competition is over [INFERENCE: return screen untraced]
+    if (!game_->competition.active() || !seasonMode(m) || game_->competition.type() == 0x17) { gotoScreen("MATCHSEL"); return; }
+    // the table screen of the mode as after loading a save (0x4FCDF4): structure kind 1 = knock-out stage
+    const int kind = game_->competition.structureKind();
+    if (m == 3) gotoScreen(kind == 1 ? "ESTDPLAY" : "ESTAND");
     else if (m == 9 || m == 11) gotoScreen("SLEASTND");
-    else gotoScreen(game_->competition.structureKind() ? "SCUPSTND" : "SCPKNOC");
+    else gotoScreen(kind == 1 || (m == 10 && kind == 2) ? "SCPKNOC" : "SCUPSTND");
 }
 
 void registerCompetitionScreens(Registry& r) {

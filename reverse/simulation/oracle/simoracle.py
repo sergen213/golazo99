@@ -548,6 +548,9 @@ def match_setup(o, home, away, seed):
     p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
     p.load('opt.halfLengthMinutes', struct.pack('<i', int(os.environ.get('F99_ORACLE_HALF', '4'))))
     p.load('opt.tieBreak', struct.pack('<i', int(os.environ.get('F99_ORACLE_TIEBREAK', '0'))))  # 1: extra time + shoot-out
+    drill = [int(x, 0) for x in os.environ.get('F99_ORACLE_DRILL', '').split(',') if x]  # type,n0,n1,k0,k1
+    if drill:
+        p.load('opt.gameMode', struct.pack('<i', 1))  # training
     o.to_exe([n for n in p.rows if n.startswith('opt.')])
     for t in (0, 1):
         b = 0x65EF58 + t * 0x134
@@ -576,7 +579,7 @@ def match_setup(o, home, away, seed):
         e.call(0x474C20, eax=i, edx=h)
     for a in (0x474A00, 0x44DE58, 0x44D610, 0x44DEC0):  # immediate dispatch, recorder pause / ring reset
         e.stubs[a] = lambda e: None
-    e.call(0x454888, eax=0, edx=0)  # Match_run 0x40A414: game mode 0 -> table mode 0
+    e.call(0x454888, eax=0, edx=4 if drill else 0)  # Match_run 0x40A414: table mode 4 for training, else 0
     p.call('match_init', seed)
     # Script_loadAll 0x40A240 (end of Match_loadAIData 0x40A354): AISCRIPT.VIV as a memory image; 0x40A16C
     # (open VIV file 0x35) only returns the image, the exe then reads it with 0x461F90 like MOAI.VIV.
@@ -584,11 +587,53 @@ def match_setup(o, home, away, seed):
     e.stubs[0x40A16C] = lambda e: viv
     e.call(0x40A240)
     p.call('script_load_all')
-    e.call(0x454B14, eax=0)
-    p.call('start_period')
+    # Human pads (F99_ORACLE_INPUT: the f99-simrun --input script format). Match_run 0x40A6ED binds them with
+    # 0x4554C0 (EAX controller, EDX team, ECX device; 6 unused stack args) before the first Match_startPeriod;
+    # the pad word comes through [0x580D60] = 0x4664F8 (EAX = controller index), whose device read is replaced
+    # by the scripted word plus its own Space remap (0x1000 -> 0x20000), as the port's Input_readPadBits.
+    o.pads, o.pad_script = {}, {}
+    path = os.environ.get('F99_ORACLE_INPUT', '')  # a script path, or gen:SEED:TICKS[:c,t,d...] (gen_pads.py)
+    if path:
+        if path.startswith('gen:'):
+            g = path.split(':')
+            lines = subprocess.run([sys.executable, os.path.join(os.path.dirname(__file__), 'gen_pads.py'), g[1], g[2]]
+                                   + [b.replace(',', ':') for b in g[3:]], check=True, capture_output=True,
+                                   text=True).stdout.splitlines()
+        else:
+            lines = open(path).read().splitlines()
+        for line in lines:
+            w = line.split('#')[0].split()
+            if not w:
+                continue
+            if w[0] == 'bind':
+                c, t, dev = int(w[1]), int(w[2]), int(w[3])
+                if o.exe.r32(0x65EEC8) != 2:  # 0x40A6D3: no binding in game mode 2
+                    e.call(0x4554C0, eax=c, edx=t, ecx=dev, args=(0,) * 6)
+                    p.call('assign', c, t, dev)
+            else:
+                o.pad_script.setdefault(int(w[0]), []).append((int(w[1]), int(w[2], 16)))
+
+        def read_pad(e):
+            v = o.pads.get(e.u.reg_read(UC_X86_REG_EAX), 0)
+            return (v | 0x20000) & ~0x1000 if v & 0x1000 else v
+        e.w32(0x580D60, 0x4664F8)
+        e.stubs[0x4664F8] = read_pad
+    if drill:
+        # Match_run 0x40A7C7: 0x46D420(0, [0x65F048]-1, [0x65F17C]-1, EBX gameMode 1, push 1), then the drill as
+        # PMOBJEC BUT1 0x4284F0 starts it: 0x46D420(EAX type, EDX n0, ECX n1, EBX k0, push k1) + 0x46D570.
+        e.call(0x46D420, eax=0, edx=10, ecx=10, ebx=1, args=(1,))
+        p.call('train_start', 0, 10, 10, 1, 1)
+        e.call(0x46D420, eax=drill[0], edx=drill[1], ecx=drill[2], ebx=drill[3], args=(drill[4],))
+        e.call(0x46D570)
+        p.call('train_start', *drill)
+        p.call('train_restart')
+    else:
+        e.call(0x454B14, eax=0)
+        p.call('start_period')
 
 
-SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt.', 'teams[', 'players[', 'anim.')
+SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt.', 'teams[', 'players[', 'anim.',
+                'controllers[')
 
 
 def t_match(o, rnd):
@@ -599,6 +644,9 @@ def t_match(o, rnd):
         return False
     period = 1  # Match_run 0x40A874: Match_startPeriod(EAX = DAT_005AAB98++) after each period result 1
     for f in range(env('F99_ORACLE_TICKS', '600')):
+        for c, bits in o.pad_script.get(f, ()):  # f99-simrun applies tick f's pad words before tick f
+            o.pads[c] = bits
+            o.port.call('pad', c, bits)
         o.exe.call(0x454ED8, eax=0x20000, edx=0x20000, ebx=60)  # Sim_advance (MatchLoop_stepTick 0x41B8AC)
         res = o.port.call('sim_advance', 0x20000, 0x20000)[0]
         if not o.diff(SIM_PREFIXES, 'Sim_advance tick %d (period %d)' % (f + 1, period)):

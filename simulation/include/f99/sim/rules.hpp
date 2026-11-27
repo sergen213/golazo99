@@ -146,12 +146,22 @@ struct MatchState {
     std::int32_t kickOrder[2][11] = {}; // 0x66755C shoot-out takers (player index in team)
 
 
-    // --- training block 0x667410.. (training module 0x46D420.. untraced) ---
-    std::int32_t trainDrill = 0;     // DAT_00667410
+    // --- training block 0x667404..0x66753B (training module 0x46D420..0x46DD5C, training.cpp) ---
+    std::int32_t trainLast[3] = {};  // DAT_00667404 last drill: scoring team (0x46D9A8), result, seconds (0x46DA18)
+    std::int32_t trainDrill = 0;     // DAT_00667410 drill 0..3
+    std::int32_t trainTime = 0;      // DAT_00667414 summed drill seconds (+0x400 per drill-3 kick, +1 when won)
+    std::int32_t trainPrevTotal = 0; // DAT_00667418 drills recorded in trainHistory
+    std::int32_t trainCtrl = 0;      // DAT_0066741C score[0] + score[1] (controller index for 0x538DE4 hand-over)
+    std::int32_t trainMisses = 0;    // DAT_00667420 drills that scored for nobody
+    std::int32_t trainBestLead = 0;  // DAT_00667424 largest lead of the CPU side over the human side
     std::int32_t trainResult = 0;    // DAT_00667428
+    std::int32_t trainSide = 0;      // DAT_0066742C human side: 0 team 0, 1 team 1, 2 both (0x46D4C4)
     std::int32_t trainBusy = 0;      // DAT_00667430
-    std::int32_t trainCtrl = 0;      // DAT_0066741C training controller index (training module only)
+    std::int32_t trainFirst = 0;     // DAT_00667434 1 until the first drill ends (0x46D658)
+    Vec3 trainSpot;                  // DAT_00667438 ball spot of the current drill
+    std::int32_t trainHistory[20][3] = {}; // DAT_00667444 trainLast of the last 20 drills
     std::int32_t trainGoal = 0;      // DAT_00667534
+    std::uint32_t trainFlags = 0;    // DAT_00667538 bit 0: warp the players to their targets (0x46DB28)
     // --- needed by SpStates (SpAction): ---
     std::int32_t skillPlayer = -1;   // DAT_00667274 player id that finished a skill move (State30D -> 0x308);
                                      //   cleared (0) by 0x46A58F/0x46AA11/0x46AAE1/0x46AB17, read by 0x4D9B1E
@@ -175,6 +185,20 @@ void Match_dispatchEvent(World& w, int event, int team);        // call through 
 void Match_onEvent(World& w, int event, int team);              // 0x470F98
 void Match_onShootoutEvent(World& w, int event, int team);      // 0x4715F8
 void Match_onTrainingEvent(World& w, int event, int team);      // 0x473B20
+// Training module 0x46D420..0x46DD5C (training.cpp). Drill types: 0 and 1 aimed restarts (seq 10),
+// 2 kick-off play, 3 penalties.
+void Training_start_46D420(World& w, int drill, int n0, int n1, int keepers0, int keepers1); // EAX, EDX, ECX, EBX, stack
+void Training_restart_46D570(World& w);           // place the ball, line up both teams, dispatch event 0
+void Training_nextDrill_46D658(World& w);         // record the finished drill in trainHistory
+void Training_reset_46D704(World& w);             // restart spot from the aim point (drills 0/1)
+void Training_placeBall_46D7BC(World& w);         // aim point for the next placement
+void Training_clampAim_46D83C(World& w, std::uint32_t padBits); // keep the aim point in the drill's area
+void Training_score_46D9A8(World& w, int team);   // count a drill for team
+void Training_drillEnd_46DA18(World& w);          // tally trainResult
+void Training_onPhase_46DB28(World& w);           // Match_setPhase hook: deferred warp to targets
+void Training_setupPlayers_46DC0C(World& w, int team, int defer);
+void Training_setupTeam_46DCEC(World& w, int team, int n, int keepers);
+int Training_penaltyTaker_46DD5C(const World& w); // team 0 player wearing the penalty taker tag
 void Match_onPresentationEvent(World& w, int event, int team);  // 0x4741A0
 void Match_handicap(World& w, int level);                       // FUN_0045564C (EAX = DAT_0065EEF8)
 void Match_lineUpRestart(World& w, int restartType);            // 0x46F3EC restart spot -> ball.restartPos

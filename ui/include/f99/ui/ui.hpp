@@ -165,6 +165,7 @@ public:
         std::vector<std::vector<std::string>> items; // cp1252
         std::vector<std::uint32_t> status;           // OMLIST_SETITEMSTATUS 0x84 per item: 2 depressed, 4 disabled colour
         int selected = 0, top = 0;
+        std::optional<std::string> format;            // OMLIST_SETFORMAT 0x6C (overrides the layout FORMAT)
         void reset() { items.clear(), status.clear(), selected = 0, top = 0; } // OMLIST_RESETITEMS
         void add(std::vector<std::string> cols) { items.push_back(std::move(cols)), status.push_back(0); } // OMLIST_ADDITEM
         [[nodiscard]] int size() const { return int(items.size()); }
@@ -182,6 +183,21 @@ public:
         int hilite = -1, arrow = -1;
     };
     FieldModel& field(std::string_view name); // throws std::out_of_range when absent
+    // Knock-out bracket (objecttype 17, class 0x51B254): round entries filled by screen code (builder 0x51B85C), laid
+    // out and drawn by 0x51C24C with the BUBBLEFILE / BUBBLESHAPE shape, clipped to the object, scrolled by +0xDC/+0xE0.
+    struct BracketModel {
+        struct Tie {
+            bool drawn = false;                                  // home team != -1
+            std::string home, away;                              // 0x4ABD90 buffer +0x26 (11-char name)
+            int homeScore[2] = {-1, -1}, awayScore[2] = {-1, -1}; // per leg, -1 = blank
+            bool homeHuman = false, awayHuman = false;           // colour 2, else 4
+        };
+        std::vector<std::vector<Tie>> rounds;
+        std::optional<std::string> winner; // 0x67C7A4 != -1
+        bool winnerHuman = false;
+        int scrollX = 0, scrollY = 0;
+    };
+    BracketModel& bracket(std::string_view name); // throws std::out_of_range when absent
     // Fade text (objecttype 22, class 0x51D004): lines drawn LINEHEIGHT apart with FONTID / ALIGN / TEXTCOLOURID,
     // alpha (step+1)*255/FADESPEED (0x51D140); the step moves one per frame (0x51D220).
     struct FadeModel {
@@ -217,6 +233,8 @@ public:
     void setTextId(std::string_view name, int stringIndex); // OMTEXT_SETTEXTID / OMBUT_SETTEXTID (FCLG string index)
     void setShapeNo(std::string_view name, int index);     // OMPICT_SETSHAPENO / OMBAR_SETSHAPENO (FSH entry index)
     void setShapeName(std::string_view name, std::string tag); // image msg 0x57 (0x51753C): entry by 4-char tag
+    // OMPICT_SETSHAPE 0x5B (screen code hands the picture another loaded shape): draw `tag` of FSH `file` instead.
+    void setShapeFile(std::string_view name, std::string file, std::string tag);
     void setPaletteEntry(std::string_view name, int entry, std::uint32_t argb); // image msg 0x4F (0x517868)
     void setShapeSet(std::string_view name, int set); // button shape set (OMBUT_NEXTSET 0x50E1D1 steps, wraps at count)
     void setCheck(std::string_view name, bool on);         // OMCHECK_SETSTATUS
@@ -236,11 +254,12 @@ private:
         bool disabled = false;
         std::optional<std::string> text;
         int textId = -1, shapeNo = -1, value = 0, mode = 0, shapeSet = 0;
-        std::optional<std::string> shapeTag;
+        std::optional<std::string> shapeTag, shapeFile;
         std::vector<std::pair<int, std::uint32_t>> palette; // replaced palette entries of a paletted shape
         std::optional<bool> checked;
         ListModel list;
         FieldModel field;
+        BracketModel bracket;
         FadeModel fade;
         std::shared_ptr<VideoPlayer> video; // shared: Screen stays copyable
     };

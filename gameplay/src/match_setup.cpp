@@ -55,6 +55,17 @@ MatchSetup makeMatchSetup(Game& g) {
     // the next draw at Match start (0x40A3A2 -> 0x5AA8D8 -> Rng_seed).
     s.options = toSimOptions(g.useMatchOptions ? g.matchOptions : g.options, s.mode, &g.input());
     s.options.goldenGoalTarget = g.selection.goldenGoalTarget;
+    if (g.competition.active()) competitionSimMode(g, g.competition.type()); // 0x52D989
+    s.options.gameMode = g.simGameMode;                     // 0x65EEC8
+    s.options.competitionKind = g.simCompetitionKind;       // 0x65EF28
+    s.options.competitionStage = g.simCompetitionStage;     // 0x65EF34
+    if (g.competition.active() && g.competition.type() == 0x17) { // trophy match (0x52DB27 .. 0x52DB57, 0x52E0D3)
+        const std::uint16_t team = std::uint16_t(g.competition.object[0x114E6] | g.competition.object[0x114E7] << 8);
+        const std::uint16_t side = std::uint16_t(g.competition.object[0x114E8] | g.competition.object[0x114E9] << 8);
+        s.options.presentationMode = team != 0 ? 1 : 0;     // 0x65EF00
+        if (side == 0) s.options.presentationResult = 2;    // 0x65EF04: champion
+        else if (side == 1) s.options.presentationResult = 0; // runner-up
+    }
     if (g.mode == GameMode::Demo) { // 0x4A9A5B (options block +8 == 1): 2-minute halves, random conditions
         s.options.halfLengthMinutes = 2;                      // 0x65EEE0
         s.weather = s.options.surfaceColumn = int(g.random() % 5); // 0x65EED4
@@ -63,6 +74,16 @@ MatchSetup makeMatchSetup(Game& g) {
     }
     s.seed = g.random();
     return s;
+}
+
+void competitionSimMode(Game& g, std::uint8_t type) {
+    // table 0x52E220: 0 friendly, 1 shoot-out, 2 training, 3 golden goal, 4..15 cups, 16 Dream League, 17..19
+    // leagues, 20 / 21 other league kinds, 22 demo; 23 (trophy) keeps the previous values.
+    static constexpr std::int8_t kMode[23] = {0, 3, 1, 6, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 5, 4, 5, 5, 5, 5, 5, 2};
+    static constexpr std::int8_t kKind[23] = {-1, -1, -1, -1, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 2, 3, 3, 3, 3, 1, 0, -1};
+    if (type >= 23) return;
+    g.simGameMode = kMode[type];
+    if (kKind[type] >= 0) g.simCompetitionKind = kKind[type];
 }
 
 void pickDemoTeams(Game& g) {

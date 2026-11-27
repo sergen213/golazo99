@@ -139,14 +139,16 @@ const std::map<std::string, ControllerInfo>& FrontEnd::controllers() {
         registerTeamManagementScreens(reg);
         registerOptionsSaveScreens(reg);
         registerMatchFlowScreens(reg);
+        registerPauseScreens(reg);
         return reg;
     }();
     return r;
 }
 
-FrontEnd::FrontEnd(Resources& res, gameplay::Game& game, AudioSink* audio) : res_(&res), game_(&game), audio_(audio) {
+FrontEnd::FrontEnd(Resources& res, gameplay::Game& game, AudioSink* audio, bool inGame)
+    : res_(&res), game_(&game), audio_(audio), inGame_(inGame) {
     for (auto& ref : listScreens(res.gameRoot()))
-        if (ref.kind != ScreenKind::Pause) refs_.emplace(ref.name, ref);
+        if ((ref.kind == ScreenKind::Pause) == inGame) refs_.emplace(ref.name, ref);
     static formats::FemsgTable femsg;
     if (femsg.symbols.empty()) {
         auto p = findCaseInsensitive(res.gameRoot(), "DATA/FEART/FEMSG.BIN");
@@ -169,7 +171,15 @@ Screen* FrontEnd::below() {
 
 std::string FrontEnd::currentName() const { return stack_.empty() ? std::string() : stack_.back().screen->ref().name; }
 
-void FrontEnd::gotoScreen(std::string_view name) { pending_ = upper(name); }
+void FrontEnd::gotoScreen(std::string_view name) {
+    pending_ = upper(name);
+    if (!inGame_) return;
+    // 0x48D562: in game (0x586548) the team-management screens go through the pm half of table 0x58654C.
+    static constexpr std::pair<std::string_view, std::string_view> kInGame[] = {
+        {"TMMENU", "PMTEAM1"}, {"TMFORMA", "PMFORM1"}, {"TMPOSITN", "PMPOSIT"}, {"TMSTRATG", "PMSTRAT"}, {"TMKICKRS", "PMKICKRS"}, {"TMSTART", "PMSUBS"}};
+    for (const auto& [fe, pm] : kInGame)
+        if (pending_ == fe) pending_ = pm;
+}
 
 void FrontEnd::pushPopup(std::string_view name) { switchNow(upper(name), true); }
 
@@ -198,7 +208,7 @@ int FrontEnd::hotkeyIndex(int scan) {
 // else after the Yes/No box FCLG 0x115 (0x4876A0, callback 0x487334). The key's machine must be the server (0x487105:
 // pad 0xE == net 8), always true off-network.
 void FrontEnd::hotkeyDefault(int k) {
-    if (pending_ || stack_.empty() || screen().layout().isPopup) return;
+    if (inGame_ || pending_ || stack_.empty() || screen().layout().isPopup) return; // FE kind 0 only (0x4870BF)
     if (k != 0xC && k != 0xD && net.lobby && net.lobbyBusy) return;
     switch (k) {
     case 2: hotkeyTarget_ = "MATCHSEL"; break;
@@ -230,11 +240,13 @@ void FrontEnd::hotkeyDefault(int k) {
 }
 
 // 0x487710: up to 5 lines of 261 px (0x105) in LIN1..LIN5, word-wrapped at spaces; BTN2 only for two-button sets.
-void FrontEnd::messageBox(std::string text, int buttonSet, std::uint32_t delayCs, std::function<void(int)> onClose) {
-    switchNow("MESSAGE", true);
+void FrontEnd::messageBox(std::string text, int buttonSet, std::uint32_t delayCs, std::function<void(int)> onClose, std::string_view popup,
+                          int code) {
+    dialogCode_ = code; // 0x4877A0
+    switchNow(upper(popup), true);
     Screen& s = screen();
     int lin = s.find("LIN1");
-    auto font = lin >= 0 ? res_->font(ScreenKind::FrontEnd, s.layout().objects[std::size_t(lin)].intProp("FONTID", 0)) : nullptr;
+    auto font = lin >= 0 ? res_->font(inGame_ ? ScreenKind::Pause : ScreenKind::FrontEnd, s.layout().objects[std::size_t(lin)].intProp("FONTID", 0)) : nullptr;
     std::vector<std::string> lines;
     std::string cur;
     std::size_t pos = 0;

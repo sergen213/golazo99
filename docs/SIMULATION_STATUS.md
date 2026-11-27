@@ -86,7 +86,13 @@ Untraced:
   carried out by states 0x186/0x187 with triggers 0xD/0xE/0xF.)
 - (`CutScene_pickEndScript` 0x46549C is ported in aiscript.cpp.)
 - `untraced_Competition_fullTime_46CDE0`.
-- The training module 0x46D420..0x46DC00 and the set-piece aim helpers 0x44C3E0/0x44C560/0x44C5B4.
+- (The training module 0x46D420..0x46DD5C is ported in training.cpp: drill set-up 0x46D420 (block zeroing, team
+  set-up 0x46DCEC with descriptors 0x580E60/0x580EAD and 0x4A0074, pad rebinding, human side 0x66742C), restart
+  0x46D570, history 0x46D658, spots 0x46D704/0x46D7BC/0x46D83C, scoring 0x46D9A8/0x46DA18, deferred warp
+  0x46DB28 and line-up 0x46DC0C. Seq 10 now runs the aiming pad path 0x473F3F, and seq 11 fires triggers 2/9.
+  `SimRunner::startTrainingDrill` (f99-simrun `--drill T,N0,N1,K0,K1`) is the PMOBJEC/PMPAUST entry point.
+  0x46D2C8/0x46D314 (result helpers for the competition/commentary code) are not called by the sim.)
+- (The set-piece aim helpers 0x44C3E0/0x44C560/0x44C5B4 are ported in input.cpp; item 33 lists their triggers.)
 - Referee position 0x667668: `Referee_posI` is still pending.
 
 ## Teams, formations, team AI (src/formation.cpp, team.cpp, ai.cpp, team_phase.cpp; formats/gen4tbls)
@@ -228,6 +234,13 @@ Still open:
    ends with nothing queued and the fast-forward loop 0x454F49 never sees phase 9. This hung seed 9 at
    45-minute halves while SeqTrigger_busy was a stub returning 0. With the exact busy (AIScript, 0x474A44 +
    ticked handlers), that match and all 30 seeds finish. The path is exe-identical instruction by instruction.
+4. Oracle divergence, unresolved: teams 0/1, seed 9, 45-minute halves, at Sim_advance tick 84107 (period 2).
+   In one tick, the exe's outfield players are all in State18C (idle stoppage) with stateTimer 0x78 and its RNG
+   has moved on. The port keeps playing (state 4). So in that one Sim_advance the exe ran a stoppage plus about
+   120 fast-forwarded frames that the port did not. It reproduces unchanged with every fix in this round, so it
+   is upstream of them. Next step: dump match.phase/seq/flags278/status at tick 84107 (`F99_ORACLE_SHOW=600`
+   prints only the first rows per group; use scratch hook.py on 0x454F2B / 0x471F78) to find which event the
+   exe dispatched.
 
 ## Differential oracle (reverse/simulation/oracle)
 
@@ -238,7 +251,8 @@ generates the field map (tools/sim-oracle/layout.inc) from the `// 0xADDR` comme
 normalised to ids. Run with:
 `python reverse/simulation/oracle/simoracle.py --port <build>/tools/sim-oracle/f99-sim-port [--only match]`
 (venv with unicorn + pefile). Env `F99_ORACLE_TICKS/SEED/HOME/AWAY/HALF/TIEBREAK` select the match (the run stops
-at full time). Between periods both sides run Match_startPeriod (exe 0x454B14 with EAX = DAT_005AAB98, as
+at full time); `F99_ORACLE_DRILL=T,N0,N1,K0,K1` runs a training drill instead.
+Between periods both sides run Match_startPeriod (exe 0x454B14 with EAX = DAT_005AAB98, as
 Match_run 0x40A874 does). `F99_ORACLE_SHOW` sets the number of rows printed. ctest `test_sim_oracle` uses cache `F99_ORACLE_PYTHON` and exits
 77 (skip) without the exe, unicorn or pefile.
 
@@ -247,8 +261,13 @@ Verified identical:
   trajectory integration (whole ring), consume and collide, and the intercept solvers.
 - `match`: both sides initialise themselves from the same FE data (exe 0x4544D0 / 0x4546F8 / 0x454888 /
   0x454B14; FE block 0x65EF58 built by the port's FE layer). Then Sim_advance 0x454ED8 runs every tick with all
-  world globals, 22 players + referee, both teams and the anim engine (69 instances) compared (controllers
-  are not in the field map; human input is not exercised).
+  world globals, 22 players + referee, both teams, controllers 0..3 (minus padBits and the two table pointers)
+  and the anim engine (69 instances) compared.
+  Human input: `F99_ORACLE_INPUT` takes an f99-simrun `--input` script, or `gen:SEED:TICKS[:c,t,d...]` for
+  random pad words from `gen_pads.py`. Binds go through 0x4554C0 before kick-off on both sides; the exe's pad
+  reader [0x580D60] = 0x4664F8 returns the scripted word (with its Space remap). Identical to full time: the
+  pass/shoot script of test_sim_scripted (15644 ticks); random pads with one controller, with one per team, and
+  with two on one team; drills 0..3 with a human on team 0 (including the seq 10 aiming path).
   Byte-identical from kick-off to full time (every tick, both sides driving the period changes):
   - teams 0/1, seed 1, 4-minute halves: 14782 ticks;
   - teams 0/1, seed 1, 4-minute halves, tieBreak 1: 21770 ticks (two halves, two extra-time halves, shoot-out);
@@ -257,7 +276,12 @@ Verified identical:
   - teams 5/7, seed 3, 6-minute halves: 22001 ticks.
   These cover kick-offs, throw-ins, corners, goal kicks, fouls, free kicks, offsides, cards, substitutions,
   booking/goal cut-scene script runs, keeper play and shoot-outs.
-  Teams 0/1, seed 9, 45-minute halves: identical for tens of thousands of ticks (see "Remaining work").
+  Teams 0/1, seed 9, 45-minute halves: identical for the first 84106 ticks (first half and 2600 ticks of the
+  second). Tick 84107 diverges; see "Remaining work".
+  Training (`F99_ORACLE_DRILL=T,N0,N1,K0,K1`): Match_run's 0x46D420(0, 10, 10, 1, 1), then the drill's
+  0x46D420 + 0x46D570, then Sim_advance. Drills 0,4,4,0,1 / 1,4,4,0,1 / 2,5,5,1,1 / 3,0,0,1,1 are identical for
+  8000 ticks each, through several drill-end / next-drill cycles. ctest runs 3000 ticks of each
+  (test_sim_oracle_drill0..3).
 
 Masked or pinned, each with its reason in the source:
 - kick.vec.angle: Kick_planToPoint 0x4D0BF0 hands the caller's EDX record to Kick_plan, which copies 4 dwords.
@@ -330,6 +354,15 @@ Bugs found by the oracle and fixed, with the exe evidence:
     0x44C638, 0x44C651, 0x44C6AF), 0x15 (Match_init in shoot-out mode, 0x454857), 0x26 (seq9 step 12,
     0x47276A), and 0x1F at the end of every Sim_frame (0x455331/0x45540B). 0x1F fires every frame, so it
     adds no Trigger event to w.events.
+34. Player_executeKick 0x4E3478 passed maxDist as Kick_plan's useHigh; the exe pushes EBX = DAT_0058CEE8 (0 on
+    the non-deferred path, 0x4E361E..0x4E3CDD).
+35. Player_switchControl 0x4BD754: a possessor in State188 sends the pick to 0x4522B0 (0x4BD963); the port
+    had the test inverted.
+36. Player_onBallLost 0x4BF708 calls Player_switchControl with EDX = 1 (manual), not 0 (0x4BF71E).
+37. The goal event's game time is computed with MatchClock_toGameSeconds 0x437BF8 (the HUD clock), which writes
+    DAT_0057EC24; the port now restores it, since the exe's goal path never calls it.
+38. The penalty keeper's take-control chain (0x539E3F / 0x539CD4) uses the offender's controller
+    DAT_0065E048, not the victim's.
 Earlier, from the leaf and short-match runs: State300 esi loop reset, fixed.hpp iabs/octLength wrap, the
 ball hitPost/hitBar `better()` argument order, and CutScene_play scriptState=4 (0x4644E5).
 

@@ -78,6 +78,28 @@ static void original() {
             if (g.competition.waitingForTable()) g.competition.continueAfterTable(g);
             else g.competition.simulateUserMatch(g), g.competition.advance(g);
         }
+        { // the rest of the season, then the trophy decision (0x4AF7C0): a human champion gets the type 0x17 match
+            Game t = g;
+            for (int i = 0; i < 5000 && !t.competition.finished(); ++i) {
+                if (t.competition.waitingForTable()) t.competition.continueAfterTable(t);
+                else t.competition.simulateUserMatch(t), t.competition.advance(t);
+            }
+            CHECK(t.competition.finished());
+            // stage kind 2 with format code 0x3E: the champion tops phase 30, the final (0x4AAF0C / 0x4AAE38)
+            CHECK(t.competition.object[4 + 0x34E] == 2 && t.competition.object[4 + 0x350] == 0x3E && t.competition.phases().size() == 31);
+            const std::uint16_t champion = t.competition.phases()[30].table[0].team;
+            const bool isHuman = std::ranges::find(human, champion) != std::end(human);
+            t.mode = GameMode(11), t.trophyState = 1;
+            std::printf("type 19 champion %d human %d\n", champion, int(isHuman));
+            CHECK(t.competition.trophyCheck(t) == isHuman);
+            CHECK(t.trophyState == (isHuman ? 2 : 0));
+            if (isHuman) CHECK(t.competition.type() == 0x17 && t.trophyTeam == champion && t.simCompetitionStage == 8 && t.competition.object[4 + 0x34E] == 7);
+            if (isHuman) { // 0x52DB27: presentation match options; type 0x17 keeps game mode 5 (type 19, 0x52E280)
+                t.selection.sides[0].team = t.selection.sides[1].team = int(t.data.teamIndex(champion));
+                const auto o = makeMatchSetup(t).options;
+                CHECK(o.presentationMode == 1 && o.presentationResult == 2 && o.gameMode == 5 && o.competitionStage == 8 && o.competitionKind == 3);
+            }
+        }
         auto pb = g.competition.save(g);
         CHECK(pb.size() == Competition::kPersistSize);
         Game r = g;

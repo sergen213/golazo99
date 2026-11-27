@@ -3,7 +3,7 @@
 # so the binary carries its shaders and needs no runtime shader files.
 find_package(Vulkan REQUIRED COMPONENTS glslc)
 
-set(F99_SHADERS mesh.vert skin.vert ui.vert textured.frag)
+set(F99_SHADERS mesh.vert skin.vert ui.vert textured.frag shadow_mesh.vert shadow_skin.vert post.vert post.frag)
 set(F99_SHADER_INCS)
 foreach(s IN LISTS F99_SHADERS)
   set(out ${CMAKE_CURRENT_BINARY_DIR}/shaders/${s}.inc)

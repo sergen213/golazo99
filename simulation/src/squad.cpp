@@ -695,6 +695,21 @@ void Team_humanAfterSendOff(World& w, int t, int fromBench) {
     Team_buildSupportLinks(w, t);
 }
 
+// 0x4A0074 (EAX team; training team setup 0x46DCEC): fill the active record's slots from the squad,
+// skipping squad members whose status byte A[0x40] has bit 0x20 (sent off).
+void Team_fillFromSquad_4A0074(World& w, int t) {
+    const TeamState& T = w.teams[t];
+    std::int32_t slotUsed[kSlots] = {};
+    std::int32_t used[kSquadMax] = {};
+    const int nSquad = squadCount(w, t);
+    for (int i = 0; i < nSquad; ++i)
+        if (attrRec(w, t, i).at(0x40) & 0x20) used[i] = 1;
+    int k = 0;
+    for (int pass = 0; pass <= 5; ++pass)
+        if (static_cast<u32>(k) < static_cast<u32>(T.playerCount)) k = fillFromSquad(w, pass, t, k, slotUsed, used);
+    Team_buildSupportLinks(w, t);
+}
+
 // 0x49EB10 (EAX team): player +0x04 = slot of the active record wearing his squad index.
 void Team_assignPositions_49EB10(World& w, int t) {
     TeamState& T = w.teams[t];

@@ -232,6 +232,7 @@ int Squad_pickInjurySub_49FA00(World& w, int team, int index, int mode); // benc
 void Team_aiSubstitutions_453E58(World& w);                    // Sim_frame 0x455293
 void Team_assignPositions_49EB10(World& w, int team);          // player +0x04 = slot of his tag
 void Team_allocateTakers_4A0AA0(World& w, int team);           // set-piece takers team+0x160
+void Team_fillFromSquad_4A0074(World& w, int team);            // slots from the squad, skipping sent-off members
 void Team_reapplyRecords_4A08FC(World& w, int team);           // tail of 0x49EBCC
 
 } // namespace f99::sim

@@ -30,8 +30,9 @@ int main() {
             }
             std::fprintf(stderr, "%-9s %-8s %d colour buckets\n", presentation::cameraName(presentation::CameraMode(c)), enhanced ? "enhanced" : "original", distinct);
             CHECK(distinct > 60);
-            // Scoreboard BOX1 0xFFA4A187 at (1,3,79,21) of the 640x480 UI (centred 4:3 area when wide).
-            int x0 = enhanced ? (854 - 640) / 2 : 0;
+            // Scoreboard BOX1 0xFFA4A187 at (1,3,79,21) of the 640x480 UI; enhanced widescreen anchors it to the
+            // left screen edge (RenderSettings::hudAnchor), so it sits at the same offset from x = 0 either way.
+            const int x0 = 0;
             CHECK(near(pixel(img, std::uint32_t(x0 + 20), 20), 0xA4, 0xA1, 0x87, enhanced ? 4 : 9)); // original: RGB565 + dither
         }
     }

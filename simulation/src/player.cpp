@@ -936,7 +936,7 @@ std::int32_t Player_frameMove(World& w, int pid, int ebx, int ecx, int keeperChe
 void Player_onBallLost(World& w, int pid) {
     PlayerState& p = w.players[pid];
     TeamState& t = w.teams[p.team];
-    if (p.ctrl != 0 && pid != t.f1e0) Player_switchControl(w, pid, 0);
+    if (p.ctrl != 0 && pid != t.f1e0) Player_switchControl(w, pid, 1); // EDX = 1 (0x4BF71E)
     if (t.f1e4 < 0) p.runMax = kKeeperSpeed.v[attrOf(w, pid).at(0x3a)];
     t.f1e4 = pid;
     if (w.ball.possessor >= 0 && pid != w.ball.possessor) w.pl.keeper[p.team].busy = 0;

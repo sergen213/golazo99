@@ -150,6 +150,9 @@ bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
     }
 }
 
+// Attribute columns of TMSTART (0x586640: runtime slot, long name, short name); values are slot + 1 (0x4914B4).
+constexpr int kAttrCols[11][3] = {{12, 2261, 2262}, {10, 2213, 2199}, {11, 2207, 2198}, {0, 229, 229}, {13, 2357, 2364}, {7, 1159, 1156},
+                                  {4, 380, 346}, {1, 264, 264}, {6, 953, 954}, {5, 642, 642}, {14, 261, 261}};
 // ---- TMTRANFR 0x4EE12C: club-to-club transfers (checks 0x52D084, confirm 0x4EEB00) -------------------------
 std::size_t g_otherTeam = 1;
 // 0x4A68BC: money in the display currency of language `lang` (16.16 factor, rounded).
@@ -158,7 +161,7 @@ std::int64_t money(std::int64_t v, int lang) {
     const std::int64_t p = v * (lang >= 0 && lang < 8 ? kFactor[lang] : 0x10000);
     return lang == 4 ? p >> 16 : (p >> 16) + (p >> 15 & 1); // case 4 has no rounding term
 }
-void paintSquad(FrontEnd& fe, const char* list, const char* bank, std::size_t team) {
+void paintSquad(FrontEnd& fe, const char* list, const char* bank, const char* lat, std::size_t team) {
     Screen& s = fe.screen();
     Game& g = fe.game();
     const int lang = g.options[gameplay::opt::Language];
@@ -175,6 +178,18 @@ void paintSquad(FrontEnd& fe, const char* list, const char* bank, std::size_t te
         std::string pos = rec->position < 17 ? g.data.string(std::size_t(kPosName[rec->position])) : std::string();
         l.add({name, pos, std::to_string(money(rec->value, lang))});
     }
+    // 0x4EEE1C / 0x4EEE50 -> 0x4914B4 (EBX 1): LAT1 / LAT2 hold the 11 attribute values (slot + 1, table 0x586640) per
+    // player, scrolled sideways with ATTR by ARR1 / ARR2 (OMLIST_CURLEFT / CURRIGHT). shortcut: the port's lists have no
+    // NUMITEMSH grid, so the list holds the ATTR column only, aligned with the squad list's scroll.
+    const int col = std::clamp(s.list("ATTR").selected, 0, 10);
+    auto& v = s.list(lat);
+    v.reset();
+    for (auto p : gameplay::squad(g, team)) {
+        if (!gameplay::playerRecord(g, p)) continue;
+        auto pi = g.data.playerIndex(p);
+        v.add({pi == std::size_t(-1) ? std::string() : std::to_string(g.data.db.players[pi].attributes[std::size_t(kAttrCols[col][0])] + 1)});
+    }
+    v.selected = l.selected, v.top = l.top;
     // 0x4EE684: BNK3 / BNK4 = FCLG 0xA43 ("£%s") of "%d" bankroll (+0x38) via 0x4A68BC.
     std::string fmt = g.data.string(0xA43), amount = std::to_string(money(gameplay::bankroll(g, team), lang));
     if (auto at = fmt.find("%s"); at != std::string::npos) fmt.replace(at, 2, amount);
@@ -183,8 +198,11 @@ void paintSquad(FrontEnd& fe, const char* list, const char* bank, std::size_t te
 void paintTransfers(FrontEnd& fe) {
     g_tmTeam = pickTeam(fe, "LEAG", "TEAM", g_tmTeam);
     g_otherTeam = pickTeam(fe, "LEA2", "TEA2", g_otherTeam);
-    paintSquad(fe, "LST1", "BNK3", g_tmTeam);
-    paintSquad(fe, "LST2", "BNK4", g_otherTeam);
+    auto& at = fe.screen().list("ATTR"); // ATTR: the attribute names as in TMKICKRS (0x586640 long names)
+    if (at.size() == 0)
+        for (const auto& c : kAttrCols) at.add({fe.game().data.string(std::size_t(c[1]))});
+    paintSquad(fe, "LST1", "BNK3", "LAT1", g_tmTeam);
+    paintSquad(fe, "LST2", "BNK4", "LAT2", g_otherTeam);
 }
 void proposeTransfer(FrontEnd& fe, std::size_t from, std::size_t to, int i) {
     Game& g = fe.game();
@@ -408,11 +426,8 @@ void formaRead(FrontEnd& fe) { // 0x48FF3C(EDX 1) -> 0x525A80
     g_tm.setLines(fe.game(), g_lines);
 }
 
-// Attribute columns of TMSTART (0x586640: runtime slot, long name, short name); values are slot + 1 (0x4914B4).
 int g_attrCol = 0;
 bool g_pitch = false; // 0x586630
-constexpr int kAttrCols[11][3] = {{12, 2261, 2262}, {10, 2213, 2199}, {11, 2207, 2198}, {0, 229, 229}, {13, 2357, 2364}, {7, 1159, 1156},
-                                  {4, 380, 346}, {1, 264, 264}, {6, 953, 954}, {5, 642, 642}, {14, 261, 261}};
 void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 header (0x49142C) and LST3 grid (0x4914B4)
     Screen& s = fe.screen();
     Game& g = fe.game();

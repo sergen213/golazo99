@@ -248,7 +248,7 @@ std::vector<DrawCommand> Screen::draw() {
         case LayoutObjectType::Image: {
             std::string tag = o.intProp("TITLE", 0) ? languageShapeTag(res_->language()) : s.shapeTag.value_or(o.sname);
             int idx = s.shapeTag ? -1 : s.shapeNo >= 0 ? s.shapeNo : o.intProp("DEFAULTSHAPENO", o.intProp("SHAPEINDEX", -1));
-            image(o.fname, tag, idx, o.x, o.y, blend);
+            image(s.shapeFile.value_or(o.fname), tag, idx, o.x, o.y, blend);
             break;
         }
         case LayoutObjectType::Text:
@@ -354,7 +354,7 @@ std::vector<DrawCommand> Screen::draw() {
             if (l.items.empty()) break;
             int cols = std::max(1, o.intProp("NUMCOLUMNS", 1)), lines = std::max(1, o.intProp("NUMLINES", 1));
             int iw = o.intProp("ITEMWIDTH", o.width), ih = o.intProp("ITEMHEIGHT", o.height);
-            const std::string* fmt = o.prop("FORMAT");
+            const std::string* fmt = l.format ? &*l.format : o.prop("FORMAT");
             auto columns = parseListFormat(fmt ? *fmt : "{%s}");
             int font = o.intProp("FONTID", 0);
             // Text colours (keys 0x511BD5..0x511C53, ctor defaults 0x511981: 0 / 1 / 2 / 3). Item colour (0x51320B): the
@@ -403,6 +403,87 @@ std::vector<DrawCommand> Screen::draw() {
             }
             break;
         }
+        case LayoutObjectType::Bracket: { // draw 0x51C190 (clip to the object 0x449278) -> painter 0x51C24C
+            const BracketModel& bm = s.bracket;
+            const std::string* bf = o.prop("BUBBLEFILE");
+            auto f = bf ? resolveFsh(*bf) : nullptr;
+            const std::string* bs = o.prop("BUBBLESHAPE");
+            const formats::FshBitmap* bub = f ? shape(*f, bs ? *bs : std::string(), -1) : nullptr; // init 0x51B7E4
+            if (!bub) { // 0x51C1D1 "no bubble texture": nothing drawn
+                if (bf) miss("image", *bf);
+                break;
+            }
+            ++resolved_;
+            // ctor 0x51ACE4 defaults, keys parsed by 0x51AE64
+            const int teamY = o.intProp("TEAMYSPACING", -5), bracketY = o.intProp("BRACKETYSPACING", 2);
+            const int roundX = o.intProp("ROUNDXSPACING", 0x26), textX = o.intProp("TEXTXOFFSET", 10), textY = o.intProp("TEXTYOFFSET", 8);
+            const int hline = o.intProp("HLINELENGTH", 0x22), vline = o.intProp("VLINELENGTH", 0x1E);
+            const int hlineX = o.intProp("HLINEXOFFSET", 0xA0), hlineY = o.intProp("HLINEYOFFSET", 0xF);
+            const int scoreX = o.intProp("SCOREXSPACING", 3), between = o.intProp("BETWEENSCOREOFFSET", 0x14);
+            const int homeScoreY = o.intProp("HOMESCOREYOFFSET", -12), awayScoreY = o.intProp("AWAYSCOREYOFFSET", 3);
+            const int bw = bub->width, bh = bub->height;
+            const Rect clip{o.x, o.y, o.width, o.height};
+            auto bubble = [&](int x, int y) { // 0x4499E4, cut to the clip rect
+                Rect d{std::max(x, clip.x), std::max(y, clip.y), 0, 0};
+                d.w = std::min(x + bw, clip.x + clip.w) - d.x, d.h = std::min(y + bh, clip.y + clip.h) - d.y;
+                if (d.w > 0 && d.h > 0) out.push_back({o.z, int(i), DrawImage{f, bub, {d.x - x, d.y - y, d.w, d.h}, d, blend}});
+            };
+            int colour = 4; // 0x449418 colour id; font id 1 (0x4493D0)
+            auto print = [&](const std::string& t, int x, int y) { // 0x44968C
+                // shortcut: no glyph clipping in DrawText; strings starting outside the clip rect are dropped
+                if (clip.contains(x, y)) drawString(t, 1, colour, TextAlign::Left, {x, y, clip.x + clip.w - x, clip.y + clip.h - y});
+            };
+            auto line = [&](int x0, int y0, int x1, int y1) { // drawline 0x485390, colour 0, end points included
+                Rect r{std::min(x0, x1), std::min(y0, y1), std::abs(x1 - x0) + 1, std::abs(y1 - y0) + 1};
+                const int rx = std::max(r.x, clip.x), ry = std::max(r.y, clip.y);
+                r.w = std::min(r.x + r.w, clip.x + clip.w) - rx, r.h = std::min(r.y + r.h, clip.y + clip.h) - ry, r.x = rx, r.y = ry;
+                if (r.w > 0 && r.h > 0) out.push_back({o.z, int(i), DrawRect{r, 0xFF000000u, false}});
+            };
+            auto score = [&](int v, int x, int y) { if (v != -1) print(std::format("{:2d}", v), x, y); }; // "%2d" 0x576C2C
+            // round start offsets (builder 0x51B85C): each column centred on the first one (or on the object)
+            std::vector<int> top(bm.rounds.size());
+            for (std::size_t r = 0, ref = 0; r < bm.rounds.size(); ++r) {
+                int h = 0;
+                for (std::size_t k = 0; k < bm.rounds[r].size(); ++k) h += bh * 2 + teamY + bracketY;
+                h -= bracketY;
+                if (r == 0) {
+                    if (o.height > h) top[0] = (o.height - h) / 2, ref = std::size_t(o.height);
+                    else top[0] = int(bh * 0.5 - 3.0), ref = std::size_t(h);
+                } else top[r] = (int(ref) - h) / 2;
+            }
+            const int pairH = bh * 2 + teamY; // +0x118
+            int x = o.x - bm.scrollX, y = 0;
+            for (std::size_t r = 0; r < bm.rounds.size() && bm.rounds[r][0].drawn; ++r) {
+                y = o.y - bm.scrollY + top[r];
+                if (x + hlineX + hline < o.x) { x += roundX + bw; continue; } // column left of the area
+                if (o.x + o.width < x) break;
+                for (const auto& t : bm.rounds[r]) {
+                    const int y0 = y;
+                    if (y + pairH < o.y) { y += (teamY + bh) * 2; continue; } // tie above the area
+                    if (o.y + o.height < y) break;
+                    bubble(x, y), colour = t.homeHuman ? 2 : 4, print(t.home, x + textX, y + textY);
+                    y += teamY + bh;
+                    bubble(x, y), colour = t.awayHuman ? 2 : 4, print(t.away, x + textX, y + textY);
+                    const int lx = x + hlineX, ly = y0 + hlineY;
+                    line(lx - 2, ly, lx + hline, ly), line(lx + hline, ly, lx + hline, ly + vline), line(lx + hline, ly + vline, lx - 2, ly + vline);
+                    y += bracketY + bh;
+                    // first leg score in colour 4 (home) / 2 (away), the second leg the other way round
+                    const int sx = lx + scoreX, hy = ly + homeScoreY - 2, ay = ly + vline + awayScoreY + 1;
+                    colour = 4, score(t.homeScore[0], sx, hy);
+                    if (t.homeScore[0] != -1 && t.homeScore[1] != -1) colour = 2, score(t.homeScore[1], sx + between, hy);
+                    colour = 2, score(t.awayScore[0], sx, ay);
+                    if (t.awayScore[0] != -1 && t.awayScore[1] != -1) colour = 4, score(t.awayScore[1], sx + between, ay);
+                }
+                colour = 4, x += roundX + bw;
+            }
+            if (bm.winner) { // champion bubble next to the last column
+                y -= bh / 2 + bracketY + bh;
+                bubble(x, y);
+                if (bm.winnerHuman) colour = 2;
+                print(*bm.winner, x + textX, y + textY);
+            }
+            break;
+        }
         case LayoutObjectType::FadeText: {
             const FadeModel& fm = s.fade;
             int frames = std::max(1, o.intProp("FADESPEED", 1)), lh = o.intProp("LINEHEIGHT", 0);
@@ -424,7 +505,7 @@ std::vector<DrawCommand> Screen::draw() {
                                                       {s.video->x(), s.video->y(), b->width, b->height}, true, b}});
             }
             break;
-        default: // bracket, chat: contents come from screen code
+        default: // chat: contents come from screen code
             if (!isNullFsh(o.fname) && !o.sname.empty()) image(o.fname, o.sname, -1, o.x, o.y, blend);
             break;
         }
@@ -454,6 +535,9 @@ void Screen::setTextId(std::string_view name, int textId) {
 }
 void Screen::setShapeNo(std::string_view name, int index) { if (auto* s = st(name)) s->shapeNo = index, s->shapeTag.reset(); }
 void Screen::setShapeName(std::string_view name, std::string tag) { if (auto* s = st(name)) s->shapeTag = std::move(tag); }
+void Screen::setShapeFile(std::string_view name, std::string file, std::string tag) {
+    if (auto* s = st(name)) s->shapeFile = std::move(file), s->shapeTag = std::move(tag);
+}
 void Screen::setPaletteEntry(std::string_view name, int entry, std::uint32_t argb) {
     if (auto* s = st(name)) {
         std::erase_if(s->palette, [&](const auto& e) { return e.first == entry; });
@@ -490,6 +574,11 @@ Screen::FieldModel& Screen::field(std::string_view name) {
     auto* s = st(name);
     if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
     return s->field;
+}
+Screen::BracketModel& Screen::bracket(std::string_view name) {
+    auto* s = st(name);
+    if (!s) throw std::out_of_range("screen " + ref_.name + ": no object " + std::string(name));
+    return s->bracket;
 }
 Screen::FadeModel& Screen::fade(std::string_view name) {
     auto* s = st(name);

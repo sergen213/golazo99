@@ -256,16 +256,6 @@ int recordShootoutKick(World& w, int scored) {
     return winner;
 }
 
-// Training module 0x46D420..0x46DC00 and the set-piece aim helpers 0x44C3E0/0x44C560/0x44C5B4 are
-// not ported (training mode only); their effects are listed in SIMULATION_STATUS.md.
-void untraced_Training_reset_46D704(World&) {}
-void untraced_Training_placeBall_46D7BC(World&) {}
-int untraced_Training_ballPlaced_46D83C(World&) { return 1; }
-void untraced_Training_drillEnd_46DA18(World&) {}
-void untraced_Training_nextDrill_46D658(World&) {}
-void untraced_Training_restart_46D570(World&) {}
-void untraced_Training_onPhase_46DB28(World&) {}
-
 } // namespace
 
 // ---------------------------------------------------------------------------------------------
@@ -493,7 +483,7 @@ void Match_setPhase(World& w, int phase, int team) {
     }
     if (w.teams[0].playerCount != 0) Team_onPhaseChange(w, 0);
     if (w.teams[1].playerCount != 0) Team_onPhaseChange(w, 1);
-    if (w.opt.gameMode == 1) untraced_Training_onPhase_46DB28(w);
+    if (w.opt.gameMode == 1) Training_onPhase_46DB28(w);
 }
 
 void Match_selectEventDispatcher(World& w, int periodType) { // 0x46F630
@@ -907,7 +897,12 @@ void Match_onEvent(World& w, int event, int team) {
         (void)findKeeper(w, m.phaseTeam);
         if (!og) ++m.stats[st].goals;
         m.flags278 &= ~0x200u;
-        w.emit(og ? EventType::OwnGoal : EventType::Goal, st, m.scorer, MatchClock_toGameSeconds(w, m.elapsedSec), pen);
+        { // event time only: 0x437BF8 is the HUD clock and must not touch DAT_0057EC24 from here
+            const std::int32_t keep = m.displayOverflow;
+            const std::int32_t gameSec = MatchClock_toGameSeconds(w, m.elapsedSec);
+            m.displayOverflow = keep;
+            w.emit(og ? EventType::OwnGoal : EventType::Goal, st, m.scorer, gameSec, pen);
+        }
         const int winner = static_cast<u32>(m.score[0]) > static_cast<u32>(m.score[1]) ? 0 : 1;
         if (m.periodType == 2) {
             Match_endPeriodSuddenDeath(w, winner);
@@ -1100,7 +1095,7 @@ void Match_onTrainingEvent(World& w, int event, int team) {
     m.phaseTeam = team;
     switch (event) {
     case 0:
-        untraced_Training_reset_46D704(w);
+        Training_reset_46D704(w);
         switch (m.trainDrill) {
         case 0: m.restartType = 2; MatchSeq_push(w, 0xa); break;
         case 1: m.restartType = 5; MatchSeq_push(w, 0xa); break;
@@ -2173,7 +2168,7 @@ void seq14SetPieceC(World& w) { // 0x473938
     }
 }
 
-void seq10TrainingResetBall(World& w) { // 0x473D5C (training module calls untraced)
+void seq10TrainingResetBall(World& w) { // 0x473D5C
     MatchState& m = w.match;
     if (m.trainDrill == 2 || m.trainDrill == 3) {
         MatchSeq_startNext(w, 1);
@@ -2183,7 +2178,7 @@ void seq10TrainingResetBall(World& w) { // 0x473D5C (training module calls untra
         const int p = w.teams[m.phaseTeam].players[0];
         SetPiece_begin(w, p, atan2i(w.ball.posI.x, w.pitch.halfLength - w.ball.posI.z), 0);
         SetPiece_takeAim_44C560(w, p);
-        untraced_Training_placeBall_46D7BC(w);
+        Training_placeBall_46D7BC(w);
     };
     switch (m.seqStep) {
     case 0:
@@ -2195,20 +2190,31 @@ void seq10TrainingResetBall(World& w) { // 0x473D5C (training module calls untra
     case 1:
         seqNext(m);
         [[fallthrough]];
-    case 2:
+    case 2: {
         if (m.flags278 & 8) aimAndArm();
+        std::uint32_t bits = 0; // 0x473E5F: EAX = Pitch_inPenaltyArea result (0 on exit)
+        bool placed = true;     // EDX = 1 (0x473F13); 0x46D83C preserves EDX
         if (m.setPieceAimCtrl == 0) {
             do {
                 m.setPieceAim.x = w.pitch.halfWidth - static_cast<std::int32_t>(w.rng.next() % static_cast<u32>(w.pitch.width));
                 m.setPieceAim.z = static_cast<std::int32_t>(w.rng.next() % static_cast<u32>(w.pitch.halfLength));
             } while (Pitch_inPenaltyArea(w, m.setPieceAim));
+        } else { // 0x473F3F: the aiming human's player stands still, the pad places the ball
+            const ControllerState& c = w.controllers[static_cast<std::size_t>(m.setPieceAimCtrl - 1)];
+            const int pid = c.player - 1;
+            w.players[pid].countdown = 0x1e;
+            Motion_warpTo(w, pid, &w.players[pid].posI, nullptr);
+            bits = c.raw;                      // controller +0x40
+            placed = (c.pressed & 0xff0) != 0; // controller +0x48
         }
-        if (untraced_Training_ballPlaced_46D83C(w)) {
-            untraced_Training_reset_46D704(w);
+        Training_clampAim_46D83C(w, bits);
+        if (placed) {
+            Training_reset_46D704(w);
             SetPiece_reset(w);
             MatchSeq_startNext(w, 1);
         }
         return;
+    }
     default: return;
     }
 }
@@ -2217,7 +2223,8 @@ void seq11TrainingDrillEnd(World& w) { // 0x473F84
     MatchState& m = w.match;
     switch (m.seqStep) {
     case 0:
-        untraced_Training_drillEnd_46DA18(w);
+        if (m.trainGoal != 0) SeqTrigger_fire(w, 2); // 0x474024
+        Training_drillEnd_46DA18(w);
         m.status |= 2;
         Match_setPhase(w, 8, 0);
         seqNext(m);
@@ -2225,6 +2232,7 @@ void seq11TrainingDrillEnd(World& w) { // 0x473F84
     case 1:
         if (m.trainGoal != 0 && SeqTrigger_busy(w, 2)) return;
         m.trainGoal = 0;
+        SeqTrigger_fire(w, 9); // 0x473FF8
         seqNext(m);
         [[fallthrough]];
     case 2:
@@ -2233,9 +2241,9 @@ void seq11TrainingDrillEnd(World& w) { // 0x473F84
         return;
     case 3:
         if (static_cast<u32>(m.seqFrames) < 0xf0) return;
-        untraced_Training_nextDrill_46D658(w);
+        Training_nextDrill_46D658(w);
         MatchSeq_startNext(w, 1);
-        untraced_Training_restart_46D570(w);
+        Training_restart_46D570(w);
         return;
     default: return;
     }

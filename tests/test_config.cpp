@@ -79,6 +79,22 @@ int main() {
     CHECK(r.settings.bindings("keyboard")->actions[size_t(Action::Pass)] == Binding{"F"});
     CHECK(r.settings.bindings("keyboard")->actions[size_t(Action::Shoot)] == Binding{"D"});
 
+    // Enhanced graphics options: parsed, range-checked, round-tripped.
+    r = parse("[meta]\nversion = 1\n[graphics]\nfilter = bilinear\noutput_filter = crt\npost_aa = fxaa\nshadows = off\n"
+              "shadow_resolution = 4096\nhud_scale = 150\nhud_anchor = no\nui_upscale = no\nfps_limit = 144\nanisotropy = 8\n"
+              "render_scale = 1.5\n");
+    CHECK(r.warnings.empty());
+    {
+        const auto& e = r.settings.graphics;
+        CHECK(e.filter == TextureFilter::Bilinear && e.outputFilter == OutputFilter::Crt && e.postAA == PostAA::Fxaa);
+        CHECK(!e.shadows && e.shadowResolution == 4096 && e.hudScale == 150 && !e.hudAnchor && !e.uiUpscale);
+        CHECK(e.fpsLimit == 144 && e.anisotropy == 8 && e.renderScale == 1.5f);
+        CHECK(parse(serialize(r.settings)).settings.graphics.renderScale == 1.5f && serialize(parse(serialize(r.settings)).settings) == serialize(r.settings));
+    }
+    r = parse("[meta]\nversion = 1\n[graphics]\nshadow_resolution = 3000\nhud_scale = 10\nrender_scale = 9\noutput_filter = blur\n");
+    CHECK(hasWarning(r, "shadow_resolution") && hasWarning(r, "hud_scale") && hasWarning(r, "render_scale") && hasWarning(r, "output_filter"));
+    CHECK(r.settings.graphics.shadowResolution == 2048 && r.settings.graphics.hudScale == 100 && r.settings.graphics.renderScale == 1.0f);
+
     // Migration: unversioned files with game_dir become version 1 with game.data.
     r = parse("[game]\ngame_dir = /old/fifa\n");
     CHECK(r.fileVersion == 0 && r.migrated && r.settings.game.data == std::vector<fs::path>{"/old/fifa"});

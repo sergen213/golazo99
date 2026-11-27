@@ -3,7 +3,8 @@
 // per tick.
 //   f99-simrun [--game DIR] [--home N] [--away N] [--seed N] [--half-minutes M] [--speed N]
 //              [--pitch N] [--mode N] [--tie-break N] [--json out.json] [--hashes out.txt] [--input script.txt]
-//              [--max-ticks N] [--quiet] [--trace N]
+//              [--max-ticks N] [--quiet] [--trace N] [--drill TYPE,N0,N1,K0,K1]
+// --drill sets training mode (gameMode 1) and starts that drill (SimRunner::startTrainingDrill).
 // DIR defaults to $F99_GAME_DIR. Teams are FCDB team indices (see f99-dbexplorer --teams).
 // --half-minutes must be one of the front-end choices 4 6 8 10 20 45 120 (0x44E330).
 // Input script (human pads, one controller per human; AI plays every unbound side):
@@ -85,6 +86,7 @@ int main(int argc, char** argv) {
         long maxTicks = 30L * 60 * 60 * 6; // safety cap: 6 h of game ticks
         long traceEvery = 0;
         bool quiet = false;
+        int drill[6] = {}; // type, n0, n1, k0, k1, set
         std::string jsonOut, hashOut, scriptPath;
         Options opt;
         for (int i = 1; i < argc; ++i) {
@@ -107,6 +109,12 @@ int main(int argc, char** argv) {
             else if (a == "--pitch") opt.pitchSize = std::stoi(next());
             else if (a == "--mode") opt.gameMode = std::stoi(next());
             else if (a == "--tie-break") opt.tieBreak = std::stoi(next()); // 0x65EEEC: != 0 extra time + shoot-out
+            else if (a == "--drill") {
+                if (std::sscanf(next().c_str(), "%d,%d,%d,%d,%d", &drill[0], &drill[1], &drill[2], &drill[3], &drill[4]) != 5)
+                    throw std::runtime_error("--drill takes TYPE,N0,N1,K0,K1");
+                opt.gameMode = 1;
+                drill[5] = 1;
+            }
             else if (a == "--json") jsonOut = next();
             else if (a == "--hashes") hashOut = next();
             else if (a == "--input") scriptPath = next();
@@ -128,6 +136,8 @@ int main(int argc, char** argv) {
         const Script script = scriptPath.empty() ? Script{} : loadScript(scriptPath);
 
         SimRunner run(data, opt, seed, script.binds);
+        if (drill[5] && !run.startTrainingDrill(drill[0], drill[1], drill[2], drill[3], drill[4]))
+            throw std::runtime_error("--drill values out of range");
         std::ofstream hashes;
         if (!hashOut.empty()) {
             hashes.open(hashOut);
@@ -193,7 +203,7 @@ int main(int argc, char** argv) {
             }
             o << "\n]}\n";
         }
-        return run.finished() ? 0 : 1;
+        return run.finished() || drill[5] ? 0 : 1; // training has no full time
     } catch (const std::exception& e) {
         std::fprintf(stderr, "f99-simrun: %s\n", e.what());
         return 1;

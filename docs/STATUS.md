@@ -26,12 +26,10 @@ skips). Details per area live in the linked docs.
 | Visual regression vs original captured headless under Wine (research only) | visual_golden | `docs/VISUAL_REGRESSION.md` |
 
 ## Partial / open
-- Front end: PLYREDIT/TEAMEDIT editor screens, knockout bracket drawing, trophy cut-scene, network start
-  from MLTIPLYR, several screens documented as not yet exact (see `docs/FRONTEND.md`).
-- Only 4 human controller slots (exe 20).
-- Camera director 0x467268 and automatic modes 12..24 are ported (`docs/reverse/MATCH_CAMERAS.md` §3b);
-  the simulation does not yet fire triggers 0x15..0x18, 0x1F, 0x20 and 0x26, so set-piece shots stay held
-  until those fires exist. Triggers 0xC/0x21/0x24/0x30 are the fade-cut 0x41BC50 (not ported,
-  `docs/REPLAY_CUTSCENES.md`), not camera modes.
-- Visual: grass tint; name band residual is quantisation/dither (`docs/VISUAL_REGRESSION.md`).
-- Chants not implemented; full-match/network/replay performance not profiled.
+- Front end: MLTIPLYR lobby (network play works via `--net-host/--net-join`, not from the menu),
+  results/charts layouts, TM row formatters, bracket scrolling; see `docs/FRONTEND.md`.
+- Simulation: one long-match divergence vs exe (teams 0/1, seed 9, 45-min halves, tick 84107); oracle does
+  not yet cover human input (`docs/SIMULATION_STATUS.md`).
+- Fade-cut 0x41BC50 for triggers 0xC/0x21/0x24/0x30 not ported (`docs/REPLAY_CUTSCENES.md`).
+- Weather particles, floodlight flares, shadow levels 0/1, crowd chants not implemented; grass tint.
+- Full-match/network/replay performance not profiled.

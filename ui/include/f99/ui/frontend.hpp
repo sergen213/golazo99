@@ -61,6 +61,7 @@ struct ScreenMsg {
 };
 
 class FrontEnd;
+class MatchHost; // f99/ui/pause.hpp
 // Returns true when handled (the exe handlers return 1 unless they fall through to the default 0x486370).
 using ScreenHandler = std::function<bool(FrontEnd&, const ScreenMsg&)>;
 
@@ -83,7 +84,10 @@ struct AudioSink {
 
 class FrontEnd {
 public:
-    FrontEnd(Resources& res, gameplay::Game& game, AudioSink* audio = nullptr);
+    // inGame: the in-match screen set (DATA/BEART pm*, 0x45C224 = 1) driven by app/match_play through `match`.
+    FrontEnd(Resources& res, gameplay::Game& game, AudioSink* audio = nullptr, bool inGame = false);
+    [[nodiscard]] bool inGame() const { return inGame_; } // 0x45C224
+    MatchHost* match = nullptr;
     void setAudio(AudioSink* audio) { audio_ = audio; }
     ~FrontEnd();
 
@@ -107,7 +111,11 @@ public:
     // (param1 = 0 BTN1, 1 BTN2, 2 timeout).
     // When `onClose` is set (callback mode 0x487D3C / 0x66C298) it receives the exe value (1 BTN1, 0 BTN2, 2 timeout,
     // 0x487DDB / 0x487E0C / 0x487D9F) instead of the screen getting SM_DIALOG_RETURN.
-    void messageBox(std::string text, int buttonSet, std::uint32_t delayCs = 0, std::function<void(int)> onClose = {});
+    // `popup` = the pop-up screen (stack argument of 0x487710: "MESSAGE" in the front end, "pmover2" / "pmover1" or the
+    // TM pm*mes screens in game); `code` = the caller's dialog code kept in 0x66C294 (dialogCode()).
+    void messageBox(std::string text, int buttonSet, std::uint32_t delayCs = 0, std::function<void(int)> onClose = {},
+                    std::string_view popup = "MESSAGE", int code = 0);
+    [[nodiscard]] int dialogCode() const { return dialogCode_; } // 0x66C294
     [[nodiscard]] std::uint32_t messageDeadline() const { return messageDeadline_; } // 0x66C28C (0 = none)
     void quit() { quit_ = true; } // Exit confirmed (0x48A2C0 path)
     [[nodiscard]] bool quitRequested() const { return quit_; }
@@ -166,7 +174,8 @@ private:
     std::optional<std::string> pending_;
     std::string previous_;
     std::optional<gameplay::MatchSetup> match_;
-    bool quit_ = false;
+    bool quit_ = false, inGame_ = false;
+    int dialogCode_ = 0;
     std::uint32_t clock_ = 0, clockMs_ = 0, lastInput_ = 0;
     std::function<void(int)> messageCallback_; // 0x66C298
     const char* hotkeyTarget_ = nullptr;        // 0x5832D4 (kept between presses like the exe's static)
@@ -218,5 +227,6 @@ void registerCompetitionScreens(Registry& r);     // FeCompetition: season menu,
 void registerTeamManagementScreens(Registry& r);  // FeTeamMgmt: tm*, plyredit, teamedit
 void registerOptionsSaveScreens(Registry& r);     // FeOptionsSaves: foption, loadgame, savegame, loadhigh
 void registerMatchFlowScreens(Registry& r);       // FeMatchFlow: x TEAM, x CONTROL, x STADIUM, x LOAD, mltiplyr
+void registerPauseScreens(Registry& r);           // in-match pm* screens (ui/src/screens/pause.cpp)
 
 } // namespace f99::ui

@@ -194,12 +194,14 @@ void PlayerPreviewRenderer::draw(render::Renderer& r, const ui::PlayerPreview& p
     cam.leftHanded = true;
     cam.verticalFovDeg = presentation::verticalFovDeg4x3(0xC80);
     cam.nearZ = 8.0f, cam.farZ = 15000.0f;
-    render::Frame fr{cam, draws, nullptr, {0, 0, 0, 0}, pal, nullptr, {}, nullptr};
+    render::Frame fr{cam, draws, nullptr, {0, 0, 0, 0}, pal, nullptr, {}, nullptr, {}};
     render::Image shot = r.renderOffscreen(fr, ui.width, ui.height);
 
     // Composite inside PLY1 (the 3D pass draws over the front end; the object rect is its clip, 0x449278).
-    const int x0 = std::max(0, p.rect.x), y0 = std::max(0, p.rect.y);
-    const int x1 = std::min<int>(int(ui.width), p.rect.x + p.rect.w), y1 = std::min<int>(int(ui.height), p.rect.y + p.rect.h);
+    // The enhanced hi-res composite is (640 * s) wide: the virtual rect scales with it.
+    const int s = std::max(1, int(ui.width) / ui::kVirtualWidth);
+    const int x0 = std::max(0, p.rect.x * s), y0 = std::max(0, p.rect.y * s);
+    const int x1 = std::min<int>(int(ui.width), (p.rect.x + p.rect.w) * s), y1 = std::min<int>(int(ui.height), (p.rect.y + p.rect.h) * s);
     for (int y = y0; y < y1; ++y)
         for (int x = x0; x < x1; ++x) {
             const std::size_t i = (std::size_t(y) * ui.width + std::size_t(x)) * 4;

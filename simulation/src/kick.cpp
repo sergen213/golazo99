@@ -782,7 +782,8 @@ void Player_executeKick(World& w, int pid, int code, std::int32_t ballY) {
         return;
     }
     std::int32_t v[4] = {V.dist, V.dx, V.dz, V.angle};
-    Kick_plan(w, pid, v, mode, 1, &target, M, maxDist, H, kind, C, U, static_cast<std::int8_t>(B));
+    // useHigh = EBX = DAT_0058CEE8 (0 on this path, 0x4E361E..0x4E3626 -> push ebx at 0x4E3CDD)
+    Kick_plan(w, pid, v, mode, 1, &target, M, 0, H, kind, C, U, static_cast<std::int8_t>(B));
 }
 
 // 0x4E3380: re-aim a planned kick at the contact frame (Kick_execute).

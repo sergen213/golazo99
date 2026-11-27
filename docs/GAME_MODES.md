@@ -26,12 +26,13 @@ settings: they are picked in-match on BEART pause-style screens (traced by Front
 golden-goal target 0x65EEF0 before the match starts (0x428132 / 0x4281D6 → 0x4379AC, 0x43CF8C, 0x46B0BC,
 0x46B7F4). **PMOBJEC1 / PMOBJEC2** (handler 0x428464, registered 0x428430): the ATK1..4 / DEF1..4 objective
 buttons set 0x62D4D8 from the BUTn index and apply the drill state 0x62BA78 (drill kind 0..3, jump table
-0x42A95C) / 0x62BA7C..0x62BA88 via 0x46D420 / 0x46D570 / 0x4114E0. Native: `Selection::goldenGoalTarget` /
-`trainingDrill` exist and the sim receives `goldenGoalTarget`; the PMGOLD / PMOBJEC screens belong to the
-match-side pause stack (app/match_play, owner Presentation2) and are not wired yet.
+0x42A95C) / 0x62BA7C..0x62BA88 via 0x46D420 / 0x46D570 / 0x4114E0. Native: both screens run in-match (`ui/src/screens/pause.cpp`, docs/MATCH_PLAY.md "Pause screens"): PMGOLD
+writes `world().opt.goldenGoalTarget`, the drill screens call `SimRunner::startTrainingDrill`.
 `MatchSetup` options come from `toSimOptions` (0x44E330 / 0x44E4A4) of the per-match block when the stadium screen
-filled it (0x632FBA / 0x44E908), else the options block. The sim's own match-mode variable DAT_0065EEC8 is not yet
-derived from the FE mode (writer untraced).
+filled it (0x632FBA / 0x44E908), else the options block. The sim's match mode DAT_0065EEC8 (and 0x65EF28) is set
+by 0x52E280 (called from 0x4AAAD4 / 0x52D989) from the competition type +0x11444 through table 0x52E220: 0 friendly
+→ 0, 1 → 3, 2 training → 1, 3 golden goal → 6, 4..15 → 5 (kind 2), 16 Dream League → 4 (kind 3), 17..19 → 5
+(kind 3), 20 → 5 (kind 1), 21 → 5 (kind 0), 22 demo → 2, 23 unchanged (`makeMatchSetup`).
 
 ## Competitions
 

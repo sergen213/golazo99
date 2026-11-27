@@ -1,0 +1,179 @@
+// In-match pause screens (DATA/BEART pm*, ui/src/screens/pause.cpp) on the original data with a fake match host:
+// menu chooser 0x43CC24, pmpausg header / resume / quit confirm (0x426588), pmcamera (0x42975C), pmgold (0x4280C4),
+// the training chain pmscene -> pmnumber -> pmobjec2 (0x428AE8 / 0x42A96C / 0x428464) and pmtie (0x42C650).
+#include "check.hpp"
+#include "f99/gameplay/match_setup.hpp"
+#include "f99/ui/frontend.hpp"
+#include "f99/ui/pause.hpp"
+#include "f99/formats/png.hpp"
+
+#include <fstream>
+
+#include <cstdio>
+
+using namespace f99;
+
+namespace {
+
+struct Host : ui::MatchHost {
+    sim::World w;
+    int closed = 0, code = 0, cam = 0, gold = 0, drills = 0;
+    ui::TrainingBlock drill;
+    sim::World& world() override { return w; }
+    std::array<int, 2> teams() const override { return {0, 1}; }
+    std::string playerName(int, int) const override { return "P"; }
+    bool network() const override { return false; }
+    bool server() const override { return true; }
+    bool hasReplay() const override { return false; }
+    int humans(int side) const override { return side == 0 ? 1 : 0; }
+    int camera() const override { return cam; }
+    void setCamera(int m) override { cam = m; }
+    void request(int c) override { code = c; }
+    void closeMenu() override { ++closed, menuMode = 0; }
+    void startReplay() override {}
+    void replayMenu() override {}
+    void setGoldenGoalTarget(int g) override { gold = g; }
+    bool startTrainingDrill(const ui::TrainingBlock& b) override { return ++drills, drill = b, true; }
+    std::string highlightName(int) const override { return {}; }
+    bool saveHighlight(int, const std::string&) override { return true; }
+};
+
+void click(ui::FrontEnd& fe, std::string_view obj) {
+    const int o = fe.screen().find(obj);
+    if (o < 0) std::fprintf(stderr, "no %.*s on %s\n", int(obj.size()), obj.data(), fe.currentName().c_str());
+    CHECK(o >= 0);
+    const auto b = fe.screen().bounds(o);
+    fe.pointerMove(b.x + b.w / 2, b.y + b.h / 2);
+    fe.pointerDown(b.x + b.w / 2, b.y + b.h / 2);
+    fe.tick(20);
+    fe.pointerUp(b.x + b.w / 2, b.y + b.h / 2);
+    fe.tick(20);
+}
+
+std::string text(ui::FrontEnd& fe, std::string_view obj) {
+    const int o = fe.screen().find(obj);
+    if (o < 0) {
+        std::fprintf(stderr, "no %.*s on %s:", int(obj.size()), obj.data(), fe.currentName().c_str());
+        for (const auto& ob : fe.screen().layout().objects) std::fprintf(stderr, " %s", ob.name.c_str());
+        std::fputc('\n', stderr);
+    }
+    CHECK(o >= 0);
+    for (auto& c : fe.draw())
+        if (auto* t = std::get_if<ui::DrawText>(&c.cmd); t && c.object == o) return t->text;
+    return {};
+}
+
+// F99_SHOT_DIR set: the composited screen (no match frame under it) as <dir>/<name>.png for visual checks.
+void shot(ui::FrontEnd& fe, const char* name) {
+    const char* dir = std::getenv("F99_SHOT_DIR");
+    if (!dir) return;
+    const auto px = ui::composite(fe.draw());
+    const auto png = formats::encodePng(ui::kVirtualWidth, ui::kVirtualHeight, px);
+    std::ofstream(std::string(dir) + "/" + name + ".png", std::ios::binary).write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+}
+
+void open(ui::FrontEnd& fe, Host& h, int reason) {
+    fe.gotoScreen(ui::pauseMenuScreen(h.w, reason, h));
+    fe.tick(20);
+}
+
+} // namespace
+
+int main() {
+    auto root = gameDirOrSkip();
+    setenv("XDG_DATA_HOME", "/tmp/f99_test_pause_screens", 1);
+    auto game = gameplay::Game::load(root);
+    // 0x52E280 (table 0x52E220): the sim mode 0x65EEC8 follows the one-off competition type.
+    game.selection.sides[0].team = 0, game.selection.sides[1].team = 1;
+    for (auto [mode, sim] : {std::pair{gameplay::GameMode::Friendly, 0}, {gameplay::GameMode::Training, 1}, {gameplay::GameMode::GoldenGoal, 6}}) {
+        game.mode = mode;
+        gameplay::startOneOffMatch(game);
+        CHECK(gameplay::makeMatchSetup(game).options.gameMode == sim);
+    }
+    ui::Resources res(root, ui::Language::English);
+    ui::FrontEnd fe(res, game, nullptr, true);
+    Host h;
+    fe.match = &h;
+
+    // Pause during a friendly: pmpausg with the score, camera select, resume, quit confirm.
+    h.w.match.score[0] = 2, h.w.match.score[1] = 1;
+    CHECK(ui::pauseMenuScreen(h.w, 1, h) == "PMPAUSG");
+    open(fe, h, 1);
+    CHECK(fe.currentName() == "PMPAUSG");
+    CHECK(!text(fe, "TITL").empty()); // 0x426ABC: friendly title FCLG 0x37A
+    shot(fe, "pause_menu");
+    CHECK(!fe.screen().enabled(fe.screen().find("INST"))); // no replay recorded
+    click(fe, "CAMS");
+    CHECK(fe.currentName() == "PMCAMERA");
+    shot(fe, "pause_camera_select");
+    CHECK(!fe.screen().enabled(fe.screen().find("CAM1"))); // the current camera is disabled (0x429924)
+    click(fe, "CAM3");
+    CHECK(h.cam == 2);
+    click(fe, "BUT1");
+    CHECK(fe.currentName() == "PMPAUSG");
+    click(fe, "TMAN");
+    CHECK(fe.currentName() == "PMTEAM1");
+    click(fe, "KICK"); // TMMENU's goto TMKICKRS maps to pmkickrs in game (table 0x58654C)
+    CHECK(fe.currentName() == "PMKICKRS");
+    click(fe, "IC03");
+    CHECK(fe.currentName() == "PMTEAM1");
+    click(fe, "IC03");
+    CHECK(fe.currentName() == "PMPAUSG");
+    for (const char* scr : {"MATC", "CTRL", "OPTN"}) { // statistics / controllers / options and back
+        click(fe, scr);
+        CHECK(fe.currentName() != "PMPAUSG");
+        const std::string at = fe.currentName();
+        click(fe, at == "PMMATCH" ? "BUT1" : "IC03");
+        if (fe.currentName() != "PMPAUSG") std::fprintf(stderr, "%s -> %s\n", at.c_str(), fe.currentName().c_str());
+        CHECK(fe.currentName() == "PMPAUSG");
+    }
+    click(fe, "RESM");
+    CHECK(h.closed == 1);
+    open(fe, h, 1);
+    click(fe, "QUIT");
+    CHECK(fe.currentName() == "PMOVER2");
+    CHECK(fe.dialogCode() == 1);
+    click(fe, "BTN1");
+    if (h.code != 3) std::fprintf(stderr, "code %d closed %d on %s\n", h.code, h.closed, fe.currentName().c_str());
+    CHECK(h.code == 3); // 0x57C604 = 3: quit match
+    CHECK(h.closed == 2);
+
+    // Golden goal: pmgold before kick-off, target 1..10 committed to 0x65EEF0.
+    h.w.opt.gameMode = 6;
+    CHECK(ui::pauseMenuScreen(h.w, 0x1C, h) == "PMGOLD");
+    open(fe, h, 0x1C);
+    CHECK(fe.screen().list("LIN2").size() == 10);
+    fe.screen().list("LIN2").selected = 4;
+    click(fe, "BUT2");
+    CHECK(h.gold == 5);
+    CHECK(h.closed == 3);
+
+    // Training: pmscene -> drill LIN4 (type 2) -> pmnumber (one human attacker: min 1 / 1) -> pmobjec2 -> start.
+    h.w.opt.gameMode = 1;
+    CHECK(ui::pauseMenuScreen(h.w, 1, h) == "PMPAUST");
+    open(fe, h, 0x18);
+    CHECK(fe.currentName() == "PMSCENE");
+    click(fe, "LIN4");
+    CHECK(h.training.type == 2);
+    CHECK(fe.currentName() == "PMNUMBER");
+    CHECK(h.training.minAttackers == 1 && h.training.minDefenders == 1);
+    CHECK(fe.screen().list("SWI1").size() == 10);
+    click(fe, "BUT2");
+    CHECK(fe.currentName() == "PMOBJEC2");
+    CHECK(!text(fe, "ATK1").empty());
+    click(fe, "BUT1");
+    CHECK(h.drills == 1 && h.drill.type == 2);
+    CHECK(h.drillStarted == 1);
+    CHECK(h.closed == 4);
+
+    // Drawn friendly at the end of normal time: pmtie, penalties -> next period 4 and pmhalf.
+    h.w.opt.gameMode = 0;
+    h.w.match.score[1] = 2, h.w.match.periodIndex = 1;
+    CHECK(ui::pauseMenuScreen(h.w, 3, h) == "PMTIE");
+    open(fe, h, 3);
+    click(fe, "PENT");
+    CHECK(h.w.match.nextPeriod == 4);
+    CHECK(fe.currentName() == "PMHALF");
+    std::puts("pause screens: ok");
+    return 0;
+}

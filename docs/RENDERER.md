@@ -53,18 +53,66 @@
 ## Presentation modes
 | | original | enhanced, `--aspect 4:3` | enhanced, `--aspect wide` |
 |---|---|---|---|
-| 3D resolution | 640x480 | largest 4:3 rect of the output | full output |
-| Upscale | nearest blit (chunky pixels) | none (1:1) | none (1:1) |
+| 3D resolution | 640x480 | largest 4:3 rect of the output × render scale | full output × render scale |
+| Upscale | `output_filter`: nearest blit (default), integer, sharp bilinear, CRT | none at scale 1; area/bilinear resolve otherwise | same |
 | Scene target | RGB565 + 4x4 ordered dither (THRASH D3DA: 16-bit surface, DITHERENABLE at 0x60004358) | RGBA8 | RGBA8 |
 | Output | 4:3 pillarbox/letterbox, black bars | 4:3 pillarbox | full width |
-| MSAA | off | 4x if supported (`--no-msaa`) | 4x if supported |
-| UI (640x480 virtual) | in the 640x480 target | whole 4:3 target | centred 4:3 area |
+| Anti-aliasing | off | MSAA 1/2/4/8 (clamped to the device), SSAA via render scale > 1, FXAA | same |
+| Texture filter | nearest (exe) | nearest / bilinear / trilinear / anisotropic 2–16×, full mip chains | same |
+| Shadows | planar, per body part (Player_drawShadow 0x415024), ball blob `bsha` | shadow maps (below), or planar with `shadows = off` | same |
+| UI (640x480 virtual) | in the 640x480 target | output resolution | output resolution, HUD in the screen corners |
+| Front-end / pause menus | 640x480 software composite | composite at 640·s × 480·s (Lanczos-3 art, re-sharpened glyphs) | same, centred 4:3 |
+
+Original mode never changes its 640x480 image: every option except `output_filter` applies to the enhanced
+presentation only, and nothing here touches the simulation. Original-mode shots and the visual goldens are
+byte-identical with the enhanced code in place (checked against a pre-change build: pitch, ui, title,
+team select, match ticks 0/150/300 day 640x480 and night 1280x960).
+
+### Options
+| settings.ini `[graphics]` | CLI | launcher (Graphics page) | values |
+|---|---|---|---|
+| `msaa` | `--msaa N`, `--no-msaa` | MSAA | 1, 2, 4, 8 |
+| `render_scale` | `--render-scale F` | Render scale | 0.5–2.0 (> 1 = SSAA) |
+| `post_aa` | `--aa off\|fxaa` | Post anti-aliasing | off, fxaa |
+| `filter`, `anisotropy` | `--filter nearest\|bilinear\|trilinear\|aniso`, `--anisotropy N` | Texture filtering, Anisotropy | 2–16 |
+| `shadows`, `shadow_resolution` | `--shadows on\|off`, `--shadow-res N` | Soft shadows, Shadow resolution | 1024, 2048, 4096 |
+| `hud_scale`, `hud_anchor` | `--hud-scale PCT`, `--hud-anchor on\|off` | HUD scale, HUD in the corners | 50–200 % |
+| `ui_upscale` | `--ui-upscale on\|off` | High-resolution menus and text | |
+| `output_filter` | `--output-filter nearest\|integer\|sharp\|crt` | Scaling (original) | |
+| `vsync`, `fps_limit` | `--vsync on\|off`, `--fps-limit N` | Vertical sync, Frame limit | FIFO / MAILBOX; 0 = off, ≤ 1000 |
 
 ### Widescreen policy
 Never stretch. The camera's vertical FOV is fixed; the horizontal FOV follows the viewport aspect
 (Hor+), so 16:9 shows more of the pitch at the sides with identical object proportions
 (`test_vulkan_offscreen` checks that a quad has the same pixel size at 640x480 4:3 and 854x480
-wide). The 2D UI keeps its 4:3 layout centred. Original mode is always 4:3.
+wide). The 2D UI keeps its 4:3 layout centred, except the match HUD: `SpriteBatch::setAnchor(anchor,
+pivot, scalable)` tags the following quads (vertex `pos.z` = edge, normal = pivot/scale flag) and `ui.vert`
+moves Left/Right quads by the side-bar width and scales them by `hud_scale` around the pivot. The scoreboard
+anchors left at (0,0), the radar right at (640,0); full-screen fades use `Stretch`. Original mode is always 4:3
+and ignores anchors (`uiParams.y == 1`).
+
+### Post pass (`Layout::post`)
+Only used when needed, so the default paths stay a plain blit: original sharp/CRT, enhanced render scale ≠ 1
+or FXAA. `post.frag` modes: 0 area resample (box-filtered downscale = SSAA resolve, bilinear when
+undersampling), 1 FXAA (Lottes' 3.11 console variant) then area resample, 2 sharp bilinear (integer-nearest
+prescale + bilinear for the fractional rest), 3 CRT (sharp bilinear + per-row gaussian scanlines + RGB aperture
+mask). In enhanced mode the UI is drawn after the post pass at output resolution.
+
+### Shadow maps (enhanced)
+`MatchScene` turns each original shadow light (sun or up to 4 floodlights, rparms) into a `ShadowLight`: a
+perspective frustum from the light position over the pitch (±dims/2 + 400 gu, y 0..250), colour and strength
+from the planar shadow colour rparms +0x1C with strength 1 − (1 − a)² (the planar shadows blend each body part
+separately, so overlaps darken twice). Players (skinned) and a shadow-only icosphere for the ball cast
+(`DrawItem::kCastShadow`, `kShadowOnly`); the pitch, lines and markers receive (`Material::receiveShadow`).
+The backend renders depth into a D32 2D array (one layer per light, `shadow_resolution`²) and
+`textured.frag` samples it with a hardware-compare sampler and 16-tap rotated Poisson PCF. Planar shadows
+and the `bsha` ball blob are skipped only when shadow maps are on.
+
+### Frame pacing
+`fps_limit` sets `VulkanConfig::frameLimit`; `FramePacer` (`frame_pacer.hpp`) runs after `vkQueuePresentKHR`:
+`sleep_until` to 1.5 ms before the deadline, then yield-spin, and resynchronises when more than one period
+late. Measured with `--present immediate` at 2560x1440: 120 fps limit → interval p50 8.333 / p99 8.72 ms,
+60 fps → 16.667 / 16.682 ms (docs/PERFORMANCE.md).
 
 ## Demo scenes (original assets)
 * `pitch`: `DATA/STADIUM/PITCH_NM.FSH` grass (`--pitch CD|HD|…` selects another variant) on a
@@ -93,7 +141,10 @@ build-vulkan/app/fifa99 --scene pitch --mode enhanced --aspect wide
 ```
 Tests: `test_renderer_layout` (layout, Hor+, batching; no GPU), `test_platform_paths`,
 `test_vulkan_offscreen` (synthetic scene: vertex colours, depth test, culling, double-sided,
-alpha blend/test, checkerboard texture, UI sprite, pillarbox, Hor+; all modes),
+alpha blend/test, checkerboard texture, UI sprite, pillarbox, Hor+; all modes; MSAA 8x, SSAA 2x + FXAA,
+0.5x render scale, HUD right anchor, original integer/sharp/CRT output, shadow map umbra and lit area),
+`test_renderer_layout` also covers output filters, render scale and `uiSupersample`; `test_ui` the Lanczos
+upscale and `HiResCompositor`; `test_config` the new keys; `test_matchrender_demo` the left-anchored scoreboard,
 `test_vulkan_resources` (create/destroy churn, cache keys, 32-bit indices),
 `test_vulkan_assets` (original scenes; needs `F99_GAME_DIR`), `fifa99_window_smoke` (swapchain
 recreation through resize + fullscreen toggles). Vulkan tests force validation on and fail on

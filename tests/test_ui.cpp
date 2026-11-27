@@ -1,5 +1,6 @@
 #include "check.hpp"
 #include "f99/file.hpp"
+#include "f99/ui/hires.hpp"
 #include "f99/ui/ui.hpp"
 #include <map>
 #include <string>
@@ -66,8 +67,36 @@ static void original() {
     CHECK(px.size() == 640u * 480u * 4u);
 }
 
+// Enhanced hi-res composite: Lanczos keeps flat areas exact and premultiplied invariants; compose() scales the
+// virtual screen by s and reports unchanged draw lists.
+static void hires() {
+    std::vector<std::uint8_t> src(8 * 8 * 4);
+    for (int i = 0; i < 64; ++i) {
+        std::uint8_t* p = &src[std::size_t(i) * 4];
+        const bool on = (i % 8) >= 4;
+        p[0] = on ? 200 : 0, p[1] = on ? 100 : 0, p[2] = 0, p[3] = on ? 255 : 0;
+    }
+    auto up = lanczosUpscale(src.data(), 8, 8, 3);
+    CHECK(up.size() == 24u * 24u * 4u);
+    CHECK(up[0] == 0 && up[3] == 0 && up[(23 * 24 + 23) * 4] == 200 && up[(23 * 24 + 23) * 4 + 3] == 255);
+    for (std::size_t i = 0; i < up.size(); i += 4) CHECK(up[i] <= up[i + 3] && up[i + 1] <= up[i + 3]);
+
+    f99::formats::FshBitmap bmp;
+    bmp.width = 2, bmp.height = 2;
+    bmp.rgba.assign(16, 255);
+    std::vector<DrawCommand> cmds{{0, -1, DrawImage{nullptr, &bmp, {0, 0, 2, 2}, {10, 10, 2, 2}}}, {0, -1, DrawRect{{100, 100, 4, 4}, 0xFF00FF00u, false}}};
+    HiResCompositor hc;
+    const auto* px = hc.compose(cmds, 2);
+    CHECK(px && px->size() == 1280u * 960u * 4u);
+    auto at = [&](int x, int y) { return &(*px)[(std::size_t(y) * 1280 + std::size_t(x)) * 4]; };
+    CHECK(at(21, 21)[0] == 255 && at(201, 201)[1] == 255 && at(201, 201)[0] == 0 && at(400, 400)[0] == 0);
+    CHECK(hc.compose(cmds, 2) == nullptr); // unchanged
+    CHECK(hc.compose(cmds, 3) != nullptr); // scale change re-composites
+}
+
 int main() {
     synthetic();
     original();
+    hires();
     return 0;
 }

@@ -109,9 +109,9 @@ an error naming the tick and the machine, the headless run returns no hash.
 - `app/match_play.*`: `netBindings`, `netAdvance` (submit, poll, run complete frames), headless
   `runNetMatchHeadless`, windowed `playMatch` with `MatchPlayOptions::net`, `--net-*` in `fifa99`.
 
-Limits (shortcuts): the sim has 4 controller slots (exe: 20), so humans beyond the 4th across all
-machines are not bound; there is no in-game chat entry box yet (received lines go to the log); the
-pause menu does not pause a network match (the other machines keep playing, local pads go idle).
+Limits (shortcuts): humans are bound up to the exe's 20 controller slots (0x664C5C); there is no in-game
+chat entry box yet (received lines go to the log); the pause menu does not pause a network match (the
+other machines keep playing, local pads go idle).
 
 ## Tests (`tests/net.cmake`)
 

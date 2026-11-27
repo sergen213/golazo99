@@ -390,7 +390,7 @@ QWidget* makeGraphicsPage(Context& c) {
         });
         return cb;
     };
-    using config::Presentation, config::Aspect, config::WindowMode, config::TextureFilter;
+    using config::Presentation, config::Aspect, config::WindowMode, config::TextureFilter, config::OutputFilter, config::PostAA;
     form->addRow(
         "Presentation:",
         enumCombo(g.presentation, {{"Original (640×480, pixel-exact 4:3)", int(Presentation::Original)},
@@ -427,15 +427,37 @@ QWidget* makeGraphicsPage(Context& c) {
         return cb;
     };
     form->addRow("", check("Vertical sync", g.vsync));
-    auto* msaa = new QComboBox;
-    for (int s : {1, 2, 4, 8}) msaa->addItem(s == 1 ? QString("Off") : QString("%1×").arg(s), s);
-    msaa->setCurrentIndex(std::max(0, msaa->findData(int(g.msaa))));
-    QObject::connect(msaa, &QComboBox::currentIndexChanged, msaa,
-                     [&c, &g, msaa](int) { g.msaa = msaa->currentData().toUInt(), c.changed(); });
-    form->addRow("Anti-aliasing (enhanced):", msaa);
-    form->addRow("Texture filtering:", enumCombo(g.filter, {{"Nearest (original look)", int(TextureFilter::Nearest)},
-                                                            {"Linear", int(TextureFilter::Linear)},
-                                                            {"Anisotropic", int(TextureFilter::Anisotropic)}}));
+    auto uintCombo = [&](std::uint32_t& field, std::initializer_list<std::pair<QString, std::uint32_t>> items) {
+        auto* cb = new QComboBox;
+        for (auto& [label, val] : items) cb->addItem(label, val);
+        cb->setCurrentIndex(std::max(0, cb->findData(field)));
+        QObject::connect(cb, &QComboBox::currentIndexChanged, cb, [&c, &field, cb](int) { field = cb->currentData().toUInt(), c.changed(); });
+        return cb;
+    };
+    form->addRow("Frame limit:", uintCombo(g.fpsLimit, {{"Off", 0}, {"30 fps", 30}, {"60 fps", 60}, {"75 fps", 75}, {"120 fps", 120},
+                                                       {"144 fps", 144}, {"165 fps", 165}, {"240 fps", 240}}));
+    form->addRow("Scaling (original):", enumCombo(g.outputFilter, {{"Nearest (fit to window)", int(OutputFilter::Nearest)},
+                                                                   {"Integer (whole multiples only)", int(OutputFilter::Integer)},
+                                                                   {"Sharp bilinear", int(OutputFilter::Sharp)},
+                                                                   {"CRT (scanlines + mask)", int(OutputFilter::Crt)}}));
+    form->addRow("MSAA (enhanced):", uintCombo(g.msaa, {{"Off", 1}, {"2×", 2}, {"4×", 4}, {"8×", 8}}));
+    auto* scale = new QComboBox;
+    for (float f : {0.5f, 0.75f, 1.0f, 1.5f, 2.0f})
+        scale->addItem(f == 1.0f ? QString("100% (native)") : f > 1.0f ? QString("%1% (supersampling)").arg(int(f * 100)) : QString("%1%").arg(int(f * 100)), f);
+    scale->setCurrentIndex(std::max(0, scale->findData(g.renderScale)));
+    QObject::connect(scale, &QComboBox::currentIndexChanged, scale, [&c, &g, scale](int) { g.renderScale = scale->currentData().toFloat(), c.changed(); });
+    form->addRow("Render scale (enhanced):", scale);
+    form->addRow("Post anti-aliasing (enhanced):", enumCombo(g.postAA, {{"Off", int(PostAA::Off)}, {"FXAA", int(PostAA::Fxaa)}}));
+    form->addRow("Texture filtering (enhanced):", enumCombo(g.filter, {{"Nearest", int(TextureFilter::Nearest)},
+                                                                       {"Bilinear", int(TextureFilter::Bilinear)},
+                                                                       {"Trilinear", int(TextureFilter::Linear)},
+                                                                       {"Anisotropic", int(TextureFilter::Anisotropic)}}));
+    form->addRow("Anisotropy:", uintCombo(g.anisotropy, {{"2×", 2}, {"4×", 4}, {"8×", 8}, {"16×", 16}}));
+    form->addRow("", check("Soft player and ball shadows (enhanced)", g.shadows));
+    form->addRow("Shadow resolution:", uintCombo(g.shadowResolution, {{"1024", 1024}, {"2048", 2048}, {"4096", 4096}}));
+    form->addRow("HUD scale (enhanced):", uintCombo(g.hudScale, {{"50%", 50}, {"75%", 75}, {"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}}));
+    form->addRow("", check("Widescreen: HUD in the screen corners", g.hudAnchor));
+    form->addRow("", check("High-resolution menus and text (enhanced)", g.uiUpscale));
     auto* dev = new QComboBox;
     dev->addItem("Automatic", "");
     auto vk = queryVulkan();
@@ -456,8 +478,8 @@ QWidget* makeGraphicsPage(Context& c) {
         v->addWidget(warn);
     }
     auto* note =
-        new QLabel("The original presentation always renders the 3D scene at 640×480 and scales it pixel-exactly; "
-                   "aspect, anti-aliasing and filtering apply to the enhanced presentation.");
+        new QLabel("The original presentation always renders at 640×480; its scaling filter only changes how that image is "
+                   "enlarged. Every other option here applies to the enhanced presentation and never changes gameplay.");
     note->setWordWrap(true);
     v->addWidget(note);
     v->addStretch();

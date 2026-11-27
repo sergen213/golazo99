@@ -68,6 +68,18 @@ struct CompetitionPhase {
     std::vector<CompetitionMatch> matches;
 };
 
+// Knock-out bracket tie: one 0x20-byte entry of the AREA bracket's round table (builder 0x51B85C).
+struct BracketTie {
+    int home = -1, away = -1;                             // +0 / +0x10 (-1: tie not drawn yet)
+    int homeScore[2] = {-1, -1}, awayScore[2] = {-1, -1}; // +4/+8 and +0x14/+0x18: goals per leg (-1 not played)
+    bool homeHuman = false, awayHuman = false;            // +0xC / +0x1C (0x4AAF6C)
+};
+struct Bracket {
+    std::vector<std::vector<BracketTie>> rounds; // 0x67C7A0 (count 0x67C79C)
+    int winner = -1;                             // 0x67C7A4: champion when the competition is over (else -1)
+    bool winnerHuman = false;                    // 0x4AAF6C of the champion (painter 0x51CCA8)
+};
+
 // Player season statistics (table 8 at 0x587658, 6-byte records, unpacked by 0x4A7B10).
 struct PlayerSeasonStats {
     std::uint16_t player = 0, team = 0, goals = 0;
@@ -117,6 +129,11 @@ public:
     [[nodiscard]] std::uint8_t structureKind() const;
     [[nodiscard]] std::uint8_t roundClass() const;
     [[nodiscard]] bool humansOut() const;
+    // Trophy presentation after the last round (0x4AF920 -> 0x4AF7C0 -> 0x4AAAA8): updates g.trophy* and returns
+    // true when a trophy match was set up (type 0x17; the caller goes to EFLOAD in the Dream League, else SFLOAD).
+    bool trophyCheck(Game& g);
+    // Data half of the AREA bracket builder 0x51B85C (stage 0). Runs 0x4AB638 when the competition is over.
+    Bracket bracket(Game& g);
     // Dream League RANDOMISE (EGROUP 0x4EF380 -> 0x4ABB24); object +0x1152C counts them (EGROUP refuses at 100).
     void randomiseGroups(const Game& g);
     [[nodiscard]] std::uint16_t randomiseCount() const;

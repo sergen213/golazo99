@@ -79,6 +79,15 @@ struct Game {
     Competition competition;
     TeamManagementState teamManagement;
     std::int32_t highlightSlot = -1; // LOADHIGH reel picked (0x679920); the next match setup plays it back
+    // Trophy presentation (0x4AF7C0): 0x66F916 state (0 none, 1 a fixture screen was left — EFIXTURE/SFIXTURE
+    // SM_PURGE 0x4AEA37, cleared at SM_INIT 0x4AE8BD —, 2 trophy match set up), side 0x66F917 (0 champion,
+    // 1 runner-up), team 0x66F918.
+    std::uint8_t trophyState = 0, trophySide = 0;
+    std::uint16_t trophyTeam = 0;
+    // Sim globals the front end writes before a match and that persist between matches: 0x65EEC8 game mode,
+    // 0x65EF28 competition kind (0x52E280), 0x65EF34 competition stage (0x52E3C0). Competition type 0x17 (trophy)
+    // keeps them.
+    std::int32_t simGameMode = 0, simCompetitionKind = 0, simCompetitionStage = 0;
     std::uint32_t seed = 0; // seed of the input RNG (exe: rdtsc at startup 0x43AA08 -> 0x466FA0); app: clock, tests: fixed
 
     // Input-module RNG 0x466FD0 (state dwords 0x580DD0..0x580DE4, the same generator and "ArCaDe" key as

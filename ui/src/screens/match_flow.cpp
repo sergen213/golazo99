@@ -389,7 +389,12 @@ bool load(FrontEnd& fe, const ScreenMsg& m) {
             g.selection.sides[1].team = int(g.data.teamIndex(d[2]));
         }
         std::uint8_t md = std::uint8_t(g.mode);
-        const auto* cm = g.competition.active() && (md == 3 || (md >= 8 && md <= 11)) ? g.competition.currentMatch() : nullptr;
+        const bool trophy = g.competition.active() && g.competition.type() == 0x17;
+        if (trophy) { // 0x52DC2F: the trophy team (+0x114E6, 0x4AAAA8) on both sides; no fixture is played
+            const auto t = int(g.data.teamIndex(std::uint16_t(g.competition.object[0x114E6] | g.competition.object[0x114E7] << 8)));
+            g.selection.sides[0].team = g.selection.sides[1].team = t;
+        }
+        const auto* cm = !trophy && g.competition.active() && (md == 3 || (md >= 8 && md <= 11)) ? g.competition.currentMatch() : nullptr;
         if (cm) { // competition: the current human fixture (0x4AAD78), synced first (0x4A9DA4 + 0x52D530 part)
             g.selection.sides[0].team = int(g.data.teamIndex(cm->home));
             g.selection.sides[1].team = int(g.data.teamIndex(cm->away));

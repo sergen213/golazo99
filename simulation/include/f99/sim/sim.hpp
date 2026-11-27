@@ -49,6 +49,11 @@ public:
     void setPadBits(int index, std::uint32_t bits) { w_.controllers.at(index).padBits = bits; }
     // Advance one game tick. Returns false once the match is over (DAT_0057c604 == 2).
     bool tick();
+    // Training (gameMode 1): start a drill as PMOBJEC1/2 BUT1 0x4284F0 / PMPAUST RSTS 0x4268CC do:
+    // 0x46D420(EAX type [0x62BA78], EDX n0 [0x62BA7C], ECX n1 [0x62BA80], EBX keepers0 [0x62BA84],
+    // stack keepers1 [0x62BA88]) then 0x46D570. n0/n1 = outfield players 0..10, keepers 0..1, type 0..3.
+    // Returns false (and changes nothing) for values outside those ranges.
+    bool startTrainingDrill(int type, int n0, int n1, int keepers0, int keepers1);
     bool finished() const { return finished_; }
     int periodIndex() const { return period_; } // DAT_005aab98
 

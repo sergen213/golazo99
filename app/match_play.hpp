@@ -123,6 +123,9 @@ public:
     [[nodiscard]] bool finished() const { return runner_->finished(); }
     [[nodiscard]] long ticks() const { return ticks_; }
     [[nodiscard]] const sim::World& world() const { return runner_->world(); }
+    [[nodiscard]] sim::World& world() { return runner_->world(); } // pause screens: golden-goal target, pmtie
+    // pmscene / pmobject / pmpaust (0x4284F0): 0x46D420 + 0x46D570; false = values out of range (nothing changed).
+    bool startTrainingDrill(int type, int n0, int n1, int keepers0, int keepers1) { return runner_->startTrainingDrill(type, n0, n1, keepers0, keepers1); }
     [[nodiscard]] std::span<const sim::HumanBinding> humans() const { return humans_; }
     [[nodiscard]] const presentation::MatchSnapshot& snapshot() const { return cur_; }
     [[nodiscard]] const audio::match::Director* director() const { return director_.get(); }
@@ -190,6 +193,9 @@ struct MatchPlayOptions {
     // with a side are this machine's devices in roster order. The session must be Running.
     net::Session* net = nullptr;
     perf::Report* perf = nullptr; // --perf-report: per-frame timings, renderer counters, pacing
+    // Pause screens (FCLG strings, names, options, team management): the front end's game; null = Game::load(gameDir).
+    gameplay::Game* game = nullptr;
+    bool* exitRequested = nullptr; // set when the pause menu's Exit to Windows is confirmed (0x57C604 = 4)
 };
 
 // Windowed match from kick-off to full time (ESC: pause menu PMPAUSG, Resume / Quit Match). Returns

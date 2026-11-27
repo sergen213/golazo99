@@ -44,12 +44,16 @@ void WorldBatch::billboard(const Material& m, glm::vec3 c, glm::vec2 h, glm::vec
 }
 
 void SpriteBatch::draw(TextureId tex, glm::vec4 dst, glm::vec4 uv, std::uint32_t rgba) {
-    auto v = [&](float x, float y, float u, float t) { vertices_.push_back({{x, y, 0}, {0, 0, 1}, {u, t}, rgba}); };
+    // pos.z = screen edge the vertex follows (-1 left, +1 right), normal = (pivot.xy, scalable); see renderer.hpp.
+    const float left = anchor_ == Anchor::Left || anchor_ == Anchor::Stretch ? -1.0f : anchor_ == Anchor::Right ? 1.0f : 0.0f;
+    const float right = anchor_ == Anchor::Right || anchor_ == Anchor::Stretch ? 1.0f : anchor_ == Anchor::Left ? -1.0f : 0.0f;
+    const glm::vec3 n(pivot_, scalable_ ? 1.0f : 0.0f);
+    auto v = [&](float x, float y, float side, float u, float t) { vertices_.push_back({{x, y, side}, n, {u, t}, rgba}); };
     auto first = static_cast<std::uint32_t>(vertices_.size());
     float x0 = dst.x, y0 = dst.y, x1 = dst.x + dst.z, y1 = dst.y + dst.w;
     // Counter-clockwise on screen with +Y down is irrelevant: the UI pipeline does not cull.
-    v(x0, y0, uv.x, uv.y), v(x0, y1, uv.x, uv.w), v(x1, y1, uv.z, uv.w);
-    v(x0, y0, uv.x, uv.y), v(x1, y1, uv.z, uv.w), v(x1, y0, uv.z, uv.y);
+    v(x0, y0, left, uv.x, uv.y), v(x0, y1, left, uv.x, uv.w), v(x1, y1, right, uv.z, uv.w);
+    v(x0, y0, left, uv.x, uv.y), v(x1, y1, right, uv.z, uv.w), v(x1, y0, right, uv.z, uv.y);
     if (!runs_.empty() && runs_.back().texture == tex) runs_.back().vertexCount += 6;
     else runs_.push_back({tex, first, 6});
 }
@@ -71,16 +75,32 @@ Layout computeLayout(const RenderSettings& s, std::uint32_t outW, std::uint32_t 
         l.sceneW = 640, l.sceneH = 480;
         l.ui = {0, 0, 640, 480};
         l.dest = r;
-    } else if (s.aspect == Aspect::Pillarbox4x3) {
-        l.sceneW = r.w, l.sceneH = r.h;
-        l.ui = {0, 0, r.w, r.h};
+        if (const std::uint32_t k = std::min(outW / 640, outH / 480); s.outputFilter == OutputFilter::Integer && k >= 1)
+            l.dest = {std::int32_t((outW - 640 * k) / 2), std::int32_t((outH - 480 * k) / 2), 640 * k, 480 * k};
+        l.uiOut = l.dest;
+        l.post = s.outputFilter == OutputFilter::SharpBilinear || s.outputFilter == OutputFilter::Crt;
+        return l;
+    }
+    const float scale = std::clamp(s.renderScale, 0.25f, 4.0f);
+    auto scaled = [&](std::uint32_t v, std::uint32_t lo) { return std::max(lo, static_cast<std::uint32_t>(std::lround(float(v) * scale))); };
+    if (s.aspect == Aspect::Pillarbox4x3) {
+        l.sceneW = scaled(r.w, 4), l.sceneH = scaled(r.h, 3);
+        l.ui = {0, 0, l.sceneW, l.sceneH};
         l.dest = r;
     } else {
-        l.sceneW = outW, l.sceneH = outH;
-        l.ui = r;
+        l.sceneW = scaled(outW, 4), l.sceneH = scaled(outH, 3);
+        l.ui = fit4x3(l.sceneW, l.sceneH);
         l.dest = {0, 0, outW, outH};
     }
+    l.uiOut = r;
+    l.post = scale != 1.0f || s.postAA != PostAA::None;
     return l;
+}
+
+int uiSupersample(const RenderSettings& s, std::uint32_t outW, std::uint32_t outH) {
+    if (s.mode == PresentMode::Original || !s.uiUpscale) return 1;
+    const Rect ui = computeLayout(s, outW, outH).uiOut;
+    return std::clamp(int((ui.h + 479) / 480), 1, 4);
 }
 
 } // namespace f99::render

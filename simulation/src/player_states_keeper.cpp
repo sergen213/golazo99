@@ -1003,15 +1003,15 @@ std::int32_t penaltyDiveCode_4C2584(World& w, int pid) {
     if (code == 5 && cur != 5 && !(c.pressed & 0x70)) return cur;
     return code;
 }
-// Shared take-control chain (0x539B84 / 0x539CC2): shoot-out round, training, the fouled player's
-// controller, else the team's next controller.
+// Shared take-control chain (0x539B84 / 0x539CC2): shoot-out round, training, the offender's
+// controller (DAT_0065E048, 0x539E3F / 0x539CD4), else the team's next controller.
 void takeControl(World& w, int pid, bool advance) {
     TeamState& t = T(w, P(w, pid));
     const MatchState& m = w.match;
     if (m.phase == 6) Input_giveControlToNth(w, m.so.round, pid);
     else if (w.opt.gameMode == 1) Input_giveControlToNth(w, Training_ctrl66741C(w), pid);
-    else if (m.victimCtrl != 0)
-        Player_transferControl(w, w.controllers[static_cast<std::size_t>(m.victimCtrl - 1)].player - 1, pid);
+    else if (m.offenderCtrl != 0)
+        Player_transferControl(w, w.controllers[static_cast<std::size_t>(m.offenderCtrl - 1)].player - 1, pid);
     else Input_giveControlToNth(w, advance ? t.f374++ : t.f374, pid);
 }
 } // namespace

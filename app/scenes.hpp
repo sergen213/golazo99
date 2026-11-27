@@ -19,7 +19,7 @@ struct Scene {
     std::vector<render::DrawItem> draws;
     render::SpriteBatch ui;
     glm::vec4 clearColor{0, 0, 0, 1};
-    [[nodiscard]] render::Frame frame() const { return {camera, draws, &ui, clearColor, {}, nullptr, {}}; }
+    [[nodiscard]] render::Frame frame() const { return {camera, draws, &ui, clearColor, {}, nullptr, {}, nullptr, {}}; }
 };
 
 // First decoded bitmap of an FSH file (optionally the entry with tag `tag`), as RGBA8.

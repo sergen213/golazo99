@@ -1,5 +1,10 @@
+#include "f99/ui/hires.hpp"
 #include "f99/ui/ui.hpp"
 #include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <numbers>
+#include <unordered_map>
 
 namespace f99::ui {
 
@@ -41,7 +46,8 @@ std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int wi
             // the exe's 8-bit blender 0x4B5580 (ALPHABLEND path 0x4B5610 on a 16-bit surface) adds the palette RGB
             // unscaled (0x45E450 converts it without alpha scaling): dst * (255 - A) >> 8 + RGB, nothing below A
             // 0x10, a plain copy from A 0xFC. Original captures: Ehilite value fields 0.011 median error vs 0.18
-            // with straight alpha (FCONTROL Hilites.fsh HLnn fit straight alpha better; open, see FRONTEND.md).
+            // with straight alpha (FCONTROL Hilites.fsh fits straight alpha better, but the exe draws HLnn and the
+            // Ehilite buttons through the same path 0x461970: capture-side difference, see FRONTEND.md).
             const bool premul = b.type == 0x7B && b.paletteType == 0x2A;
             // dst larger/smaller than src stretches (0x449A80 draws the shape as a quad over the rect); nearest
             // sample [inferred: the texture filter of the FE quad was not traced].
@@ -75,6 +81,233 @@ std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int wi
         }
     }
     return c.px;
+}
+
+// ---- enhanced: high-resolution composite ------------------------------------------------------
+
+std::vector<std::uint8_t> lanczosUpscale(const std::uint8_t* src, int w, int h, int s) {
+    // Separable Lanczos-3 for an integer factor: output pixel i samples source position (i + 0.5) / s - 0.5,
+    // so there are only s distinct weight sets (one per phase), 6 taps each.
+    struct Phase {
+        int first;
+        float w[6];
+    };
+    std::vector<Phase> phases(static_cast<std::size_t>(s));
+    for (int p = 0; p < s; ++p) {
+        const float c = (float(p) + 0.5f) / float(s) - 0.5f;
+        const int f = int(std::floor(c)) - 2;
+        float sum = 0;
+        for (int k = 0; k < 6; ++k) {
+            const float x = float(f + k) - c;
+            auto sinc = [](float v) { return v == 0 ? 1.0f : std::sin(std::numbers::pi_v<float> * v) / (std::numbers::pi_v<float> * v); };
+            phases[std::size_t(p)].w[k] = std::abs(x) < 3 ? sinc(x) * sinc(x / 3) : 0.0f;
+            sum += phases[std::size_t(p)].w[k];
+        }
+        for (float& v : phases[std::size_t(p)].w) v /= sum;
+        phases[std::size_t(p)].first = f;
+    }
+    const int W = w * s, H = h * s;
+    std::vector<float> tmp(std::size_t(W) * std::size_t(h) * 4); // horizontal pass
+    for (int y = 0; y < h; ++y)
+        for (int X = 0; X < W; ++X) {
+            const Phase& ph = phases[std::size_t(X % s)];
+            const int base = X / s + ph.first;
+            float acc[4] = {};
+            for (int k = 0; k < 6; ++k) {
+                const std::uint8_t* q = &src[(std::size_t(y) * std::size_t(w) + std::size_t(std::clamp(base + k, 0, w - 1))) * 4];
+                for (int c = 0; c < 4; ++c) acc[c] += ph.w[k] * float(q[c]);
+            }
+            std::memcpy(&tmp[(std::size_t(y) * std::size_t(W) + std::size_t(X)) * 4], acc, sizeof acc);
+        }
+    std::vector<std::uint8_t> out(std::size_t(W) * std::size_t(H) * 4);
+    for (int Y = 0; Y < H; ++Y) {
+        const Phase& ph = phases[std::size_t(Y % s)];
+        const int base = Y / s + ph.first;
+        for (int X = 0; X < W; ++X) {
+            float acc[4] = {};
+            for (int k = 0; k < 6; ++k) {
+                const float* q = &tmp[(std::size_t(std::clamp(base + k, 0, h - 1)) * std::size_t(W) + std::size_t(X)) * 4];
+                for (int c = 0; c < 4; ++c) acc[c] += ph.w[k] * q[c];
+            }
+            std::uint8_t* d = &out[(std::size_t(Y) * std::size_t(W) + std::size_t(X)) * 4];
+            const float a = std::clamp(acc[3], 0.0f, 255.0f);
+            d[3] = std::uint8_t(a + 0.5f);
+            for (int c = 0; c < 3; ++c) d[c] = std::uint8_t(std::clamp(acc[c], 0.0f, a) + 0.5f); // premultiplied: rgb <= a (ringing clamp)
+        }
+    }
+    return out;
+}
+
+namespace {
+
+std::uint64_t mix(std::uint64_t h, std::uint64_t v) {
+    h ^= v + 0x9E3779B97F4A7C15ull + (h << 6) + (h >> 2);
+    return h * 0xFF51AFD7ED558CCDull;
+}
+std::uint64_t hashBytes(const std::uint8_t* p, std::size_t n, std::uint64_t h = 0xCBF29CE484222325ull) {
+    std::size_t i = 0;
+    for (; i + 8 <= n; i += 8) {
+        std::uint64_t v;
+        std::memcpy(&v, p + i, 8);
+        h = (h ^ v) * 0x100000001B3ull;
+        h ^= h >> 29;
+    }
+    for (; i < n; ++i) h = (h ^ p[i]) * 0x100000001B3ull;
+    return h;
+}
+
+struct Scaled {
+    std::vector<std::uint8_t> px; // premultiplied RGBA8 (w * s) x (h * s)
+    int w = 0, h = 0;             // scaled size
+    std::uint64_t used = 0;
+};
+
+} // namespace
+
+struct HiResCompositor::Impl {
+    std::unordered_map<std::uint64_t, Scaled> images; // key: content hash (+ premul flag, scale)
+    std::unordered_map<std::uint64_t, Scaled> glyphs; // key: font atlas hash + glyph + scale; coverage in px[3]
+    std::uint64_t frame = 0, lastSignature = 0;
+    int lastScale = 0;
+    std::vector<std::uint8_t> out;
+    std::size_t bytes = 0;
+
+    const Scaled& image(const formats::FshBitmap& b, bool premul, int s, std::uint64_t key) {
+        auto [it, fresh] = images.try_emplace(key);
+        Scaled& e = it->second;
+        e.used = frame;
+        if (!fresh) return e;
+        std::vector<std::uint8_t> pm(b.rgba.size());
+        for (std::size_t i = 0; i + 3 < b.rgba.size(); i += 4) {
+            const unsigned a = b.rgba[i + 3];
+            // 0x2A shapes already store colour x alpha; straight-alpha art is premultiplied for the filter.
+            for (int c = 0; c < 3; ++c) pm[i + std::size_t(c)] = premul ? b.rgba[i + std::size_t(c)] : std::uint8_t((b.rgba[i + std::size_t(c)] * a + 127) / 255);
+            pm[i + 3] = std::uint8_t(a);
+        }
+        e.px = lanczosUpscale(pm.data(), b.width, b.height, s);
+        e.w = b.width * s, e.h = b.height * s;
+        bytes += e.px.size();
+        return e;
+    }
+    const Scaled& glyph(const formats::FfnFont& f, std::uint64_t fontHash, const formats::FfnGlyph& g, int s) {
+        const std::uint64_t key = mix(mix(fontHash, g.code), std::uint64_t(s));
+        auto [it, fresh] = glyphs.try_emplace(key);
+        Scaled& e = it->second;
+        e.used = frame;
+        if (!fresh) return e;
+        // One source pixel of transparent padding around the glyph so the filtered edge can spread.
+        const int pw = g.width + 2, ph = g.height + 2;
+        std::vector<std::uint8_t> cov(std::size_t(pw) * std::size_t(ph) * 4, 0);
+        for (int y = 0; y < g.height; ++y)
+            for (int x = 0; x < g.width; ++x) {
+                const std::uint8_t a = f.atlas.rgba[((std::size_t(g.y) + std::size_t(y)) * f.atlas.width + std::size_t(g.x + x)) * 4 + 3];
+                std::uint8_t* d = &cov[((std::size_t(y) + 1) * std::size_t(pw) + std::size_t(x) + 1) * 4];
+                d[0] = d[1] = d[2] = d[3] = a;
+            }
+        e.px = lanczosUpscale(cov.data(), pw, ph, s);
+        // Re-sharpen: the resampled ramp is s pixels wide; a contrast curve narrows it to ~1 output pixel,
+        // like a vector font rasterised at this size.
+        for (std::size_t i = 3; i < e.px.size(); i += 4) {
+            const float v = std::clamp((float(e.px[i]) / 255.0f - 0.5f) * 1.8f + 0.5f, 0.0f, 1.0f);
+            e.px[i] = std::uint8_t(v * 255.0f + 0.5f);
+        }
+        e.w = pw * s, e.h = ph * s;
+        bytes += e.px.size();
+        return e;
+    }
+    void evict() {
+        // shortcut: drops entries unused for 300 frames once the caches pass 256 MB; an LRU list would bound it tighter.
+        if (bytes < (256u << 20)) return;
+        for (auto* m : {&images, &glyphs})
+            for (auto it = m->begin(); it != m->end();)
+                if (frame - it->second.used > 300) bytes -= it->second.px.size(), it = m->erase(it);
+                else ++it;
+    }
+};
+
+HiResCompositor::HiResCompositor() : impl_(std::make_unique<Impl>()) {}
+HiResCompositor::~HiResCompositor() = default;
+
+const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<DrawCommand>& cmds, int s) {
+    Impl& m = *impl_;
+    s = std::clamp(s, 1, 4);
+    ++m.frame;
+    // Signature of the whole draw list (bitmap contents included: screens rebuild recoloured copies every
+    // frame and video frames change in place, so pointers say nothing).
+    std::vector<std::uint64_t> keys(cmds.size());
+    std::uint64_t sig = mix(0, std::uint64_t(s));
+    for (std::size_t i = 0; i < cmds.size(); ++i) {
+        std::uint64_t h = cmds[i].cmd.index();
+        if (const auto* im = std::get_if<DrawImage>(&cmds[i].cmd)) {
+            const auto& b = *im->bitmap;
+            const bool premul = b.type == 0x7B && b.paletteType == 0x2A;
+            keys[i] = mix(mix(hashBytes(b.rgba.data(), b.rgba.size()), std::uint64_t(b.width) << 32 | std::uint32_t(b.height)), premul * 2 + std::uint64_t(s) * 4);
+            h = mix(mix(mix(h, keys[i]), std::uint64_t(std::uint32_t(im->src.x)) << 32 | std::uint32_t(im->src.y)),
+                    std::uint64_t(std::uint32_t(im->src.w)) << 32 | std::uint32_t(im->src.h));
+            h = mix(mix(h, std::uint64_t(std::uint32_t(im->dst.x)) << 32 | std::uint32_t(im->dst.y)), std::uint64_t(std::uint32_t(im->dst.w)) << 32 | std::uint32_t(im->dst.h));
+        } else if (const auto* r = std::get_if<DrawRect>(&cmds[i].cmd)) {
+            h = mix(mix(mix(h, std::uint64_t(std::uint32_t(r->rect.x)) << 32 | std::uint32_t(r->rect.y)), std::uint64_t(std::uint32_t(r->rect.w)) << 32 | std::uint32_t(r->rect.h)),
+                    std::uint64_t(r->argb) << 1 | r->outline);
+        } else if (const auto* t = std::get_if<DrawText>(&cmds[i].cmd)) {
+            // Fonts are loaded once and shared by the Resources cache, so the object identifies the atlas.
+            keys[i] = std::uint64_t(reinterpret_cast<std::uintptr_t>(t->font.get()));
+            h = mix(mix(mix(h, hashBytes(reinterpret_cast<const std::uint8_t*>(t->text.data()), t->text.size())), keys[i]),
+                    std::uint64_t(t->argb) << 32 | t->shadowArgb);
+            h = mix(mix(mix(h, std::uint64_t(t->align)), std::uint64_t(std::uint32_t(t->box.x)) << 32 | std::uint32_t(t->box.y)), std::uint64_t(std::uint32_t(t->box.w)));
+        }
+        sig = mix(sig, h);
+    }
+    if (sig == m.lastSignature && s == m.lastScale && !m.out.empty()) return nullptr;
+    m.lastSignature = sig, m.lastScale = s;
+
+    const int W = kVirtualWidth * s, H = kVirtualHeight * s;
+    Canvas c{W, H, std::move(m.out)};
+    c.px.assign(std::size_t(W) * std::size_t(H) * 4, 0);
+    for (std::size_t i = 3; i < c.px.size(); i += 4) c.px[i] = 255; // opaque black backdrop
+    for (std::size_t i = 0; i < cmds.size(); ++i) {
+        const auto& dc = cmds[i];
+        if (const auto* im = std::get_if<DrawImage>(&dc.cmd)) {
+            const auto& b = *im->bitmap;
+            const bool premul = b.type == 0x7B && b.paletteType == 0x2A;
+            const Scaled& up = m.image(b, premul, s, keys[i]);
+            const int dw = im->dst.w * s, dh = im->dst.h * s, sw = im->src.w * s, sh = im->src.h * s;
+            for (int y = 0; y < dh; ++y)
+                for (int x = 0; x < dw; ++x) {
+                    const int sx = im->src.x * s + (dw == sw ? x : x * sw / dw), sy = im->src.y * s + (dh == sh ? y : y * sh / dh);
+                    if (sx < 0 || sy < 0 || sx >= up.w || sy >= up.h) continue;
+                    const std::uint8_t* p = &up.px[(std::size_t(sy) * std::size_t(up.w) + std::size_t(sx)) * 4];
+                    const int ox = im->dst.x * s + x, oy = im->dst.y * s + y;
+                    if (premul) { // the exe's 0x4B5580 rule, as in composite()
+                        if (p[3] >= 0x10) c.addPremultiplied(ox, oy, p);
+                    } else if (p[3] && ox >= 0 && oy >= 0 && ox < W && oy < H) { // premultiplied source-over
+                        std::uint8_t* d = &c.px[(std::size_t(oy) * std::size_t(W) + std::size_t(ox)) * 4];
+                        const unsigned k = 255u - p[3];
+                        for (int ch = 0; ch < 3; ++ch) d[ch] = std::uint8_t(std::min(255u, p[ch] + (d[ch] * k + 127) / 255));
+                        d[3] = std::uint8_t(p[3] + d[3] * k / 255);
+                    }
+                }
+        } else if (const auto* r = std::get_if<DrawRect>(&dc.cmd)) {
+            const Rect q{r->rect.x * s, r->rect.y * s, r->rect.w * s, r->rect.h * s};
+            for (int y = q.y; y < q.y + q.h; ++y)
+                for (int x = q.x; x < q.x + q.w; ++x)
+                    if (!r->outline || y < q.y + s || y >= q.y + q.h - s || x < q.x + s || x >= q.x + q.w - s) blendArgb(c, x, y, r->argb);
+        } else if (const auto* t = std::get_if<DrawText>(&dc.cmd)) {
+            auto glyphs = [&](int ox, int oy, std::uint32_t argb) {
+                layoutText(*t, [&](const formats::FfnGlyph& g, int gx, int gy) {
+                    const Scaled& up = m.glyph(*t->font, keys[i], g, s);
+                    const int x0 = (gx + ox - 1) * s, y0 = (gy + oy - 1) * s; // the padding pixel
+                    for (int y = 0; y < up.h; ++y)
+                        for (int x = 0; x < up.w; ++x)
+                            if (unsigned cov = up.px[(std::size_t(y) * std::size_t(up.w) + std::size_t(x)) * 4 + 3]) blendArgb(c, x0 + x, y0 + y, argb, cov);
+                });
+            };
+            if (t->shadowArgb >> 24) glyphs(1, 1, t->shadowArgb);
+            glyphs(0, 0, t->argb);
+        }
+    }
+    m.out = std::move(c.px);
+    m.evict();
+    return &m.out;
 }
 
 } // namespace f99::ui

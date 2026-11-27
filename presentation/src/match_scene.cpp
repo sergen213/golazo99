@@ -189,6 +189,11 @@ struct MatchScene::Impl {
     render::WorldBatch world, background;
     render::SpriteBatch ui;
     render::Frame frame;
+    // Enhanced shadow maps (RenderSettings::shadows): one per light, players and a ball sphere cast.
+    std::array<render::ShadowLight, render::ShadowLight::kMax> shadowLights{};
+    std::size_t shadowCount = 0;
+    MeshId ballSphere = 0;
+    void setupShadows(); // fills shadowLights from `lights` (load time; the lights never move)
 
     Impl(render::Renderer& rr, const GameData& d, const MatchSetup& s) : r(rr), data(d), setup(s) {}
 
@@ -243,6 +248,52 @@ void MatchScene::Impl::loadRparms() {
     }
 }
 
+// Enhanced shadow maps: a perspective frustum from each shadow light (the sun or the four floodlights of
+// Shadow_init) tightly around the pitch plus the run-off and player height, so the 2D map spends its texels
+// on the pitch. Colour/strength = the planar shadow colour rparms +0x1C, so the look matches the original.
+void MatchScene::Impl::setupShadows() {
+    const std::uint32_t sc = rp.u32(0x1C);
+    // The planar shadows blend each body part separately, so overlaps (arms over torso, both legs) darken twice;
+    // a single-layer map uses that typical double-coverage strength 1 - (1 - a)^2 to keep the same weight.
+    glm::vec4 colour = argbVec(sc);
+    colour.a = 1.0f - (1.0f - colour.a) * (1.0f - colour.a);
+    for (std::size_t i = 0; i < lights.size() && i < shadowLights.size(); ++i) {
+        const glm::vec3 eye = lights[i].pos;
+        const glm::mat4 view = glm::lookAtRH(eye, glm::vec3(0), glm::vec3(0, 1, 0));
+        float tanMax = 0, zMin = 1e30f, zMax = 0;
+        for (float x : {-1.0f, 1.0f})
+            for (float z : {-1.0f, 1.0f})
+                for (float y : {0.0f, 250.0f}) {
+                    glm::vec4 v = view * glm::vec4(x * (dims.x / 2 + 400), y, z * (dims.y / 2 + 400), 1);
+                    const float d = -v.z;
+                    tanMax = std::max({tanMax, std::abs(v.x) / d, std::abs(v.y) / d});
+                    zMin = std::min(zMin, d), zMax = std::max(zMax, d);
+                }
+        const glm::mat4 proj = glm::perspectiveRH_ZO(2.0f * std::atan(tanMax * 1.02f), 1.0f, zMin * 0.9f, zMax * 1.1f);
+        shadowLights[i] = {proj * view, (sc >> 24) ? colour : glm::vec4(0)};
+    }
+    // Unit icosphere (subdivided once): the ball's shadow caster.
+    std::vector<glm::vec3> v;
+    std::vector<std::uint32_t> idx;
+    const float t = (1.0f + std::sqrt(5.0f)) / 2.0f;
+    for (glm::vec3 p : {glm::vec3(-1, t, 0), {1, t, 0}, {-1, -t, 0}, {1, -t, 0}, {0, -1, t}, {0, 1, t}, {0, -1, -t}, {0, 1, -t}, {t, 0, -1}, {t, 0, 1},
+                        {-t, 0, -1}, {-t, 0, 1}})
+        v.push_back(glm::normalize(p));
+    idx = {0, 11, 5, 0, 5, 1, 0, 1, 7, 0, 7, 10, 0, 10, 11, 1, 5, 9, 5, 11, 4, 11, 10, 2, 10, 7, 6, 7, 1, 8,
+           3, 9, 4, 3, 4, 2, 3, 2, 6, 3, 6, 8, 3, 8, 9, 4, 9, 5, 2, 4, 11, 6, 2, 10, 8, 6, 7, 9, 8, 1};
+    std::vector<std::uint32_t> sub;
+    for (std::size_t f = 0; f < idx.size(); f += 3) {
+        std::uint32_t a = idx[f], b = idx[f + 1], c = idx[f + 2];
+        auto mid = [&](std::uint32_t p, std::uint32_t q) { v.push_back(glm::normalize(v[p] + v[q])); return std::uint32_t(v.size() - 1); };
+        std::uint32_t ab = mid(a, b), bc = mid(b, c), ca = mid(c, a);
+        sub.insert(sub.end(), {a, ab, ca, b, bc, ab, c, ca, bc, ab, bc, ca});
+    }
+    render::MeshData mesh;
+    for (glm::vec3 p : v) mesh.vertices.push_back({p, p});
+    mesh.indices = std::move(sub);
+    ballSphere = r.createMesh(mesh, "enhanced:ball-sphere");
+}
+
 void MatchScene::Impl::loadStadium() {
     const std::string stad = setup.stadium;
     const char t = night ? 'N' : 'D';
@@ -284,7 +335,9 @@ void MatchScene::Impl::loadStadium() {
     // Pitch first (drawn before everything, FUN_004039B0), then boards and bowl.
     {
         std::string tex = pitchFsh;
+        const std::size_t pitchFirst = statics.size();
         PcmdModel pm = addModel(std::format("DATA/STADIUM/PITCH__{}.PC", t), nullptr);
+        for (std::size_t i = pitchFirst; i < statics.size(); ++i) statics[i].material.receiveShadow = true; // enhanced shadow maps
         // Brightness grid: 33 x 65 samples, each the colour of the nearest pitch-mesh vertex (FUN_004060C0).
         const auto& node = *std::ranges::find_if(pm.nodes, [](const PcmdNode& n) { return !n.polygons.empty(); });
         std::vector<std::uint32_t> vcol(node.vertices.size(), 0xFFFFFFFFu);
@@ -683,8 +736,10 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
             m.alphaCutoff = kAlphaTest;
             render::DrawItem d{mesh, m, model, jointBase};
             d.lightBlend = blend;
+            d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
             draws.push_back(d);
         }
+    if (shadowCount) return; // enhanced: the visible mesh casts into the shadow maps instead of the planar shadows
 
     // Planar shadows per light (Player_drawShadow 0x415024), colour rparms +0x1C.
     static constexpr float sLo[5] = {0, 30, 50, 70, 120}, sHi[5] = {40, 60, 80, 130, 1000};
@@ -721,18 +776,25 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
     std::uint8_t fr = exe::kBallFrame[std::clamp(b.rollPhase, 0, 3)][oct];
     glm::vec4 uv = (fr & 0x80) ? glm::vec4{1, 0, 0, 1} : glm::vec4{0, 0, 1, 1};
     std::uint32_t col = argbToRgba(rp.lerp(0x24, brightness({b.pos.x, b.pos.z})));
-    // Shadow first (FUN_00402948): ground square from the first light, texture bsha, colour +0x40.
-    const Light& l = lights.front();
-    glm::vec3 c = b.pos;
-    if (b.pos.y != 0) {
-        float k = -b.pos.y / (b.pos.y - l.pos.y);
-        c = b.pos + (b.pos - l.pos) * k;
+    if (shadowCount) { // enhanced: an invisible sphere casts a real shadow (follows the ball's height and the lights)
+        Material sm{white};
+        render::DrawItem d{ballSphere, sm, glm::scale(glm::translate(glm::mat4(1.0f), b.pos + glm::vec3(0, lift, 0)), glm::vec3(half * 0.8f))};
+        d.shadow = render::DrawItem::kCastShadow | render::DrawItem::kShadowOnly;
+        draws.push_back(d);
+    } else {
+        // Shadow first (FUN_00402948): ground square from the first light, texture bsha, colour +0x40.
+        const Light& l = lights.front();
+        glm::vec3 c = b.pos;
+        if (b.pos.y != 0) {
+            float k = -b.pos.y / (b.pos.y - l.pos.y);
+            c = b.pos + (b.pos - l.pos) * k;
+        }
+        c.y = 0.5f;
+        Material shm{misc.at("bsha"), render::Blend::Alpha};
+        shm.doubleSided = true;
+        world.quad(shm, {c + glm::vec3(-half, 0, half), c + glm::vec3(-half, 0, -half), c + glm::vec3(half, 0, -half), c + glm::vec3(half, 0, half)},
+                   {0, 0, 1, 1}, argbToRgba(rp.u32(0x40)));
     }
-    c.y = 0.5f;
-    Material shm{misc.at("bsha"), render::Blend::Alpha};
-    shm.doubleSided = true;
-    world.quad(shm, {c + glm::vec3(-half, 0, half), c + glm::vec3(-half, 0, -half), c + glm::vec3(half, 0, -half), c + glm::vec3(half, 0, half)},
-               {0, 0, 1, 1}, argbToRgba(rp.u32(0x40)));
     Material bm{ball[fr & 0x0F], render::Blend::Alpha};
     bm.alphaCutoff = kAlphaTest;
     bm.doubleSided = true;
@@ -746,6 +808,7 @@ void MatchScene::Impl::drawLines(const render::Camera& cam, float focal) {
     const std::uint32_t full = argbToRgba(c), thin = argbToRgba((c & 0x00FFFFFFu) | ((c >> 25) << 24));
     Material m{white, render::Blend::Alpha};
     m.doubleSided = true;
+    m.receiveShadow = true;
     glm::mat4 view = cam.view();
     for (auto [a, z] : lineRuns)
         for (int i = a; i < z; ++i) {
@@ -787,6 +850,8 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
     const HudView& hud = s.hud;
     auto rect = [&](float x, float y, float w, float h, std::uint32_t argb) { ui.draw(white, {x, y, w, h}, {0, 0, 1, 1}, argbToRgba(argb)); };
     const std::uint32_t kWhite = argbToRgba(exe::kPopupTextColour[1]), kOlive = argbToRgba(exe::kPopupTextColour[6]);
+    // Enhanced widescreen: the scoreboard and radar stay in their screen corners and follow the HUD scale.
+    ui.setAnchor(render::SpriteBatch::Anchor::Left, {0, 0}, true);
     if (hud.scoreboard) { // PUCONSCR.LAY objects (HUD_drawScoreClock 0x4379FC)
         rect(81, 3, 230, 21, 0x80000000);
         rect(0, 2, 81, 23, 0xFF000000);
@@ -807,6 +872,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         drawText(name(1), 201, 6, kWhite);
         drawText(std::to_string(hud.score[1]), 282, 6, kWhite);
     }
+    ui.setAnchor(render::SpriteBatch::Anchor::Right, {640, 0}, true);
     if (hud.radar) { // Radar_draw 0x417720
         const float W = 640, sx = 180.0f / dims.y, sy = 120.0f / dims.x;
         ui.draw(misc.at("rpit"), {W - 193, 11, 180, 120});
@@ -820,6 +886,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         }
         if (s.ball.visible) ui.draw(misc.at("rbal"), {W - 107 + s.ball.pos.z * sx - 4, 67 + s.ball.pos.x * sy - 4, 8, 8});
     }
+    ui.setAnchor(render::SpriteBatch::Anchor::Center);
     // Controlled-player ground markers (Indicator_drawGroundMarker 0x412D34): diamond, half-diagonal 40 gu.
     for (int c = 0; c < 2; ++c) {
         int i = hud.controlled[std::size_t(c)];
@@ -828,6 +895,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         p.y = 0.6f;
         Material m{misc.at("sb00"), render::Blend::Alpha};
         m.doubleSided = true;
+        m.receiveShadow = true;
         world.quad(m, {p + glm::vec3(0, 0, 40), p + glm::vec3(-40, 0, 0), p + glm::vec3(0, 0, -40), p + glm::vec3(40, 0, 0)}, {0, 0, 1, 1},
                    argbToRgba(exe::kControllerTint[c]));
     }
@@ -861,6 +929,7 @@ MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSet
     m.buildLines();
     m.loadPlayers();
     m.loadHud();
+    m.setupShadows();
 }
 
 MatchScene::~MatchScene() = default;
@@ -894,6 +963,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     m.world.clear();
     m.background.clear();
     m.ui.clear();
+    m.shadowCount = enhanced && m.r.settings().mode == render::PresentMode::Enhanced && m.r.settings().shadows ? m.lights.size() : 0;
     const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f); // 640x480 reference
 
     // Sky (FUN_0041DCA4): gradient rparms +0xE0 at the viewport top to +0xE4 at the horizon row (ground
@@ -950,7 +1020,8 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         fog.start = float(fs) / 255.0f * far;
         fog.end = fog.start + far * 255.0f / float(fd * fd);
     }
-    m.frame = {cam, m.draws, &m.ui, argbVec(m.rp.u32(0xE8)), m.joints, &m.world, fog, &m.background};
+    m.frame = {cam, m.draws, &m.ui, argbVec(m.rp.u32(0xE8)), m.joints, &m.world, fog, &m.background,
+               std::span<const render::ShadowLight>(m.shadowLights.data(), m.shadowCount)};
     m.frame.clearColor.a = 1;
     return m.frame;
 }

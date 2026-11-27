@@ -26,6 +26,28 @@ int main() {
     CHECK(c.horizontalFovDeg(16.0f / 9) > c.horizontalFovDeg(4.0f / 3));
     CHECK(std::abs(c.projection(16.0f / 9)[1][1] - c.projection(4.0f / 3)[1][1]) < 1e-6f);
 
+    // Original-mode output filters only change how the 640x480 image is enlarged.
+    RenderSettings s{PresentMode::Original, Aspect::Widescreen, true};
+    s.outputFilter = OutputFilter::Integer;
+    Layout oi = computeLayout(s, 1920, 1080);
+    CHECK(oi.sceneW == 640 && (oi.dest == Rect{320, 60, 1280, 960}) && !oi.post);
+    CHECK((computeLayout(s, 600, 400).dest == fit4x3(600, 400))); // smaller than 1x: falls back to fit
+    s.outputFilter = OutputFilter::SharpBilinear;
+    CHECK(computeLayout(s, 1920, 1080).post && (computeLayout(s, 1920, 1080).dest == Rect{240, 0, 1440, 1080}));
+    s.outputFilter = OutputFilter::Nearest;
+    CHECK(!computeLayout(s, 1920, 1080).post && uiSupersample(s, 3840, 2160) == 1);
+    // Enhanced: render scale (SSAA / undersampling) and FXAA go through the post pass; UI composited at output size.
+    RenderSettings e{PresentMode::Enhanced, Aspect::Widescreen, true};
+    CHECK(!computeLayout(e, 1920, 1080).post);
+    e.renderScale = 2.0f;
+    Layout ss = computeLayout(e, 1920, 1080);
+    CHECK(ss.sceneW == 3840 && ss.sceneH == 2160 && ss.post && (ss.uiOut == Rect{240, 0, 1440, 1080}) && (ss.dest == Rect{0, 0, 1920, 1080}));
+    e.renderScale = 1.0f, e.postAA = PostAA::Fxaa;
+    CHECK(computeLayout(e, 1920, 1080).post);
+    CHECK(uiSupersample(e, 1920, 1080) == 3 && uiSupersample(e, 3840, 2160) == 4 && uiSupersample(e, 640, 480) == 1);
+    e.uiUpscale = false;
+    CHECK(uiSupersample(e, 3840, 2160) == 1);
+
     SpriteBatch b;
     b.draw(1, {0, 0, 10, 10});
     b.draw(1, {10, 0, 10, 10});

@@ -20,6 +20,7 @@ layout(location = 12) in vec4 inLight3;
 layout(location = 0) out vec2 outUv;
 layout(location = 1) out vec4 outColor;
 layout(location = 2) out float outEyeDist;
+layout(location = 3) out vec3 outWorld;
 
 void main() {
     uint base = pc.iparams.x;
@@ -29,6 +30,7 @@ void main() {
     vec4 world = pc.model * vec4(p, 1.0);
     gl_Position = frame.viewProj * world;
     outEyeDist = length((frame.view * world).xyz);
+    outWorld = world.xyz;
     outUv = inUv;
     vec4 l = pc.light;
     outColor = dot(l, vec4(1.0)) > 0.0

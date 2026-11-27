@@ -32,7 +32,10 @@ constexpr const char* kUsage =
     "usage: fifa99 [--scene pitch|ui|match-demo|match|frontend] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
     "              [--home N --away N --seed N --half 0..6 --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
     "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
-    "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa]\n"
+    "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa] [--msaa 1|2|4|8] [--render-scale F] [--aa off|fxaa]\n"
+    "              [--filter nearest|bilinear|trilinear|aniso] [--anisotropy N] [--shadows on|off] [--shadow-res N]\n"
+    "              [--hud-scale PCT] [--hud-anchor on|off] [--ui-upscale on|off] [--output-filter nearest|integer|sharp|crt]\n"
+    "              [--vsync on|off] [--fps-limit N (0 = off)]\n"
     "              [--screenshot out.png --width W --height H] [--fullscreen] [--frames N] [--smoke]\n"
     "              [--pitch NM|CD|...] [--game-dir DIR] [--vk-validation] [--windowed]\n"
     "  Defaults come from settings.ini (fifa99-launcher; $F99_CONFIG overrides its path); the\n"
@@ -77,6 +80,21 @@ int run(int argc, char** argv) {
     settings.mode = gs.presentation == config::Presentation::Enhanced ? render::PresentMode::Enhanced : render::PresentMode::Original;
     settings.aspect = gs.aspect == config::Aspect::R4x3 ? render::Aspect::Pillarbox4x3 : render::Aspect::Widescreen;
     settings.msaa = gs.msaa > 1;
+    settings.msaaSamples = gs.msaa;
+    settings.filter = gs.filter == config::TextureFilter::Nearest    ? render::TextureFilter::Nearest
+                      : gs.filter == config::TextureFilter::Bilinear ? render::TextureFilter::Bilinear
+                                                                     : render::TextureFilter::Trilinear;
+    settings.anisotropy = gs.filter == config::TextureFilter::Anisotropic ? gs.anisotropy : 1;
+    settings.renderScale = gs.renderScale;
+    settings.postAA = gs.postAA == config::PostAA::Fxaa ? render::PostAA::Fxaa : render::PostAA::None;
+    settings.shadows = gs.shadows;
+    settings.shadowMapSize = gs.shadowResolution;
+    settings.hudScale = float(gs.hudScale) / 100.0f;
+    settings.hudAnchor = gs.hudAnchor;
+    settings.uiUpscale = gs.uiUpscale;
+    settings.outputFilter = render::OutputFilter(int(gs.outputFilter));
+    cfg.presentMode = gs.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+    cfg.frameLimit = gs.fpsLimit;
     cfg.validation = cfg.validation || gs.validation;
     if (const char* g = std::getenv("F99_GAME_DIR"); g && *g) gameDir = g;
 
@@ -139,6 +157,40 @@ int run(int argc, char** argv) {
             }
         }
         else if (a == "--no-msaa") settings.msaa = false;
+        else if (a == "--msaa") settings.msaaSamples = parseUint(next()), settings.msaa = settings.msaaSamples > 1;
+        else if (a == "--render-scale") settings.renderScale = std::stof(std::string(next()));
+        else if (a == "--anisotropy") settings.anisotropy = parseUint(next());
+        else if (a == "--shadow-res") settings.shadowMapSize = parseUint(next());
+        else if (a == "--hud-scale") settings.hudScale = float(parseUint(next())) / 100.0f;
+        else if (a == "--fps-limit") cfg.frameLimit = next() == "0" ? 0 : parseUint(argv[i]);
+        else if (a == "--shadows" || a == "--hud-anchor" || a == "--ui-upscale" || a == "--vsync") {
+            auto v = next();
+            if (v != "on" && v != "off") throw std::invalid_argument(std::string(a) + " on|off");
+            const bool on = v == "on";
+            if (a == "--shadows") settings.shadows = on;
+            else if (a == "--hud-anchor") settings.hudAnchor = on;
+            else if (a == "--ui-upscale") settings.uiUpscale = on;
+            else cfg.presentMode = on ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+        } else if (a == "--aa") {
+            auto v = next();
+            if (v == "off") settings.postAA = render::PostAA::None;
+            else if (v == "fxaa") settings.postAA = render::PostAA::Fxaa;
+            else throw std::invalid_argument("--aa off|fxaa");
+        } else if (a == "--filter") {
+            auto v = next();
+            if (v == "nearest") settings.filter = render::TextureFilter::Nearest;
+            else if (v == "bilinear") settings.filter = render::TextureFilter::Bilinear;
+            else if (v == "trilinear") settings.filter = render::TextureFilter::Trilinear, settings.anisotropy = 1;
+            else if (v == "aniso") settings.filter = render::TextureFilter::Trilinear, settings.anisotropy = std::max(settings.anisotropy, 2u);
+            else throw std::invalid_argument("--filter nearest|bilinear|trilinear|aniso");
+        } else if (a == "--output-filter") {
+            auto v = next();
+            if (v == "nearest") settings.outputFilter = render::OutputFilter::Nearest;
+            else if (v == "integer") settings.outputFilter = render::OutputFilter::Integer;
+            else if (v == "sharp") settings.outputFilter = render::OutputFilter::SharpBilinear;
+            else if (v == "crt") settings.outputFilter = render::OutputFilter::Crt;
+            else throw std::invalid_argument("--output-filter nearest|integer|sharp|crt");
+        }
         else if (a == "--vk-validation") cfg.validation = true;
         else if (a == "--mode") {
             auto m = next();

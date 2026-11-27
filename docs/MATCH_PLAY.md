@@ -81,14 +81,49 @@ only, optionally mixed to WAV with `--match-audio`. The SFX set (GAME0x/PLRS0x, 
 ## Controls
 
 Keyboard/gamepad bindings from settings.ini (`f99_input`). F1..F8 cameras (`Match_handleKeys`
-0x41AF54), ESC or the pad pause bit 0x2000: pause menu `DATA/BEART/PMPAUSG` (original layout, mouse
-or arrows + Enter): Resume Match, Instant Replay, Quit Match / Exit to Windows (quit returns no result).
-Instant Replay opens `PMREPLAY`: speed buttons, play/stop, camera cycle, 1..9 cameras, save highlight (first
-free `user/replayNN.sav`), Esc / Back to the pause menu. The other pause entries (camera/controller select,
-team management, options, statistics, restart) and the mode title text are not wired. Auto replay after a
-goal (options +0x25, local matches only): a 13-frame fade (0x4051B4) on entry and exit; ESC / the pad pause
-bit skip it (0x41BB49), F1..F8 are ignored while it plays. Cut-scenes (AISCRIPT engine, camera mode 25)
-play at restarts, goals, bookings, half-time and full-time (docs/REPLAY_CUTSCENES.md).
+0x41AF54), ESC or the pad pause bit 0x2000 open the pause menu. Auto replay after a goal (options +0x25, local
+matches only): a 13-frame fade (0x4051B4) on entry and exit; ESC / the pad pause bit skip it (0x41BB49), F1..F8
+are ignored while it plays. Cut-scenes (AISCRIPT engine, camera mode 25) play at restarts, goals, bookings,
+half-time and full-time (docs/REPLAY_CUTSCENES.md).
+
+### Pause screens
+
+The in-match screens (`DATA/BEART/PM*`) run on the front-end runtime: `ui::FrontEnd(res, game, nullptr,
+inGame = true)` loads only the pause-kind layouts, drops the FE hot keys and uses the pause fonts; the controllers
+are in `ui/src/screens/pause.cpp`, the match side is `ui::MatchHost` (`PauseHost` in app/match_play.cpp). While a
+screen is up the local sim is held (network: local pads send 0, the other machines keep playing).
+
+- Opening (0x43CB40 → chooser 0x43CC24, `ui::pauseMenuScreen`): reason 1 ESC / pad pause → PMPAUSG (PMPAUST in
+  training); 2 / 3 at half / full time (status 8 / 0x10 with the end-of-period sequence 0x20 done) → PMTIE for a
+  level friendly after the second half, else PMFULL (match over) / PMHALF; 0x18 before a training drill (mode 1,
+  0x62D4D8 == 0, 0x41BABE) → PMSCENE; 0x1C before a golden-goal match (mode 6, sets 0x62D4D8, 0x41BAD1) → PMGOLD.
+  The sim mode 0x65EEC8 comes from the competition type through 0x52E280 (table 0x52E220, `makeMatchSetup`).
+- Pause menu 0x426588 (PMPAUSG / PMPOSTG / PMQUIT / PMEXIT / PMPAUST / PMPOSTT): header 0x426ABC (mode title,
+  team names, scores, flags, competition logo, INST disabled without a replay, CAMS disabled in drill 3);
+  confirmations 0x427004 (PMOVER2, codes 0 exit 0x11C, 1 quit 0x111, 3 restart 0x116, 4 restart drill 0x118,
+  5 restart training 0x119); a network client cannot restart (0x426984).
+- Loop results 0x57C604 (0x41B480): 2 leave (result only once the match is over), 3 quit match (no result), 4 exit
+  to Windows (`MatchPlayOptions::exitRequested`), 7 restart (new `MatchPlay`, 0x62D4D8 = 0).
+- Statistics PMMATCH / PMHALF / PMFULL 0x4279B0 (0x427BF4 stats, 100 s auto return), PMSCORE / PMBOKSUM 0x427124
+  (goal / card logs, clock 0x42784C, card icons 0x4278E4); PMCAMERA 0x42975C (current camera disabled; clients
+  cannot change it); PMCNTRL 0x42B928 → FCONTROL; PMOPTION 0x42BA7C → FOPTION; PMGOLD 0x4280C4 (target 1..10 →
+  `world().opt.goldenGoalTarget`); PMSCENE 0x428AE8 / PMNUMBER 0x42A96C / PMOBJEC1-2 0x428464 (drill block
+  0x62BA78..0x62BA90, objectives wrapped by 0x42880C) → `SimRunner::startTrainingDrill` (0x46D420 + 0x46D570);
+  PMTIE 0x42C650 (GOLD extra time, PENT next period 4, TIEG draw); PMSAVE 0x428F04 (slots 0..99, name edit,
+  highlight header +4 name) from PMREPLAY.
+- Team management PMTEAM1 / PMKICKRS / PMPOSIT / PMFORM1 / PMSTRAT / PMSUBS run the TM controllers; their
+  `gotoScreen` targets go through the pm half of table 0x58654C (TMMENU → PMTEAM1 …).
+- PMREPLAY (0x42A240) stays the app's `ReplayMenu`: speed buttons, play/stop, camera cycle, 1..9 cameras, BUT2 →
+  PMSAVE, Esc / Back to the pause menu. Not reproduced: its gauge / camera-name widget updates (0x42A456), the
+  orbit camera's mouse steering (0x42A6A0) and the gate 0x5B3758 on cameras 1, 3, 5.
+- Differences: the exe freezes the last 3D frame into the BACK object (0x426F04 / 0x41AC2C / 0x42B4E0); the port
+  keeps drawing the paused match under the overlay. The in-match TM screens edit the FE's team-management tables
+  only: the ~40 in-game branches of the TM module (flag 0x586548: managed team = the side's record 0x65EF58 +
+  side*0x134 via 0x48D562, live substitutions / tactics reload, pm*mes pop-ups 0x5865FC) need a sim API for human
+  substitutions and tactics reload that does not exist yet. Chat / commentary screens PMCHAT / PMCOMM1-3
+  (0x42AEF0 / 0x42AF90) are not wired (chat lines go to the log).
+  Unused layouts (no exe reference): PMODSKER, PMODSKFL, PMORPLYS, PMOSURE, PMTMMES, PMVIEW; the second pmmatch
+  registration (stub 0x4299CF → 0x4299F4) is dead (lookup 0x485F80 takes the last one, 0x4279B0 is live).
 
 ## Multiplayer
 

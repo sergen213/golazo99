@@ -1,5 +1,6 @@
 #include "match_play.hpp"
 #include "replay_record.hpp"
+#include "input_map.hpp"
 
 #include "f99/audio/mixer.hpp"
 #include "f99/file.hpp"
@@ -14,6 +15,8 @@
 #include "f99/presentation/kits.hpp"
 #include "f99/presentation/model.hpp"
 #include "f99/ui/frontend.hpp"
+#include "f99/ui/pause.hpp"
+#include "f99/ui/hires.hpp"
 #include "f99/ui/ui.hpp"
 
 #include <AL/alc.h>
@@ -25,6 +28,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cstring>
 #include <functional>
 #include <thread>
 #include <format>
@@ -546,6 +550,7 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
         const int b = k < 10 ? 0xFF - ((k * 0xFF / 9) & 0xFF) : 0;
         wipeFrame_ = scene_->build(wipeSnap_, wipeCam_, enhanced, wipeYaw_);
         wipeUi_ = wipeFrame_.ui ? *wipeFrame_.ui : render::SpriteBatch{};
+        wipeUi_.setAnchor(render::SpriteBatch::Anchor::Stretch); // enhanced widescreen: the fade covers the whole screen
         wipeUi_.draw(0, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight}, {0, 0, 1, 1}, render::packRgba(0, 0, 0, std::uint8_t(0xFF - b)));
         wipeFrame_.ui = &wipeUi_;
         return wipeFrame_;
@@ -731,47 +736,83 @@ struct PerfFrame {
     }
 };
 
-// The original in-match pause menu (DATA/BEART/PMPAUSG): Resume Match (RESM), Instant Replay (INST ->
-// pmreplay, 0x426588 -> 0x4267CB), Quit Match (QUIT), Exit to Windows (EXIT). The other entries
-// (camera/controller select, team management, options, statistics, restart) are not wired.
-class PauseMenu {
+// The in-match screens (DATA/BEART pm*) run on the front-end runtime (ui::FrontEnd in game mode, controllers in
+// ui/src/screens/pause.cpp); this is the match side of their handlers (ui::MatchHost). PMREPLAY stays the app's
+// ReplayMenu below. Docs: docs/MATCH_PLAY.md "Pause screens".
+class PauseHost final : public ui::MatchHost {
 public:
-    explicit PauseMenu(const std::filesystem::path& gameDir) : res_(gameDir, ui::Language::English) {
-        for (const auto& ref : ui::listScreens(gameDir))
-            if (ref.name == "PMPAUSG") screen_ = std::make_unique<ui::Screen>(ui::Screen::load(res_, ref));
-        if (!screen_) throw std::runtime_error("PMPAUSG layout not found");
-        reset();
+    PauseHost(const std::filesystem::path& gameDir, gameplay::Game& game, const gameplay::MatchSetup& setup, net::Session* net)
+        : game_(game), setup_(setup), net_(net), res_(gameDir, ui::Language::English), fe_(res_, game, nullptr, true) {
+        fe_.match = this;
     }
-    void reset() { screen_->setFocus(screen_->find("RESM")); }
-    enum class Choice { None, Resume, Quit, Replay };
-    Choice key(std::string_view fej) {
-        if (fej != "FEJ_BUTC") {
-            screen_->navigate(fej);
-            return Choice::None;
-        }
-        return choose(screen_->focus());
+    MatchPlay* m = nullptr;
+    bool open = false;          // 0x57EC80 != 0: a pause screen is up and the match loop is held
+    bool replayRequest = false; // INST: start the user replay and show PMREPLAY
+    bool replayResume = false;  // pmsave back: show PMREPLAY again (replay still running)
+    int code = 0;               // 0x57C604
+    ui::FrontEnd& fe() { return fe_; }
+    // 0x43CB40 / 0x43CC24: open the menu for `reason` (1 pause, 2 / 3 half / full time, 0x18 pmscene, 0x1C pmgold).
+    void openMenu(int reason) {
+        if (open) return;
+        const std::string s = ui::pauseMenuScreen(m->world(), reason, *this);
+        if (s.empty()) return;
+        direct = false, open = true;
+        fe_.gotoScreen(s);
+        fe_.tick(0);
     }
-    Choice click(int x, int y) {
-        const int o = screen_->hitTest(x, y);
-        if (o >= 0) screen_->setFocus(o);
-        return choose(o);
+    // s > 1 (enhanced RenderSettings::uiUpscale): composited at s x 640x480 like the front end.
+    render::Image image(int s) {
+        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe_.draw())};
+        if (const auto* px = hires_.compose(fe_.draw(), s)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
+        return last_;
     }
-    void hover(int x, int y) {
-        if (int o = screen_->hitTest(x, y); o >= 0) screen_->setFocus(o);
+
+    sim::World& world() override { return m->world(); }
+    std::array<int, 2> teams() const override { return {setup_.teams[0], setup_.teams[1]}; }
+    std::string playerName(int side, int squad) const override {
+        const auto& sq = setup_.sheets[std::size_t(side & 1)].squad;
+        if (squad < 0 || std::size_t(squad) >= sq.size()) return {};
+        const std::size_t i = game_.data.playerIndex(sq[std::size_t(squad)].id);
+        return i == std::size_t(-1) ? std::string() : game_.data.playerName(i);
     }
-    render::Image image() { return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw())}; }
+    bool network() const override { return net_ != nullptr; }
+    bool server() const override { return !net_ || net_->isHost(); }
+    bool hasReplay() const override { return m->replay().buffer.frames() > 0; }
+    int humans(int side) const override {
+        return int(std::ranges::count_if(m->humans(), [&](const sim::HumanBinding& h) { return h.team == side; }));
+    }
+    int camera() const override { return int(m->camera.mode()); }
+    void setCamera(int mode) override { m->camera.setMode(pr::CameraMode(mode)); }
+    void request(int c) override { code = c; }
+    void closeMenu() override { open = false, direct = false, menuMode = 0; }
+    void startReplay() override { replayRequest = true; }
+    void replayMenu() override { replayResume = true, open = false; }
+    void setGoldenGoalTarget(int goals) override { m->world().opt.goldenGoalTarget = goals; }
+    bool startTrainingDrill(const ui::TrainingBlock& b) override {
+        if (m->startTrainingDrill(b.type, b.attackers, b.defenders, b.keeper, b.keeper2)) return true;
+        log::error("training: drill {} ({} attackers, {} defenders, keepers {} / {}) rejected by the sim", b.type, b.attackers, b.defenders, b.keeper, b.keeper2);
+        return false;
+    }
+    std::string highlightName(int slot) const override {
+        const auto h = gameplay::highlightHeader(slot, false);
+        if (!h) return {};
+        const auto* p = reinterpret_cast<const char*>(h->data() + 1); // header +4, 16 bytes
+        return std::string(p, strnlen(p, 16));
+    }
+    bool saveHighlight(int slot, const std::string& name) override {
+        pr::highlight::Header h{};
+        std::memcpy(reinterpret_cast<char*>(h.data() + 1), name.data(), std::min<std::size_t>(name.size(), 16));
+        return m->saveHighlight(slot, h);
+    }
 
 private:
-    Choice choose(int o) {
-        if (o < 0) return Choice::None;
-        const std::string& n = screen_->name(o);
-        if (n == "RESM") return Choice::Resume;
-        if (n == "QUIT" || n == "EXIT") return Choice::Quit;
-        if (n == "INST") return Choice::Replay;
-        return Choice::None;
-    }
+    gameplay::Game& game_;
+    const gameplay::MatchSetup& setup_;
+    net::Session* net_;
     ui::Resources res_;
-    std::unique_ptr<ui::Screen> screen_;
+    ui::FrontEnd fe_;
+    ui::HiResCompositor hires_;
+    render::Image last_;
 };
 
 // Instant Replay screen (DATA/BEART/PMREPLAY, handler 0x42A240). Button down (event 0x12, 0x42A517):
@@ -795,11 +836,18 @@ public:
         if (o >= 0) screen_->setFocus(o);
         return o >= 0 ? screen_->name(o) : std::string();
     }
-    render::Image image() { return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw())}; }
+    // s > 1 (enhanced RenderSettings::uiUpscale): composited at s x 640x480 like the front end.
+    render::Image image(int s) {
+        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw())};
+        if (const auto* px = hires_.compose(screen_->draw(), s)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
+        return last_;
+    }
 
 private:
     ui::Resources res_;
     std::unique_ptr<ui::Screen> screen_;
+    ui::HiResCompositor hires_;
+    render::Image last_;
 };
 
 enum class ReplayAction { None, Exit, Save };
@@ -820,16 +868,6 @@ ReplayAction replayButton(MatchPlay& m, std::string_view n, bool released) { // 
     return ReplayAction::None;
 }
 
-// pmsave (0x42A2E5) asks for a name and a slot; here the highlight goes to the first free slot.
-void saveFirstFreeHighlight(const MatchPlay& m) {
-    for (int s = 0; s < 100; ++s) {
-        std::error_code ec;
-        if (std::filesystem::exists(MatchPlay::highlightPath(s), ec)) continue;
-        if (m.saveHighlight(s, {})) log::info("replay: highlight saved to {}", MatchPlay::highlightPath(s).string());
-        else log::warn("replay: highlight save failed");
-        return;
-    }
-}
 
 } // namespace
 
@@ -877,47 +915,58 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         for (const input::Device* d : in.humans()) devices.push_back(d->id);
         humans = netBindings(opt.net->roster());
     } else humans = bindHumans(in, setup.controllerSides, devices);
+    std::unique_ptr<gameplay::Game> ownGame;
+    gameplay::Game* game = opt.game;
+    if (!game) ownGame = std::make_unique<gameplay::Game>(gameplay::Game::load(gameDir)), game = ownGame.get();
     std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
-    MatchPlay match(gameDir, setup, humans);
-    match.setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
-    match.attachRenderer(r, opt.camera, opt.radar, opt.numbers);
-    if (opt.audio) {
-        try {
-            mixer = std::make_unique<audio::Mixer>();
-            match.attachAudio(mixer.get());
-        } catch (const std::exception& e) {
-            log::warn("match audio disabled: {}", e.what());
+    std::unique_ptr<MatchPlay> match;
+    PauseHost pause(gameDir, *game, setup, opt.net);
+    auto start = [&] { // kick-off; again on Restart (0x57C604 = 7, MatchLoop re-entered)
+        match.reset();
+        match = std::make_unique<MatchPlay>(gameDir, setup, humans);
+        match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
+        match->attachRenderer(r, opt.camera, opt.radar, opt.numbers);
+        if (opt.audio) {
+            try {
+                if (!mixer) mixer = std::make_unique<audio::Mixer>();
+                match->attachAudio(mixer.get());
+            } catch (const std::exception& e) {
+                log::warn("match audio disabled: {}", e.what());
+            }
         }
-    }
-    PauseMenu pause(gameDir);
+        match->perf = opt.perf;
+        pause.m = match.get();
+    };
+    start();
     ReplayMenu replayMenu(gameDir);
-    bool paused = false, inReplay = false; // inReplay: screen pmreplay (MatchLoop 0x41B764 plays the user replay)
+    bool inReplay = false; // screen pmreplay (MatchLoop 0x41B764 plays the user replay)
     auto replayAct = [&](ReplayAction a) {
         if (a == ReplayAction::Exit) { // 0x42A8A0 -> previous screen (the pause menu)
-            match.stopUserReplay();
-            inReplay = false;
-            paused = true;
-        } else if (a == ReplayAction::Save) {
-            saveFirstFreeHighlight(match);
-        }
-    };
-    auto pauseChoice = [&](PauseMenu::Choice c, bool& quitFlag) {
-        if (c == PauseMenu::Choice::Resume) paused = false;
-        if (c == PauseMenu::Choice::Quit) quitFlag = true;
-        if (c == PauseMenu::Choice::Replay) { // 0x4267CB: pmreplay
-            match.startUserReplay();
-            if (match.replaying()) paused = false, inReplay = true, replayMenu.reset();
+            match->stopUserReplay();
+            inReplay = false, pause.open = true;
+        } else if (a == ReplayAction::Save) { // BUT2 -> pmsave (0x42A2E5)
+            inReplay = false, pause.open = true, pause.menuMode = 3;
+            pause.fe().gotoScreen("PMSAVE");
         }
     };
     render::TextureId pauseTex = 0;
     render::SpriteBatch overlay;
     TickClock clock;
-    match.perf = opt.perf;
     std::uint64_t last = SDL_GetTicks();
     std::uint32_t prevPad = 0;
+    bool periodMenuShown = false; // status 8 / 0x10 with the end-of-period sequence done (0x20): menu opened once
     log::info("match: kick-off, {} human controller(s)", humans.size());
     double prevFrameStart = 0;
-    while (!match.finished() && (opt.maxTicks <= 0 || match.ticks() < opt.maxTicks)) {
+    auto toVirtualXY = [&](float x, float y) {
+        const auto [w, h] = window.pixelSize();
+        const float scale = SDL_GetWindowPixelDensity(window.sdl());
+        return toVirtual(int(x * scale), int(y * scale), w, h);
+    };
+    auto leave = [&](std::optional<gameplay::MatchResult> res) {
+        if (pauseTex) r.destroyTexture(pauseTex);
+        return res;
+    };
+    while (opt.maxTicks <= 0 || match->ticks() < opt.maxTicks) {
         std::optional<PerfFrame> pf;
         if (opt.perf) {
             const double t0 = perf::nowMs();
@@ -932,15 +981,15 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) quit = true;
             if (inReplay && e.type == SDL_EVENT_KEY_UP && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER || e.key.key == SDLK_SPACE)) {
-                replayAct(replayButton(match, replayMenu.focusName(), true));
+                replayAct(replayButton(*match, replayMenu.focusName(), true));
                 continue;
             }
             if (e.type == SDL_EVENT_KEY_DOWN && !e.key.repeat) {
                 const SDL_Keycode k = e.key.key;
                 if (inReplay && k != SDLK_F11) { // event 0x11 (table 0x42A218) and focus navigation
                     if (k == SDLK_ESCAPE) replayAct(ReplayAction::Exit);
-                    else if (k >= SDLK_1 && k <= SDLK_9) match.setReplayCamera(int(k - SDLK_1));
-                    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) replayAct(replayButton(match, replayMenu.focusName(), false));
+                    else if (k >= SDLK_1 && k <= SDLK_9) match->setReplayCamera(int(k - SDLK_1));
+                    else if (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) replayAct(replayButton(*match, replayMenu.focusName(), false));
                     else if (k == SDLK_UP || k == SDLK_DOWN || k == SDLK_LEFT || k == SDLK_RIGHT)
                         replayMenu.navigate(k == SDLK_UP ? "FEJ_UP" : k == SDLK_DOWN ? "FEJ_DOWN" : k == SDLK_LEFT ? "FEJ_LEFT" : "FEJ_RIGHT");
                     continue;
@@ -949,22 +998,21 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                     window.toggleFullscreen();
                     continue;
                 }
-                if (k == SDLK_ESCAPE && match.replaying()) { // auto replay: the pause event skips (0x41BB49)
-                    match.skipReplay();
+                if (pause.open) { // the pause screens read the keyboard like the front end (0x42E2D0 -> 0x45C09F)
+                    if (int sc = pcScanCode(int(e.key.scancode)))
+                        pause.fe().keyboardKey(sc, e.key.mod & SDL_KMOD_SHIFT, e.key.mod & SDL_KMOD_CAPS, e.key.mod & SDL_KMOD_CTRL, e.key.mod & SDL_KMOD_ALT);
                     continue;
                 }
-                if (k == SDLK_ESCAPE) { // Match_handleKeys 0x41AF54: pause
-                    paused = !paused;
-                    pause.reset();
+                if (k == SDLK_ESCAPE && match->replaying()) { // auto replay: the pause event skips (0x41BB49)
+                    match->skipReplay();
+                    continue;
+                }
+                if (k == SDLK_ESCAPE) { // Match_handleKeys 0x41AF54 -> 0x43CB40(1): pause
+                    pause.openMenu(1);
                     continue;
                 }
                 // 0x41AF54 (camera keys) is not called while an auto replay is requested (0x41BA6C)
-                if (!paused && !match.replaying() && k >= SDLK_F1 && k <= SDLK_F8) match.camera.setMode(pr::CameraMode(k - SDLK_F1)); // camera ids 0..7
-                if (paused) {
-                    const char* fej = k == SDLK_UP ? "FEJ_UP" : k == SDLK_DOWN ? "FEJ_DOWN" : (k == SDLK_RETURN || k == SDLK_KP_ENTER || k == SDLK_SPACE) ? "FEJ_BUTC" : nullptr;
-                    if (fej) pauseChoice(pause.key(fej), quit);
-                    continue;
-                }
+                if (!match->replaying() && k >= SDLK_F1 && k <= SDLK_F8) match->camera.setMode(pr::CameraMode(k - SDLK_F1)); // camera ids 0..7
             }
             if (inReplay && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_DOWN || e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
                 const float mx = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, my = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
@@ -973,76 +1021,106 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                     const int vx = int((mx * scale - float(rr.x)) * 640 / float(rr.w)), vy = int((my * scale - float(rr.y)) * 480 / float(rr.h));
                     const std::string n = replayMenu.hit(vx, vy);
                     if (e.type != SDL_EVENT_MOUSE_MOTION && e.button.button == SDL_BUTTON_LEFT)
-                        replayAct(replayButton(match, n, e.type == SDL_EVENT_MOUSE_BUTTON_UP));
+                        replayAct(replayButton(*match, n, e.type == SDL_EVENT_MOUSE_BUTTON_UP));
                 }
                 continue;
             }
-            if (paused && (e.type == SDL_EVENT_MOUSE_MOTION || e.type == SDL_EVENT_MOUSE_BUTTON_UP)) {
-                const float mx = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.x : e.button.x, my = e.type == SDL_EVENT_MOUSE_MOTION ? e.motion.y : e.button.y;
-                render::Rect rr = render::fit4x3(w, h);
-                if (rr.w && rr.h) {
-                    const int vx = int((mx * scale - float(rr.x)) * 640 / float(rr.w)), vy = int((my * scale - float(rr.y)) * 480 / float(rr.h));
-                    if (e.type == SDL_EVENT_MOUSE_MOTION) pause.hover(vx, vy);
-                    else if (e.button.button == SDL_BUTTON_LEFT) {
-                        pauseChoice(pause.click(vx, vy), quit);
-                    }
-                }
+            if (pause.open) {
+                if (e.type == SDL_EVENT_MOUSE_MOTION) { auto [x, y] = toVirtualXY(e.motion.x, e.motion.y); pause.fe().pointerMove(x, y); }
+                else if (e.type == SDL_EVENT_MOUSE_BUTTON_DOWN && e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = toVirtualXY(e.button.x, e.button.y); pause.fe().pointerDown(x, y); }
+                else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = toVirtualXY(e.button.x, e.button.y); pause.fe().pointerUp(x, y); }
                 continue;
             }
-            if (!paused) in.handle(e);
+            in.handle(e);
         }
         if (quit) {
             if (opt.net) opt.net->hangUp(SDL_GetTicks());
-            if (pauseTex) r.destroyTexture(pauseTex);
-            log::info("match: quit at tick {}", match.ticks());
-            return std::nullopt;
+            log::info("match: quit at tick {}", match->ticks());
+            return leave(std::nullopt);
         }
         const std::uint64_t now = SDL_GetTicks();
         const std::uint64_t dt = now - last;
         last = now;
+        if (pause.open) pause.fe().tick(std::uint32_t(dt));
+        if (std::exchange(pause.replayRequest, false)) { // INST: 0x43D5F8(3), pmreplay
+            match->startUserReplay();
+            if (match->replaying()) inReplay = true, pause.open = false, replayMenu.reset();
+        }
+        if (std::exchange(pause.replayResume, false)) inReplay = true;
+        // MatchLoop result 0x57C604 (0x41B480): 2 leave, 3 quit match, 4 exit to Windows, 7 restart.
+        if (const int c = std::exchange(pause.code, 0); c != 0) {
+            if (c == 7) {
+                log::info("match: restart");
+                start(), pause.drillStarted = 0, pause.closeMenu(), inReplay = false, periodMenuShown = false;
+                continue;
+            }
+            if (opt.net) opt.net->hangUp(SDL_GetTicks());
+            if (c == 4 && opt.exitRequested) *opt.exitRequested = true;
+            log::info("match: left from the pause menu (0x57C604 = {}) at tick {}", c, match->ticks());
+            return leave(c == 2 && match->finished() ? std::optional(match->result()) : std::nullopt);
+        }
         if (opt.net) {
             // One sample per 30 Hz tick (tick timer callback 0x41B704 -> command 0x18); every complete frame
-            // runs. ESC only overlays the pause menu: the other machines keep playing, local pads go idle.
+            // runs. A pause screen only overlays: the other machines keep playing, local pads go idle.
             const int n = clock.advance(dt);
             net::Record pads(devices.size());
             for (int k = 0; k < n; ++k) {
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
-                    pads[c] = paused ? 0 : bits;
+                    pads[c] = pause.open ? 0 : bits;
                 }
-                netAdvance(match, *opt.net, &pads, now);
+                netAdvance(*match, *opt.net, &pads, now);
             }
-            if (n == 0) netAdvance(match, *opt.net, nullptr, now);
+            if (n == 0) netAdvance(*match, *opt.net, nullptr, now);
             for (const net::ChatLine& l : opt.net->takeChat())
                 log::info("chat [{}]: {}", std::size_t(l.machine) < opt.net->roster().size() ? opt.net->roster()[std::size_t(l.machine)].name : "?", l.text);
             if (opt.net->state() == net::State::Ended || opt.net->state() == net::State::Desynced) {
                 if (const auto& d = opt.net->desync())
                     log::error("net: desync at tick {} (machine {} hash {:016x}, host {:016x})", d->tick, d->machine, d->peerHash, d->hostHash);
                 else log::error("net: {}", opt.net->endReason());
-                if (pauseTex) r.destroyTexture(pauseTex);
-                return std::nullopt;
+                return leave(std::nullopt);
             }
-        } else if (!paused) {
-            for (int n = clock.advance(dt); n > 0 && !match.finished(); --n) {
+            if (match->finished()) break;
+        } else if (!pause.open) {
+            for (int n = clock.advance(dt); n > 0 && !match->finished(); --n) {
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
                     if (c == 0) {
                         if ((bits & 0x2000) && !(prevPad & 0x2000)) { // pad pause bit (auto replay: skip, 0x41BB49)
-                            if (match.replaying()) match.skipReplay();
-                            else paused = true;
+                            if (match->replaying()) match->skipReplay();
+                            else pause.openMenu(1);
                         }
                         prevPad = bits;
                     }
-                    match.setPad(int(c), bits);
+                    match->setPad(int(c), bits);
                 }
-                if (paused) break;
-                match.tick();
+                if (pause.open) break;
+                match->tick();
+                const std::uint32_t st = match->world().match.status;
+                // 0x43CAE8 / 0x43D184: half / full time once the period is over (8) or the match is (0x10) and the
+                // end-of-period sequence finished (0x20) -> 0x43CB40(2 / 3).
+                if ((st & 0x20) && (st & 0x18) && !periodMenuShown && !inReplay) {
+                    periodMenuShown = true;
+                    pause.openMenu((st & 0x10) ? 3 : 2);
+                    break;
+                }
+                if (!(st & 0x18)) periodMenuShown = false;
             }
+            // 0x41BA87: before the drill / target is chosen (0x62D4D8 == 0) training opens pmscene (0x18) and golden
+            // goal pmgold (0x1C, 0x62D4D8 = 1).
+            if (!pause.open && !inReplay && pause.drillStarted == 0) {
+                const int mode = match->world().opt.gameMode;
+                if (mode == 1) pause.openMenu(0x18);
+                else if (mode == 6) pause.openMenu(0x1C), pause.drillStarted = 1;
+            }
+            if (match->finished() && !pause.open) break; // full time: after the pmfull / pmpostg screens
         }
-        render::Frame f = match.frame(paused ? 1.0f : clock.alpha(), opt.enhanced);
-        if (paused || inReplay) {
+        render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), opt.enhanced);
+        if (pause.open || inReplay) {
             if (pauseTex) r.destroyTexture(pauseTex);
-            pauseTex = r.createTexture(inReplay ? replayMenu.image() : pause.image(), render::Wrap::Clamp);
+            const auto [ow, oh] = window.pixelSize();
+            const int us = render::uiSupersample(r.settings(), ow, oh);
+            pauseTex = r.createTexture(inReplay ? replayMenu.image(us) : pause.image(us), render::Wrap::Clamp);
             overlay = f.ui ? *f.ui : render::SpriteBatch{};
             overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
             f.ui = &overlay;
@@ -1054,11 +1132,10 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         }
         if (pf) pf->end(r);
     }
-    if (pauseTex) r.destroyTexture(pauseTex);
-    const auto res = match.result();
-    log::info("match: {} {}-{} after {} ticks, {} sim events, state hash {:016x}", match.finished() ? "full time" : "stopped (tick limit)", res.goals[0],
-              res.goals[1], match.ticks(), match.world().events.size(), sim::stateHash(match.world()));
-    return res;
+    const auto res = match->result();
+    log::info("match: {} {}-{} after {} ticks, {} sim events, state hash {:016x}", match->finished() ? "full time" : "stopped (tick limit)", res.goals[0],
+              res.goals[1], match->ticks(), match->world().events.size(), sim::stateHash(match->world()));
+    return leave(res);
 }
 
 // ------------------------------------------------------------------------------------- offscreen

@@ -147,10 +147,10 @@ the start of its sound is up to one tick (33 ms; the director runs once per tick
 Not changed, as measured:
 - Descriptor sets are bound once per draw (493 binds), because draws are not sorted by texture.
   Recording all of them takes 0.07 ms.
-- Uncapped modes render 800–1200 frames/s for a 30 Hz simulation. FIFO stays the default, so no frame limiter was added.
-- The offscreen p95/p99 of 12–19 ms against a median of 0.3–1.9 ms was not investigated. It is not
-  GPU work (1.26 ms); candidate causes are clock ramp-down between readbacks or page faults in the
-  returned 14 MB image.
+- Uncapped modes render 800–1200 frames/s for a 30 Hz simulation. FIFO stays the default; an optional
+  frame limiter now exists (below).
+- The offscreen p95/p99 of 12–19 ms against a median of 0.3–1.9 ms was not investigated here; see
+  "Enhanced presentation" below — it does not reproduce on an idle machine.
 
 ## Verification
 
@@ -170,3 +170,31 @@ Not changed, as measured:
 - Full matches (half time, extra time, penalties): the sim does not reach full time yet (docs/MATCH_PLAY.md).
 - Replays and cut-scenes, network play, and the front end.
 - Startup and asset loading beyond the prewarm. `perf`/`heaptrack` call graphs (tools unavailable).
+
+## Enhanced presentation (shadow maps, post pass, frame limiter)
+
+Measured 2026-11-26, same machine, RelWithDebInfo, `F99_CONFIG` pointing at an empty file (defaults:
+MSAA 4, anisotropic 16, shadows 2048, render scale 1), seed 1234, 600 ticks, no validation.
+
+| run | build | interval p50 / p99 / max | present p50 / p99 | record cmds p50 | GPU p50 |
+|---|---|---|---|---|---|
+| offscreen 2560x1440 enhanced wide | before (no shadow maps) | 2.59 / 3.05 / 4.4 | 2.55 / 3.00 | 0.080 | 1.245 |
+| | after (shadow maps on) | 2.61 / 2.80 / 5.4 | 2.57 / 2.75 | 0.090 | 1.268 |
+| offscreen 640x480 original | before | 1.16 / 1.31 / 2.0 | 1.12 / 1.27 | | 0.143 |
+| | after | 1.17 / 1.34 / 3.6 | 1.13 / 1.29 | | 0.144 |
+| SDL offscreen window 2560x1440, `--present immediate`, `--fps-limit 0` | after | 1.29 / 3.63 / 4.7 | | | |
+| same, `--fps-limit 120` | after | 8.333 / 8.720 / 13.4 | | | |
+| same, `--fps-limit 60` | after | 16.667 / 16.682 / 16.7 | | | |
+
+- The shadow pass costs ~0.02 ms GPU and ~0.01 ms recording at 2048² (players + ball sphere into one layer
+  per light). Simulation ticks per frame stay exactly 1 in every run (the limiter only sleeps after present).
+- **Offscreen spikes:** the 12–19 ms p99 from the first matrix did not reproduce. Repeated before/after
+  runs on an idle machine give p99 2.8–3.6 ms at 2560x1440 and 1.3 ms at 640x480, with maxima ≤ 7.6 ms, so
+  the earlier tail was most likely contention from the parallel compiles noted above (not proven). An earlier run
+  with `F99_VK_VALIDATION=1` left exported looked like a regression (record 1.9 ms, 3 800 allocations per
+  present): the validation layer, not the code — keep it off for profiling.
+- **Interpolation:** with the limiter, 97 % of 120 fps frames land in 8.3 ± 0.2 ms and every 60 fps
+  frame within 16.6–16.7 ms; the render alpha follows `TickClock`, so motion stays even between the 30 Hz ticks.
+- Hi-res front end: the composite (640·s × 480·s, s = 3 at 1080p, 4 at 2160p) is rebuilt only when the
+  draw list or a bitmap changes (content hash), and the texture is kept otherwise; upscaled art and glyphs
+  are cached by content.

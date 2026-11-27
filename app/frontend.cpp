@@ -24,24 +24,37 @@ render::Image FrontEndScene::compose() {
 }
 
 render::Frame FrontEndScene::frame(render::Renderer& r) {
-    // ponytail: one CPU-composited 640x480 texture per frame (exact original glyph/blend behaviour of
-    // ui::composite); switch to per-image/glyph sprites if upload cost ever matters.
-    if (tex_) r.destroyTexture(tex_);
-    render::Image img = compose();
-    if (const ui::PlayerPreview* p = ui::playerPreview()) {
-        if (!preview_) preview_ = std::make_unique<PlayerPreviewRenderer>(gameDir_);
-        preview_->draw(r, *p, fe_->clock(), img);
-    } else if (preview_) preview_->close();
-    tex_ = r.createTexture(img, render::Wrap::Clamp);
+    // ponytail: one CPU-composited texture per frame (exact original glyph/blend behaviour of ui::composite);
+    // switch to per-image/glyph sprites if upload cost ever matters.
+    const ui::PlayerPreview* p = ui::playerPreview();
+    if (!p && preview_) preview_->close();
+    const int s = render::uiSupersample(r.settings(), outSize_.first, outSize_.second);
+    if (s > 1) { // enhanced: art and text composited at output resolution (ui::HiResCompositor)
+        if (!hires_) hires_ = std::make_unique<ui::HiResCompositor>();
+        const std::vector<std::uint8_t>* px = hires_->compose(fe_->draw(), s);
+        if (px) hiImg_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
+        if (px || p || !tex_) { // unchanged static screens keep their texture
+            if (tex_) r.destroyTexture(tex_);
+            if (p) {
+                if (!preview_) preview_ = std::make_unique<PlayerPreviewRenderer>(gameDir_);
+                render::Image img = hiImg_;
+                preview_->draw(r, *p, fe_->clock(), img);
+                tex_ = r.createTexture(img, render::Wrap::Clamp);
+            } else
+                tex_ = r.createTexture(hiImg_, render::Wrap::Clamp);
+        }
+    } else {
+        if (tex_) r.destroyTexture(tex_);
+        render::Image img = compose();
+        if (p) {
+            if (!preview_) preview_ = std::make_unique<PlayerPreviewRenderer>(gameDir_);
+            preview_->draw(r, *p, fe_->clock(), img);
+        }
+        tex_ = r.createTexture(img, render::Wrap::Clamp);
+    }
     batch_.clear();
     batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
-    return {{}, {}, &batch_, {0, 0, 0, 1}, {}, nullptr, {}};
-}
-
-std::pair<int, int> toVirtual(int px, int py, std::uint32_t outW, std::uint32_t outH) {
-    render::Rect r = render::fit4x3(outW, outH);
-    if (!r.w || !r.h) return {-1, -1};
-    return {int((px - r.x) * 640 / int(r.w)), int((py - r.y) * 480 / int(r.h))};
+    return {{}, {}, &batch_, {0, 0, 0, 1}, {}, nullptr, {}, nullptr, {}};
 }
 
 void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::function<void(const std::string&)>& onShot) {
@@ -109,56 +122,6 @@ namespace f99::app {
 
 namespace {
 
-// SDL (USB HID) scan code -> the PC set-1 scan code the exe's keyboard tables are indexed by (extended keys fold onto
-// their base code: arrows 0x48 / 0x50 / 0x4B / 0x4D, Ins 0x52 ...). 0 = no table entry.
-int pcScanCode(SDL_Scancode s) {
-    static constexpr std::uint8_t kLetters[26] = {0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24, 0x25, 0x26, 0x32,
-                                                  0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14, 0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C};
-    if (s >= SDL_SCANCODE_A && s <= SDL_SCANCODE_Z) return kLetters[s - SDL_SCANCODE_A];
-    if (s >= SDL_SCANCODE_1 && s <= SDL_SCANCODE_0) return 2 + (s - SDL_SCANCODE_1);
-    if (s >= SDL_SCANCODE_F1 && s <= SDL_SCANCODE_F10) return 0x3B + (s - SDL_SCANCODE_F1);
-    switch (s) {
-    case SDL_SCANCODE_RETURN: case SDL_SCANCODE_KP_ENTER: return 0x1C;
-    case SDL_SCANCODE_ESCAPE: return 0x01;
-    case SDL_SCANCODE_BACKSPACE: return 0x0E;
-    case SDL_SCANCODE_TAB: return 0x0F;
-    case SDL_SCANCODE_SPACE: return 0x39;
-    case SDL_SCANCODE_MINUS: return 0x0C;
-    case SDL_SCANCODE_EQUALS: return 0x0D;
-    case SDL_SCANCODE_LEFTBRACKET: return 0x1A;
-    case SDL_SCANCODE_RIGHTBRACKET: return 0x1B;
-    case SDL_SCANCODE_BACKSLASH: return 0x2B;
-    case SDL_SCANCODE_SEMICOLON: return 0x27;
-    case SDL_SCANCODE_APOSTROPHE: return 0x28;
-    case SDL_SCANCODE_GRAVE: return 0x29;
-    case SDL_SCANCODE_COMMA: return 0x33;
-    case SDL_SCANCODE_PERIOD: return 0x34;
-    case SDL_SCANCODE_SLASH: case SDL_SCANCODE_KP_DIVIDE: return 0x35;
-    case SDL_SCANCODE_KP_MULTIPLY: return 0x37;
-    case SDL_SCANCODE_CAPSLOCK: return 0x3A;
-    case SDL_SCANCODE_LCTRL: case SDL_SCANCODE_RCTRL: return 0x1D;
-    case SDL_SCANCODE_LSHIFT: return 0x2A;
-    case SDL_SCANCODE_RSHIFT: return 0x36;
-    case SDL_SCANCODE_LALT: case SDL_SCANCODE_RALT: return 0x38;
-    case SDL_SCANCODE_UP: case SDL_SCANCODE_KP_8: return 0x48;
-    case SDL_SCANCODE_DOWN: case SDL_SCANCODE_KP_2: return 0x50;
-    case SDL_SCANCODE_LEFT: case SDL_SCANCODE_KP_4: return 0x4B;
-    case SDL_SCANCODE_RIGHT: case SDL_SCANCODE_KP_6: return 0x4D;
-    case SDL_SCANCODE_HOME: case SDL_SCANCODE_KP_7: return 0x47;
-    case SDL_SCANCODE_PAGEUP: case SDL_SCANCODE_KP_9: return 0x49;
-    case SDL_SCANCODE_KP_MINUS: return 0x4A;
-    case SDL_SCANCODE_KP_5: return 0x4C;
-    case SDL_SCANCODE_KP_PLUS: return 0x4E;
-    case SDL_SCANCODE_END: case SDL_SCANCODE_KP_1: return 0x4F;
-    case SDL_SCANCODE_PAGEDOWN: case SDL_SCANCODE_KP_3: return 0x51;
-    case SDL_SCANCODE_INSERT: case SDL_SCANCODE_KP_0: return 0x52;
-    case SDL_SCANCODE_DELETE: case SDL_SCANCODE_KP_PERIOD: return 0x53;
-    case SDL_SCANCODE_F11: return 0x57;
-    case SDL_SCANCODE_F12: return 0x58;
-    default: return 0;
-    }
-}
-
 void logMatch(const gameplay::MatchSetup& m, const gameplay::Game& g) {
     log::info("front end: kick-off requested: mode {} {} (kit {}) v {} (kit {}), stadium {}", m.mode,
               g.data.teamName(std::size_t(m.teams[0])), m.kits[0], g.data.teamName(std::size_t(m.teams[1])), m.kits[1], m.stadium);
@@ -168,6 +131,7 @@ void logMatch(const gameplay::MatchSetup& m, const gameplay::Game& g) {
 
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings) {
     FrontEndScene scene(run.gameDir, run.start);
+    scene.setOutputSize(run.width, run.height);
     if (!run.screenshot.empty()) {
         auto renderer = render::createVulkanRenderer(cfg, settings);
         auto shoot = [&](const std::string& path) {
@@ -226,6 +190,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         SDL_Event e;
         bool quit = false;
         auto [w, h] = window.pixelSize();
+        scene.setOutputSize(w, h);
         float scale = SDL_GetWindowPixelDensity(window.sdl());
         while (SDL_PollEvent(&e)) {
             input.handle(e);
@@ -237,7 +202,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             case SDL_EVENT_MOUSE_BUTTON_UP: if (e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = virt(e.button.x, e.button.y); scene.fe().pointerUp(x, y); } break;
             case SDL_EVENT_KEY_DOWN:
                 if (e.key.key == SDLK_F11 || (e.key.key == SDLK_RETURN && (e.key.mod & SDL_KMOD_ALT))) window.toggleFullscreen();
-                else if (int sc = pcScanCode(e.key.scancode))
+                else if (int sc = pcScanCode(int(e.key.scancode)))
                     scene.fe().keyboardKey(sc, e.key.mod & SDL_KMOD_SHIFT, e.key.mod & SDL_KMOD_CAPS, e.key.mod & SDL_KMOD_CTRL, e.key.mod & SDL_KMOD_ALT);
                 break;
             default: break;
@@ -251,6 +216,8 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         if (auto m = scene.fe().takeMatchRequest()) { // kick-off: play the match, then back to the front end
             logMatch(*m, scene.game());
             MatchPlayOptions mo;
+            bool exitRequested = false;
+            mo.game = &scene.game(), mo.exitRequested = &exitRequested;
             const auto& ob = scene.game().useMatchOptions ? scene.game().matchOptions : scene.game().options; // 0x44E908
             mo.radar = ob[gameplay::opt::Radar] != 0, mo.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
             if (feAudio) feAudio->attach(nullptr), mixer.reset(); // the match opens its own Mixer
@@ -264,6 +231,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                     log::warn("front-end audio disabled: {}", e.what());
                 }
             }
+            if (exitRequested) break; // pause menu Exit to Windows (0x57C604 = 4)
             if (r) gameplay::ingestResult(scene.game(), *m, *r);
             scene.fe().matchFinished(r.has_value());
             last = SDL_GetTicks();

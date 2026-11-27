@@ -8,6 +8,7 @@
 #include "f99/gameplay/competition.hpp"
 
 #include "f99/gameplay/game.hpp"
+#include "f99/gameplay/match_setup.hpp"
 #include "f99/gameplay/tactics.hpp"
 #include "f99/gameplay/team_management.hpp"
 
@@ -220,6 +221,29 @@ struct CompetitionEngine {
         return false;
     }
     bool isHumanObj(A obj, u16 team) { return isHuman(stageOf(obj, 0), team); } // 0x4AAF6C
+    // 0x4AAF0C: final table of a cup stage by its format code +0x350 (0x3A..0x3E).
+    A finalTable(A obj, u16 s) {
+        A st = stageOf(obj, s);
+        switch (b(st + 0x350)) {
+        case 0x3A: return st + 0xBF4;
+        case 0x3B: return st + 0x1194;
+        case 0x3C: return st + 0x1CD4;
+        case 0x3D: return st + 0x3354;
+        case 0x3E: return st + 0x6054;
+        default: return 0; // ECX of the caller
+        }
+    }
+    // 0x4AAE38 (row 0, +0x62) / 0x4AAE98 (row 1, +0x74): champion / runner-up team after sorting the final table
+    // (stage kind +0x34E: 2 cup final table, 4 phase 0). Other kinds use the caller's EBX as the table (undefined
+    // in the exe); here no team (0).
+    u16 finalTeam(A obj, u16 s, u32 row) {
+        A st = stageOf(obj, s);
+        const u8 k = b(st + 0x34E);
+        A t = k == 2 ? finalTable(obj, s) : k == 4 ? st + 0xBF4 : 0;
+        if (t == 0) return 0;
+        sortPhase(st, t);
+        return h(t + 0x62 + row * 0x12);
+    }
     // 0x44F504: record sort key (year, month, day, weekday... then 0x1F - phase code).
     u32 dateKey(A r) const {
         return u32(b(r + 9) & 3) * 0x40000000u + u32(h(r + 4) >> 12) * 0x4000000u + u32((b(r + 9) & 0x7F) >> 2) * 0x200000u +
@@ -1988,6 +2012,19 @@ struct CompetitionEngine {
         advanceDay(obj);
     }
 
+    // 0x4AB638: play every remaining round of stage 0, then 0x4AAA00.
+    void finishRounds(A obj) {
+        for (A st = stageOf(obj, 0); b(st + 7) != b(st + 5);) {
+            st = stageOf(obj, 0);
+            sh(obj + 0x114E4, 1);
+            sd(obj + 0x114EC, 0);
+            sd(obj + 0x163CC, 0);
+            sd(st + 0x1AC, 0);
+            advanceDay(obj);
+        }
+        advance(obj);
+    }
+
     // ---- persistent block (0x4AA3E0, 0x4AA454, 0x4AA4C4, 0x4AA52C) -----------------------------------------
     void savePlayed(A obj, u16 s) {
         A st = stageOf(obj, s);
@@ -2688,6 +2725,40 @@ void Competition::setUserMatch(const Game& g, std::uint16_t index, bool user) { 
     CompetitionEngine e(*this, g);
     e.setUserBit(kObj + 4 + 0x68D4 + std::uint32_t(index) * 0x14, user); // stage 0 (0x4C6090 = object +4)
 }
+bool Competition::trophyCheck(Game& g) { // 0x4AF7C0
+    if (g.trophyState == 0 || g.trophyState == 3) return false;
+    g.trophyState = 0;
+    const auto md = std::uint8_t(g.mode); // 0x63302B
+    if (md != 8 && md != 9 && md != 10 && md != 11 && md != 3) return false;
+    if (!finished()) return false; // 0x4AA7C8
+    CompetitionEngine e(*this, g);
+    e.finishRounds(kObj);
+    const std::uint16_t champ = e.finalTeam(kObj, 0, 0), runner = e.finalTeam(kObj, 0, 1); // 0x4AAE38 / 0x4AAE98
+    const bool champHuman = e.isHumanObj(kObj, champ), runnerHuman = e.isHumanObj(kObj, runner);
+    // a human runner-up gets the presentation too in cups (8, 10, Dream League 3) with structure kind 1 (0x4AACAC)
+    const bool runnerScene = (md == 8 || md == 10 || md == 3) && e.structureKind(kObj, 0) == 1;
+    if (champHuman) g.trophyState = 2, g.trophySide = 0, g.trophyTeam = champ;
+    else if (runnerScene && runnerHuman) g.trophyState = 2, g.trophySide = 1, g.trophyTeam = runner;
+    else return false;
+    // 0x4AAAA8 (side 0x66F917, team 0x66F918)
+    const A st = e.stageOf(kObj, 0);
+    g.simCompetitionStage = e.b(st + 0x34E) == 4 ? 1 : 8; // 0x52E3C0
+    competitionSimMode(g, type());                        // 0x52E280 (0x52E154 0x65EF2C is not a sim input here)
+    e.sb(st + 0x34E, 7);
+    e.sb(kObj + 0x11444, 0x17);
+    e.sh(kObj + 0x114E8, g.trophySide);
+    e.sh(kObj + 0x114E6, g.trophyTeam);
+    // 0x4AAB07: the team's squad (0x4ABD90) loses its flag / suspension / injury; records with goals or cards stay
+    if (const std::size_t ti = g.data.teamIndex(g.trophyTeam); ti != std::size_t(-1))
+        for (std::uint16_t id : squad(g, ti)) {
+            int idx = 0;
+            auto s = e.statsGet(id, idx);
+            s.flag = s.suspended = s.injured = 0;
+            if (s.goals != 0 || s.yellow != 0 || s.red != 0) e.statsPut(s, id, idx);
+        }
+    return true;
+}
+
 std::uint16_t Competition::randomiseCount() const { return std::uint16_t(object[0x1152C] | object[0x1152D] << 8); }
 
 namespace {
@@ -2704,6 +2775,70 @@ std::vector<std::uint16_t> Competition::humanTeams() const {
 }
 std::uint8_t Competition::currentPhase() const { return std::uint8_t(rd16(object, kStage0 + 0x11E)); }
 std::uint16_t Competition::matchDay() const { return rd16(object, 0x1145A); }
+Bracket Competition::bracket(Game& g) { // 0x51B85C (data half; the painter 0x51C24C does the geometry)
+    // pair slot -> pair id (0x4AB158: tables 0x587822..0x58785A) and pair id -> phase (0x4AB0C4: 0x5877B0..0x5877E4)
+    // per size class [stage +0x350] - 0x3A; other classes give 0.
+    static constexpr std::array<std::array<u8, 31>, 5> kSlotPair{{
+        {0},
+        {0, 2, 1},
+        {0, 1, 5, 6, 2, 4, 3},
+        {0, 1, 2, 3, 11, 12, 13, 14, 4, 5, 9, 10, 6, 8, 7},
+        {0, 1, 2, 3, 4, 5, 6, 7, 23, 24, 25, 26, 27, 28, 29, 30, 8, 9, 10, 11, 19, 20, 21, 22, 12, 13, 17, 18, 14, 16, 15},
+    }};
+    static constexpr std::array<std::array<u8, 31>, 5> kPairPhase{{
+        {0},
+        {0, 2, 1},
+        {0, 1, 4, 6, 5, 2, 3},
+        {0, 1, 2, 3, 8, 9, 12, 14, 13, 10, 11, 4, 5, 6, 7},
+        {0, 1, 2, 3, 4, 5, 6, 7, 16, 17, 18, 19, 24, 25, 28, 30, 29, 26, 27, 20, 21, 22, 23, 8, 9, 10, 11, 12, 13, 14, 15},
+    }};
+    CompetitionEngine e(*this, g);
+    const A st = e.stageOf(kObj, 0);
+    const bool ko = e.structureKind(kObj, 0) == 1;           // 0x4AACAC
+    const u8 raw = u8(e.b(st + 0x350) - 0x3A);
+    const u8 cls = ko && raw <= 5 ? raw : 0;                 // 0x4AB058
+    Bracket out;
+    // brackets per round: 0x592B96 + 6 * cls rows 2^cls, 2^(cls-1), ..., 1
+    const int rounds = cls + 1;                              // 0x592B90 + cls
+    // one 0x14-byte match record per leg; a later leg's teams are swapped (+6 goals belong to the leg-1 away team)
+    auto fill = [&](BracketTie& t, A rec, int leg) {
+        if (leg == 0) {
+            t.home = e.h(rec), t.away = e.h(rec + 2);
+            t.homeHuman = e.isHumanObj(kObj, u16(t.home)), t.awayHuman = e.isHumanObj(kObj, u16(t.away)); // 0x4AAF6C
+        }
+        const bool played = e.b(rec + 8) & 2;
+        (leg ? t.awayScore : t.homeScore)[leg] = played ? e.b(rec + 6) : -1;
+        (leg ? t.homeScore : t.awayScore)[leg] = played ? e.b(rec + 7) : -1;
+    };
+    int slot = 0;
+    for (int r = 0; r < rounds; ++r) {
+        auto& ties = out.rounds.emplace_back(std::size_t(ko ? 1 << (cls - r) : 16)); // non-knockout stages: 16 brackets
+        for (int i = 0; i < int(ties.size()); ++i) {
+            BracketTie& t = ties[std::size_t(i)];
+            if (!ko) { // 0x51BA9E: phase i, its first two records
+                const A ph = CompetitionEngine::phase(st, u32(i));
+                // shortcut: the exe dereferences an unused phase's null record pointer; such phases stay undrawn
+                if (e.d(ph + 0x2A4) == 0) continue;
+                for (int l = 0; l < 2; ++l) fill(t, e.d(ph + 0x2A4) + u32(l) * 0x14, l);
+                continue;
+            }
+            const u8 pair = raw <= 4 ? kSlotPair[raw][std::size_t(slot)] : 0;
+            ++slot;
+            const A ph = CompetitionEngine::phase(st, raw <= 4 ? kPairPhase[raw][pair] : 0u);
+            if (e.b(ph + 0x5B) == 0) continue; // 0x4AB1EC: not drawn yet (home / away -1)
+            // legs from phase +0xE (0x4AB23C); the exe's entry has room for two (a third would overwrite +0xC / +0x1C)
+            const int legs = std::min<int>(e.h(ph + 0xE), 2);
+            for (int l = 0; l < legs; ++l) fill(t, e.d(ph + 0x2A4) + u32(l) * 0x14, l); // 0x4AB264 -> 0x4AADC0
+        }
+    }
+    if (finished() && e.structureKind(kObj, 0) != 2) { // 0x51BFD4
+        e.finishRounds(kObj);
+        out.winner = e.finalTeam(kObj, 0, 0);
+        out.winnerHuman = e.isHumanObj(kObj, u16(out.winner));
+    }
+    return out;
+}
+
 CompetitionMatch Competition::match(std::uint16_t index) const { // record layout as unpacked by 0x4AF34C
     std::uint32_t r = kStage0 + 0x68D4 + std::uint32_t(index) * 0x14;
     CompetitionMatch m;

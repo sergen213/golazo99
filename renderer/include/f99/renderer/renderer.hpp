@@ -68,6 +68,7 @@ struct Material {
     float alphaCutoff = 0.0f; // fragments with alpha below this are discarded (0 = no alpha test)
     bool doubleSided = false;
     float colorScale = 1.0f; // output = texture * vertex colour * colorScale (2 = D3D MODULATE2X)
+    bool receiveShadow = false; // darkened by Frame::shadowLights (enhanced shadow maps)
     bool operator==(const Material&) const = default;
 };
 
@@ -77,6 +78,10 @@ struct DrawItem {
     glm::mat4 model{1.0f};
     std::uint32_t jointOffset = 0; // skinned meshes: first matrix of this draw in Frame::joints
     glm::vec4 lightBlend{0.0f};    // skinned meshes: weights of SkinVertex::light (all 0 = off)
+    // Shadow maps (Frame::shadowLights): kCastShadow renders the item into them; kShadowOnly also skips
+    // it in the main pass (invisible casters, e.g. a sphere for the ball sprite).
+    static constexpr std::uint8_t kCastShadow = 1, kShadowOnly = 2;
+    std::uint8_t shadow = 0;
 };
 
 // Perspective camera. The vertical FOV is fixed; a wider viewport widens the horizontal
@@ -98,15 +103,24 @@ struct Camera {
 
 // 2D quads in the virtual 640x480 screen (origin top-left, +Y down), drawn after the 3D scene
 // with alpha blending and no depth test. Consecutive quads with the same texture batch together.
+//
+// Anchors (enhanced widescreen): the backend widens the virtual space to 480 * aspect and keeps
+// 0..640 centred. Quads drawn under Anchor::Left/Right move with the left/right screen edge (corner
+// HUD elements), Stretch quads span the full width (fades), and with `scalable` they are scaled by
+// RenderSettings::hudScale about `pivot`. Encoded per vertex (pos.z = edge side, normal = pivot,
+// scalable); in original mode and in 4:3 output it changes nothing.
 class SpriteBatch {
 public:
     static constexpr float kWidth = 640.0f, kHeight = 480.0f;
+    enum class Anchor { Center, Left, Right, Stretch };
     struct Run {
         TextureId texture;
         std::uint32_t firstVertex, vertexCount;
     };
 
-    void clear() { vertices_.clear(), runs_.clear(); }
+    void clear() { vertices_.clear(), runs_.clear(), setAnchor(Anchor::Center); }
+    // Applies to the following draw() calls until changed (clear() resets to Center).
+    void setAnchor(Anchor a, glm::vec2 pivot = {}, bool scalable = false) { anchor_ = a, pivot_ = pivot, scalable_ = scalable; }
     // dst = {x, y, w, h} in virtual pixels; uv = {u0, v0, u1, v1}.
     void draw(TextureId tex, glm::vec4 dst, glm::vec4 uv = {0, 0, 1, 1}, std::uint32_t rgba = 0xFFFFFFFFu);
     [[nodiscard]] std::span<const Vertex> vertices() const { return vertices_; }
@@ -115,6 +129,9 @@ public:
 private:
     std::vector<Vertex> vertices_; // 6 per quad (two triangles)
     std::vector<Run> runs_;
+    Anchor anchor_ = Anchor::Center;
+    glm::vec2 pivot_{};
+    bool scalable_ = false;
 };
 
 // World-space triangles rebuilt every frame (billboards, shadows, markers). Drawn after all meshes
@@ -151,11 +168,28 @@ struct Fog {
 // enhanced: native resolution, MSAA when supported, 4:3 pillarbox or Hor+ widescreen.
 enum class PresentMode { Original, Enhanced };
 enum class Aspect { Pillarbox4x3, Widescreen };
+enum class TextureFilter { Nearest, Bilinear, Trilinear };     // enhanced (original always samples nearest)
+enum class OutputFilter { Nearest, Integer, SharpBilinear, Crt }; // original: how the 640x480 image is scaled
+enum class PostAA { None, Fxaa };                               // enhanced
 
 struct RenderSettings {
     PresentMode mode = PresentMode::Original;
     Aspect aspect = Aspect::Pillarbox4x3; // enhanced only
     bool msaa = true;                     // enhanced only
+    // --- enhanced ---
+    std::uint32_t msaaSamples = 4;    // 2, 4 or 8 when msaa; clamped to what the device supports
+    TextureFilter filter = TextureFilter::Trilinear;
+    std::uint32_t anisotropy = 16;    // 1 = off; clamped to the device limit (Bilinear/Trilinear only)
+    float renderScale = 1.0f;         // 3D resolution / output resolution: > 1 supersamples (SSAA), < 1 undersamples
+    PostAA postAA = PostAA::None;
+    bool shadows = true;              // pose-accurate soft shadow maps instead of the planar blob shadows
+    std::uint32_t shadowMapSize = 2048;
+    float shadowSoftness = 1.5f;      // PCF radius in shadow-map texels
+    float hudScale = 1.0f;            // SpriteBatch quads drawn `scalable`
+    bool hudAnchor = true;            // widescreen: SpriteBatch::Anchor::Left/Right follow the screen edges
+    bool uiUpscale = true;            // front-end art composited at output resolution (Lanczos, smoothed glyphs)
+    // --- original ---
+    OutputFilter outputFilter = OutputFilter::Nearest; // post only: the 640x480 image itself is unchanged
 };
 
 struct Rect {
@@ -169,9 +203,23 @@ struct Layout {
     std::uint32_t sceneW = 0, sceneH = 0; // internal 3D render target size
     Rect ui;                              // 640x480 virtual UI area inside the scene target
     Rect dest;                            // where the scene target is copied in the output
+    Rect uiOut;                           // the 640x480 virtual UI area in output pixels
+    // The scene target goes through the output shader (FXAA, SSAA resolve, sharp-bilinear, CRT) instead
+    // of a plain blit; in enhanced mode the UI is then drawn after it, at output resolution.
+    bool post = false;
 };
 [[nodiscard]] Rect fit4x3(std::uint32_t w, std::uint32_t h); // largest centred 4:3 rect
 [[nodiscard]] Layout computeLayout(const RenderSettings& s, std::uint32_t outW, std::uint32_t outH);
+// Integer supersampling factor (1..4) for 640x480 UI art composited for this output (uiUpscale).
+[[nodiscard]] int uiSupersample(const RenderSettings& s, std::uint32_t outW, std::uint32_t outH);
+
+// One shadow-casting light (at most ShadowLight::kMax): world -> clip (GL convention, depth [0,1]; the
+// backend applies its own Y flip), and the colour/strength the shadowed receivers blend towards.
+struct ShadowLight {
+    static constexpr std::size_t kMax = 4;
+    glm::mat4 viewProj{1.0f};
+    glm::vec4 color{0, 0, 0, 0.5f}; // rgb, a = strength
+};
 
 struct Frame {
     Camera camera;
@@ -183,6 +231,8 @@ struct Frame {
     Fog fog;
     // Drawn first, without depth test or depth write (sky gradients behind everything); unfogged.
     const WorldBatch* background = nullptr;
+    // Enhanced shadow maps (ignored when RenderSettings::shadows is off or in original mode).
+    std::span<const ShadowLight> shadowLights;
 };
 
 // Counters of the most recent frame (present / renderOffscreen) and current device memory, for

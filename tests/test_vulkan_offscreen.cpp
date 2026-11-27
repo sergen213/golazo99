@@ -32,7 +32,7 @@ struct Scene {
     Camera cam;
     std::vector<DrawItem> draws;
     SpriteBatch ui;
-    Frame frame() const { return {cam, draws, &ui, {0, 0, 0.2f, 1}, {}, nullptr, {}}; }
+    Frame frame() const { return {cam, draws, &ui, {0, 0, 0.2f, 1}, {}, nullptr, {}, nullptr, {}}; }
 };
 
 Scene build(Renderer& r) {
@@ -139,6 +139,64 @@ int main() {
     // UI stays in the centred 4:3 area: the sprite sits at x = 107 + 620.
     CHECK(near(pixel(wide, 107 + 620, 460), 0, 255, 255, 3));
     CHECK(near(pixel(wide, 853, 479), 0, 0, 51, 3)); // scene fills the whole width
+
+    // Enhanced anti-aliasing paths: 8x MSAA, 2x supersampling (+ FXAA) and 0.5x render scale keep interiors.
+    for (auto [samples, scale, fxaa] : {std::tuple{8u, 1.0f, false}, {4u, 2.0f, true}, {1u, 0.5f, false}, {4u, 1.0f, true}}) {
+        RenderSettings e{PresentMode::Enhanced, Aspect::Pillarbox4x3, samples > 1};
+        e.msaaSamples = samples, e.renderScale = scale, e.postAA = fxaa ? PostAA::Fxaa : PostAA::None;
+        t.r->setSettings(e);
+        checkScene(t.r->renderOffscreen(s.frame(), 640, 480), s, scale < 1 ? 12 : 4);
+    }
+    // Widescreen HUD anchors: a Right-anchored sprite hugs the right screen edge instead of the 4:3 area.
+    {
+        RenderSettings e{PresentMode::Enhanced, Aspect::Widescreen, false};
+        t.r->setSettings(e);
+        Scene a = s;
+        a.ui.clear();
+        a.ui.setAnchor(SpriteBatch::Anchor::Right, {640, 0}, true);
+        a.ui.draw(0, {600, 440, 40, 40}, {0, 0, 1, 1}, packRgba(255, 128, 0));
+        Image img = t.r->renderOffscreen(a.frame(), 854, 480);
+        CHECK(near(pixel(img, 853 - 20, 460), 255, 128, 0, 3));
+        CHECK(pixel(img, 107 + 620, 460)[0] < 100); // not at the 4:3 position
+    }
+    // Original output filters: integer scaling letterboxes to whole multiples; sharp bilinear and CRT post passes.
+    {
+        RenderSettings o{PresentMode::Original, Aspect::Pillarbox4x3, false};
+        o.outputFilter = OutputFilter::Integer;
+        t.r->setSettings(o);
+        Image img = t.r->renderOffscreen(s.frame(), 1280, 720); // 1x at (320, 120)
+        CHECK(near(pixel(img, 300, 360), 0, 0, 0, 0) && near(pixel(img, 640, 360), 0, 255, 0, 0));
+        o.outputFilter = OutputFilter::SharpBilinear;
+        t.r->setSettings(o);
+        CHECK(near(pixel(t.r->renderOffscreen(s.frame(), 1280, 720), 640, 360), 0, 255, 0, 2));
+        o.outputFilter = OutputFilter::Crt;
+        t.r->setSettings(o);
+        auto c = pixel(t.r->renderOffscreen(s.frame(), 1280, 720), 640, 360);
+        CHECK(c[1] > 100 && c[0] < 40 && c[2] < 40);
+    }
+    // Shadow maps: a shadow-only caster between the light and a receiving quad darkens it by the light strength.
+    {
+        RenderSettings e{PresentMode::Enhanced, Aspect::Pillarbox4x3, true};
+        t.r->setSettings(e);
+        Scene sh;
+        sh.cam = s.cam;
+        Material recv;
+        recv.receiveShadow = true;
+        sh.draws.push_back({t.r->createMesh(quad(-3, -3, 3, 3, 0, 0xFFFFFFFFu)), recv, glm::mat4(1)});
+        DrawItem caster{t.r->createMesh(quad(-0.5f, -0.5f, 0.5f, 0.5f, 2, 0xFFFFFFFFu)), {}, glm::mat4(1)};
+        caster.shadow = DrawItem::kCastShadow | DrawItem::kShadowOnly;
+        sh.draws.push_back(caster);
+        const ShadowLight light{glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 1.0f, 20.0f) * glm::lookAtRH(glm::vec3(0, 0, 10), glm::vec3(0), glm::vec3(0, 1, 0)),
+                                {0, 0, 0, 0.5f}};
+        Frame f = sh.frame();
+        f.shadowLights = {&light, 1};
+        Image img = t.r->renderOffscreen(f, 640, 480);
+        auto at = [&](glm::vec3 p) { glm::ivec2 q = project(sh.cam, p, img.width, img.height); return pixel(img, q.x, q.y); };
+        CHECK(near(at({0, 0, 0}), 128, 128, 128, 6)); // umbra: 50% towards black
+        CHECK(near(at({2, 0, 0}), 255, 255, 255, 3)); // lit, and the caster itself is invisible
+        f.shadowLights = {};
+        CHECK(near(pixel(t.r->renderOffscreen(f, 640, 480), 320, 240), 255, 255, 255, 3)); // no lights: no shadow
+    }
 
     t.finish();
     return 0;
