@@ -145,6 +145,7 @@ struct MatchScene::Impl {
     TextureId white = 0, dark = 0;
     std::vector<glm::vec3> linePts;
     std::vector<std::pair<int, int>> lineRuns; // [first, last] point indices of each polyline
+    std::vector<std::vector<glm::vec3>> fineLines; // enhanced: smooth, subdivided polylines (buildLines)
 
     // brightness grid (FUN_004060C0)
     std::array<std::array<std::uint32_t, 65>, 33> grid{};
@@ -227,7 +228,8 @@ struct MatchScene::Impl {
     std::array<render::ShadowLight, render::ShadowLight::kMax> shadowLights{};
     std::size_t shadowCount = 0;
     MeshId ballSphere = 0;
-    void setupShadows(); // fills shadowLights from `lights` (load time; the lights never move)
+    void setupShadows(); // load time: the ball's shadow-caster sphere
+    void fitShadows(const render::Camera& cam); // per frame: shadowLights fitted to the visible pitch
 
     Impl(render::Renderer& rr, const GameData& d, const MatchSetup& s) : r(rr), data(d), setup(s) {}
 
@@ -261,6 +263,7 @@ struct MatchScene::Impl {
     void drawPlayer(const PlayerView& p, int slot, int lod, float metric);
     void drawBall(const BallView& b, const render::Camera& cam, int camYaw16);
     void drawLines(const render::Camera& cam, float focal);
+    void drawLinesEnhanced(const render::Camera& cam);
     void drawHud(const MatchSnapshot& s, const render::Camera& cam);
     void drawText(const std::string& text, float x, float y, std::uint32_t rgba, float boxW = -1);
 };
@@ -283,29 +286,76 @@ void MatchScene::Impl::loadRparms() {
 }
 
 // Enhanced shadow maps: a perspective frustum from each shadow light (the sun or the four floodlights of
-// Shadow_init) tightly around the pitch plus the run-off and player height, so the 2D map spends its texels
-// on the pitch. Colour/strength = the planar shadow colour rparms +0x1C, so the look matches the original.
-void MatchScene::Impl::setupShadows() {
+// Shadow_init) fitted every frame around the part of the pitch slab (y 0..250, pitch plus run-off) the camera
+// sees, so close-ups get the whole map's resolution instead of a pitch-wide map's few texels per leg. Every
+// caster whose shadow lands in that region lies inside the light's cone over it, so nothing is lost.
+// Colour/strength = the planar shadow colour rparms +0x1C, so the look matches the original.
+void MatchScene::Impl::fitShadows(const render::Camera& cam) {
+    const glm::vec2 half = dims / 2.0f + 400.0f;
+    constexpr float kTop = 250.0f;
+    const render::RenderSettings& rs = r.settings();
+    const float aspect = rs.aspect == render::Aspect::Widescreen ? std::max(viewAspect, 4.0f / 3.0f) : 4.0f / 3.0f;
+    const glm::mat4 inv = glm::inverse(cam.projection(aspect) * cam.view());
+    std::array<glm::vec3, 8> c;
+    for (int i = 0; i < 8; ++i) {
+        glm::vec4 p = inv * glm::vec4(i & 1 ? 1 : -1, i & 2 ? 1 : -1, i & 4 ? 1 : 0, 1);
+        c[std::size_t(i)] = glm::vec3(p) / p.w;
+    }
+    // xz bounds of frustum ∩ slab: the 12 frustum edges clipped to 0 <= y <= kTop.
+    glm::vec2 lo(1e30f), hi(-1e30f);
+    static constexpr int kEdges[12][2] = {{0, 1}, {2, 3}, {4, 5}, {6, 7}, {0, 2}, {1, 3}, {4, 6}, {5, 7}, {0, 4}, {1, 5}, {2, 6}, {3, 7}};
+    for (const auto& [ia, ib] : kEdges) {
+        glm::vec3 a = c[std::size_t(ia)], b = c[std::size_t(ib)];
+        float t0 = 0, t1 = 1;
+        const float dy = b.y - a.y;
+        for (float plane : {0.0f, kTop}) {
+            if (std::abs(dy) < 1e-6f) {
+                if (plane == 0 ? a.y < 0 : a.y > kTop) t0 = 1, t1 = 0;
+                continue;
+            }
+            const float t = (plane - a.y) / dy;
+            if ((plane == 0) == (dy > 0)) t0 = std::max(t0, t); // entering the slab
+            else t1 = std::min(t1, t);
+        }
+        if (t0 > t1) continue;
+        for (float t : {t0, t1}) {
+            const glm::vec3 p = a + (b - a) * t;
+            lo = glm::min(lo, glm::vec2(p.x, p.z)), hi = glm::max(hi, glm::vec2(p.x, p.z));
+        }
+    }
+    lo = glm::max(lo - 32.0f, -half), hi = glm::min(hi + 32.0f, half);
+    if (lo.x >= hi.x || lo.y >= hi.y) lo = -half, hi = half;
+    // Snap outwards to a 64-unit grid: a slowly panning camera keeps the same frustum for many frames (less crawl).
+    lo = glm::max(glm::floor(lo / 64.0f) * 64.0f, -half), hi = glm::min(glm::ceil(hi / 64.0f) * 64.0f, half);
+
     const std::uint32_t sc = rp.u32(0x1C);
     // The planar shadows blend each body part separately, so overlaps (arms over torso, both legs) darken twice;
     // a single-layer map uses that typical double-coverage strength 1 - (1 - a)^2 to keep the same weight.
     glm::vec4 colour = argbVec(sc);
     colour.a = 1.0f - (1.0f - colour.a) * (1.0f - colour.a);
+    const glm::vec3 centre((lo.x + hi.x) / 2, 0, (lo.y + hi.y) / 2);
     for (std::size_t i = 0; i < lights.size() && i < shadowLights.size(); ++i) {
         const glm::vec3 eye = lights[i].pos;
-        const glm::mat4 view = glm::lookAtRH(eye, glm::vec3(0), glm::vec3(0, 1, 0));
+        const glm::mat4 view = glm::lookAtRH(eye, centre, glm::vec3(0, 1, 0));
         float tanMax = 0, zMin = 1e30f, zMax = 0;
-        for (float x : {-1.0f, 1.0f})
-            for (float z : {-1.0f, 1.0f})
-                for (float y : {0.0f, 250.0f}) {
-                    glm::vec4 v = view * glm::vec4(x * (dims.x / 2 + 400), y, z * (dims.y / 2 + 400), 1);
+        for (float x : {lo.x, hi.x})
+            for (float z : {lo.y, hi.y})
+                for (float y : {0.0f, kTop}) {
+                    glm::vec4 v = view * glm::vec4(x, y, z, 1);
                     const float d = -v.z;
                     tanMax = std::max({tanMax, std::abs(v.x) / d, std::abs(v.y) / d});
                     zMin = std::min(zMin, d), zMax = std::max(zMax, d);
                 }
-        const glm::mat4 proj = glm::perspectiveRH_ZO(2.0f * std::atan(tanMax * 1.02f), 1.0f, zMin * 0.9f, zMax * 1.1f);
-        shadowLights[i] = {proj * view, (sc >> 24) ? colour : glm::vec4(0)};
+        const float tanHalf = tanMax * 1.02f;
+        const glm::mat4 proj = glm::perspectiveRH_ZO(2.0f * std::atan(tanHalf), 1.0f, zMin * 0.9f, zMax * 1.1f);
+        // PCF radius: ~2 game units (5 cm) on the ground, at least 1.5 texels, so softness does not change with the fit.
+        const float uvPerUnit = 1.0f / (2.0f * tanHalf * glm::length(centre - eye));
+        const float softness = std::max(2.0f * uvPerUnit, 1.5f / float(std::max(rs.shadowMapSize, 1u)));
+        shadowLights[i] = {proj * view, (sc >> 24) ? colour : glm::vec4(0), softness};
     }
+}
+
+void MatchScene::Impl::setupShadows() {
     // Unit icosphere (subdivided once): the ball's shadow caster.
     std::vector<glm::vec3> v;
     std::vector<std::uint32_t> idx;
@@ -623,6 +673,30 @@ void MatchScene::Impl::buildLines() {
     lineRuns.push_back({86, 89}), lineRuns.push_back({90, 93});  // -z boxes
     lineRuns.push_back({94, 96});                                // halfway line
     for (int i = 0; i < 4; ++i) lineRuns.push_back({97 + 2 * i, 98 + 2 * i}); // corner-distance marks
+    // Enhanced: the same markings as smooth curves (float trig, fine steps) and straights split every 64 units,
+    // so the per-vertex width/fade of drawLinesEnhanced follows the depth along long lines.
+    auto arc = [&](glm::vec2 c, float r, int a0, int a1, int steps) {
+        std::vector<glm::vec3> v;
+        for (int k = 0; k <= steps; ++k) {
+            const float a = (float(a0) + float(a1 - a0) * float(k) / float(steps)) * (2.0f * std::numbers::pi_v<float> / 65536.0f);
+            v.push_back(pt(c.x + r * std::sin(a), c.y + r * std::cos(a)));
+        }
+        return v;
+    };
+    fineLines.push_back(arc({0, 0}, float(R), 0, 0x10000, 128));
+    fineLines.push_back(arc({0, L - 572}, float(R), 0x63B0, 0x63B0 + 10 * 0x5AA, 48));
+    fineLines.push_back(fineLines.back());
+    for (glm::vec3& q : fineLines.back()) q = -q;
+    for (int c = 0; c < 4; ++c) fineLines.push_back(arc(corners[c], 48, c * 0x4000, c * 0x4000 + 3 * 0x1555, 12));
+    for (std::size_t run = 7; run < lineRuns.size(); ++run) {
+        std::vector<glm::vec3> v{p[std::size_t(lineRuns[run].first)]};
+        for (int i = lineRuns[run].first; i < lineRuns[run].second; ++i) {
+            const glm::vec3 a = p[std::size_t(i)], b = p[std::size_t(i + 1)];
+            const int n = std::max(1, int(std::ceil(glm::length(b - a) / 64.0f)));
+            for (int k = 1; k <= n; ++k) v.push_back(a + (b - a) * (float(k) / float(n)));
+        }
+        fineLines.push_back(std::move(v));
+    }
 }
 
 void MatchScene::Impl::loadPlayers() {
@@ -1032,6 +1106,62 @@ void MatchScene::Impl::drawLines(const render::Camera& cam, float focal) {
     }
 }
 
+void MatchScene::Impl::drawLinesEnhanced(const render::Camera& cam) {
+    // Enhanced lines: world-space strips of the real 12 cm width (half-width 2.5 game units) on smooth curves,
+    // with a 1 px feather each side for anti-aliasing. Where the line would be thinner than 1 px (1080p
+    // reference) it is widened to that and its alpha scaled by the lost coverage, so distant lines fade
+    // evenly instead of breaking up; segments are near-clipped instead of dropped (no screen-size culls).
+    constexpr float kHalf = 2.5f, kRefHalfH = 540.0f;
+    const std::uint32_t argb = rp.u32(0x6C);
+    auto col = [&](float a) { return argbToRgba((argb & 0x00FFFFFFu) | (std::uint32_t(std::lround(float(argb >> 24) * std::clamp(a, 0.0f, 1.0f))) << 24)); };
+    Material m{white, render::Blend::Alpha};
+    m.doubleSided = true;
+    m.receiveShadow = true;
+    const render::RenderSettings& rs = r.settings();
+    const float aspect = rs.aspect == render::Aspect::Widescreen ? std::max(viewAspect, 4.0f / 3.0f) : 4.0f / 3.0f;
+    const glm::mat4 vp = cam.projection(aspect) * cam.view();
+    const float nearW = cam.nearZ * 1.5f;
+    auto clipW = [&](glm::vec3 q) { return (vp * glm::vec4(q, 1)).w; };
+    auto px = [&](glm::vec3 q) {
+        const glm::vec4 c = vp * glm::vec4(q, 1);
+        return glm::vec2(c.x * aspect, c.y) * (kRefHalfH / c.w);
+    };
+    std::vector<glm::vec3> normals;
+    for (const std::vector<glm::vec3>& pts : fineLines) {
+        const std::size_t n = pts.size();
+        const bool closed = glm::length(pts.front() - pts.back()) < 0.01f;
+        auto perp = [&](std::size_t i) { // ground normal of segment i -> i + 1
+            const glm::vec3 d = glm::normalize(pts[i + 1] - pts[i]);
+            return glm::vec3(-d.z, 0, d.x);
+        };
+        normals.assign(n, {});
+        for (std::size_t i = 0; i < n; ++i) {
+            const bool hasPrev = i > 0 || closed, hasNext = i + 1 < n || closed;
+            const glm::vec3 pp = hasPrev ? perp(i > 0 ? i - 1 : n - 2) : perp(i), pn = hasNext ? perp(i + 1 < n ? i : 0) : perp(i - 1);
+            const glm::vec3 avg = glm::normalize(pp + pn);
+            normals[i] = avg / std::max(glm::dot(avg, pn), 0.5f); // miter, capped at 2x for sharp corners
+        }
+        for (std::size_t i = 0; i + 1 < n; ++i) {
+            glm::vec3 a = pts[i], b = pts[i + 1], na = normals[i], nb = normals[i + 1];
+            const float wa = clipW(a), wb = clipW(b);
+            if (wa < nearW && wb < nearW) continue;
+            if (wa < nearW) { const float t = (nearW - wa) / (wb - wa); a += (b - a) * t, na += (nb - na) * t; }
+            if (wb < nearW) { const float t = (nearW - wb) / (wa - wb); b += (a - b) * t, nb += (na - nb) * t; }
+            struct Edge { glm::vec3 outL, inL, inR, outR; std::uint32_t c; };
+            auto edge = [&](glm::vec3 q, glm::vec3 nq) {
+                const float unitPx = std::max(glm::length(px(q + nq) - px(q)), 1e-4f); // pixels per unit along the normal
+                const float pixel = 1.0f / unitPx, core = std::max(kHalf, 0.5f * pixel);
+                return Edge{q - nq * (core + pixel), q - nq * core, q + nq * core, q + nq * (core + pixel), col(kHalf / core)};
+            };
+            const Edge A = edge(a, na), B = edge(b, nb);
+            const std::uint32_t z = col(0);
+            world.quad(m, {A.outL, A.inL, B.inL, B.outL}, {0, 0, 1, 1}, {z, A.c, B.c, z});
+            world.quad(m, {A.inL, A.inR, B.inR, B.inL}, {0, 0, 1, 1}, {A.c, A.c, B.c, B.c});
+            world.quad(m, {A.inR, A.outR, B.outR, B.inR}, {0, 0, 1, 1}, {A.c, z, z, B.c});
+        }
+    }
+}
+
 void MatchScene::Impl::drawText(const std::string& text, float x, float y, std::uint32_t rgba, float boxW) {
     auto glyph = [&](char ch) -> const FfnGlyph* {
         for (const auto& g : font.glyphs)
@@ -1311,6 +1441,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     m.background.clear();
     m.ui.clear();
     m.shadowCount = enhanced && m.r.settings().mode == render::PresentMode::Enhanced && m.r.settings().shadows ? m.lights.size() : 0;
+    if (m.shadowCount) m.fitShadows(cam);
     const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f); // 640x480 reference
 
     // Sky (FUN_0041DCA4): gradient rparms +0xE0 at the viewport top to +0xE4 at the horizon row (ground
@@ -1330,7 +1461,8 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         glm::vec3 up(0, topY, 0);
         m.background.quad(sky, {base - side * wide + up, base - side * wide, base + side * wide, base + side * wide + up}, {0, 0, 1, 1}, {top, hor, hor, top});
     }
-    m.drawLines(cam, focal);
+    if (enhanced && m.r.settings().mode == render::PresentMode::Enhanced) m.drawLinesEnhanced(cam);
+    else m.drawLines(cam, focal);
     if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 1); // arroshad in the ball pass (0x412A6D), before the players
 
     // Players: 22 + officials, LOD levels with the detail-3 budgets (<= 4 shi, <= 8 med; Lod_init 0x4256D0). Enhanced

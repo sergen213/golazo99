@@ -22,7 +22,7 @@ const vec2 kPoisson[16] = vec2[](
 
 vec3 applyShadows(vec3 c) {
     int n = int(frame.shadowParams.x);
-    float radius = frame.shadowParams.z * frame.shadowParams.y;
+    float radius = frame.shadowParams.w > 0.0 ? frame.shadowParams.w : frame.shadowParams.z * frame.shadowParams.y;
     // Rotate the disc per pixel so the 16 taps blur into noise-free soft edges instead of banding.
     float a = 6.2831853 * fract(52.9829189 * fract(dot(gl_FragCoord.xy, vec2(0.06711056, 0.00583715))));
     mat2 rot = mat2(cos(a), sin(a), -sin(a), cos(a));

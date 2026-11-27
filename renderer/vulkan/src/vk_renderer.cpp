@@ -125,7 +125,7 @@ struct FrameUbo {
     glm::vec4 uiParams{0, 1, 0, 0}; // x = widescreen half-extension (virtual px), y = HUD scale
     std::array<glm::mat4, ShadowLight::kMax> shadowViewProj{};
     std::array<glm::vec4, ShadowLight::kMax> shadowColor{};
-    glm::vec4 shadowParams{}; // x = light count, y = 1 / map size, z = PCF radius (texels)
+    glm::vec4 shadowParams{}; // x = light count, y = 1 / map size, z = PCF radius (texels), w > 0: PCF radius (UV)
 };
 struct Push {
     glm::mat4 model;
@@ -1355,7 +1355,8 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
     ubo.fogRange = glm::vec4(f.fog.start, f.fog.end, sceneFormat() == kColor16Format ? 1.0f : 0.0f, 0);
     ubo.uiParams = {settings_.hudAnchor ? ox : 0.0f, enhanced ? std::clamp(settings_.hudScale, 0.25f, 4.0f) : 1.0f, 0, 0};
     for (std::uint32_t i = 0; i < lights; ++i) ubo.shadowViewProj[i] = flipY * f.shadowLights[i].viewProj, ubo.shadowColor[i] = f.shadowLights[i].color;
-    ubo.shadowParams = {float(lights), lights ? 1.0f / float(shadow_.size) : 0.0f, std::max(settings_.shadowSoftness, 0.0f), 0};
+    ubo.shadowParams = {float(lights), lights ? 1.0f / float(shadow_.size) : 0.0f, std::max(settings_.shadowSoftness, 0.0f),
+                        lights ? f.shadowLights[0].softness : 0.0f};
     std::memcpy(pf.ubo.mapped, &ubo, sizeof ubo);
 
     // Host-visible per-frame streams; this frame's fence was waited on, so its buffers are idle.

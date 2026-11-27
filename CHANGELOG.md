@@ -2,6 +2,21 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.3.3 — 2026-11-27
+
+### Fixed
+- **Matches started from the front end ignored Enhanced mode**: they used the original LOD switching (players
+  popping between models) and the planar per-part shadows instead of the shadow maps. Only `--scene match`
+  got the enhanced path.
+
+### Changed (enhanced)
+- **Shadow maps follow the camera**: each light's frustum is fitted every frame to the part of the pitch in
+  view, so close-ups use the whole map instead of a pitch-wide map; the soft edge is a fixed ~5 cm on the
+  ground whatever the fit.
+- **Pitch lines**: drawn as 12 cm world-space strips on smooth curves with anti-aliased edges. Lines thinner
+  than a pixel fade out evenly instead of breaking up, and lines near the camera are clipped instead of
+  dropped (they used to end in mid-pitch).
+
 ## 0.3.2 — 2026-11-27
 
 ### Fixed

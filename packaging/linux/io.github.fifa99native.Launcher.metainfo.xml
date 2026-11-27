@@ -36,6 +36,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.3" date="2026-11-27">
+      <description><p>Matches started from the front end use the enhanced renderer (no model pop-ins, real shadow maps); shadow maps fitted to the camera for sharp close-up shadows; anti-aliased world-space pitch lines that no longer break off.</p></description>
+    </release>
     <release version="0.3.2" date="2026-11-27">
       <description><p>Menus by keyboard (Enter confirms, Esc goes back); pause screens drawn over the match with their translucent panels as in the original; enhanced presentation draws every player at full detail.</p></description>
     </release>

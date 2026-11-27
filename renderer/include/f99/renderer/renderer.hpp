@@ -228,6 +228,7 @@ struct ShadowLight {
     static constexpr std::size_t kMax = 4;
     glm::mat4 viewProj{1.0f};
     glm::vec4 color{0, 0, 0, 0.5f}; // rgb, a = strength
+    float softness = 0;             // PCF radius in shadow-map UV, from the first light; 0 = RenderSettings::shadowSoftness texels
 };
 
 struct Frame {
