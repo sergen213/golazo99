@@ -50,8 +50,11 @@ struct Database {
 
 // One side of the next match as chosen on the team-select / controller screens.
 struct SideSelection {
-    std::int32_t league = 0;     // index into db.leagues shown on the team-select screen
-    std::int32_t team = -1;      // index into db.teams (-1 = none chosen)
+    std::int32_t league = 0;     // index into db.leagues shown on the team-select screen (0x66C646, setter 0x48D5F8)
+    std::int32_t team = -1;      // index into db.teams (-1 = none chosen): 0x66C642 (0x48D598), the FTEAM/GTEAM pick
+    // 0x66C64A[side] (setter 0x48D630, getter 0x48D69C): TTEAM side 0 (0x4AE330), the demo draw (0x4AE580), the
+    // Dream League / season fixture at stadium init (0x4EC623), a loaded highlight (0x4FE6B5). See Game::matchTeam.
+    std::int32_t matchTeam = -1;
     std::int32_t kit = 0;        // 0 home, 1 away (team-select kit button)
     // 0x66C64E[side] (0x48D690), a raw FCDB league id, distinct from the team-select league 0x66C646 (`league`):
     // 0xC5 for the demo (0x4AE580), 0x2D (home team a national side, team record +0x6E = 0) else 0 at Dream League
@@ -103,6 +106,14 @@ struct Game {
         return inputRng_;
     }
     std::uint32_t random() { return input().next(); }
+    // The side's team for the match: the FTEAM/GTEAM pick 0x66C642 (0x48D604) in modes 2 / 4, else 0x66C64A
+    // (0x48D69C) — one-off competition 0x4AE6C4, FCONTROL 0x465B70, 0x4FF574; a highlight reel reads 0x48D69C
+    // (FLOAD 0x4ED784, the 0x679920 branch).
+    std::int32_t& matchTeam(int side) {
+        auto& s = selection.sides[std::size_t(side)];
+        return (mode == GameMode::Friendly || mode == GameMode::GoldenGoal) && highlightSlot < 0 ? s.team : s.matchTeam;
+    }
+    std::int32_t matchTeam(int side) const { return const_cast<Game*>(this)->matchTeam(side); }
     sim::Rng inputRng_;
     std::uint32_t inputSeed_ = ~0u;
 
