@@ -12,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.3.3)
+## Features (0.3.4)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -29,7 +29,9 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   *enhanced* (native resolution, widescreen, MSAA/SSAA/FXAA, anisotropic filtering, soft shadows,
   high-resolution menus, HUD scale, frame limiter). Gameplay is identical in both.
 * **Launcher** (Qt 6): finds, validates and extracts your game files (CD, Windows install, ISO, zipped
-  ISO), graphics/audio/controls/network settings, saves import and backup, logs, diagnostics.
+  ISO), graphics/audio/controls/network settings, saves import and backup, logs, diagnostics, and
+  updates (checks the latest release at start; the AppImage downloads it, verifies it, replaces itself
+  and restarts).
 * **Tools**: extraction, an asset explorer (texture/font preview, version compare of installs and the
   patch) and an animation inspector (stick-figure GIF/PNG previews, clip compare); see
   [docs/TOOLS.md](docs/TOOLS.md).

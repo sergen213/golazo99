@@ -46,6 +46,7 @@ MainWindow::MainWindow() {
     status_ = new QLabel;
     status_->setTextInteractionFlags(Qt::TextSelectableByMouse);
     ctx_.status = [this](const QString& s) { status_->setText(s); };
+    ctx_.gameRunning = [this] { return game_ && game_->state() != QProcess::NotRunning; };
     auto* save = new QPushButton("Save settings");
     auto* playBtn = new QPushButton(QIcon::fromTheme("media-playback-start"), "Play");
     playBtn->setDefault(true);
@@ -66,6 +67,7 @@ MainWindow::MainWindow() {
         {"Audio", "audio-volume-high", makeAudioPage},    {"Controls", "input-gaming", makeControlsPage},
         {"Network", "network-wired", makeNetworkPage},    {"Saves", "document-save", makeSavesPage},
         {"Logs", "text-x-generic", makeLogsPage},         {"Troubleshooting", "help-about", makeTroubleshootingPage},
+        {"Updates", "system-software-update", makeUpdatesPage},
     };
     for (auto& p : pages) {
         nav_->addItem(new QListWidgetItem(QIcon::fromTheme(p.icon), p.name));

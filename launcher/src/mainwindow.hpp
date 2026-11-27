@@ -25,6 +25,7 @@ struct Context {
     std::function<void()> changed;            // a page edited `settings`
     std::function<void(const QString&)> status;
     std::function<void()> refreshLogs;
+    std::function<bool()> gameRunning;
 };
 
 class MainWindow : public QMainWindow {
@@ -58,5 +59,6 @@ QWidget* makeNetworkPage(Context& c);
 QWidget* makeSavesPage(Context& c);
 QWidget* makeLogsPage(Context& c);
 QWidget* makeTroubleshootingPage(Context& c);
+QWidget* makeUpdatesPage(Context& c); // updates.cpp
 
 } // namespace f99::launcher

@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.3.4 — 2026-11-27
+
+### Added
+- **Launcher updates**: a new **Updates** page checks the latest GitHub release when the launcher starts (and
+  on *Check for updates*) and says in the status bar when a newer version exists. In the AppImage,
+  *Update and restart* downloads the new AppImage next to the running one, checks it against the release's
+  `SHA256SUMS`, replaces the file and restarts the launcher. Other builds get a link to the release.
+
 ## 0.3.3 — 2026-11-27
 
 ### Fixed

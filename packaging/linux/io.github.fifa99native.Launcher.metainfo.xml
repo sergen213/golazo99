@@ -36,6 +36,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.3.4" date="2026-11-27">
+      <description><p>Launcher Updates page: checks the latest release at start and tells you when one is available; in the AppImage it downloads the update, verifies its SHA-256, replaces itself and restarts.</p></description>
+    </release>
     <release version="0.3.3" date="2026-11-27">
       <description><p>Matches started from the front end use the enhanced renderer (no model pop-ins, real shadow maps); shadow maps fitted to the camera for sharp close-up shadows; anti-aliased world-space pitch lines that no longer break off.</p></description>
     </release>

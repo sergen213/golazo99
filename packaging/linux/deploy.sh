@@ -63,12 +63,13 @@ f99_deploy() {
     DESTDIR="$appdir" cmake --install "$build" --prefix /usr
 
     # Qt plugins the launcher needs: X11/Wayland/offscreen platforms, Wayland shell + decorations,
-    # SVG icons, compose input (not the adwaita decorations: they pull in GTK/cairo). qt.conf points Qt at usr/plugins relative to usr/bin.
+    # SVG icons, compose input, OpenSSL TLS for the update check (not the adwaita decorations: they pull in
+    # GTK/cairo). qt.conf points Qt at usr/plugins relative to usr/bin.
     qtplugins=${QT_PLUGIN_DIR:-$("$QTPATHS" --query QT_INSTALL_PLUGINS)}
     for plugin in platforms/libqxcb.so platforms/libqwayland.so platforms/libqoffscreen.so \
         wayland-shell-integration/libxdg-shell.so wayland-decoration-client/libbradient.so \
         iconengines/libqsvgicon.so imageformats/libqsvg.so \
-        platforminputcontexts/libcomposeplatforminputcontextplugin.so; do
+        platforminputcontexts/libcomposeplatforminputcontextplugin.so tls/libqopensslbackend.so; do
         [ -f "$qtplugins/$plugin" ] || continue
         mkdir -p "$appdir/usr/plugins/$(dirname "$plugin")"
         cp "$qtplugins/$plugin" "$appdir/usr/plugins/$plugin"

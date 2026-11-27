@@ -12,6 +12,7 @@
 
 #include <QApplication>
 #include <QComboBox>
+#include <QCryptographicHash>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QKeyEvent>
@@ -150,6 +151,29 @@ int main(int argc, char** argv) {
         std::ofstream(settingsFile) << "[meta]\nversion = 1\n[game]\ndata = " << gameDir.string()
                                     << "\n[mods]\nkeep = me\n";
     }
+    // A local "release" (file:// URLs) for the Updates page: the running AppImage is old.AppImage; the new one is a
+    // script that leaves a marker when the launcher restarts into it.
+    auto appImage = tmp / "old.AppImage", restarted = tmp / "restarted";
+    std::ofstream(appImage) << "old";
+    fs::create_directories(tmp / "rel");
+    const std::string newApp = "#!/bin/sh\ntouch '" + restarted.string() + "'\n";
+    std::ofstream(tmp / "rel/golazo99-99.0.0-x86_64.AppImage") << newApp;
+    {
+        QCryptographicHash h(QCryptographicHash::Sha256);
+        h.addData(QByteArray::fromStdString(newApp));
+        std::ofstream(tmp / "rel/SHA256SUMS") << "0000000000000000000000000000000000000000000000000000000000000000  "
+                                                 "golazo99-99.0.0-x86_64.tar.gz\n"
+                                              << h.result().toHex().toStdString()
+                                              << "  golazo99-99.0.0-x86_64.AppImage\n";
+        std::ofstream(tmp / "rel/release.json")
+            << R"({"tag_name":"v99.0.0","html_url":"file:///notes","assets":[)"
+            << R"({"name":"golazo99-99.0.0-x86_64.AppImage","browser_download_url":"file://)"
+            << (tmp / "rel/golazo99-99.0.0-x86_64.AppImage").string() << R"("},)"
+            << R"({"name":"SHA256SUMS","browser_download_url":"file://)" << (tmp / "rel/SHA256SUMS").string()
+            << R"("}]})";
+    }
+    setenv("F99_UPDATE_URL", ("file://" + (tmp / "rel/release.json").string()).c_str(), 1);
+    setenv("APPIMAGE", appImage.c_str(), 1);
 
     QApplication app(argc, argv);
     launcher::MainWindow w;
@@ -349,6 +373,19 @@ int main(int argc, char** argv) {
     auto log = slurp(paths.logs / newest);
     std::fprintf(stderr, "  %s: %s\n  game log: %.300s\n", qPrintable(status->text()), newest.c_str(), log.c_str());
     CHECK(log.find("[") != std::string::npos); // the game's log lines reached the file
+
+    // --- Updates: the startup check found v99.0.0; updating swaps the AppImage and restarts into it.
+    std::fprintf(stderr, "stage updates\n");
+    w.showPage(8);
+    auto* update = button(page(8), "Update and restart");
+    CHECK(waitFor([&] { return update->isEnabled(); }, 10000));
+    bool announced = false;
+    for (auto* l : page(8)->findChildren<QLabel*>()) announced = announced || l->text().contains("v99.0.0 is available");
+    CHECK(announced);
+    shot("updates");
+    update->click();
+    CHECK(waitFor([&] { return fs::exists(restarted); }, 10000));
+    CHECK(slurp(appImage) == newApp && !fs::exists(appImage.string() + ".part"));
 
     w.close();
     fs::remove_all(tmp);
