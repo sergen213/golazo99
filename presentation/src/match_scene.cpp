@@ -205,6 +205,7 @@ struct MatchScene::Impl {
     std::array<bool, 22> ringBlinkOn{};            // +0x470
     std::uint32_t cutEndsSeen = 0; // HudView::cutEnds last seen
     int cutDelay = 0;              // DAT_005B3400: frames left in the post-cut-scene marker blackout
+    float viewAspect = 4.0f / 3.0f; // output width / height (setViewAspect)
     // weather particles (0x421F70 / 0x4221A4), drawn after the players and foreground goals, before the HUD
     Weather weatherFx;
     bool weatherStarted = false;
@@ -1112,7 +1113,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         if (std::int32_t(hud.timer100 - last) > 20) last = hud.timer100, on = !on;
         return on;
     };
-    if (hud.markers) // DAT_0057BA64
+    if (markersOn) // DAT_0057BA64
         for (std::size_t i = 0; i < s.players.size(); ++i) {
             const PlayerView& P = s.players[i];
             if (!P.visible) continue;
@@ -1131,43 +1132,50 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         }
     // Set-piece target crosshair (0x4133D4, set-piece mode 3): tgt<controller of the taker>, skipped when a
     // corner is behind the near plane (view z < 1 render unit).
-    if (s.aim.target && hud.markers) {
+    if (s.aim.target && !hud.replay) { // 0x4133D4 checks only the replay flag 0x44D734
         const glm::vec3 p(float(s.aim.targetPos.x), 0, float(s.aim.targetPos.z));
         const std::array<glm::vec2, 4> o{{{-48, -48}, {48, -48}, {48, 48}, {-48, 48}}};
         if (std::ranges::all_of(o, [&](glm::vec2 d) { return (cam.view() * glm::vec4(p.x + d.x, 0, p.z + d.y, 1)).z >= 0.25f; }))
             ground(std::format("tgt{}", s.aim.targetSprite), p, o, 0xFFFFFFFFu);
     }
     // Off-screen arrows (Indicator_drawOffscreen 0x4131C8 from the HUD 0x403B68) for controlled players the cull test
-    // 0x4124A3..0x412526 dropped (view z outside 44..65535 render units, feet at x or z >= 19200, or the
-    // 400 x 500 render-unit box 0x411EA8 outside the viewport 0..640 x 0..480 of 0x41A854).
-    if (hud.markers) {
+    // 0x4124A3..0x412526 dropped (view z outside 44..65535 render units, feet at x or z >= 19200, or the box
+    // 0x411EA8 outside the viewport 0x5B36FC..0x5B3708 = 0..640 x 0..480 of 0x41A854). 0x411EA8 takes the
+    // projected player position 0x5B2B84 (the feet, 0x5B295C) and half extents fx * 400 / z, -fy * 500 / z
+    // (0x57F448 / 0x57F44C, EBX = 0x190, ECX = 0x1F4 from 0x4124DB): the box is centred on the feet.
+    // Enhanced widescreen (Hor+) uses the wider visible area 320 -+ 240 * aspect instead of 0..640.
+    if (markersOn) { // 0x4131D1
+        const render::RenderSettings& rs = r.settings();
+        const float aspect = rs.mode == render::PresentMode::Enhanced && rs.aspect == render::Aspect::Widescreen ? std::max(viewAspect, 4.0f / 3.0f) : 4.0f / 3.0f;
+        const float xMin = 320 - 240 * aspect, xMax = 320 + 240 * aspect;
         const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f);
-        const glm::mat4 view = cam.view(), proj = cam.projection(4.0f / 3.0f);
+        const glm::mat4 view = cam.view(), proj = cam.projection(aspect);
         auto screen = [&](glm::vec4 v) {
             const glm::vec4 c = proj * v;
-            return glm::vec2((c.x / c.w * 0.5f + 0.5f) * 640, (0.5f - c.y / c.w * 0.5f) * 480);
+            return glm::vec2(320 + c.x / c.w * 240 * aspect, (0.5f - c.y / c.w * 0.5f) * 480);
         };
         for (int c = 0; c < 2; ++c) {
             const int i = hud.controlled[std::size_t(c)];
             if (i < 0 || i >= int(s.players.size()) || !s.players[std::size_t(i)].visible) continue;
             const glm::vec3 p = s.players[std::size_t(i)].pos;
-            const glm::vec4 v = view * glm::vec4(p.x, 0, p.z, 1);
+            const glm::vec4 v = view * glm::vec4(p, 1); // 0x5B295C: the player position, feet (y = 0 standing)
             bool drawn = v.z >= 11.0f && v.z <= 65535.0f / 4 && p.x < 4800 && p.z < 4800;
             if (drawn) {
                 const glm::vec2 q = screen(v);
                 const float rx = focal * 100 / v.z, ry = focal * 125 / v.z;
-                drawn = q.x + rx >= 0 && q.x - rx <= 640 && q.y + ry >= 0 && q.y - ry <= 480;
+                drawn = q.x + rx >= xMin && q.x - rx <= xMax && q.y + ry >= 0 && q.y - ry <= 480;
             }
             if (drawn) continue;
             int h = 0, vt = 0, X = (640 - 32) >> 1, Y = 480 - 32;
+            const int left = int(xMin), right = int(xMax);
             if (v.z <= 0) vt = 2; // behind the camera: bottom centre, pointing down
             else {
                 const glm::vec2 q = screen(v);
                 X = int(q.x), Y = int(q.y);
                 if (Y < 0) Y = 0, vt = 1;
                 else if (Y > 480) Y = 480 - 32, vt = 2;
-                if (X < 0) X = 0, h = 1;
-                else if (X > 640) X = 640 - 32, h = 2;
+                if (X < left) X = left, h = 1;
+                else if (X > right) X = right - 32, h = 2;
                 if (!h && !vt) continue;
             }
             const std::string tag = exe::kOffscreenShape[h][vt] ? std::format("aul{}", c) : std::format("al0{}", c);
@@ -1291,6 +1299,7 @@ void MatchScene::prewarm(const MatchSnapshot& s) {
 }
 
 void MatchScene::setFrameMs(int ms) { impl_->weatherFx.setFrameMs(ms); }
+void MatchScene::setViewAspect(float aspect) { impl_->viewAspect = aspect; }
 
 const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw) {
     Impl& m = *impl_;

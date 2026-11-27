@@ -37,6 +37,9 @@ public:
     const render::Frame& build(const MatchSnapshot& s, const render::Camera& camera, bool enhanced, int cameraYaw16, bool redraw = false);
     // Frame milliseconds for the per-frame effects (0x422148 -> 0x57D4E0); kept until set again.
     void setFrameMs(int ms);
+    // Output width / height; enhanced widescreen (Hor+) culls and clamps the off-screen arrows to the
+    // wider view instead of the 640x480 viewport. Kept until set again (default 4:3).
+    void setViewAspect(float aspect);
     // Creates the kit textures and the meshes of all four LODs for every player in `s` now instead of on first
     // use (a 0.5-4 s hitch after kick-off, docs/PERFORMANCE.md). Same resources, so rendering is unchanged.
     void prewarm(const MatchSnapshot& s);

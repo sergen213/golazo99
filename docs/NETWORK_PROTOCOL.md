@@ -171,6 +171,11 @@ that hangs up or times out in a running game ends it with FCLG 0x54 "%s has left
 playing with the rest, 0x4664B8 — the port ends the session). Language: a client takes the host's options
 language (+0x24) and reloads FC<lang>.BIN / FCDB_<lang>.DBI (0x4A8180).
 
+Match start: each machine services its session on a helper thread while it loads the match (`app::SessionService`:
+acknowledgements, keep-alive repeats, time-outs), then passes the net barrier 0x459B84(0x14) (control `Barrier` = 10,
+protocol version 4; Match_run 0x40A75F) and only then starts its 30 Hz tick clock (0x41AED0), so a slow load
+neither drops a peer nor leaves the faster machine a backlog of due ticks.
+
 Tests pick their ports: the in-process tests bind port 0, the two-process scripts start the host with
 `--net-port 0` and give the client the port the host logs, so parallel runs and build directories never collide.
 

@@ -241,12 +241,25 @@ scaled by `max(25, 100 − fatigue)%` (fatigue from 0x478FF8(attr)), so tired pl
 darker marker. Marker sprites: `sa0N` = 3-blade "propeller", `sb0N` = 4 corner brackets
 (32×32, MISC16.FSH).
 
+Gate `DAT_0057BA64` (player pass 0x411F7C..0x411FA1, 0x412B1D): markers and off-screen arrows are drawn only
+when none of these hold: `0x43D608` (an in-match menu: 0x62D4E4 / 0x57EC88 / 0x57EC80 non-zero), `0x44D734`
+(replay), `0x4172F0(1)`. The last is the cut-scene gate of trigger handler `0x4172C0` (registered by 0x417622
+for 0x2D / 0x2E): 0x2D sets `DAT_005B3404 = 1`; 0x2E clears it and sets `DAT_005B3400 = 2`, which
+`Radar_draw` 0x417720 counts down once per frame (0x4177B4; no radar that frame), so the markers come back on
+the third frame after the cut-scene. Radar_draw also returns while 0x5B3404 is set (0x417744). The set-piece
+crosshair 0x4133D4 checks only the replay flag.
+
 Off-screen arrows `Indicator_drawOffscreen` 0x4131C8 (from HUD 0x403B68): for controlled players (controller
 ≤ 3) the cull test skipped this frame (record +0x24 = 0: view z outside 44..65535, feet x or z ≥ 19200, or the
-±400 × ±500 ru box of 0x411EA8 outside the viewport), the feet are projected; behind the camera →
+box of 0x411EA8 outside the viewport), the feet are projected; behind the camera →
 X = (xmax−32)/2, Y = ymax−32, v = 2; else Y < ymin → ymin, v = 1; Y > ymax → ymax−32, v = 2; same for X with h.
+`0x411EA8` (EAX = projected point 0x5B2B84 + i·8 of the player position 0x5B295C, EDX = view z, EBX = 0x190,
+ECX = 0x1F4 from 0x4124DB): half extents rx = fx·400 / z, ry = −fy·500 / z (integer divides, 0x57F448 /
+0x57F44C); culled when xmin 0x5B36FC > x + rx, xmax 0x5B3700 < x − rx, ymin 0x5B3704 > y + ry or ymax
+0x5B3708 < y − ry, i.e. a box **centred on the feet**.
 Sprite per controller `al0<c>` (shape table 0x57BC94[h][v] = 0) or `aul<c>` (= 1), turned clockwise by
-0x57BCB8[h][v] quarter turns (0x4218B0 / 0x57D40C), drawn 32×32 at (X, Y). Clip rect = viewport 0..640 × 0..480.
+0x57BCB8[h][v] quarter turns (0x4218B0 / 0x57D40C), drawn 32×32 at (X, Y). Clip rect = viewport 0..640 × 0..480
+(the port's enhanced widescreen uses the Hor+ view 320 ∓ 240·aspect for the cull and the clamps).
 
 Player name/number above the head (option `DAT_00633015 == 1`, 0x411B06..0x411E60): text
 `"%d"` (shirt number, player rec +4) for the ball holder, or `"%s (%d)"` (string from

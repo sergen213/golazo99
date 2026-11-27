@@ -661,7 +661,7 @@ void MatchPlay::replayTick() {
     cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_, &data_->anim);
     cur_.hud = liveHud_;
     cur_.hud.controlled = {-1, -1};
-    cur_.hud.markers = false, cur_.hud.keyPlayer = cur_.hud.highlight = -1; // DAT_0057BA64 = 0 while replaying (0x411F7C)
+    cur_.hud.markers = false, cur_.hud.replay = true, cur_.hud.keyPlayer = cur_.hud.highlight = -1; // 0x44D734: DAT_0057BA64 = 0 (0x412B1D)
     cur_.possessor = -1;  // Cam_getPossessor 0x4C2E50: 0 while replaying
     cur_.phase = 9;
     if (replay_.holding()) return; // switch ticks: no camera update (0x41B943 with ECX = 0)
@@ -729,6 +729,7 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     s.hud.timer100 = std::uint32_t(t / 10.0); // DAT_0065FAA4: the 100 Hz timer, 10 ms per count (game time as above)
     s.hud.cutScene = cutScene_, s.hud.cutEnds = cutEnds_;
     if (menuOpen) s.hud.markers = false; // 0x43D608
+    scene_->setViewAspect(viewAspect);
     const render::Frame& f = scene_->build(s, viewCamera(), enhanced, scriptCam_.active() ? scriptCam_.yaw() : camera.yaw());
     if (perf) {
         const double ms = perf::nowMs() - t0;
@@ -840,7 +841,9 @@ int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::Controll
 std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay::MatchSetup& setup, const std::filesystem::path& gameDir, long maxTicks,
                                                  const std::string& inputScript, perf::Report* perf) {
     auto now = [] { return net::nowMs(); }; // the session clock (the lobby and the front end use it too)
+    std::optional<SessionService> loading(std::in_place, &s); // the link stays serviced while the match loads
     MatchPlay match(gameDir, setup, netBindings(setup.controllers));
+    loading.reset();
     match.perf = perf;
     if (!netBarrier(s)) { // Match_run 0x40A75F: every machine has loaded before the first tick
         log::error("net: {} before kick-off", s.endReason());
@@ -1137,6 +1140,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 devices.push_back(devs[std::size_t(di)].id), netSlots.push_back(c.slot);
             }
     } else humans = bindHumans(in, setup.controllers, devices);
+    std::optional<SessionService> loading(std::in_place, opt.net); // serviced until the barrier (nothing below touches it)
     std::unique_ptr<gameplay::Game> ownGame;
     gameplay::Game* game = opt.game;
     if (!game) ownGame = std::make_unique<gameplay::Game>(gameplay::Game::load(gameDir)), game = ownGame.get();
@@ -1183,6 +1187,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     // Match_run 0x40A75F: net barrier 0x459B84(0x14) once the match is loaded, then the 30 Hz tick timer starts
     // (0x41AED0 installs 0x41B704; its counters start at 0): every machine's clock starts together, so no machine
     // carries the others' load time as a backlog of due ticks.
+    loading.reset();
     if (opt.net && !netBarrier(*opt.net)) {
         log::error("net: {}", opt.net->endReason());
         keepRand();
@@ -1388,6 +1393,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             if (match->finished() && !pause.open) break; // full time: after the pmfull / pmpostg screens
         }
         match->menuOpen = pause.open; // 0x57EC80 != 0 (in-match menu)
+        if (const auto [pw, ph] = window.pixelSize(); ph > 0) match->viewAspect = float(pw) / float(ph);
         render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), opt.enhanced);
         if (pause.open || inReplay) {
             if (pauseTex) r.destroyTexture(pauseTex);
@@ -1458,6 +1464,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     MatchPlay match(o.gameDir, setup, humans);
     match.setReplayEnabled(true);
     match.attachRenderer(r, o.camera, o.radar, o.numbers, o.indicators);
+    match.viewAspect = float(o.width) / float(std::max(1, int(o.height)));
     if (!o.audioWav.empty()) match.attachAudio(nullptr); // samples for the offline render only
     match.perf = o.perf;
     std::vector<long> shots = o.shotTicks;
@@ -1586,7 +1593,10 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
         if (!netLobby(s, run, {})) return 4;
         const auto recipe = gameplay::decodeNetRecipe(s.setup());
         if (!recipe) throw std::runtime_error("net: malformed match setup from host");
-        gameplay::MatchSetup setup = gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
+        gameplay::MatchSetup setup = [&] {
+            SessionService loading(&s); // the database load must not silence this machine
+            return gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
+        }();
         setup.controllers = rosterControllers(s.roster());
         std::optional<perf::Report> rep;
         if (!run.perfReport.empty()) rep.emplace(std::format("network headless machine {} (batch lockstep, UDP loopback)", s.machine()));
@@ -1631,7 +1641,10 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     std::optional<perf::Report> rep;
     if (!run.perfReport.empty()) rep.emplace(std::format("network windowed machine {} {}x{}", s.machine(), run.offscreen.width, run.offscreen.height));
     mo.perf = rep ? &*rep : nullptr;
-    gameplay::MatchSetup setup = gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
+    gameplay::MatchSetup setup = [&] {
+        SessionService loading(&s); // the database load must not silence this machine
+        return gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
+    }();
     setup.controllers = rosterControllers(s.roster());
     playMatch(*renderer, window, in, run.gameDir, setup, mo);
     if (rep)

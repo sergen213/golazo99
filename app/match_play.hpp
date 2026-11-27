@@ -149,6 +149,7 @@ public:
     [[nodiscard]] render::Camera viewCamera() const;
     perf::Report* perf = nullptr; // per-frame profiling (--perf-report): sim / audio / snapshot / scene times
     bool menuOpen = false;        // an in-match menu is up (0x43D608): frame() hides the ground markers
+    float viewAspect = 4.0f / 3.0f; // output width / height for the enhanced widescreen arrow cull (MatchScene::setViewAspect)
 
 private:
     std::filesystem::path gameDir_;
@@ -291,8 +292,9 @@ std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::Ro
 // polls until every machine has reached it. False when the session ended meanwhile.
 bool netBarrier(net::Session& s);
 // Keeps a session serviced (poll: acknowledgements, keep-alive repeats, time-outs) on its own thread while this
-// thread loads a match. The exe's link runs outside the game loop (the transport's own receive and repeat service),
-// so a long load never silences a machine. The owner must not touch the session while one is alive.
+// thread loads a match. The exe's game-loop timers (0x45D1A0, slots 0x65FA30) carry only the match tick 0x41B704,
+// installed after the load; its link is serviced by the transport outside the game loop [INFERENCE], so a long load
+// never silences a machine. The owner must not touch the session while one is alive.
 class SessionService {
 public:
     explicit SessionService(net::Session* s);

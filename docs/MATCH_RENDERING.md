@@ -123,7 +123,9 @@ left-aligned at its layout x/y (the popup loader 0x42DF60 discards `align`); rad
 `rpit` at (447,11) 180×120 with kit-ramp recoloured `rpl0/1` dots and `rsp` controller dots; shirt number above
 the ball holder. Radar and shirt number are options (0x633014/0x633015), off by default (`HudView::radar/numbers`).
 
-Indicators (`Indicator_drawGroundMarker` 0x412D34, 3D path; none in replays, DAT_0057BA64), ground quads at
+Indicators (`Indicator_drawGroundMarker` 0x412D34, 3D path; gate DAT_0057BA64: none in replays, while an
+in-match menu is up (0x43D608), during cut-scenes and for 2 frames after them (0x4172F0, triggers 0x2D / 0x2E),
+docs/reverse/MATCH_ANIM_HUD.md §2.3), ground quads at
 y = 0, corners v0..v3 → texture BR, BL, TL, TR (0x42132C):
 * controlled player: `sa00` under the ball holder, else `sb00`, diamond ±160 render units, tint 0x57BA4C[ctrl]
   with each channel × (100 − fatigue)/100 (fatigue 0x478FF8 = attr[0x3E]·100/attr[0x3D], at least 25; 25 when
@@ -132,9 +134,10 @@ y = 0, corners v0..v3 → texture BR, BL, TL, TR (0x42132C):
 * `spt3` diamond ±200 under the off-ball runner DAT_0065F29C (Visual Indicators option +0x29);
 * `spb0` square ±120 blinking per player while player +0x22C bit 21 is set;
 * set-piece crosshair `tgt<controller>` ±192 at the aim point 0x65F2C4 in set-piece mode 3 (0x4133D4);
-* off-screen arrows (`Indicator_drawOffscreen` 0x4131C8): controlled players the cull test dropped get
-  `al0<c>` / `aul<c>` (32×32) clamped to the 640×480 edge, shape/turn tables 0x57BC94 / 0x57BCB8; behind the
-  camera: bottom centre pointing down.
+* off-screen arrows (`Indicator_drawOffscreen` 0x4131C8): controlled players the cull test dropped (box
+  ±fx·400/z × ±fy·500/z centred on the feet, 0x411EA8) get `al0<c>` / `aul<c>` (32×32) clamped to the
+  640×480 edge, shape/turn tables 0x57BC94 / 0x57BCB8; behind the camera: bottom centre pointing down.
+  Enhanced widescreen culls and clamps against the Hor+ view (`MatchScene::setViewAspect`).
 
 Set-piece aiming arrow (`SetPiece_drawAimArrow` 0x4021E8 / 0x402348, loader 0x402070): `3darrow.pc` (texture
 `arro`) and `arroshad.pc` (flat 0x55000000) from MODELS2.PAK × 100, rooted at the ball (y 10, Rx −0x4000, yaw
