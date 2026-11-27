@@ -12,6 +12,7 @@
 #include "f99/sim/fixed.hpp"
 #include "f99/sim/skeleton.hpp"
 #include "f99/presentation/weather.hpp"
+#include "f99/presentation/lighting.hpp"
 
 #include "exe_tables.inc"
 
@@ -230,6 +231,35 @@ struct MatchScene::Impl {
     MeshId ballSphere = 0;
     void setupShadows(); // load time: the ball's shadow-caster sphere
     void fitShadows(const render::Camera& cam); // per frame: shadowLights fitted to the visible pitch
+    std::array<glm::vec3, render::ShadowLight::kMax> shadowEyes{}; // per frame: where each shadow map looks from
+
+    // Enhanced lit pipeline (Frame::lighting, docs/LIGHTING.md): the weather x time-of-day rig, materials as
+    // built (before the rig's overrides) with their texture tag / mesh name, and last frame's state for the
+    // motion vectors (DrawItem::prevModel, Frame::prevJoints).
+    std::optional<RigSource> rig;
+    std::vector<Material> staticBase, glowBase;
+    std::vector<std::array<std::string, 2>> staticTag, glowTag;
+    std::array<std::vector<Material>, 4> playerLook; // per LOD, per model material: the rig's look of player parts
+    Material ballLook, linesLook;
+    std::vector<render::LocalLight> litLights;
+    bool litFrame = false;   // this build() fills Frame::lighting
+    bool cut = true;         // history invalid (first frame, MatchScene::markCut, camera jump)
+    std::uint64_t frameNo = 0, lastLitFrame = 0;
+    render::Camera lastCam;
+    std::array<std::array<glm::mat4, PlayerRig::kJoints>, 26> lastPal{};
+    std::array<glm::vec3, 26> lastPos{};
+    std::array<std::uint64_t, 26> lastSeen{}; // frameNo a slot was last drawn in
+    glm::vec3 lastBall{};
+    std::uint64_t lastBallSeen = 0;
+    std::vector<glm::mat4> prevJoints;
+    void addStatic(const render::DrawItem& d, std::string tex, std::string mesh, bool glow = false) {
+        (glow ? glows : statics).push_back(d);
+        (glow ? glowTag : staticTag).push_back({std::move(tex), lower(std::move(mesh))});
+    }
+    void restyle();                     // the rig (re)loaded: material overrides
+    void setupLighting();               // per lit frame: lights from the rig, shadow-map eyes
+    // A slot last drawn in frame `seen` has valid last-frame state (motion history) only if that was the previous frame.
+    [[nodiscard]] bool keepHistory(std::uint64_t seen) const { return !cut && seen + 1 == frameNo; }
 
     Impl(render::Renderer& rr, const GameData& d, const MatchSetup& s) : r(rr), data(d), setup(s) {}
 
@@ -334,8 +364,8 @@ void MatchScene::Impl::fitShadows(const render::Camera& cam) {
     glm::vec4 colour = argbVec(sc);
     colour.a = 1.0f - (1.0f - colour.a) * (1.0f - colour.a);
     const glm::vec3 centre((lo.x + hi.x) / 2, 0, (lo.y + hi.y) / 2);
-    for (std::size_t i = 0; i < lights.size() && i < shadowLights.size(); ++i) {
-        const glm::vec3 eye = lights[i].pos;
+    for (std::size_t i = 0; i < shadowCount; ++i) {
+        const glm::vec3 eye = shadowEyes[i];
         const glm::mat4 view = glm::lookAtRH(eye, centre, glm::vec3(0, 1, 0));
         float tanMax = 0, zMin = 1e30f, zMax = 0;
         for (float x : {lo.x, hi.x})
@@ -352,6 +382,69 @@ void MatchScene::Impl::fitShadows(const render::Camera& cam) {
         const float uvPerUnit = 1.0f / (2.0f * tanHalf * glm::length(centre - eye));
         const float softness = std::max(2.0f * uvPerUnit, 1.5f / float(std::max(rs.shadowMapSize, 1u)));
         shadowLights[i] = {proj * view, (sc >> 24) ? colour : glm::vec4(0), softness};
+    }
+}
+
+void MatchScene::Impl::restyle() {
+    const LightingRig& R = rig->rig();
+    for (std::size_t i = 0; i < statics.size(); ++i) {
+        statics[i].material = staticBase[i];
+        applyMaterial(R, staticTag[i][0], staticTag[i][1], statics[i].material);
+    }
+    for (std::size_t i = 0; i < glows.size(); ++i) {
+        glows[i].material = glowBase[i];
+        applyMaterial(R, glowTag[i][0], glowTag[i][1], glows[i].material);
+    }
+    for (std::size_t l = 0; l < lods.size(); ++l) {
+        const auto& mats = lods[l].model.materials;
+        playerLook[l].assign(mats.size(), Material{});
+        for (std::size_t k = 0; k < mats.size(); ++k) applyMaterial(R, trimTag(mats[k].texture), "player", playerLook[l][k]);
+    }
+    ballLook = Material{};
+    ballLook.lit = false; // the sprite frames carry their own shading
+    applyMaterial(R, "ball", "ball", ballLook);
+    linesLook = Material{};
+    applyMaterial(R, "lines", "lines", linesLook);
+}
+
+// Frame::lighting lights from the rig. Shadow-casting lights take the shadow maps in order (at most
+// ShadowLight::kMax), each map looking from its light's position (the sun: its rig position, by default the
+// Shadow_init point) so LocalLight::shadowMap indexes the matching Frame::shadowLights entry.
+void MatchScene::Impl::setupLighting() {
+    const LightingRig& R = rig->rig();
+    const bool maps = r.settings().shadows;
+    litLights.clear();
+    shadowCount = 0;
+    auto slot = [&](bool wants, glm::vec3 eye) {
+        if (!wants || !maps || shadowCount >= shadowLights.size()) return -1;
+        shadowEyes[shadowCount] = eye;
+        return int(shadowCount++);
+    };
+    if (R.sun.enabled && glm::length(R.sun.position) > 0) {
+        render::LocalLight l;
+        l.type = render::LocalLight::Type::Directional;
+        l.direction = -glm::normalize(R.sun.position);
+        l.color = R.sun.light.linear();
+        l.sourceRadius = glm::radians(R.sun.angularRadiusDeg);
+        l.castsRtShadow = R.sun.shadow;
+        l.shadowMap = slot(R.sun.shadow, R.sun.position);
+        litLights.push_back(l);
+    }
+    for (const RigSpot& s : R.floodlights) {
+        if (!s.enabled || litLights.size() >= render::Lighting::kMaxLights) continue;
+        render::LocalLight l;
+        l.type = render::LocalLight::Type::Spot;
+        l.position = s.position;
+        const glm::vec3 axis = s.aim - s.position;
+        l.direction = glm::length(axis) > 0 ? glm::normalize(axis) : glm::vec3(0, -1, 0);
+        l.color = s.light.linear();
+        l.range = s.range;
+        l.outerCos = std::cos(glm::radians(s.coneDeg));
+        l.innerCos = std::cos(glm::radians(std::min(s.innerDeg, s.coneDeg)));
+        l.sourceRadius = s.radius;
+        l.castsRtShadow = s.shadow;
+        l.shadowMap = slot(s.shadow, s.position);
+        litLights.push_back(l);
     }
 }
 
@@ -411,7 +504,7 @@ void MatchScene::Impl::loadStadium() {
                 MeshId mesh = r.createMesh(part.mesh, std::format("{}#{}#{}", rel, ni, part.material));
                 Material mm = materialFor(tex, img ? &*img : nullptr);
                 mm.doubleSided = true; // the THRASH cull state (setstate 2) is not enabled for the bowl
-                ((glow && glowOut) ? *glowOut : statics).push_back({mesh, mm, xf, 0});
+                addStatic({mesh, mm, xf, 0}, trimTag(mat.texture), m.nodes[ni].name, glow && glowOut);
             }
         }
         return m;
@@ -502,7 +595,8 @@ void MatchScene::Impl::loadProps() {
             Material mm{shadowTex ? netShadowTex : misc.contains(tag) ? misc.at(tag) : white, render::Blend::Alpha};
             mm.alphaCutoff = kAlphaTest;
             mm.doubleSided = true;
-            statics.push_back({r.createMesh(part.mesh, std::format("{}#{}#{:08x}", key, part.material, rgba)), mm, xf, 0});
+            mm.lit = !shadowTex; // planar shadow decal: its colour is final
+            addStatic({r.createMesh(part.mesh, std::format("{}#{}#{:08x}", key, part.material, rgba)), mm, xf, 0}, tag, key.substr(0, key.find('.')));
         }
     };
     const std::uint32_t shadowCol = argbToRgba(rp.u32(0x1C));
@@ -537,8 +631,10 @@ void MatchScene::Impl::loadProps() {
                     for (auto& v : part.mesh.vertices) v.rgba = shadowCol;
                     Material sm{white, render::Blend::Alpha};
                     sm.doubleSided = true;
-                    statics.push_back({r.createMesh(part.mesh, std::format("cflag.shadow#{}#{:08x}", part.material, shadowCol)), sm,
-                                       shadowMatrix(glm::vec3(pos.x, 0, pos.z), l, 0.3f) * xf, 0});
+                    sm.lit = false; // planar shadow decal
+                    addStatic({r.createMesh(part.mesh, std::format("cflag.shadow#{}#{:08x}", part.material, shadowCol)), sm,
+                               shadowMatrix(glm::vec3(pos.x, 0, pos.z), l, 0.3f) * xf, 0},
+                              "", "shadow");
                 }
             }
     }
@@ -615,6 +711,7 @@ void MatchScene::Impl::drawAim(const AimView& av, glm::vec2 ball, int which) {
             if (wt.vertex < pos.size())
                 pos[wt.vertex] += wt.percent / 100.0f * apply(glm::vec3(wt.position[0], wt.position[1], wt.position[2]) * 100.0f, jw[k]);
     Material m{white, render::Blend::Alpha};
+    m.lit = false; // HUD aid
     m.doubleSided = true;
     m.alphaCutoff = kAlphaTest;
     std::uint32_t rgba = 0xFFFFFFFFu; // 3darrow: white material (0x420560) x texture arro
@@ -910,6 +1007,14 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
 
     // The pose carries the placement yaw (Pose_sample turns slot 0 by the instance angle).
     glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(p.pos.x, 0, p.pos.z)) * glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale));
+    glm::mat4 prevModel(0.0f); // lit frames: last frame's placement and palette (motion vectors)
+    if (litFrame) {
+        const auto s = std::size_t(slot);
+        const bool keep = keepHistory(lastSeen[s]);
+        prevJoints.insert(prevJoints.end(), keep ? lastPal[s].begin() : pal.begin(), keep ? lastPal[s].end() : pal.end());
+        prevModel = keep ? glm::translate(glm::mat4(1.0f), glm::vec3(lastPos[s].x, 0, lastPos[s].z)) * glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale)) : model;
+        lastPal[s] = pal, lastPos[s] = p.pos, lastSeen[s] = frameNo;
+    }
 
     // Textures.
     const Dress dress = dressOf(p, slot);
@@ -942,7 +1047,11 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
             TextureId t = pm.type == 0 ? dark : it != tex.end() ? it->second : white;
             Material m{t};
             m.alphaCutoff = kAlphaTest;
-            render::DrawItem d{mesh, m, model, jointBase};
+            if (litFrame) {
+                const Material& look = playerLook[std::size_t(lod)][mat];
+                m.roughness = look.roughness, m.specular = look.specular, m.emissive = look.emissive, m.lit = look.lit;
+            }
+            render::DrawItem d{.mesh = mesh, .material = m, .model = model, .prevModel = prevModel, .jointOffset = jointBase};
             d.lightBlend = blend;
             d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
             d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
@@ -976,6 +1085,7 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
     if ((sc >> 24) == 0) return;
     Material sm{white, render::Blend::Alpha};
     sm.doubleSided = true;
+    sm.lit = false; // planar shadow decals
     if (S <= 1) {
         // Level 0 (Shadow_drawQuad 0x414EF8): the upright world-aligned rectangle x +-80, y -10..600 (render
         // units) sheared onto the ground by the light (Shadow_buildProjMatrix 0x4147F0), texture lshd, white.
@@ -988,6 +1098,7 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
         const std::string tag = S == 0 ? "lshd" : "mshd";
         Material qm{misc.at(tag), render::Blend::Alpha};
         qm.doubleSided = true;
+        qm.lit = false;
         const glm::vec2 sz = miscSize.at(tag);
         const glm::vec4 uv{0.5f / sz.x, 0.5f / sz.y, (sz.x - 0.5f) / sz.x, (sz.y - 0.5f) / sz.y}; // shape record 0x41F4A0
         std::array<glm::vec2, 2> feet{}; // xz, LFoot (0x57C0FC) and RFoot (0x57C100) of the pose (0x415149..0x4151E5)
@@ -1036,7 +1147,7 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
         glm::mat4 sh = shadowMatrix(p.pos, l, 0.4f) * model;
         auto add = [&](const std::vector<std::pair<std::uint32_t, MeshId>>& ps) {
             for (auto [mat, mesh] : ps) {
-                render::DrawItem d{mesh, sm, sh, jointBase};
+                render::DrawItem d{.mesh = mesh, .material = sm, .model = sh, .jointOffset = jointBase};
                 draws.push_back(d);
             }
         };
@@ -1058,7 +1169,13 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
     std::uint32_t col = argbToRgba(rp.lerp(0x24, brightness({b.pos.x, b.pos.z})));
     if (shadowCount) { // enhanced: an invisible sphere casts a real shadow (follows the ball's height and the lights)
         Material sm{white};
-        render::DrawItem d{ballSphere, sm, glm::scale(glm::translate(glm::mat4(1.0f), b.pos + glm::vec3(0, lift, 0)), glm::vec3(half * 0.8f))};
+        const glm::vec3 c = b.pos + glm::vec3(0, lift, 0);
+        render::DrawItem d{.mesh = ballSphere, .material = sm, .model = glm::scale(glm::translate(glm::mat4(1.0f), c), glm::vec3(half * 0.8f))};
+        if (litFrame) {
+            const glm::vec3 pc = keepHistory(lastBallSeen) ? lastBall : c;
+            d.prevModel = glm::scale(glm::translate(glm::mat4(1.0f), pc), glm::vec3(half * 0.8f));
+            lastBall = c, lastBallSeen = frameNo;
+        }
         d.shadow = render::DrawItem::kCastShadow | render::DrawItem::kShadowOnly;
         draws.push_back(d);
     } else {
@@ -1072,12 +1189,14 @@ void MatchScene::Impl::drawBall(const BallView& b, const render::Camera& cam, in
         c.y = 0.5f;
         Material shm{misc.at("bsha"), render::Blend::Alpha};
         shm.doubleSided = true;
+        shm.lit = false; // planar shadow decal
         world.quad(shm, {c + glm::vec3(-half, 0, half), c + glm::vec3(-half, 0, -half), c + glm::vec3(half, 0, -half), c + glm::vec3(half, 0, half)},
                    {0, 0, 1, 1}, argbToRgba(rp.u32(0x40)));
     }
     Material bm{ball[fr & 0x0F], render::Blend::Alpha};
     bm.alphaCutoff = kAlphaTest;
     bm.doubleSided = true;
+    if (litFrame) bm.roughness = ballLook.roughness, bm.specular = ballLook.specular, bm.emissive = ballLook.emissive, bm.lit = ballLook.lit;
     world.billboard(bm, b.pos + glm::vec3(0, lift, 0), {half, half}, right, up, uv, col);
 }
 
@@ -1130,6 +1249,7 @@ void MatchScene::Impl::drawLinesEnhanced(const render::Camera& cam) {
     Material m{white, render::Blend::Alpha};
     m.doubleSided = true;
     m.receiveShadow = true;
+    if (litFrame) m.roughness = linesLook.roughness, m.specular = linesLook.specular, m.emissive = linesLook.emissive, m.lit = linesLook.lit;
     const render::RenderSettings& rs = r.settings();
     const float aspect = rs.aspect == render::Aspect::Widescreen ? std::max(viewAspect, 4.0f / 3.0f) : 4.0f / 3.0f;
     const glm::mat4 vp = cam.projection(aspect) * cam.view();
@@ -1249,6 +1369,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         Material m{misc.at(tag), render::Blend::Alpha};
         m.doubleSided = true;
         m.receiveShadow = true;
+        m.lit = false; // HUD marker
         const glm::vec2 sz = miscSize.at(tag);
         auto at = [&](glm::vec2 d) { return glm::vec3(p.x + d.x, 0, p.z + d.y); };
         world.quad(m, {at(o[0]), at(o[1]), at(o[2]), at(o[3])}, {0.5f / sz.x, 0.5f / sz.y, (sz.x - 0.5f) / sz.x, (sz.y - 0.5f) / sz.y}, argbToRgba(argb));
@@ -1417,6 +1538,9 @@ MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSet
     m.loadHud();
     m.loadWeather();
     m.setupShadows();
+    m.staticBase.clear(), m.glowBase.clear();
+    for (const auto& d : m.statics) m.staticBase.push_back(d.material);
+    for (const auto& d : m.glows) m.glowBase.push_back(d.material);
 }
 
 MatchScene::~MatchScene() = default;
@@ -1445,15 +1569,28 @@ void MatchScene::prewarm(const MatchSnapshot& s) {
 
 void MatchScene::setFrameMs(int ms) { impl_->weatherFx.setFrameMs(ms); }
 void MatchScene::setViewAspect(float aspect) { impl_->viewAspect = aspect; }
+void MatchScene::markCut() { impl_->cut = true; }
 
 const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw) {
     Impl& m = *impl_;
+    ++m.frameNo;
+    m.litFrame = enhanced && m.r.settings().mode == render::PresentMode::Enhanced;
+    m.prevJoints.clear();
+    if (m.litFrame) {
+        if (!m.rig) m.rig.emplace(m.setup.pitch, m.night), m.restyle();
+        else if (m.rig->poll()) m.restyle(); // hot reload: at most one stat per second
+        // A camera jump (cut-scene shot change, replay switch the caller did not mark) invalidates history too.
+        const glm::vec3 f0 = glm::normalize(m.lastCam.target - m.lastCam.eye), f1 = glm::normalize(cam.target - cam.eye);
+        if (m.lastLitFrame + 1 != m.frameNo || glm::length(cam.eye - m.lastCam.eye) > 400.0f || !(glm::dot(f0, f1) > std::cos(glm::radians(30.0f))))
+            m.cut = true;
+    }
     m.draws = m.statics;
     m.joints.clear();
     m.world.clear();
     m.background.clear();
     m.ui.clear();
-    m.shadowCount = enhanced && m.r.settings().mode == render::PresentMode::Enhanced && m.r.settings().shadows ? m.lights.size() : 0;
+    if (m.litFrame) m.setupLighting(); // shadow maps (enhanced only) follow the rig's lights
+    else m.shadowCount = 0;
     if (m.shadowCount) m.fitShadows(cam);
     const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f); // 640x480 reference
 
@@ -1470,6 +1607,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         glm::vec3 base = glm::vec3(cam.eye.x, 0, cam.eye.z) + flat * dist;
         Material sky{m.white};
         sky.doubleSided = true;
+        sky.lit = false;
         std::uint32_t top = argbToRgba(m.rp.u32(0xE0)), hor = argbToRgba(m.rp.u32(0xE4));
         glm::vec3 up(0, topY, 0);
         m.background.quad(sky, {base - side * wide + up, base - side * wide, base + side * wide, base + side * wide + up}, {0, 0, 1, 1}, {top, hor, hor, top});
@@ -1522,6 +1660,20 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     m.frame = {cam, m.draws, &m.ui, argbVec(m.rp.u32(0xE8)), m.joints, &m.world, fog, &m.background,
                std::span<const render::ShadowLight>(m.shadowLights.data(), m.shadowCount)};
     m.frame.clearColor.a = 1;
+    if (m.litFrame) {
+        const LightingRig& R = m.rig->rig();
+        render::Lighting& L = m.frame.lighting;
+        L.enabled = true;
+        L.lights = m.litLights;
+        L.skyColor = R.sky, L.groundColor = R.ground;
+        L.ambientIntensity = R.ambientIntensity, L.bakedLightMix = R.bakedLightMix, L.giIntensity = R.giIntensity;
+        m.frame.post = R.post;
+        m.frame.post.dofFocus = 0;
+        m.frame.prevJoints = m.prevJoints;
+        m.frame.cameraCut = m.cut;
+        m.cut = false;
+        m.lastCam = cam, m.lastLitFrame = m.frameNo;
+    }
     return m.frame;
 }
 

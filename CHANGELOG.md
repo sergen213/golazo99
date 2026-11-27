@@ -2,6 +2,18 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## Unreleased
+
+### Added
+- **Editable lighting rigs** for the enhanced lit pipeline: one INI file per weather and time of day
+  (`share/fifa99-native/lighting/*.ini`; copies in `~/.config/fifa99-native/lighting/` win and reload live
+  while a match runs). Sun, floodlights, ambient, post-processing look and per-material tweaks; see
+  docs/LIGHTING.md. Every match mesh gets smooth normals (players per joint, so they follow the animation).
+
+### Fixed
+- Players and their planar shadows were skinned with the first player's skeleton after the renderer
+  contract change (positional `DrawItem` initialisers shifted by the new `prevModel` field).
+
 ## 0.3.6 — 2026-11-27
 
 ### Fixed

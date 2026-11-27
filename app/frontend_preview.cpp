@@ -185,7 +185,7 @@ void PlayerPreviewRenderer::draw(render::Renderer& r, const ui::PlayerPreview& p
             auto it = tex.find(trimTag(pm.texture));
             render::Material mm{pm.type == 0 ? m.dark : it != tex.end() ? it->second : m.white};
             mm.alphaCutoff = 0.5f / 255.0f;
-            render::DrawItem d{mesh, mm, world, 0};
+            render::DrawItem d{.mesh = mesh, .material = mm, .model = world};
             d.lightBlend = blend;
             draws.push_back(d);
         }
