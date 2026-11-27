@@ -36,6 +36,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.4.0" date="2026-11-27">
+      <description><p>New enhanced match renderer: editable lighting per weather and time of day (sun, floodlights, ambient, look), smooth-shaded players, ambient occlusion and contact shadows, ray-traced soft shadows and bounce lighting, TAA or AMD FSR 3.1 upscaling with frame generation, auto exposure, bloom, depth of field in replays, motion blur, AgX tone mapping, film grain, HDR10 output, and a real 3D ball.</p></description>
+    </release>
     <release version="0.3.6" date="2026-11-27">
       <description><p>The referee now holds the yellow or red card in his hand when he books a player, live and in replays.</p></description>
     </release>

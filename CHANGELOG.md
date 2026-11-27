@@ -2,7 +2,7 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
-## Unreleased
+## 0.4.0 — 2026-11-27
 
 ### Added
 - **Editable lighting rigs** for the enhanced lit pipeline: one INI file per weather and time of day
@@ -26,11 +26,15 @@ All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMa
   bloom, depth of field in replays and cut-scenes (focused on the featured player or the ball), McGuire motion
   blur, AgX / ACES / Reinhard tone mapping, grading (tint, contrast, saturation), vignette, film grain and
   chromatic aberration, each with its settings toggle; **HDR10 output** (ST.2084 swapchain with HDR metadata,
-  menus at the paper-white level) on displays that offer it. Rig key `dof_aperture` now defaults to 1.
+  menus at the paper-white level) on displays that offer it. Rig key `dof_aperture` (default 0.5).
 
-### Fixed
-- Players and their planar shadows were skinned with the first player's skeleton after the renderer
-  contract change (positional `DrawItem` initialisers shifted by the new `prevModel` field).
+### Changed
+- Enhanced matches render through the new lit pipeline: anti-aliasing there is TAA / FSR instead of MSAA
+  (MSAA and FXAA still apply to the front end), and stadium textures whose alpha is a cutout are drawn
+  alpha-tested so the stands receive AO, ray-traced shadows and bounce light.
+- New launcher group "Match lighting and effects (enhanced)" and `--gfx KEY=VALUE` for every new setting;
+  ray-tracing options are greyed out on GPUs without Vulkan ray query. Frame generation is off while HDR10
+  output is active.
 
 ## 0.3.6 — 2026-11-27
 

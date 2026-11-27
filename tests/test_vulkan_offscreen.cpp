@@ -241,6 +241,10 @@ int main() {
         f.lighting.lights = {&sun, 1};
         f.lighting.skyColor = f.lighting.groundColor = glm::vec3(0.05f);
         auto lum = [](std::array<int, 4> c) { return c[0] + c[1] + c[2]; };
+        // Bloom spill from the moving highlight and metered exposure would shift the unlit quad between renders.
+        RenderSettings post = t.r->settings();
+        post.bloom = false, post.autoExposure = false;
+        t.r->setSettings(post);
         Image img = t.r->renderOffscreen(f, 640, 480);
         auto at = [&](glm::vec3 p) { glm::ivec2 q = project(ls.cam, p, img.width, img.height); return pixel(img, q.x, q.y); };
         for (float cx : {-2.5f, 2.5f}) {

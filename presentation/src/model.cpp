@@ -60,14 +60,14 @@ glm::vec3 v3(const Vec3& v) { return {v[0], v[1], v[2]}; }
 
 // Smooth normals over all `parts` together (normals do not break at material seams); `pos` holds every
 // vertex position, part after part.
-std::vector<glm::vec3> partNormals(const std::vector<ModelPart>& parts, std::span<const glm::vec3> pos, bool clockwise) {
+std::vector<glm::vec3> partNormals(const std::vector<ModelPart>& parts, std::span<const glm::vec3> pos, bool clockwise, float creaseDeg = 60.0f) {
     std::vector<std::uint32_t> tris;
     std::uint32_t base = 0;
     for (const ModelPart& p : parts) {
         for (std::uint32_t i : p.mesh.indices) tris.push_back(base + i);
         base += std::uint32_t(p.mesh.vertices.size());
     }
-    return smoothNormals(pos, tris, clockwise);
+    return smoothNormals(pos, tris, clockwise, creaseDeg);
 }
 
 } // namespace
@@ -157,7 +157,9 @@ std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& ri
             base += p.mesh.vertices.size();
         }
     }
-    const std::vector<glm::vec3> nrm = partNormals(parts, pos, volume < 0);
+    // No crease on bodies: the low-poly limbs and kits fold by more than 60 degrees between neighbouring faces, and
+    // hard edges there shade single triangles as dark facets; cloth and skin have no intended hard edges.
+    const std::vector<glm::vec3> nrm = partNormals(parts, pos, volume < 0, 180.0f);
     std::size_t k = 0;
     for (ModelPart& p : parts)
         for (std::size_t v = 0; v < p.mesh.skin.size(); ++v, ++k) {

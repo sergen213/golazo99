@@ -53,6 +53,7 @@ Bundled libraries and their licences (all compatible with it):
   Source code: https://www.libsdl.org, https://openal-soft.org, https://libarchive.org,
   https://www.openssl.org, https://download.qt.io/official_releases/qt/, https://ffmpeg.org/download.html
   (and the distribution's source packages for the exact builds).
+Statically linked into fifa99: AMD FidelityFX SDK 1.1.4 / FSR 3.1.4 (MIT; share/licenses/fifa99-native/FidelityFX-SDK/LICENSE.txt).
 No FIFA 99 game data, executable, logo or other Electronic Arts material is included.
 EOF
 }

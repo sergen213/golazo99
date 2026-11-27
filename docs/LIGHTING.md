@@ -94,7 +94,7 @@ The look of the picture; the effects themselves are switched in the settings.
 | `tint` | colour balance multiplier | `1, 1, 1` |
 | `vignette`, `film_grain`, `chromatic_aberration` | strengths when enabled in the settings | `0.25`, `0.04`, `0.002` |
 | `motion_blur` | shutter fraction when enabled | `0.5` |
-| `dof_aperture` | depth-of-field strength in replays and cut-scenes (0 = off; blur grows with narrower camera FOV) | `1` |
+| `dof_aperture` | depth-of-field strength in replays and cut-scenes (0 = off; blur grows with narrower camera FOV) | `0.5` |
 
 ### `[material.<name>]`
 

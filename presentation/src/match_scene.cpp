@@ -27,6 +27,7 @@
 #include <numeric>
 #include <stdexcept>
 #include <unordered_map>
+#include <unordered_set>
 
 namespace f99::presentation {
 
@@ -273,10 +274,18 @@ struct MatchScene::Impl {
     Impl(render::Renderer& rr, const GameData& d, const MatchSetup& s) : r(rr), data(d), setup(s) {}
 
     TextureId texture(const Image& img, render::Wrap wrap, const std::string& key) { return r.createTexture(img, wrap, key); }
+    // Lit frames draw these alpha-blended textures alpha-tested and opaque instead (restyle): their alpha is a cutout
+    // with soft edges (crowds, stand structure), and opaque surfaces get AO, RT shadows and GI from the G-buffer.
+    std::unordered_set<TextureId> litCutout;
     Material materialFor(TextureId t, const Image* img) {
         Material m{t};
         m.alphaCutoff = kAlphaTest;
-        if (img && alphaKind(*img) == Alpha::Blend) m.blend = render::Blend::Alpha;
+        if (img && alphaKind(*img) == Alpha::Blend) {
+            m.blend = render::Blend::Alpha;
+            std::size_t partial = 0;
+            for (std::size_t i = 3; i < img->rgba.size(); i += 4) partial += img->rgba[i] != 0 && img->rgba[i] != 255;
+            if (partial * 10 < img->rgba.size() / 4) litCutout.insert(t); // under 10 % translucent texels
+        }
         return m;
     }
 
@@ -398,6 +407,8 @@ void MatchScene::Impl::restyle() {
     const LightingRig& R = rig->rig();
     for (std::size_t i = 0; i < statics.size(); ++i) {
         statics[i].material = staticBase[i];
+        if (Material& m = statics[i].material; m.blend == render::Blend::Alpha && litCutout.contains(m.texture))
+            m.blend = render::Blend::Opaque, m.alphaCutoff = 0.5f;
         applyMaterial(R, staticTag[i][0], staticTag[i][1], statics[i].material);
     }
     for (std::size_t i = 0; i < glows.size(); ++i) {

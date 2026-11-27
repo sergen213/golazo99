@@ -135,6 +135,11 @@ void testNormals() {
     for (std::size_t i = 0; i < cw.size(); i += 3) std::swap(cw[i + 1], cw[i + 2]);
     auto ncw = smoothNormals(v, cw, true, 100.0f);
     for (std::size_t i = 0; i < v.size(); ++i) CHECK(near(ncw[i], n[i]));
+    // Mixed winding (single triangles flipped, as in the 1998 meshes drawn without culling): still the same normals.
+    std::vector<std::uint32_t> mixed = t;
+    for (std::size_t f : {1u, 4u, 9u}) std::swap(mixed[3 * f + 1], mixed[3 * f + 2]);
+    auto nmix = smoothNormals(v, mixed, false, 100.0f);
+    for (std::size_t i = 0; i < v.size(); ++i) CHECK(near(nmix[i], n[i]));
 
     // Subdivided octahedron sphere (shared vertices, ~20-degree folds): smooth, n ~ position.
     std::vector<glm::vec3> sv{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}};

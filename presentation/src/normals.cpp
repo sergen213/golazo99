@@ -44,6 +44,56 @@ std::vector<glm::vec3> smoothNormals(std::span<const glm::vec3> pos, std::span<c
     std::unordered_map<PosKey, std::uint32_t, PosHash> groupOf;
     std::vector<std::uint32_t> group(pos.size());
     for (std::size_t v = 0; v < pos.size(); ++v) group[v] = groupOf.try_emplace(keyOf(pos[v]), std::uint32_t(groupOf.size())).first->second;
+    // Consistent orientation: the 1998 meshes (drawn without culling) mix the winding of single triangles, whose
+    // flipped normals would stay alone past the crease test and shade as dark facets. Walk each edge-connected
+    // component so neighbours cross their shared edge in opposite directions, then keep the orientation most of the
+    // component's area already had (the `clockwise` convention decides the outside, as before).
+    {
+        std::unordered_map<std::uint64_t, std::vector<std::uint32_t>> edgeTris; // undirected welded edge -> faces
+        auto edgeKey = [](std::uint32_t a, std::uint32_t b) { return a < b ? std::uint64_t(a) << 32 | b : std::uint64_t(b) << 32 | a; };
+        auto g = [&](std::size_t t, int k) { return group[tris[3 * t + k]]; };
+        for (std::size_t t = 0; t < nt; ++t)
+            if (glm::dot(fn[t], fn[t]) > 0)
+                for (int k = 0; k < 3; ++k) edgeTris[edgeKey(g(t, k), g(t, (k + 1) % 3))].push_back(std::uint32_t(t));
+        // Does face t traverse edge (a, b) from a to b?
+        auto forward = [&](std::size_t t, std::uint32_t a, std::uint32_t b) {
+            for (int k = 0; k < 3; ++k)
+                if (g(t, k) == a && g(t, (k + 1) % 3) == b) return true;
+            return false;
+        };
+        std::vector<std::int8_t> flip(nt, -1); // -1 unvisited, 0 keep, 1 flip
+        std::vector<std::uint32_t> component, stack;
+        for (std::size_t seed = 0; seed < nt; ++seed) {
+            if (flip[seed] >= 0 || !(glm::dot(fn[seed], fn[seed]) > 0)) continue;
+            component.clear(), stack.assign(1, std::uint32_t(seed)), flip[seed] = 0;
+            while (!stack.empty()) {
+                const std::uint32_t t = stack.back();
+                stack.pop_back(), component.push_back(t);
+                for (int k = 0; k < 3; ++k) {
+                    const std::uint32_t a = g(t, k), b = g(t, (k + 1) % 3);
+                    // Only across manifold edges: at junctions of 3+ faces (double-sided cards, parts touching)
+                    // the faces need not continue each other's surface.
+                    const auto& es = edgeTris[edgeKey(a, b)];
+                    if (es.size() != 2) continue;
+                    const std::uint32_t u = es[0] == t ? es[1] : es[0];
+                    if (flip[u] >= 0) continue;
+                    const std::uint32_t c = g(t, (k + 2) % 3);
+                    if (g(u, 0) == c || g(u, 1) == c || g(u, 2) == c) continue; // the same triangle twice (double-sided)
+                    const bool tf = forward(t, a, b) != bool(flip[t]); // direction after t's flip
+                    flip[u] = forward(u, a, b) == tf ? 1 : 0;          // same direction = opposite winding
+                    stack.push_back(u);
+                }
+            }
+            float kept = 0, flipped = 0;
+            for (std::uint32_t t : component) {
+                const glm::vec3 a = pos[tris[3 * t]], b = pos[tris[3 * t + 1]], c = pos[tris[3 * t + 2]];
+                (flip[t] ? flipped : kept) += glm::length(glm::cross(b - a, c - a));
+            }
+            const bool invert = flipped > kept;
+            for (std::uint32_t t : component)
+                if (bool(flip[t]) != invert) fn[t] = -fn[t];
+        }
+    }
     std::vector<std::uint32_t> start(groupOf.size() + 1, 0), inc(tris.size());
     for (std::size_t i = 0; i < tris.size(); ++i) ++start[group[tris[i]] + 1];
     for (std::size_t g = 0; g < groupOf.size(); ++g) start[g + 1] += start[g];
