@@ -82,33 +82,48 @@ int main() {
     for (std::size_t i = 0; i < first[2].pos.size(); ++i) drop = std::max(drop, first[2].rest.pos[i].y - first[2].pos[i].y);
     std::printf("flag drop %.1f units\n", drop);
     CHECK(drop > 2);
-    {
-        // A shot into the net (25 m/s at mid height, the simulation stopping it at the back) bulges the back sheet.
+    for (int roof = 0; roof < 2; ++roof) {
+        // A 25 m/s shot into the back net at mid height, then one rising into the roof; the simulation stops the ball
+        // dead at the net surface. The cloth is carried on into a pocket well past the ball, is never left behind
+        // the ball, is calm again two seconds after the ball is gone, and a reset hangs it exactly as before.
         PhysicsWorld g;
         g.addGoal(ns, glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, L)));
-        glm::vec3 b(0, 60, L - 100);
-        const glm::vec3 aim(0, 60, L + 108); // back sheet at mid height
+        const glm::vec3 aim = roof ? glm::vec3(0, 148, L + 40) : glm::vec3(0, 60, L + 106), dir = roof ? glm::normalize(glm::vec3(0, 130, 190)) : glm::vec3(0, 0, 1);
+        const glm::vec3 from = aim - dir * (26.0f * 9), away(0, PhysicsWorld::kBallRadius, 0);
+        glm::vec3 b = from;
         g.trackBall(b, false, 0, 0, true);
         g.reset(90);
         const auto rest = g.cloths()[0].pos;
-        std::size_t hit = 0;
-        for (std::size_t i = 0; i < rest.size(); ++i)
-            if (glm::length(rest[i] - aim) < glm::length(rest[hit] - aim)) hit = i;
-        float bulge = 0;
-        for (int f = 0; f < 30; ++f) {
-            if (b.z < L + 105) b.z += 26;
+        auto last = rest;
+        float pocket = 0, behind = 0, speed = 0;
+        for (int f = 0; f < 160; ++f) {
+            if (f < 9) b += dir * 26.0f;
+            if (f == 40) b = away; // out of the net (a jump: teleported)
             g.trackBall(b, false, 0, g.stepTime(1.0f / 60), false);
             g.step(1.0f / 60);
-            bulge = std::max(bulge, g.cloths()[0].pos[hit].z - rest[hit].z);
+            speed = 0;
+            for (std::size_t i = 0; i < rest.size(); ++i) {
+                const glm::vec3 p = g.cloths()[0].pos[i], d = p - b;
+                pocket = std::max(pocket, glm::dot(p - rest[i], dir));
+                // Left behind: inside the ball, or in its shadow on the side it came from.
+                const float along = glm::dot(d, dir), aside = glm::length(d - dir * along);
+                if (f < 40 && aside < PhysicsWorld::kBallRadius && along > -40)
+                    behind = std::max(behind, std::sqrt(PhysicsWorld::kBallRadius * PhysicsWorld::kBallRadius - aside * aside) - along);
+                speed = std::max(speed, glm::length(p - last[i]) * 60);
+            }
+            last = g.cloths()[0].pos;
         }
-        std::printf("net bulge %.1f units\n", bulge);
-        CHECK(bulge > 15);
+        std::printf("%s shot: pocket %.1f units, cloth behind the ball %.2f, %.1f units/s two seconds after\n", roof ? "roof" : "back", pocket, behind, speed);
+        CHECK(pocket > (roof ? 20 : 45) && behind < 0.5f && speed < 15);
+        g.trackBall(from, false, 0, 0, true);
+        g.reset(90);
+        for (std::size_t i = 0; i < rest.size(); ++i) CHECK(g.cloths()[0].pos[i] == rest[i]);
     }
 
     {
-        // A keeper sliding along the goal line towards the side net: lying (a dive) his head goes 25 units through the
-        // net's plane and carries the cloth out; upright with the same feet he stays 80 units short of it and the net
-        // hangs as if nobody were there.
+        // A keeper sliding along the goal line towards the side net: lying (a dive) his head goes 23 units through the
+        // net's plane and takes the panel with it all the way; upright with the same feet he stays 80 units short of
+        // it and the net hangs as if nobody were there.
         std::vector<glm::vec3> net3[3]; // nobody, upright, dive
         for (int k = 0; k < 3; ++k) {
             PhysicsWorld g;
@@ -126,13 +141,15 @@ int main() {
             }
             net3[k] = g.cloths()[0].pos;
         }
-        float out = 0, upright = 0;
+        const float tip = ns.halfWidth - 180 + 90 + 105 + 8; // feet + head axis end + head radius
+        float panel = 0, upright = 0;
         for (std::size_t i = 0; i < net3[0].size(); ++i) {
             upright = std::max(upright, glm::length(net3[1][i] - net3[0][i]));
-            if (glm::length(net3[0][i] - glm::vec3(ns.halfWidth, 40, L + 50)) < 30) out = std::max(out, net3[2][i].x - net3[0][i].x);
+            if (glm::length(glm::vec2(net3[0][i].y - 40, net3[0][i].z - (L + 50))) < 14 && net3[0][i].x > 200) panel = std::max(panel, net3[2][i].x);
         }
-        std::printf("side net pushed out %.1f units by a dive, moved %.3f by an upright keeper\n", out, upright);
-        CHECK(out > 5 && upright < 0.01f);
+        std::printf("dive: head tip %.1f units past the side net's plane, the panel there %.1f; moved %.3f by an upright keeper\n", tip - ns.halfWidth,
+                    panel - ns.halfWidth, upright);
+        CHECK(panel > tip - 1 && upright < 0.01f);
     }
     {
         // A ball flying through a standing player: at shin height (the legs' layer) it keeps exactly the spin it has
@@ -250,6 +267,28 @@ int main() {
     const glm::vec3 punt = w.ballAngularVelocity();
     std::printf("punt spin %.2f %.2f %.2f (want 0 0 -50)\n", punt.x, punt.y, punt.z);
     CHECK(std::abs(punt.z + 50) < 2.5f && std::abs(punt.x) < 2.5f);
+
+    // Given the simulation's spin (Jolt gameplay physics) the ball turns by it: a ground pass along +x about -z at
+    // any rate, a curled shot about the vertical with the curl's sign and at most 50 rad/s in the air (the axis kept),
+    // a held ball still not at all.
+    {
+        const auto fly = [&](glm::vec3 at, glm::vec3 step, bool held, glm::vec3 spin) {
+            w.trackBall(at, held, 0, 0, true);
+            for (int i = 0; i < 5; ++i) {
+                at += step;
+                w.trackBall(at, held, 0, w.stepTime(1.0f / 60), false, &spin);
+                w.step(1.0f / 60);
+            }
+            return w.ballAngularVelocity();
+        };
+        const glm::vec3 ground = fly({0, PhysicsWorld::kBallRadius, 0}, {6, 0, 0}, false, {0, 0, -72});
+        const glm::vec3 curled = fly({0, 60, 0}, {0, 0, 20}, false, {30, -80, 0}), other = fly({0, 60, 0}, {0, 0, 20}, false, {30, 80, 0});
+        std::printf("simulation spin: ground %.2f %.2f %.2f, curled %.2f %.2f %.2f\n", ground.x, ground.y, ground.z, curled.x, curled.y, curled.z);
+        CHECK(glm::length(ground - glm::vec3(0, 0, -72)) < 0.5f);
+        CHECK(std::abs(glm::length(curled) - 50) < 0.5f && glm::length(glm::normalize(curled) - glm::normalize(glm::vec3(30, -80, 0))) < 0.01f);
+        CHECK(curled.y < 0 && other.y > 0);
+        CHECK(glm::length(fly({0, 60, 0}, {0, 0, 3}, true, {30, -80, 0})) < 1e-4f);
+    }
 
     // A reset from a different state reproduces the first settled state exactly.
     w.setClock(10);

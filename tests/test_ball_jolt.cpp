@@ -137,6 +137,13 @@ int main() {
         CHECK(firstFlag(drop, kEntGround) > 0 && d.ball.bounceCount > 0 && d.ball.landingFrame > 0);
     }
 
+    // Curl: the spin about the vertical has the sign of the bend (omega x velocity: +y and +z bend to +x).
+    for (const Fixed spin : {6000, -6000}) {
+        World w = base;
+        const Traj t = kick(w, {0, 10 * U, 0}, {0, 0x30000, 20 * U}, spin);
+        CHECK(t.omega[0].y != 0 && (t.omega[0].y > 0) == (spin > 0) && (t.ring[30].pos.x > 0) == (spin > 0));
+    }
+
     // Spin: topspin skids on after the bounce, backspin bites.
     {
         const Fixed rollRate = 5 * U / 5; // v / r: rolling spin of the 5 unit/frame ball (radius 5)

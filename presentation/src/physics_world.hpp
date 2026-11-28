@@ -15,6 +15,7 @@
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
+#include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -110,6 +111,10 @@ public:
         ClothMesh rest; // world-space rest shape
         std::vector<glm::vec3> pos, normal;
         float wind = 0; // aerodynamic drag scale
+        JPH::Ref<JPH::SoftBodySharedSettings> edges; // this cloth's own constraints
+        std::vector<float> compliance;               // per edge constraint, as built
+        bool soft = false;                           // some edges are eased for a shot's pocket
+        float damping = 0, stirred = 0;              // linear damping at rest; seconds left of the heavier one after a push
     };
     // Goal at `xf` (rigid, scene units): posts and crossbar statics plus the net cloth. Returns the cloth index.
     std::size_t addGoal(const NetShape& s, const glm::mat4& xf);
@@ -127,8 +132,10 @@ public:
     // players change its spin; touching the ground it rolls without slipping; a kick, header or throw in the air
     // gives it the matching forward roll). Held by a goalkeeper (`held`) it is
     // kinematic and keeps its orientation relative to his facing `keeperYaw` (radians about +y): no spin.
-    // `snap` (or a jump) teleports it without changing the orientation.
-    void trackBall(glm::vec3 centre, bool held, float keeperYaw, float dt, bool snap);
+    // `snap` (or a jump) teleports it without changing the orientation. `spin` (rad/s, world axes): the angular
+    // velocity the simulation's own ball physics has for it; a free ball then turns exactly so (in the air at most
+    // 50 rad/s, the axis kept) instead of by the rules above.
+    void trackBall(glm::vec3 centre, bool held, float keeperYaw, float dt, bool snap, const glm::vec3* spin = nullptr);
     [[nodiscard]] glm::quat ballRotation() const;
     [[nodiscard]] glm::vec3 ballAngularVelocity() const; // rad/s
     static constexpr float kBallRadius = 6; // scene units: the enhanced ball's drawn size at mid range
@@ -166,17 +173,23 @@ private:
     bool ballHeld_ = false;
     glm::quat heldRel_{1, 0, 0, 0}; // ball orientation in the keeper's yaw frame while held
     JPH::Vec3 ballVel_ = JPH::Vec3::sZero(); // last velocity imposed by trackBall (m/s)
+    // The ball's momentum for the cloth: a point sprung to the ball that runs on where the simulation stops the ball
+    // dead at a net (m, m/s).
+    JPH::Vec3 carry_ = JPH::Vec3::sZero(), carryVel_ = JPH::Vec3::sZero();
     struct LimbBody {
         JPH::BodyID id;
         float half = 0; // half the capsule's axis (m)
     };
     std::array<std::array<LimbBody, std::size_t(Limb::Count)>, 26> players_{};
     std::array<bool, 26> playerShown_{};
-    struct LimbPush {
-        JPH::Vec3 centre, half, linear, angular; // capsule axis centre +- half (m), velocities
-        float reach;                             // from the axis (m)
+    struct Pusher {
+        JPH::Vec3 from, to, velocity; // a sphere's centre over the substep (m), m/s
+        float radius;
     };
-    std::vector<LimbPush> limbPush_; // substep scratch: the shown players' limbs
+    std::vector<Pusher> pushers_;      // substep scratch: the ball and the limbs near a cloth, as spheres
+    std::vector<std::size_t> pushEnd_; // ... in groups (the ball's two, each player's): one past each group's last
+    std::vector<std::size_t> pushFaces_; // ... and the faces of a cloth a group can reach
+    void pushCloth();             // the cloth's faces out of the pushers' way
 };
 
 } // namespace f99::presentation

@@ -69,6 +69,11 @@ struct BallView {
     // orientation then instead of spinning. Live: the possessor is a keeper in State201 or holding it off the
     // ground; replays: derived from a keeper's hands being at the ball (no record field).
     bool held = false;
+    // Jolt gameplay ball physics: the angular velocity the simulation gave its 5-unit ball (rad/s, about the world
+    // axes of `pos`), which the enhanced 3D ball then shows. Not set with the exe's physics, in network games and in
+    // replays (the exe's record has no room for it): the scene works a spin out of the ball's motion.
+    bool spun = false;
+    glm::vec3 spin{};
 };
 
 struct CameraView {

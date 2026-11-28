@@ -133,6 +133,14 @@ crossbars, nets and the players' heads, bodies and arms change it; their legs do
 hands, volley, header: the imposed velocity jumps by more than 3 m/s beyond gravity from rest or turns by more than
 20°) gives it a forward roll in its direction, capped at 50 rad/s (about a real kick's 8 rev/s; the no-slip rate of
 a punt would strobe at 60 Hz). The 3D ball draws the body's rotation at the snapshot position.
+With Jolt gameplay ball physics the simulation has the ball's real angular velocity: `snapshotOf` puts
+`BallState::omega` into `BallView::spin` (rad/s, the same axes and handedness as the scene; `BallView::spun` says it
+is there), and `trackBall` then sets exactly that on a free ball each step instead of the rules above, scaled by 5/6
+(the simulation's ball radius over the drawn one, so a rolling ball's skin keeps pace with the ground) and in the air
+limited to 50 rad/s with its axis kept: ground passes roll and skid, lofted balls carry their backspin, curled shots
+turn about the vertical the way they bend, and a post or the bar changes the spin as the simulation computed it. With
+the exe's physics, in network games and in replays and highlights (they play the exe's 0x2F4-byte records, which
+have no room for a spin) `spun` is false and the rules apply.
 While a goalkeeper holds it (`BallView::held`) the body is kinematic and keeps its orientation in the keeper's yaw
 frame: no spin while he carries it or winds up a throw or kick. `held` comes from the simulation (possessor in slot 0 in
 State201 0x539280, or holding it off the ground); replays have no possession field, so `snapshotOfRecord` derives it
@@ -143,9 +151,23 @@ read from the model), about 12 units between vertices (Jolt collides cloth verti
 ball's diameter), vertices on the crossbar, the back bar (the roof's back edge, where real nets hang from the
 stanchions), posts and ground pinned. Edges get 3 % slack along the vertical only, so the back and sides hang loose
 without slack across the mouth or the depth crumpling the panels; soft edges (compliance 1e-2) let it stretch. Posts and
-crossbar are static cylinders (`Surface::Post` / `Crossbar`). Because the simulation stops its ball at the net surface,
-a shot's momentum would never reach the cloth: vertices within 30 units of the ball also get the ball's velocity
-component pushing them away, so goals bulge and ripple the net.
+crossbar are static cylinders (`Surface::Post` / `Crossbar`).
+
+**Cloth against the ball and limbs.** Jolt collides a cloth's vertices only, 12..24 units apart, so the ball and limbs
+would slip through between them. After every substep `PhysicsWorld::pushCloth` therefore treats the ball as a sphere
+and each limb as a row of spheres a radius apart, sweeps each along its path of the substep in half-radius steps and
+moves every face a sphere touches out of its way (the face's unpinned corners, by their share of the touched point),
+handing it the sphere's velocity: the cloth rides ahead of whatever flies or falls into it and is never left behind
+it. A face that would end more than 70 units from its rest place lets go instead (a player walking through a net
+from behind passes through). Because the simulation stops its ball dead at the net surface, the shot's momentum
+would never reach the cloth: a second sphere, critically sprung to the ball (12.75 rad/s), flies with it and runs on
+past where the ball stops by 0.029 s of its speed (45 units for a 25 m/s shot) before coming back. Taut edges would
+hold the cloth back from it, so while that sphere is away from the ball the edges within 80 units of it are up to 20
+times as compliant and the vertices there are damped: the net gives into a pocket and returns with the sphere. For
+two seconds after its last push a cloth has five times its linear damping, so it is calm again instead of swinging
+for several seconds. None of this acts on a cloth nothing touches: the nets hang and sway exactly as without it.
+The face tests run per group (the ball's two spheres, each player within 150 units of a cloth) over the faces inside
+the group's bounds only.
 
 **Corner flags.** The pole (`Surface::FlagPole`) is a 0.3 kg dynamic capsule on a sprung foot: a swing-twist
 constraint to the world at the foot (no twist, 70 degrees of lean any way) whose swing motor holds it upright at
@@ -162,9 +184,8 @@ capsule's axis from the frame's pose palette (rig joint and two points in its fr
 `stepPhysics` hands them to `PhysicsWorld::trackPlayer`, which moves the bodies there over the step (`MoveKinematic`,
 the axis turning by the shortest arc). A capsule gets its length when its player shows up; hidden players park
 6000 units below the pitch; showing up, a reset and a jump of more than 100 units teleport without a velocity. Rain
-and snow hit every limb (`Surface::Player`). Cloth collides with every limb, and because Jolt collides only the
-cloth's vertices (12..24 units apart, wider than a limb), vertices within 6 units of a limb's surface also take the
-limb's velocity towards them: a diving keeper or a player sliding into the goal carries the net with him.
+and snow hit every limb (`Surface::Player`). Every limb pushes the cloth (see above): a diving keeper or a player
+sliding into the goal carries the net with him.
 
 **Rendering.** Cloth goes through the skinning path, one joint per vertex (translation to it, rotation of +y onto its
 normal) in chunks of up to 256 vertices (skin joint indices are bytes): shadow maps, RT shadows and motion vectors as
@@ -175,15 +196,20 @@ clear holes, crisp strands at 70 % alpha (the original's 2-texel strands at alph
 bands near the camera, so a close net looked transparent). Only the strands cast; flags are opaque.
 
 **Tests.** `test_scene_physics`: pinned frames stay put, nets hang behind the goal line and sag, the flag drops, a
-rolling ball turns at v / r, a held ball has zero angular velocity and turns only with the keeper, a lying player pushes
-the side net out where an upright one at the same feet leaves it untouched, a ball through a player's shins keeps
+rolling ball turns at v / r, a held ball has zero angular velocity and turns only with the keeper, a ball given the
+simulation's spin turns by it (capped in the air, not when held), 25 m/s shots into the back net and the roof carry the
+cloth into a pocket (67 and 25 units) with no vertex left behind the ball, the net calm two seconds later and a reset
+hanging it bit for bit as before, a lying player takes the side panel with his head all the way where an upright one
+at the same feet leaves it untouched, a ball through a player's shins keeps
 its spin while his chest changes it, a player running through a corner flag and a shot hitting it lean the pole to
 its 70-degree stop, it is upright and still 1.5 s later with the flag's pinned column on the pole throughout, and a
 reset reproduces the settled state (the flag bit for bit). `test_weather_physics` checks that
 rain splashes along a lying player and snow melts on him.
 
-**Limits.** The nets hang nearly taut (3 % slack), so a body pushed far through a side panel stretches it by about 7
-units and then passes between the strands. Without shadow maps the planar flag shadow decal stays upright while
+**Limits.** The pocket behind a shot is the momentum sphere's, not the drawn ball's: the ball stays where the
+simulation stops it while the net runs on and comes back. If a limb blocks the scene's ball body on its way, the cloth
+is pushed off where that body is, not where the ball is drawn. A cloth already hanging on the far side of the ball at
+a reset (a replay starting with the ball in the net) is not pulled back over it. Without shadow maps the planar flag shadow decal stays upright while
 the pole leans (as it stays still under the moving cloth). The alpha-blended net
-writes no motion vectors (as the static net before). The gameplay ball's own Jolt spin (`BallState::omega`, Jolt
-gameplay physics) is not read; the scene ball spins from its tracked motion in both gameplay modes.
+writes no motion vectors (as the static net before). Replays and highlights show the rule-based spin
+even of a match played with Jolt ball physics.

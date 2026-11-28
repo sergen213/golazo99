@@ -206,6 +206,9 @@ pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr
     // with the ball off the ground; a back pass at his feet keeps rolling.
     if (const int k = w.ball.possessor; k >= 0 && k < sim::kPlayers && w.players[std::size_t(k)].slot == 0)
         s.ball.held = w.players[std::size_t(k)].state == 0x201 || w.ball.posI.y > 12;
+    // BallState::omega: radians per 60 Hz simulation frame, 16.16.
+    if (w.opt.ballPhysics == sim::BallPhysics::Jolt)
+        s.ball.spun = true, s.ball.spin = glm::vec3(w.ball.omega.x, w.ball.omega.y, w.ball.omega.z) * (60.0f / 65536.0f);
     s.phase = w.match.phase;        // DAT_0065F22C (camera kick-off lead gate)
     s.card = w.match.card;          // DAT_0065E01C (referee card colour)
     s.dir = directorViewOf(w);

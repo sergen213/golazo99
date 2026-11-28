@@ -1509,7 +1509,10 @@ void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
         for (const PlayerView& p : s.players)
             if (const float d = glm::length(glm::vec2(p.pos.x - s.ball.pos.x, p.pos.z - s.ball.pos.z)); p.visible && p.role == Role::Goalkeeper && d < best)
                 best = d, yaw = p.facing * (2 * std::numbers::pi_v<float> / 1024);
-        physics->trackBall(s.ball.pos + glm::vec3(0, PhysicsWorld::kBallRadius, 0), s.ball.held, yaw, dt, reset);
+        // The simulation's ball is 5 units, the drawn one kBallRadius: its spin scaled so a rolling ball's skin keeps
+        // pace with the ground.
+        const glm::vec3 spin = s.ball.spin * (5.0f / PhysicsWorld::kBallRadius);
+        physics->trackBall(s.ball.pos + glm::vec3(0, PhysicsWorld::kBallRadius, 0), s.ball.held, yaw, dt, reset, s.ball.spun ? &spin : nullptr);
     }
     physics->setClock(float(s.hud.timer100) * 0.01f);
     if (reset) physics->reset(90); // 1.5 s: the nets sag and the flags fall into the wind
