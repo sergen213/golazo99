@@ -96,8 +96,9 @@ are in `ui/src/screens/pause.cpp`, the match side is `ui::MatchHost` (`PauseHost
 screen is up the local sim is held (network: local pads send 0, the other machines keep playing), and so is the
 match audio of a local game (`Mixer::pauseAll`: crowd, commentary and effects resume where they stopped when the screen
 closes; network games play on under the menu, as their sim does).
-The screens draw the original pointer (`app/menu_cursor.cpp`: mouse.fsh "ptr0", stored transposed, drawn as an
-arrow; the front end uses fecursor.fsh "CRSR"; FE init 0x4868E0, in-game flag 0x65F96C).
+The screens show the original pointer as the system cursor (`app/menu_cursor.cpp`: mouse.fsh "ptr0", stored
+transposed, shown as an arrow; the front end uses fecursor.fsh "CRSR"; FE init 0x4868E0, in-game flag 0x65F96C); it is
+hidden while the match plays.
 
 - Opening (0x43CB40 → chooser 0x43CC24, `ui::pauseMenuScreen`): reason 1 ESC / pad pause → PMPAUSG (PMPAUST in
   training); 2 / 3 at half / full time (status 8 / 0x10 with the end-of-period sequence 0x20 done) → PMTIE for a

@@ -101,8 +101,9 @@ validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn
   centred on positions from screen code, NUMBERS shirt numbers at FONTXY, arrow AID<n> at AXY<n> (0x511240).
 - Mouse is primary (hover hilites, press/release = OM_BUTTON_DOWN/UP + FEJ_MOUSEL). The pointer is the exe's: the FE
   init 0x4868E0 gives each screen a pointer object (class 0x516004) with FNAME fecursor.fsh / SHAPEID "CRSR" (in-game
-  screens, 0x65F96C set: mouse.fsh "ptr0"); the port draws it as a sprite over the composited screen at the mouse
-  position in output pixels (`app/menu_cursor.cpp`) and hides the system cursor over the window. Keyboard (`ui::keyboardInput`,
+  screens, 0x65F96C set: mouse.fsh "ptr0"); the port makes that art the system cursor (`app/menu_cursor.cpp`,
+  `SDL_CreateColorCursor`, scaled like the 640x480 menus), so it moves at the compositor's rate with no frame of
+  lag. Keyboard (`ui::keyboardInput`,
   `FrontEnd::keyboardKey`, app maps SDL scan codes to PC set-1 codes): WM_KEYDOWN 0x495570 sets 0x57F608[scancode]
   (remap 0x586834) and queues {scancode, char} in the ring 0x66CC40 (0x494D40); Input_readKeyboard 0x42E2D0 fills the
   device record: +0 key word popped by 0x497B20 (0x497A30: table by Alt 0x57F640 > Ctrl 0x57F625 > Shift

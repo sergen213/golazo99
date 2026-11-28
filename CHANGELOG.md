@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.6.2 — 2026-11-28
+
+### Fixed
+- The menu mouse pointer lagged behind the mouse: it was drawn into each rendered frame, so it trailed by the
+  frame time plus the frames queued for display (more with vsync or frame generation). The original pointer art
+  (front end and in-match screens) is now the system cursor, scaled like the menus, which the desktop moves
+  without delay. During play it stays hidden.
+
 ## 0.6.1 — 2026-11-28
 
 ### Fixed

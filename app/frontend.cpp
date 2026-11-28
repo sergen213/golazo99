@@ -56,7 +56,7 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
     }
     batch_.clear();
     batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
-    if (pointerWindow_) pointer_.draw(r, batch_, pointerWindow_);
+    if (pointerWindow_) pointer_.update(pointerWindow_);
     return {{}, {}, &batch_, {0, 0, 0, 1}, {}, nullptr, {}, nullptr, {}};
 }
 

@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.2" date="2026-11-28">
+      <description><p>The menu mouse pointer no longer lags behind the mouse: the original pointer art is now the system cursor instead of being drawn into each frame.</p></description>
+    </release>
     <release version="0.6.1" date="2026-11-28">
       <description><p>The launcher's update check no longer fails with "status code 403" when GitHub's hourly API limit for your network is used up: it reads the latest release from the GitHub releases page instead.</p></description>
     </release>

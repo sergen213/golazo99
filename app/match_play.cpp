@@ -1345,7 +1345,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     auto leave = [&](std::optional<gameplay::MatchResult> res) {
         keepRand();
         if (pauseTex) r.destroyTexture(pauseTex);
-        cursor.release(r);
+        cursor.release();
         if (opt.perf) opt.perf->notes += perf::threadCpuTable(); // while the match's Mixer threads are alive
         return res;
     };
@@ -1535,6 +1535,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         if (const auto [pw, ph] = window.pixelSize(); ph > 0) match->viewAspect = float(pw) / float(ph);
         // The presentation may change in PMOPTION's graphics pages (the ball physics stays as the match started).
         render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), r.settings().mode == render::PresentMode::Enhanced);
+        cursor.update(window.sdl(), pause.open || inReplay); // the pointer only over the in-match screens
         if (pause.open || inReplay) {
             if (pauseTex) r.destroyTexture(pauseTex);
             const auto [ow, oh] = window.pixelSize();
@@ -1542,8 +1543,6 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             pauseTex = r.createTexture(inReplay ? replayMenu.image(us) : pause.image(us), render::Wrap::Clamp);
             overlay = f.ui ? *f.ui : render::SpriteBatch{};
             overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
-            overlay.setAnchor(render::SpriteBatch::Anchor::Center);
-            cursor.draw(r, overlay, window.sdl());
             f.ui = &overlay;
         }
         {
