@@ -391,7 +391,7 @@ void p2pTick(FrontEnd& fe) {
     if (!g.upnpShown && i.upnp != net::P2pHost::Upnp::Searching) {
         g.upnpShown = true;
         addLine(fe, i.upnp == net::P2pHost::Upnp::Mapped
-                        ? std::format("Router port mapping done (UDP {})", port)
+                        ? std::format("Router port mapping done by {} (UDP {}, router port {})", i.mapper, port, i.mappedPort)
                         : std::format("Router port mapping failed ({}): friends behind other networks may not reach you unless UDP port {} "
                                       "is forwarded to this machine",
                                       i.upnpError, port));

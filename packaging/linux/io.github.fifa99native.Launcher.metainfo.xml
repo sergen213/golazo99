@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.3" date="2026-11-28">
+      <description><p>Rain now falls on all of the pitch the camera shows, not only near the camera, and snow covers the whole view too. Internet hosting also opens the router port on routers without UPnP, by PCP or NAT-PMP.</p></description>
+    </release>
     <release version="0.6.2" date="2026-11-28">
       <description><p>The menu mouse pointer no longer lags behind the mouse: the original pointer art is now the system cursor instead of being drawn into each frame.</p></description>
     </release>

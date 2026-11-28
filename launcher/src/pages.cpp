@@ -651,7 +651,7 @@ QWidget* makeNetworkPage(Context& c) {
     v->addWidget(heading("Network play"));
     auto* intro = new QLabel("Play always opens the game's menus, where Multiplayer hosts, browses or joins network "
                              "games: Network finds games on the local network; Internet hosts with a join code (the "
-                             "game opens the router port by UPnP and asks a STUN server for the public address) or "
+                             "game opens the router port by UPnP, PCP or NAT-PMP and asks a STUN server for the public address) or "
                              "joins a friend's join code or address. The lobby shares the host address, UDP port and "
                              "machine name below. The button below is a shortcut that skips the menus and starts a "
                              "direct network friendly with these settings.");

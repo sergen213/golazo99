@@ -24,7 +24,7 @@ constexpr float kSnowRate = 1.0f / 180.0f;         // pitch cover per second of 
 constexpr float kWetTime = 150.0f;                 // seconds of rain to soak the pitch to 1 - 1/e
 constexpr float kLineCap = 0.35f;                  // cover over the lines
 constexpr float kSubstep = 1.0f / 30.0f;
-constexpr std::size_t kMaxSecondary = 3000, kMaxSplash = 1024, kMaxSettled = 4000, kMaxDrips = 256;
+constexpr std::size_t kMaxSecondary = 12000, kMaxSplash = 8192, kMaxSettled = 4000, kMaxDrips = 256; // a wide view's rain: ~5000 live splashes
 
 std::uint32_t hash(std::uint32_t x) {
     x ^= x >> 16, x *= 0x7FEB352Du, x ^= x >> 15, x *= 0x846CA68Bu, x ^= x >> 16;
@@ -41,6 +41,8 @@ float valueNoise(float x, float y, std::uint32_t seed) {
 glm::vec3 glmOf(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 bool frame(Surface s) { return s == Surface::Crossbar || s == Surface::Post || s == Surface::Net; }
 bool cloth(Surface s) { return s == Surface::Net || s == Surface::Flag; }
+// r wrapped into [-h, h): a coordinate relative to the volume centre, however far the centre jumped.
+float wrap(float r, float h) { return r - 2 * h * std::floor((r + h) / (2 * h)); }
 
 } // namespace
 
@@ -72,9 +74,14 @@ void WeatherPhysics::respawn(Particle& p, glm::vec2 c, float half, float top) {
 
 void WeatherPhysics::prefill(glm::vec2 c, float half, float top) {
     rng_ = hash(cfg_.seed ^ std::uint32_t(std::lround(t_ * 100))) | 1; // the same time fills the same volume
-    p_.resize(cfg_.count);
+    p_.resize(count(half));
     for (Particle& p : p_) respawn(p, c, half, top), p.pos.y = top * rand01();
     s_.clear(), splash_.clear(), drips_.clear();
+    half_ = half, top_ = top;
+}
+
+std::size_t WeatherPhysics::count(float half) const {
+    return cfg_.density > 0 ? std::min(cfg_.count, std::size_t(cfg_.density * 4 * half * half)) : cfg_.count;
 }
 
 void WeatherPhysics::advance(float t, glm::vec2 centre, float half, float top, const PhysicsWorld* world) {
@@ -85,6 +92,21 @@ void WeatherPhysics::advance(float t, glm::vec2 centre, float half, float top, c
     }
     const float dt = t - t_;
     if (dt <= 0) return; // the same game time (pause, a still rendered again): nothing moves
+    if (half != half_ || top != top_) {
+        // The view widened, narrowed or rose: stretch the drops over the new box at once. Left in the old one,
+        // the ground outside it stayed dry until new drops had fallen all the way from the top.
+        const float sx = half / half_, sy = top / top_;
+        for (Particle& p : p_) {
+            p.pos.x = centre.x + wrap(p.pos.x - centre.x, half_) * sx;
+            p.pos.z = centre.y + wrap(p.pos.z - centre.y, half_) * sx;
+            p.pos.y *= sy;
+        }
+        half_ = half, top_ = top;
+        // Same density in the new box: new drops anywhere in it, surplus ones dropped.
+        const std::size_t want = count(half);
+        if (want < p_.size()) p_.resize(want);
+        while (p_.size() < want) respawn(p_.emplace_back(), centre, half, top), p_.back().pos.y = top * rand01();
+    }
     const int n = int(std::ceil(dt / kSubstep));
     for (int i = 1; i <= n; ++i) {
         t_ += dt / float(n);
@@ -101,7 +123,7 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
     const glm::vec3 w = glm::vec3(base.x * std::cos(veer) - base.z * std::sin(veer), 0, base.x * std::sin(veer) + base.z * std::cos(veer)) *
                         kWindSpeed * cfg_.wind * gust;
 
-    shapes_.clear();
+    shapes_.clear(), shapesTop_ = -1;
     if (world) {
         // One broad-phase query for the whole volume; each particle then only ray-casts the few bodies whose
         // bounds its segment touches (most of the air is empty).
@@ -114,6 +136,7 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
             const Surface s = u < hits_.size() ? Surface(u) : Surface(0);
             if (s == Surface::Ground) continue; // the plane y = 0 below
             shapes_.push_back({ts, ts.GetWorldSpaceBounds(), s});
+            shapesTop_ = std::max(shapesTop_, shapes_.back().bounds.mMax.GetY() / kMetresPerUnit);
         }
         // Snow on a cloth that woke up (ball in the net, a gust in the flag) is shaken off.
         for (std::size_t i = 0; i < settled_.size();) {
@@ -145,11 +168,8 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
             continue;
         }
         // Wrap round the volume so it follows the camera without emptying.
-        for (int a : {0, 2}) {
-            const float lo = (a ? c.y : c.x) - half;
-            if (p.pos[a] < lo) p.pos[a] += 2 * half;
-            else if (p.pos[a] > lo + 2 * half) p.pos[a] -= 2 * half;
-        }
+        p.pos.x = c.x + wrap(p.pos.x - c.x, half);
+        p.pos.z = c.y + wrap(p.pos.z - c.y, half);
         if (p.pos.y > top + 100) respawn(p, c, half, top);
     }
     for (std::size_t i = 0; i < s_.size();) {
@@ -173,7 +193,7 @@ bool WeatherPhysics::move(Particle& p, float dt, glm::vec3& normal, Surface& sur
     const glm::vec3 next = p.pos + p.vel * dt;
     float best = 2;
     if (next.y <= 0) best = p.pos.y > 0 ? p.pos.y / (p.pos.y - next.y) : 0, normal = {0, 1, 0}, surface = Surface::Ground, body = {};
-    if (!shapes_.empty()) {
+    if (std::min(p.pos.y, next.y) <= shapesTop_) { // most drops are still above every body
         const JPH::Vec3 a = toJolt(p.pos), b = toJolt(next);
         const JPH::AABox seg(JPH::Vec3::sMin(a, b), JPH::Vec3::sMax(a, b));
         const JPH::RRayCast ray(a, b - a);

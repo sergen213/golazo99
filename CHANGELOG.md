@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.6.3 — 2026-11-28
+
+### Added
+- Internet hosting also opens the router port on routers without UPnP: when no UPnP router answers (or it refuses),
+  the game asks the router by PCP and then by NAT-PMP (Apple routers, OpenWrt, pfSense, OPNsense, FRITZ!Box and
+  others with UPnP switched off). The lobby says which one mapped the port; if the router gave another external
+  port, the join code carries that one.
+
+### Fixed
+- Rain fell on only part of the pitch in view: drops filled a box over the near part of the view only, so the far
+  ground got no splashes, and after the camera pulled back the new ground stayed dry for seconds. The rain (and
+  snow) volume now covers all the ground the camera shows, out to about 60 m, keeps the same density as the view
+  widens, and fades out at its far edge.
+
 ## 0.6.2 — 2026-11-28
 
 ### Fixed

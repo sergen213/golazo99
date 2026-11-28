@@ -1796,7 +1796,8 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         WeatherPhysics::Config c;
         c.kind = snow ? WeatherPhysics::Kind::Snow : WeatherPhysics::Kind::Rain;
         c.pitch = dims;
-        c.count = snow ? 4000 : 6000;
+        c.count = snow ? 16000 : 24000;     // wide views get thinner rather than costlier (each drop is a quad a frame)
+        c.density = snow ? 0.004f : 0.006f; // per square unit: the 1000-unit box of a close view holds 4000 / 6000
         c.seed ^= std::uint32_t(weather); // fixed: the same match time looks the same in every render
         weather3d = std::make_unique<WeatherPhysics>(c);
         weather3d->keepVisible(fineLines);
@@ -1804,11 +1805,27 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
     WeatherPhysics& W = *weather3d;
     // Game time (constant while paused or a still is rendered again): nothing advances unless it moves.
     const float t = float(s.hud.timer100) / 100.0f;
-    const glm::vec2 eye(cam.eye.x, cam.eye.z), look(cam.target.x, cam.target.z);
-    const float dist = glm::length(look - eye);
+    const glm::vec2 eye(cam.eye.x, cam.eye.z);
+    constexpr float kReach = 2500; // ground distance from the eye that gets rain (about 60 m); beyond it drops are a pixel
+    const render::RenderSettings& rs = r.settings();
+    const float aspect = rs.aspect == render::Aspect::Widescreen ? std::max(viewAspect, 4.0f / 3.0f) : 4.0f / 3.0f;
+    const glm::mat4 vp = cam.projection(aspect) * cam.view();
     if (!redraw && t != weatherT) {
-        // The volume spans the near part of the view, where drops and flakes are big enough to see.
-        W.advance(t, glm::mix(eye, look, 0.4f), std::clamp(dist * 0.55f, 500.0f, 1400.0f), std::max(cam.eye.y, 300.0f) + 150.0f, physics.get());
+        // The volume covers the ground the view shows out to kReach and the air between it and the eye: the xz bounds
+        // of the eye and of the frustum's corner rays where they meet the pitch.
+        const glm::mat4 inv = glm::inverse(vp);
+        glm::vec2 lo = eye, hi = eye;
+        for (int i = 0; i < 4; ++i) {
+            const glm::vec4 n = inv * glm::vec4(i & 1 ? 1 : -1, i & 2 ? 1 : -1, 0, 1);
+            const glm::vec3 d = glm::vec3(n) / n.w - cam.eye;
+            const glm::vec2 dxz(d.x, d.z);
+            const float len = glm::length(dxz);
+            if (len < 1e-3f) continue; // straight down: the eye's own point
+            const glm::vec2 g = eye + dxz * (std::min(kReach, d.y < 0 ? cam.eye.y * len / -d.y : kReach) / len);
+            lo = glm::min(lo, g), hi = glm::max(hi, g);
+        }
+        W.advance(t, (lo + hi) / 2.0f, std::max(std::max(hi.x - lo.x, hi.y - lo.y) / 2.0f, 500.0f), std::max(cam.eye.y, 300.0f) + 150.0f,
+                  physics.get());
         for (const PlayerView& p : s.players)
             if (p.visible && p.pos.y < 20) W.stamp({p.pos.x, p.pos.z}, 9);
         for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i)
@@ -1824,11 +1841,16 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
 
     const glm::vec2 lo = W.mapMin(), hi = W.mapMax();
     auto ground = [&](float y) { return std::array<glm::vec3, 4>{glm::vec3(lo.x, y, lo.y), {lo.x, y, hi.y}, {hi.x, y, hi.y}, {hi.x, y, lo.y}}; };
-    const glm::vec3 fwd = glm::normalize(cam.target - cam.eye);
     const auto [right, up] = cam.axes();
-    auto visible = [&](glm::vec3 p) { return glm::dot(p - cam.eye, fwd) > cam.nearZ * 2; };
+    // On screen, with a margin for a streak's tail and a ripple's ring (the box is square, the view a wedge of it).
+    auto visible = [&](glm::vec3 p) {
+        const glm::vec4 c = vp * glm::vec4(p, 1);
+        return c.w > cam.nearZ * 2 && std::abs(c.x) < 1.2f * c.w && std::abs(c.y) < 1.3f * c.w;
+    };
     // Particles right at the lens would be huge smears: they fade in over the first few metres, and stay thin.
     auto nearFade = [&](glm::vec3 p) { return glm::smoothstep(60.0f, 250.0f, glm::length(p - cam.eye)); };
+    // ... and fade out towards kReach, so the volume's edge is no line on the pitch.
+    auto farFade = [&](glm::vec3 p) { return 1 - glm::smoothstep(0.7f * kReach, kReach, glm::length(glm::vec2(p.x, p.z) - eye)); };
     auto thin = [&](glm::vec3 p, float size) { return std::min(size, glm::length(p - cam.eye) * 0.0015f); };
     if (!snow) {
         // Soaking pitch: darker grass with a wetter, sharper highlight; standing water in the low spots.
@@ -1850,7 +1872,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         for (const WeatherPhysics::Splash& sp : W.splashes()) {
             if (!visible(sp.pos)) continue;
             const float a = sp.age / WeatherPhysics::kSplashLife;
-            const std::uint8_t alpha = std::uint8_t(std::lround(170 * (1 - a)));
+            const std::uint8_t alpha = std::uint8_t(std::lround(170 * (1 - a) * farFade(sp.pos)));
             if (sp.surface == Surface::Ground) { // ripple ring spreading on the wet grass
                 const float rr = 1.5f + 7 * a;
                 const glm::vec3 c(sp.pos.x, 0.6f, sp.pos.z);
@@ -1869,7 +1891,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
                 const glm::vec3 side = glm::cross(d, p.pos - cam.eye);
                 if (glm::dot(side, side) <= 0) continue;
                 const glm::vec3 sw = glm::normalize(side) * thin(p.pos, p.size);
-                const float a = (p.life < 0 ? 28.0f : 60.0f) * nearFade(p.pos);
+                const float a = (p.life < 0 ? 28.0f : 60.0f) * nearFade(p.pos) * farFade(p.pos);
                 if (a < 1) continue;
                 const std::uint32_t head = render::packRgba(255, 255, 255, std::uint8_t(a)), tail = render::packRgba(200, 210, 225, 0);
                 world.quad(bm, {p.pos - d - sw, p.pos - sw, p.pos + sw, p.pos - d + sw}, {0, 0, 1, 1}, {tail, head, head, tail});
@@ -1887,7 +1909,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         if (visible(st.pos)) world.billboard(fm, st.pos, glm::vec2(st.size * 1.3f), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, 255));
     for (auto span : {W.particles(), W.secondaries()})
         for (const WeatherPhysics::Particle& p : span)
-            if (visible(p.pos)) world.billboard(fm, p.pos, glm::vec2(p.size), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, std::uint8_t(225 * nearFade(p.pos))));
+            if (visible(p.pos)) world.billboard(fm, p.pos, glm::vec2(p.size), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, std::uint8_t(225 * nearFade(p.pos) * farFade(p.pos))));
 }
 
 // 0x4221A4 with the frame's camera globals (yaw 0x5A3E50, eye 0x5A3E64 / 0x5A3E6C, game units); the first

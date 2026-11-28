@@ -94,6 +94,22 @@ void sameTimeSameVolume() { // a replay jump / fresh scene at time t fills the v
     for (std::size_t i = 0; i < a.particles().size(); ++i) CHECK(a.particles()[i].pos == b.particles()[i].pos);
 }
 
+void rainFillsAWiderView() { // the camera pulls back: rain lands over the whole new box straight away
+    WeatherPhysics::Config c;
+    c.count = 6000, c.wind = 0;
+    WeatherPhysics w(c);
+    float t = 0;
+    w.advance(t, {0, 0}, 500, 450, nullptr);
+    for (int i = 0; i < 300; ++i) w.advance(t += 1.0f / 60, {0, 0}, 500, 450, nullptr);
+    for (int i = 0; i < 30; ++i) w.advance(t += 1.0f / 60, {300, 0}, 1400, 1200, nullptr); // half a second later
+    std::size_t outside = 0, ground = 0;
+    for (const WeatherPhysics::Splash& s : w.splashes())
+        if (s.surface == Surface::Ground) ++ground, outside += std::abs(s.pos.x - 300) > 700 || std::abs(s.pos.z) > 700;
+    // Three quarters of the new box lies outside its middle half; it got no splashes while drops sat in the old box.
+    std::printf("wider view: %zu of %zu splashes outside the middle\n", outside, ground);
+    CHECK(ground > 100 && float(outside) > 0.6f * float(ground));
+}
+
 void stepCost() { // informational: the match's rain at its volume size, with the goal-sized slab in it
     PhysicsWorld world;
     addBox(world);
@@ -114,6 +130,7 @@ int main() {
     rainHitsTheBox();
     snowSettlesAndClears();
     sameTimeSameVolume();
+    rainFillsAWiderView();
     stepCost();
     std::puts("weather physics ok");
     return 0;

@@ -17,12 +17,17 @@ re-seeds the particle volume from a fixed seed and that time instead of simulati
 looks the same in every render. Wetness is a function of match time alone; the snow cover regrows per texel from
 the last time something cleared it.
 
-**Particles.** Rain (6000) and snow (4000) fall in a box over the near part of the view (between the eye and the
-look-at point) that wraps round as the camera moves. Gravity, air drag towards the wind velocity (terminal fall
+**Particles.** Rain and snow fall in a square box covering the ground the view shows out to 2500 units (about
+60 m) and the air between it and the eye: the xz bounds of the eye and of the frustum's corner rays where they
+meet the pitch. Drops and splashes fade out over the last 30 % of that reach. The box wraps round as the camera
+moves; when it grows, shrinks or rises the particles are stretched over the new box at once and topped up or
+thinned to a fixed density (rain 0.006, snow 0.004 per square unit, at most 24000 / 16000), so all the ground in
+view is wet at once. Gravity, air drag towards the wind velocity (terminal fall
 7.5 m/s for rain, 1 m/s for snow), a slowly veering, gusting wind, and for snow a per-flake flutter. Collision:
 one broad-phase query (`CollectTransformedShapes`) per step gathers the bodies of `PhysicsWorld` overlapping the
 volume (posts, crossbars, cloth nets, flags, player capsules, ball; the ground is the plane y = 0, the ground body is
-skipped); each particle then ray-casts only the bodies whose bounds its step segment touches. Steps are at most
+skipped); each particle below the highest of those bodies then ray-casts only the bodies whose bounds its step
+segment touches. Steps are at most
 1/30 s. The body's `Surface` user data decides what a hit does:
 
 - Rain: a splash (a spreading ripple ring on the ground, a small burst elsewhere) and two short-lived droplets

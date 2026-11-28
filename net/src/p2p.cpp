@@ -261,6 +261,65 @@ std::string soapBody(std::string_view serviceType, std::string_view action, cons
                        action, serviceType, a);
 }
 
+// ---- PCP / NAT-PMP -------------------------------------------------------------------------------------------------
+
+namespace {
+
+void put16(std::vector<std::uint8_t>& m, std::uint16_t v) { m.insert(m.end(), {std::uint8_t(v >> 8), std::uint8_t(v)}); }
+void put32(std::vector<std::uint8_t>& m, std::uint32_t v) { put16(m, std::uint16_t(v >> 16)), put16(m, std::uint16_t(v)); }
+std::uint16_t get16(std::span<const std::uint8_t> m, std::size_t p) { return std::uint16_t(m[p] << 8 | m[p + 1]); }
+std::uint32_t get32(std::span<const std::uint8_t> m, std::size_t p) { return std::uint32_t(get16(m, p)) << 16 | get16(m, p + 2); }
+void putMapped4(std::vector<std::uint8_t>& m, std::uint32_t ip) { m.insert(m.end(), 10, 0), m.insert(m.end(), {0xFF, 0xFF}), put32(m, ip); } // ::ffff:a.b.c.d
+
+} // namespace
+
+std::vector<std::uint8_t> pcpMapRequest(const PcpNonce& nonce, std::uint32_t clientIp, std::uint16_t port, std::uint32_t lifetime) {
+    std::vector<std::uint8_t> m = {2, 1, 0, 0}; // version 2, request, MAP
+    put32(m, lifetime);
+    putMapped4(m, clientIp);
+    m.insert(m.end(), nonce.begin(), nonce.end());
+    m.insert(m.end(), {17, 0, 0, 0}); // UDP
+    put16(m, port), put16(m, port);  // internal, suggested external
+    putMapped4(m, 0);                 // suggested external address: any IPv4
+    return m;
+}
+
+std::vector<std::uint8_t> natPmpMapRequest(std::uint16_t port, std::uint32_t lifetime) {
+    std::vector<std::uint8_t> m = {0, 1, 0, 0}; // version 0, map UDP
+    put16(m, port), put16(m, lifetime ? port : 0); // a delete suggests external port 0 (RFC 6886 3.4)
+    put32(m, lifetime);
+    return m;
+}
+
+std::vector<std::uint8_t> natPmpAddressRequest() { return {0, 0}; }
+
+std::optional<PmpAnswer> pmpAnswer(std::span<const std::uint8_t> m, const PcpNonce& nonce, std::uint16_t port) {
+    if (m.size() < 8) return std::nullopt;
+    if (m[0] == 2) { // PCP response header: version, R | opcode, reserved, result, lifetime, epoch, 12 reserved
+        if (m.size() < 24 || m[1] != 0x81) return std::nullopt;
+        PmpAnswer a{2, m[3], 0, get32(m, 4), std::nullopt};
+        if (a.result != 0) return a;
+        if (m.size() < 60 || !std::equal(nonce.begin(), nonce.end(), m.begin() + 24) || m[36] != 17 || get16(m, 40) != port) return std::nullopt;
+        a.externalPort = get16(m, 42);
+        if (std::all_of(m.begin() + 44, m.begin() + 54, [](std::uint8_t b) { return b == 0; }) && m[54] == 0xFF && m[55] == 0xFF) a.externalIp = get32(m, 56);
+        return a;
+    }
+    if (m[0] != 0) return std::nullopt;
+    PmpAnswer a{0, get16(m, 2), 0, 0, std::nullopt}; // NAT-PMP: version, 128 + opcode, result, epoch
+    if (m[1] == 128) { // external address
+        if (a.result == 0) {
+            if (m.size() < 12) return std::nullopt;
+            a.externalIp = get32(m, 8);
+        }
+        return a;
+    }
+    if (m[1] != 129) return std::nullopt; // UDP map (also a NAT-PMP-only gateway's "unsupported version" to a PCP MAP)
+    if (a.result != 0) return a;
+    if (m.size() < 16 || get16(m, 8) != port) return std::nullopt;
+    a.externalPort = get16(m, 10), a.lifetime = get32(m, 12);
+    return a;
+}
+
 // ---- P2pHost -----------------------------------------------------------------------------------------------------
 
 namespace {
@@ -269,6 +328,19 @@ using Clock = std::chrono::steady_clock;
 
 int msLeft(Clock::time_point deadline) {
     return int(std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count()));
+}
+
+// The default IPv4 gateway (network byte order), from Linux's "Iface Destination Gateway ..." table in hex.
+std::optional<std::uint32_t> defaultGateway() {
+    std::optional<std::uint32_t> gw;
+    if (std::FILE* f = std::fopen("/proc/net/route", "r")) {
+        char line[256], ifn[64];
+        unsigned dst = 1, via = 0;
+        while (!gw && std::fgets(line, sizeof line, f))
+            if (std::sscanf(line, "%63s %x %x", ifn, &dst, &via) == 3 && dst == 0 && via != 0) gw = via;
+        std::fclose(f);
+    }
+    return gw;
 }
 
 // One HTTP/1.0 exchange (no chunked bodies), the whole of it within `timeoutMs`. `localIp` = this end's address.
@@ -359,6 +431,11 @@ P2pHost::~P2pHost() {
                             {{"NewRemoteHost", ""}, {"NewExternalPort", std::to_string(port_)}, {"NewProtocol", "UDP"}}, never, 1500);
         log::info("net: UPnP DeletePortMapping UDP {}: {}", port_, r && httpStatus(*r) == 200 ? "done" : soapError(r));
     }
+    if (pcpFd_ >= 0) { // lifetime 0; not waited for: if the datagram is lost the lease still runs out
+        send(pcpFd_, pcpDelete_.data(), pcpDelete_.size(), MSG_NOSIGNAL);
+        log::info("net: PCP / NAT-PMP mapping of UDP {} deleted", port_);
+        close(pcpFd_);
+    }
 }
 
 void P2pHost::worker() {
@@ -390,17 +467,26 @@ void P2pHost::worker() {
         stunServers_ = std::move(servers);
         resolved_ = true;
     }
-    auto fail = [this](std::string why) {
-        log::info("net: UPnP: {}", why);
-        std::lock_guard l(m_);
-        info_.upnp = Upnp::Failed, info_.upnpError = std::move(why);
-    };
+    std::string why;
+    if (mapUpnp(why) || mapPcp(why) || stop_) return;
+    log::info("net: port mapping failed: {}", why);
+    std::lock_guard l(m_);
+    info_.upnp = Upnp::Failed, info_.upnpError = std::move(why);
+}
+
+void P2pHost::mapped(const char* mapper, std::uint16_t port, std::optional<std::string> routerIp) {
+    std::lock_guard l(m_);
+    info_.upnp = Upnp::Mapped, info_.mapper = mapper, info_.mappedPort = port;
+    if (routerIp && !routerIp->empty()) info_.routerIp = std::move(routerIp);
+}
+
+bool P2pHost::mapUpnp(std::string& why) {
     // SSDP M-SEARCH (UDA 1.0 section 1.3.2): every gateway on the LAN answers with its description's LOCATION.
     std::vector<std::string> locations;
     if (!cfg_.igdDescription.empty()) locations.push_back(cfg_.igdDescription);
     else {
         const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (fd < 0) return fail("no UDP socket for SSDP");
+        if (fd < 0) return why = "UPnP: no UDP socket for SSDP", false;
         const int ttl = 2;
         setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
         sockaddr_in to{};
@@ -409,19 +495,13 @@ void P2pHost::worker() {
         // Also unicast to the default gateway: a host firewall lets its reply in as related traffic, while answers to
         // the multicast search are unrelated unicast datagrams that stateful firewalls (ufw's default) drop.
         sockaddr_in gw = to;
-        bool haveGw = false;
-        if (std::FILE* f = std::fopen("/proc/net/route", "r")) { // Linux: "Iface Destination Gateway ..." in hex
-            char line[256], ifn[64];
-            unsigned dst = 1, via = 0;
-            while (!haveGw && std::fgets(line, sizeof line, f))
-                if (std::sscanf(line, "%63s %x %x", ifn, &dst, &via) == 3 && dst == 0 && via != 0) gw.sin_addr.s_addr = via, haveGw = true;
-            std::fclose(f);
-        }
+        const auto gwIp = defaultGateway();
+        if (gwIp) gw.sin_addr.s_addr = *gwIp;
         for (const char* st : {"urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
                                "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANPPPConnection:1"}) {
             const std::string q = ssdpSearch(st);
             sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&to), sizeof to);
-            if (haveGw) sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&gw), sizeof gw);
+            if (gwIp) sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&gw), sizeof gw);
         }
         auto deadline = Clock::now() + std::chrono::milliseconds(2500);
         while (!stop_ && msLeft(deadline) > 0) {
@@ -437,15 +517,15 @@ void P2pHost::worker() {
         }
         close(fd);
     }
-    if (stop_) return;
-    if (locations.empty()) return fail("no UPnP router answered");
-    std::string why = "no WANIPConnection service on the router";
+    if (stop_) return true;
+    if (locations.empty()) return why = "UPnP: no router answered", false;
+    why = "UPnP: no WANIPConnection service on the router";
     for (const auto& loc : locations) {
         const auto u = parseHttpUrl(loc);
         if (!u || stop_) continue;
         std::string localIp;
         const auto desc = http(*u, std::format("GET {} HTTP/1.0\r\nHost: {}\r\nConnection: close\r\n\r\n", u->path, hostHeader(*u)), 3000, stop_, &localIp);
-        if (!desc || httpStatus(*desc) != 200) { why = "cannot read the router description " + loc; continue; }
+        if (!desc || httpStatus(*desc) != 200) { why = "UPnP: cannot read the router description " + loc; continue; }
         const auto svc = igdService(httpBody(*desc), loc);
         if (!svc || localIp.empty()) continue;
         auto add = [&](const char* lease) {
@@ -459,17 +539,13 @@ void P2pHost::worker() {
         auto r = add(std::to_string(lease).c_str());
         if (r && httpStatus(*r) != 200 && xmlText(httpBody(*r), "errorCode") == "725") // OnlyPermanentLeasesSupported (IGD:1)
             lease = 0, r = add("0");
-        if (!r || httpStatus(*r) != 200) { why = soapError(r); continue; }
+        if (!r || httpStatus(*r) != 200) { why = "UPnP: " + soapError(r); continue; }
         const auto ext = soap(svc->controlUrl, svc->serviceType, "GetExternalIPAddress", {}, stop_);
         std::optional<std::string> ip;
         if (ext && httpStatus(*ext) == 200) ip = xmlText(httpBody(*ext), "NewExternalIPAddress");
         log::info("net: UPnP mapped UDP {} -> {}:{} on {} (external {})", port_, localIp, port_, svc->controlUrl, ip.value_or("?"));
         controlUrl_ = svc->controlUrl, serviceType_ = svc->serviceType;
-        {
-            std::lock_guard l(m_);
-            info_.upnp = Upnp::Mapped;
-            if (ip && !ip->empty()) info_.routerIp = *ip;
-        }
+        mapped("UPnP", port_, ip);
         while (lease > 0 && !stop_) { // renew at half the lease until the service closes
             for (auto until = Clock::now() + std::chrono::seconds(lease / 2); !stop_ && Clock::now() < until;)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -478,9 +554,82 @@ void P2pHost::worker() {
                 log::info("net: UPnP renewed UDP {}: {}", port_, rr && httpStatus(*rr) == 200 ? "done" : soapError(rr));
             }
         }
-        return;
+        return true;
     }
-    fail(why);
+    return false;
+}
+
+bool P2pHost::mapPcp(std::string& why) {
+    std::optional<Addr> server;
+    if (!cfg_.pcpServer.empty()) server = Addr::parse(cfg_.pcpServer, kPcpPort);
+    else if (const auto gw = defaultGateway()) server = addr4(ntohl(*gw), kPcpPort);
+    if (!server || server->ss.ss_family != AF_INET) return why += "; PCP / NAT-PMP: no IPv4 gateway", false;
+    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    sockaddr_in self{};
+    socklen_t sl = sizeof self;
+    if (fd < 0 || connect(fd, reinterpret_cast<const sockaddr*>(&server->ss), server->len) != 0 ||
+        getsockname(fd, reinterpret_cast<sockaddr*>(&self), &sl) != 0) {
+        if (fd >= 0) close(fd);
+        return why += "; PCP / NAT-PMP: no socket to " + server->str(), false;
+    }
+    PcpNonce nonce;
+    std::random_device rd;
+    for (auto& b : nonce) b = std::uint8_t(rd());
+    // Resent at 250 ms, doubling (RFC 6887 8.1.1, RFC 6886 3.1), three times: an answer comes at once or never.
+    // A gateway without the service mostly says so with an ICMP port unreachable (ECONNREFUSED).
+    auto exchange = [&](const std::vector<std::uint8_t>& req, auto accept) -> std::optional<PmpAnswer> {
+        for (int i = 0, wait = 250; i < 3 && !stop_; ++i, wait *= 2) {
+            send(fd, req.data(), req.size(), MSG_NOSIGNAL);
+            for (const auto until = Clock::now() + std::chrono::milliseconds(wait); !stop_ && msLeft(until) > 0;) {
+                pollfd p{fd, POLLIN, 0};
+                if (::poll(&p, 1, std::min(100, msLeft(until))) <= 0) continue;
+                std::uint8_t buf[1100];
+                const ssize_t n = recv(fd, buf, sizeof buf, 0);
+                if (n < 0 && errno == ECONNREFUSED) return std::nullopt;
+                if (n > 0)
+                    if (auto a = pmpAnswer({buf, std::size_t(n)}, nonce, port_); a && accept(*a)) return a;
+            }
+        }
+        return std::nullopt;
+    };
+    auto isMap = [](const PmpAnswer& a) { return a.result != 0 || a.externalPort != 0; }; // not an address answer
+    const std::uint32_t lease = std::uint32_t(std::max(cfg_.leaseSeconds, 120));
+    const std::uint32_t clientIp = ntohl(self.sin_addr.s_addr);
+    const char* mapper = "PCP";
+    std::vector<std::uint8_t> req = pcpMapRequest(nonce, clientIp, port_, lease);
+    auto a = exchange(req, isMap);
+    if (!a || a->version == 0) { // no PCP: a NAT-PMP-only gateway refuses version 2 (older ones stay silent)
+        mapper = "NAT-PMP", req = natPmpMapRequest(port_, lease);
+        a = exchange(req, [&](const PmpAnswer& x) { return x.version == 0 && isMap(x); });
+    }
+    if (stop_) return close(fd), true;
+    if (!a || a->result != 0) {
+        why += a ? std::format("; {}: router error {}", mapper, a->result) : std::format("; PCP / NAT-PMP: no answer from {}", server->str());
+        close(fd);
+        return false;
+    }
+    if (!a->externalIp)
+        if (auto x = exchange(natPmpAddressRequest(), [](const PmpAnswer& y) { return y.version == 0 && y.externalIp; })) a->externalIp = x->externalIp;
+    std::optional<std::string> ip;
+    if (a->externalIp) {
+        in_addr ia{};
+        ia.s_addr = htonl(*a->externalIp);
+        char s[INET_ADDRSTRLEN];
+        if (inet_ntop(AF_INET, &ia, s, sizeof s)) ip = s;
+    }
+    log::info("net: {} mapped UDP {} -> external {}:{} for {} s by {}", mapper, port_, ip.value_or("?"), a->externalPort, a->lifetime, server->str());
+    pcpFd_ = fd;
+    pcpDelete_ = a->version == 2 ? pcpMapRequest(nonce, clientIp, port_, 0) : natPmpMapRequest(port_, 0);
+    mapped(mapper, a->externalPort, ip);
+    for (std::uint32_t life = a->lifetime; life > 0 && !stop_;) { // renew at half the granted lifetime
+        for (auto until = Clock::now() + std::chrono::seconds(life / 2); !stop_ && Clock::now() < until;)
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        if (stop_) break;
+        const auto r = exchange(req, [&](const PmpAnswer& x) { return x.version == a->version && isMap(x); });
+        log::info("net: {} renewed UDP {}: {}", mapper, port_, r && r->result == 0 ? "done" : r ? std::format("router error {}", r->result) : "no answer");
+        if (r && r->result == 0) life = r->lifetime;
+    }
+    return true;
 }
 
 void P2pHost::poll(std::uint64_t now) {
@@ -527,12 +676,12 @@ std::optional<Addr> P2pHost::reachable4() const {
     std::lock_guard l(m_);
     if (info_.public4) {
         Addr a = *info_.public4;
-        if (info_.upnp == Upnp::Mapped) reinterpret_cast<sockaddr_in&>(a.ss).sin_port = htons(port_);
+        if (info_.upnp == Upnp::Mapped) reinterpret_cast<sockaddr_in&>(a.ss).sin_port = htons(info_.mappedPort);
         return a;
     }
     if (info_.upnp == Upnp::Mapped && info_.routerIp) {
         in_addr ia{};
-        if (inet_pton(AF_INET, info_.routerIp->c_str(), &ia) == 1) return addr4(ntohl(ia.s_addr), port_);
+        if (inet_pton(AF_INET, info_.routerIp->c_str(), &ia) == 1) return addr4(ntohl(ia.s_addr), info_.mappedPort);
     }
     return std::nullopt;
 }

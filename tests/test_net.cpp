@@ -503,9 +503,111 @@ void p2pHostLoopback() {
           requests[3].find(std::format("<NewExternalPort>{}</NewExternalPort>", game.port())) != std::string::npos);
 }
 
+// PCP / NAT-PMP wire formats (RFC 6887 / RFC 6886).
+void pmpCodec() {
+    const PcpNonce nonce{1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12};
+    const auto q = pcpMapRequest(nonce, 0xC0A80117u, 1106, 7200); // from 192.168.1.23
+    CHECK(q.size() == 60 && q[0] == 2 && q[1] == 1 && q[6] == 0x1C && q[7] == 0x20 && q[18] == 0xFF && q[19] == 0xFF);
+    CHECK(q[20] == 192 && q[21] == 168 && q[22] == 1 && q[23] == 23 && std::equal(nonce.begin(), nonce.end(), q.begin() + 24) && q[36] == 17);
+    CHECK(q[40] == 0x04 && q[41] == 0x52 && q[42] == 0x04 && q[43] == 0x52 && q[54] == 0xFF && q[55] == 0xFF && q[59] == 0);
+    auto r = q; // the server's answer: port 40000 on 203.0.113.5 for an hour
+    r[1] = 0x81, r[3] = 0, r[6] = 0x0E, r[7] = 0x10, r[42] = 0x9C, r[43] = 0x40, r[56] = 203, r[57] = 0, r[58] = 113, r[59] = 5;
+    const auto a = pmpAnswer(r, nonce, 1106);
+    CHECK(a && a->version == 2 && a->result == 0 && a->externalPort == 40000 && a->lifetime == 3600 && a->externalIp == 0xCB007105u);
+    PcpNonce other = nonce;
+    other[0] = 99;
+    CHECK(!pmpAnswer(r, other, 1106) && !pmpAnswer(r, nonce, 1107) && !pmpAnswer(q, nonce, 1106)); // another mapping's, a request
+    r[3] = 8; // NO_RESOURCES
+    CHECK(pmpAnswer(r, nonce, 1106)->result == 8);
+    CHECK(natPmpMapRequest(1106, 7200) == std::vector<std::uint8_t>({0, 1, 0, 0, 0x04, 0x52, 0x04, 0x52, 0, 0, 0x1C, 0x20}));
+    CHECK(natPmpMapRequest(1106, 0) == std::vector<std::uint8_t>({0, 1, 0, 0, 0x04, 0x52, 0, 0, 0, 0, 0, 0})); // delete
+    CHECK(natPmpAddressRequest() == std::vector<std::uint8_t>({0, 0}));
+    const std::vector<std::uint8_t> map = {0, 129, 0, 0, 0, 0, 0, 9, 0x04, 0x52, 0x9C, 0x40, 0, 0, 0x0E, 0x10};
+    const auto m = pmpAnswer(map, nonce, 1106);
+    CHECK(m && m->version == 0 && m->result == 0 && m->externalPort == 40000 && m->lifetime == 3600 && !m->externalIp && !pmpAnswer(map, nonce, 1107));
+    const auto ip = pmpAnswer(std::vector<std::uint8_t>{0, 128, 0, 0, 0, 0, 0, 9, 203, 0, 113, 5}, nonce, 1106);
+    CHECK(ip && ip->externalIp == 0xCB007105u && ip->externalPort == 0);
+    const auto old = pmpAnswer(std::vector<std::uint8_t>{0, 129, 0, 1, 0, 0, 0, 9}, nonce, 1106); // NAT-PMP-only: unsupported version
+    CHECK(old && old->version == 0 && old->result == 1);
+    CHECK(!pmpAnswer(std::vector<std::uint8_t>{7, 129, 0, 0, 0, 0, 0, 0}, nonce, 1106) && !pmpAnswer(std::vector<std::uint8_t>{0, 129}, nonce, 1106));
+}
+
+// P2pHost without UPnP (the IGD refuses the connection): a fake gateway on loopback answering PCP, or only NAT-PMP
+// (refusing version 2 as RFC 6886 says), maps the port, renews nothing in the test's time, and deletes it at the end.
+void pmpHostLoopback(bool pcp) {
+    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    sockaddr_in la{};
+    la.sin_family = AF_INET, la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(fd, reinterpret_cast<sockaddr*>(&la), sizeof la) == 0);
+    socklen_t ll = sizeof la;
+    getsockname(fd, reinterpret_cast<sockaddr*>(&la), &ll);
+    std::mutex mu;
+    std::vector<std::vector<std::uint8_t>> requests;
+    std::atomic<bool> stop{false};
+    std::thread gw([&] {
+        while (!stop) {
+            pollfd p{fd, POLLIN, 0};
+            if (poll(&p, 1, 50) <= 0) continue;
+            std::uint8_t buf[1100];
+            sockaddr_in from{};
+            socklen_t fl = sizeof from;
+            const ssize_t n = recvfrom(fd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fl);
+            if (n <= 0) continue;
+            std::vector<std::uint8_t> q(buf, buf + n), r;
+            if (q[0] == 2 && pcp && q.size() == 60) { // MAP answer: port 40000 on 203.0.113.5
+                r = q;
+                r[1] = 0x81, r[3] = 0;
+                std::fill(r.begin() + 8, r.begin() + 24, 0);
+                r[42] = 0x9C, r[43] = 0x40, r[56] = 203, r[57] = 0, r[58] = 113, r[59] = 5;
+            } else if (q[0] == 2) r = {0, 129, 0, 1, 0, 0, 0, 9};
+            else if (q.size() == 2) r = {0, 128, 0, 0, 0, 0, 0, 9, 203, 0, 113, 5};
+            else if (q.size() == 12) r = {0, 129, 0, 0, 0, 0, 0, 9, q[4], q[5], 0x9C, 0x40, q[8], q[9], q[10], q[11]};
+            if (!r.empty()) sendto(fd, r.data(), r.size(), 0, reinterpret_cast<sockaddr*>(&from), fl);
+            std::lock_guard l(mu);
+            requests.push_back(q);
+        }
+    });
+    UdpTransport game(0);
+    {
+        P2pConfig cfg;
+        cfg.stunServers = {};
+        cfg.igdDescription = "http://127.0.0.1:1/desc.xml"; // connection refused: no UPnP
+        cfg.pcpServer = std::format("127.0.0.1:{}", ntohs(la.sin_port));
+        P2pHost host(game, cfg);
+        const std::uint64_t until = ms() + 8000;
+        while (host.info().upnp == P2pHost::Upnp::Searching) {
+            host.poll(ms());
+            CHECK(ms() < until);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const auto i = host.info();
+        CHECK(i.upnp == P2pHost::Upnp::Mapped && i.mapper == (pcp ? "PCP" : "NAT-PMP") && i.mappedPort == 40000 && i.routerIp == "203.0.113.5");
+        const auto r4 = host.reachable4(); // no STUN: the router's address with the port it assigned
+        CHECK(r4 && r4->str() == "203.0.113.5:40000");
+    }
+    for (const std::uint64_t until = ms() + 2000; ms() < until;) { // the delete reaches the gateway
+        std::lock_guard l(mu);
+        if (requests.size() >= (pcp ? 2u : 4u)) break;
+    }
+    stop = true;
+    gw.join();
+    close(fd);
+    const std::uint16_t port = game.port();
+    if (pcp) {
+        CHECK(requests.size() == 2 && requests[0].size() == 60 && requests[0][40] == port >> 8 && requests[0][41] == (port & 0xFF));
+        CHECK(requests[1].size() == 60 && requests[1][4] == 0 && requests[1][5] == 0 && requests[1][6] == 0 && requests[1][7] == 0); // lifetime 0
+    } else { // PCP refused, NAT-PMP map, address, delete
+        CHECK(requests.size() == 4 && requests[0][0] == 2 && requests[1].size() == 12 && requests[2].size() == 2);
+        CHECK(requests[3] == natPmpMapRequest(port, 0));
+    }
+}
+
 int main() {
     p2p();
     p2pHostLoopback();
+    pmpCodec();
+    pmpHostLoopback(true);
+    pmpHostLoopback(false);
     protocol();
     twoPeers(0, 0, 0);
     twoPeers(0.3, 0.1, 0.2);

@@ -3,7 +3,7 @@
 UDP replacement for the original IPX / serial / modem play, keeping the game layer's semantics
 (reverse engineering: [reverse/NETWORK.md](reverse/NETWORK.md)). No online services of ours: LAN
 discovery by broadcast, or direct connection to a host address (IPv4 or IPv6) or join code; an Internet
-host maps its port on the router by UPnP and learns its public address by STUN ("Internet play" below).
+host maps its port on the router by UPnP, PCP or NAT-PMP and learns its public address by STUN ("Internet play" below).
 
 ```
 fifa99 --scene match --net-host [--net-machines 2..8] [--net-sides h,a] [--net-name NAME] [--net-port 1106]
@@ -153,18 +153,27 @@ into the CHAT label:
   2-hour lease renewed every hour (lease 0 only when the router answers 725 OnlyPermanentLeasesSupported);
   `GetExternalIPAddress`. `DeletePortMapping` when the service closes (lobby left without a game, a new INIT,
   back to the lobby after a game, process exit). Every exchange has a timeout; nothing blocks a frame.
+- **PCP** (RFC 6887), else **NAT-PMP** (RFC 6886), when UPnP mapped nothing (no IGD answered, or it refused):
+  UDP to the default gateway's port 5351 from a socket connected to it. A PCP MAP request (UDP, internal port =
+  suggested external port, client address = that socket's IPv4 address, random 12-byte nonce, 2-hour lifetime);
+  a NAT-PMP-only gateway refuses version 2 with NAT-PMP result 1, and a silent gateway gets the NAT-PMP map
+  request too. Each request is sent at 0, 250 and 750 ms (an ICMP port unreachable ends it at once). The gateway
+  may assign another external port, which the join code then uses; the external address comes in the PCP answer,
+  for NAT-PMP from its external address request. Renewed at half the granted lifetime; deleted (lifetime 0, one
+  datagram not waited for) when the service closes. The lobby names the protocol that mapped the port.
 - **STUN** (RFC 5389): Binding requests from the game's own UDP socket (so the answer is the NAT mapping friends
   will use) to stun.l.google.com:19302 and stun.cloudflare.com:3478, both families, 5 tries 0.5 s apart.
   `UdpTransport::recv` sets STUN messages aside (`takeStun`): a STUN header has its top two bits 0 and the magic
   cookie, game packets start with "F99N".
 - **Join code**: Crockford base32 of public IPv4 << 16 | port (48 bits, 10 symbols, "XXXXX-XXXXX"; I / L read
-  as 1, O as 0). The address is the STUN IPv4 answer (with the mapped port when UPnP worked), else the router's
-  external address. IPv6 hosts are shown by their address. When the mapping failed the screen says so and that the
+  as 1, O as 0). The address is the STUN IPv4 answer (with the router's mapped port when a mapping worked), else
+  the router's external address. IPv6 hosts are shown by their address. When the mapping failed the screen says so and that the
   code works only once UDP port N is forwarded to this machine.
 
-Limits: no relay and no hole punching. A host behind NAT without UPnP (or with it switched off) and without a
-public address cannot be reached from other networks unless the user forwards the UDP port; a carrier-grade NAT
-(router external address private) cannot be mapped at all. `F99_NET_P2P=0` skips UPnP and STUN (tests).
+Limits: no relay and no hole punching. A host behind NAT whose router maps by none of UPnP, PCP and NAT-PMP (or has
+them switched off) and without a public address cannot be reached from other networks unless the user forwards the
+UDP port; a carrier-grade NAT (router external address private) cannot be mapped at all. `F99_NET_P2P=0` skips the
+mapping and STUN (tests).
 
 ## Desync detection
 
@@ -182,9 +191,9 @@ an error naming the tick and the machine, the headless run returns no hash.
   hang-up), `Browser`, `discover`, `controllerMap`, `nowMs` (the one session clock of a process).
 - `gameplay/include/f99/gameplay/match_setup.hpp`: `NetRecipe`, `encodeNetRecipe`/`decodeNetRecipe`,
   `netRecipeSetup`, `netRecipeFrom`.
-- `net/include/f99/net/p2p.hpp`: join codes, STUN encode / parse, UPnP SSDP / description / SOAP text,
-  `P2pHost` (worker thread + STUN over the game's socket; `P2pConfig` injects the STUN servers and an IGD
-  description URL).
+- `net/include/f99/net/p2p.hpp`: join codes, STUN encode / parse, UPnP SSDP / description / SOAP text, PCP /
+  NAT-PMP requests and answers, `P2pHost` (worker thread + STUN over the game's socket; `P2pConfig` injects the
+  STUN servers, an IGD description URL and a PCP server).
 - `ui/src/screens/multiplayer.cpp`: the MLTIPLYR lobby; `app/frontend.cpp` plays the started match.
 - `app/match_play.*`: `netBindings`, `rosterControllers`, `netAdvance` (submit, poll, run complete
   frames), headless `runNetMatchHeadless`, windowed `playMatch` with `MatchPlayOptions::net`, `--net-*`.

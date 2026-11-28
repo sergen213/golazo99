@@ -28,7 +28,8 @@ public:
     struct Config {
         Kind kind = Kind::Rain;
         glm::vec2 pitch{3648, 5088}; // pitch dimensions (x, z)
-        std::size_t count = 5000;    // falling particles in the volume
+        std::size_t count = 5000;    // falling particles in the volume (with density: at most)
+        float density = 0;           // > 0: particles per square unit of the volume's footprint, so a wider view gets more
         float wind = 1;              // wind strength scale (0 = still air)
         std::uint32_t seed = 0x9E3779B9u;
     };
@@ -91,6 +92,7 @@ private:
     };
     float rand01();
     void prefill(glm::vec2 centre, float half, float top);
+    [[nodiscard]] std::size_t count(float half) const; // particles for a volume of this half-size
     void respawn(Particle& p, glm::vec2 centre, float half, float top);
     void step(float dt, glm::vec2 centre, float half, float top, const PhysicsWorld* world);
     // Moves p by dt; returns true when it hit something (pos then at the hit) with the hit's normal / surface / body.
@@ -103,6 +105,7 @@ private:
     Config cfg_;
     std::uint32_t rng_;
     float t_ = 0, mapT_ = -1;
+    float half_ = 1, top_ = 1; // the volume the particles fill
     bool started_ = false;
     glm::vec3 wind_{};
     std::vector<Particle> p_, s_;
@@ -115,6 +118,7 @@ private:
     };
     std::vector<Drip> drips_;
     std::vector<Shape> shapes_; // this step's candidate colliders (bodies overlapping the volume)
+    float shapesTop_ = -1;      // their highest point (units); -1: none
     std::array<std::uint32_t, 9> hits_{};
     // Snow map per texel: cover regrows from clearT at the noise-varied rate, plus landed flakes (extra).
     glm::vec2 min_{}, max_{};

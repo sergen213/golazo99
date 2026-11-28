@@ -1,8 +1,9 @@
 #pragma once
 // Internet play without a server of ours (port addition; the 1998 game only knew IPX, modem and serial links,
 // docs/NETWORK_PROTOCOL.md "Internet play"): join codes for a host's public IPv4 endpoint, STUN (RFC 5389) Binding
-// requests sent from the game's own UDP socket to learn that endpoint, and a minimal UPnP-IGD client that maps the
-// game's UDP port on the router. The parsers take untrusted bytes and return nullopt on anything malformed.
+// requests sent from the game's own UDP socket to learn that endpoint, and minimal UPnP-IGD and PCP / NAT-PMP
+// clients that map the game's UDP port on the router. The parsers take untrusted bytes and return nullopt on anything
+// malformed.
 #include "f99/net/transport.hpp"
 
 #include <array>
@@ -58,22 +59,45 @@ std::optional<std::string> xmlText(std::string_view xml, std::string_view tag);
 int httpStatus(std::string_view response);
 std::string_view httpBody(std::string_view response);
 
+// ---- PCP (RFC 6887) and its predecessor NAT-PMP (RFC 6886): one UDP exchange with the gateway's port 5351, for
+// routers without UPnP IGD. Lifetimes in seconds; a lifetime of 0 deletes the mapping.
+constexpr std::uint16_t kPcpPort = 5351;
+using PcpNonce = std::array<std::uint8_t, 12>;
+// PCP MAP request for UDP `port` (internal = suggested external) from `clientIp` (IPv4, host byte order).
+std::vector<std::uint8_t> pcpMapRequest(const PcpNonce& nonce, std::uint32_t clientIp, std::uint16_t port, std::uint32_t lifetime);
+std::vector<std::uint8_t> natPmpMapRequest(std::uint16_t port, std::uint32_t lifetime); // UDP
+std::vector<std::uint8_t> natPmpAddressRequest();
+struct PmpAnswer {
+    int version = 0;                         // 2 PCP, 0 NAT-PMP (also a NAT-PMP-only gateway refusing a PCP request)
+    int result = 0;                          // 0 success, else the protocol's result code
+    std::uint16_t externalPort = 0;          // a map answer's assigned port (may differ from the requested one)
+    std::uint32_t lifetime = 0;              // granted
+    std::optional<std::uint32_t> externalIp; // PCP MAP / NAT-PMP address answer, host byte order
+};
+// An answer to a MAP request for UDP `port` (PCP: with `nonce`), a NAT-PMP address answer, or an error answer;
+// nullopt for anything else (another mapping's answer, a request, garbage).
+std::optional<PmpAnswer> pmpAnswer(std::span<const std::uint8_t> msg, const PcpNonce& nonce, std::uint16_t port);
+
 // ---- Hosting on the Internet: the router mapping and the public address, never blocking the caller.
 struct P2pConfig {
     std::vector<std::string> stunServers{"stun.l.google.com:19302", "stun.cloudflare.com:3478"}; // host:port / [v6]:port
     std::string igdDescription; // non-empty: this device description URL instead of SSDP discovery (a test's fake IGD)
+    std::string pcpServer;      // non-empty: "host:port" of the PCP / NAT-PMP server instead of the default gateway's 5351
     int leaseSeconds = 7200;    // AddPortMapping lease, renewed at half; 0 only for a router answering 725
 };
-// A worker thread resolves the STUN servers and runs the UPnP exchange (bounded timeouts); poll() sends the STUN
-// requests from the game's socket and reads the answers the transport set aside (UdpTransport::takeStun). The
-// mapping has a finite lease the worker renews; the destructor stops the worker and deletes it (at most ~2 s).
+// A worker thread resolves the STUN servers and maps the port, by UPnP IGD, else PCP, else NAT-PMP (bounded timeouts);
+// poll() sends the STUN requests from the game's socket and reads the answers the transport set aside
+// (UdpTransport::takeStun). The mapping has a finite lease the worker renews; the destructor stops the worker and
+// deletes it (at most ~2 s).
 class P2pHost {
 public:
-    enum class Upnp { Searching, Mapped, Failed };
+    enum class Upnp { Searching, Mapped, Failed }; // the router mapping, by whichever protocol
     struct Info {
         Upnp upnp = Upnp::Searching;
-        std::string upnpError;               // why the mapping failed
-        std::optional<std::string> routerIp; // GetExternalIPAddress
+        std::string upnpError;               // why the mapping failed (each protocol's reason)
+        std::string mapper;                  // "UPnP", "PCP" or "NAT-PMP" once mapped
+        std::uint16_t mappedPort = 0;        // the router's external UDP port once mapped
+        std::optional<std::string> routerIp; // the router's external address, as the mapping protocol reported it
         std::optional<Addr> public4, public6; // STUN answers
         bool stunDone = false;               // every server answered or the retries ran out
     };
@@ -83,12 +107,15 @@ public:
     P2pHost& operator=(const P2pHost&) = delete;
     void poll(std::uint64_t nowMs);
     [[nodiscard]] Info info() const;
-    // The endpoint friends reach: the STUN IPv4 answer (its port replaced by the mapped one when UPnP worked), else
-    // the router's external address with the mapped port.
+    // The endpoint friends reach: the STUN IPv4 answer (its port replaced by the mapped one), else the router's
+    // external address with the mapped port.
     [[nodiscard]] std::optional<Addr> reachable4() const;
 
 private:
     void worker();
+    bool mapUpnp(std::string& why); // true once mapped (it then renews until stop) or stopped
+    bool mapPcp(std::string& why);  // PCP, else NAT-PMP; the same
+    void mapped(const char* mapper, std::uint16_t port, std::optional<std::string> routerIp);
     UdpTransport& t_;
     P2pConfig cfg_;
     std::uint16_t port_;
@@ -100,7 +127,9 @@ private:
     int tries_ = 0;
     std::uint64_t nextSend_ = 0;
     std::atomic<bool> stop_{false};
-    std::string controlUrl_, serviceType_; // the mapping to delete (worker-owned until joined)
+    std::string controlUrl_, serviceType_; // the UPnP mapping to delete (worker-owned until joined)
+    int pcpFd_ = -1;                       // socket connected to the PCP / NAT-PMP server, with the mapping to delete
+    std::vector<std::uint8_t> pcpDelete_;  // the request that deletes it
     std::thread thread_;
 };
 
