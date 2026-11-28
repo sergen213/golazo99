@@ -114,6 +114,8 @@ public:
         float damping = 0, stirred = 0;              // linear damping at rest; seconds left of the heavier one after a push
         std::vector<float> held;                     // per vertex: its inverse mass while a pusher holds it (it has none then), else 0
         bool holding = false;                        // some vertex is held
+        bool pierced = false;                        // a net: the ball went out through its rest surface and is in a pocket (pushCloth)
+        bool dented = false;                         // ... or came in through it from outside
     };
     // Goal at `xf` (rigid, scene units): posts and crossbar statics plus the net cloth. Returns the cloth index.
     std::size_t addGoal(const NetShape& s, const glm::mat4& xf);
@@ -186,6 +188,7 @@ private:
         float radius, give;           // give: how far from its rest place it takes a face (m)
     };
     JPH::Vec3 pushBall_ = JPH::Vec3::sZero(), pushVel_ = JPH::Vec3::sZero(); // the tracked ball for the cloth: on the simulation's path whatever its body meets (m, m/s)
+    JPH::Vec3 pushWas_ = JPH::Vec3::sZero();                                 // ... and where pushCloth last had it
     std::vector<Pusher> pushers_;      // substep scratch: the ball and the limbs near a cloth, as spheres
     std::vector<std::size_t> pushEnd_; // ... in groups (the ball, each player's): one past each group's last
     std::vector<std::size_t> pushFaces_; // ... and the faces of a cloth a group can reach

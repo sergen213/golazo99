@@ -242,6 +242,9 @@ void PhysicsWorld::pushCloth() {
     pushers_.clear(), pushEnd_.clear();
     const auto add = [&](JPH::Vec3Arg at, JPH::Vec3Arg velocity, float radius, float give) { pushers_.push_back({at - velocity * kStep, at, velocity, radius, give}); };
     pushBall_ += pushVel_ * kStep;
+    // Where it was a substep ago, bit for bit (a point on a net's rest surface is on one side of it both times), also
+    // over a reset or a snap: a cut or a replay stepping a tick either way moves the ball like any other tick.
+    const JPH::Vec3 ballWas = std::exchange(pushWas_, pushBall_);
     add(pushBall_, pushVel_, kBallRadius * kMetresPerUnit, kBallGive);
     pushEnd_.push_back(pushers_.size());
     for (std::size_t p = 0; p < players_.size(); ++p) {
@@ -297,11 +300,16 @@ void PhysicsWorld::pushCloth() {
                     if (free < 1e-6f) continue;
                     JPH::Vec3 moved[3];
                     bool held = true;
+                    float nearer = 0; // squared distance from their rest places the corners lose by the move
                     for (int k = 0; k < 3; ++k) {
+                        const JPH::Vec3 rest = presentation::toJolt(c.rest.pos[index[k]]) - origin;
                         moved[k] = v[index[k]].mPosition + out * ((p.radius - distance) * w[k] / free);
-                        held = held && (moved[k] + origin - presentation::toJolt(c.rest.pos[index[k]])).LengthSq() < p.give * p.give;
+                        held = held && (moved[k] - rest).LengthSq() < p.give * p.give;
+                        if (v[index[k]].mInvMass > 0) nearer += (v[index[k]].mPosition - rest).LengthSq() - (moved[k] - rest).LengthSq();
                     }
-                    if (!held) continue;
+                    // A face follows a sphere only back towards its rest place: one that moves along the net or drops
+                    // outside it leaves the face behind, and the faces it touches next carry the pocket on.
+                    if (!held || (distance >= p.radius && nearer <= 0)) continue;
                     pushed = true;
                     for (int k = 0; k < 3; ++k) {
                         JPH::SoftBodyVertex& x = v[index[k]];
@@ -313,7 +321,88 @@ void PhysicsWorld::pushCloth() {
                 }
             }
         };
-        for (std::size_t g = 0, first = 0; g < pushEnd_.size(); first = pushEnd_[g++]) {
+        // A ball that went out through a net's rest surface is in a pocket: the simulation's sprung net lets a shot a
+        // metre through and brings it back. Faces pushed by the ball's own sphere make a spike with the ball at its
+        // tip, and a ball that then drops outside the net takes them down with it like a sock. So there the net bulges
+        // as a whole instead: every vertex is at least a smooth bump's height beyond its rest place, the bump being as
+        // high as the ball's far side, a little wider than high (the cloth stretches by less than half) and centred
+        // where the ball is nearest the surface, so it moves along the net with the ball and shrinks as the ball comes
+        // back. A ball that came in through the net (a shot against its outside) only pushes it, and is in no pocket
+        // when it leaves again; one that goes around the frame (over the bar, wide) never is.
+        bool pocket = false;
+        if (const Pusher& ball = pushers_.front(); !net || bounds.GetSqDistanceTo(ball.to) > JPH::Square(kBallGive + kFace)) c.pierced = c.dented = false;
+        else {
+            JPH::Vec3 within = JPH::Vec3::sZero(); // inside the goal: the middle of the net at half its height
+            for (const glm::vec3& p : c.rest.pos) within += presentation::toJolt(p);
+            within /= float(c.rest.pos.size());
+            within.SetY(0.5f * within.GetY());
+            within -= origin;
+            const JPH::Vec3 from = ballWas - origin, to = ball.to - origin;
+            JPH::Vec3 nearest = JPH::Vec3::sZero(); // from the ball to the rest surface
+            float least = FLT_MAX;
+            bool through = false, beyond = false; // the substep's path crosses the rest surface; the surface is between the goal's inside and the ball
+            for (std::size_t f = 0; f + 2 < c.rest.tris.size(); f += 3) {
+                JPH::Vec3 t[3];
+                for (std::size_t k = 0; k < 3; ++k) t[k] = presentation::toJolt(c.rest.pos[c.rest.tris[f + k]]) - origin;
+                const JPH::Vec3 n = (t[1] - t[0]).Cross(t[2] - t[0]);
+                const float b = n.Dot(to - t[0]);
+                const auto crossed = [&](JPH::Vec3Arg start) { // the path from `start` to the ball goes through the face
+                    const float a = n.Dot(start - t[0]);
+                    if ((a >= 0) == (b >= 0)) return false;
+                    const JPH::Vec3 x = start + (to - start) * (a / (a - b)); // where it meets the face's plane
+                    float u, w, z;
+                    JPH::ClosestPoint::GetBaryCentricCoordinates(t[0] - x, t[1] - x, t[2] - x, u, w, z);
+                    return std::min({u, w, z}) > -0.02f; // an edge between two faces counts for either
+                };
+                through = through || crossed(from);
+                beyond = beyond || crossed(within);
+                std::uint32_t set;
+                const JPH::Vec3 q = JPH::ClosestPoint::GetClosestPointOnTriangle(t[0] - to, t[1] - to, t[2] - to, set);
+                if (q.LengthSq() < least) least = q.LengthSq(), nearest = q;
+            }
+            if ((to - from).LengthSq() > JPH::Square(120 * kMetresPerUnit)) c.pierced = c.dented = false; // put there: how it got there is not known
+            else if (through) {
+                if (c.pierced) c.pierced = false;     // back out of the pocket
+                else if (c.dented) c.dented = false;  // the one from outside leaves
+                else (beyond ? c.pierced : c.dented) = true;
+            }
+            if (beyond) c.dented = false; // whatever was missed: a pocket is beyond the net, a ball that came in is not
+            else c.pierced = false;
+            const float depth = nearest.Length();
+            pocket = c.pierced && depth > 1e-4f && depth < ball.give;
+            if (pocket) {
+                const JPH::Vec3 foot = to + nearest;
+                const float clear = ball.radius + 2 * kMetresPerUnit, top = ball.radius + 12 * kMetresPerUnit;
+                JPH::Vec3 lift = -nearest * ((depth + clear) / depth); // the bump's top: past the ball's far side
+                // A panel around a corner from the foot (the side net, for a ball in the back net beside it) goes with
+                // the bump in its own plane, through a ball that stands across that plane: the bump leans until every
+                // panel at the foot is clear of the ball.
+                for (std::size_t f = 0; f + 2 < c.rest.tris.size(); f += 3) {
+                    JPH::Vec3 t[3];
+                    for (std::size_t k = 0; k < 3; ++k) t[k] = presentation::toJolt(c.rest.pos[c.rest.tris[f + k]]) - origin;
+                    if (std::min({(t[0] - foot).LengthSq(), (t[1] - foot).LengthSq(), (t[2] - foot).LengthSq()}) > top * top) continue;
+                    JPH::Vec3 n = (t[1] - t[0]).Cross(t[2] - t[0]).NormalizedOr(JPH::Vec3::sZero());
+                    if (n.Dot(t[0] - within) < 0) n = -n; // out of the goal
+                    if (n.Dot(lift) > 0.9f * lift.Length()) continue; // the foot's own panel
+                    if (const float need = n.Dot(to - t[0] - lift) + clear; need > 0) lift += n * need;
+                }
+                // Flat over the ball and a cell of the net around it (the faces between the vertices are flat), then down
+                // over a width of 1.25 heights; by the distance from the foot, so a panel around a corner from it is not
+                // carried along its whole length.
+                const float height = lift.Length(), wide = std::max(40 * kMetresPerUnit, 1.25f * height);
+                const JPH::Vec3 out = lift / height;
+                for (std::size_t i = 0; i < v.size(); ++i) {
+                    if (v[i].mInvMass == 0) continue; // on the frame
+                    const JPH::Vec3 rest = presentation::toJolt(c.rest.pos[i]) - origin;
+                    const float across = std::max((rest - foot).Length() - top, 0.0f);
+                    if (across >= wide) continue;
+                    const float lack = height * 0.5f * (1 + std::cos(JPH::JPH_PI * across / wide)) - (v[i].mPosition - rest).Dot(out);
+                    if (lack <= 0) continue;
+                    v[i].mPosition += out * lack, v[i].mVelocity = JPH::Vec3::sZero(), pushHeld_[i] = 1, pushed = true;
+                }
+            }
+        }
+        for (std::size_t g = pocket ? 1 : 0, first = pocket ? pushEnd_[0] : 0; g < pushEnd_.size(); first = pushEnd_[g++]) { // the pocket is the ball's push
             JPH::AABox reach;
             for (std::size_t i = first; i < pushEnd_[g]; ++i) reach.Encapsulate(pushers_[i].from), reach.Encapsulate(pushers_[i].to);
             reach.ExpandBy(JPH::Vec3::sReplicate(kFace));
@@ -385,7 +474,7 @@ void PhysicsWorld::reset(int settleSteps) {
             if (c.held[i] > 0) v[i].mInvMass = std::exchange(c.held[i], 0.0f);
         }
         lock.GetBody().GetMotionProperties()->SetLinearDamping(c.damping);
-        c.holding = false, c.stirred = 0;
+        c.holding = false, c.stirred = 0; // not the ball's side of a net: a cut does not move the ball
     }
     for (const Pole& p : poles_) { // upright and asleep: only a knock wakes it
         bi.SetPositionAndRotation(p.body, p.rest, JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);

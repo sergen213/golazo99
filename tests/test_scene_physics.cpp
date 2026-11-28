@@ -123,6 +123,72 @@ int main() {
         g.reset(90);
         for (std::size_t i = 0; i < rest.size(); ++i) CHECK(g.cloths()[0].pos[i] == rest[i]);
     }
+    {
+        // The simulation's ball does not come straight back out of the net either: 60 units through the back net it
+        // drops 36 units there (not to the ground: the net's foot is on the frame). The pocket goes down the net with
+        // it and stays over it, and nothing of the net is pulled down after the ball (faces pushed by the ball alone
+        // followed it like a sock).
+        PhysicsWorld g;
+        g.addGoal(ns, glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, L)));
+        glm::vec3 b(0, 60, L + 106 - 26.0f * 9);
+        g.trackBall(b, false, 0, 0, true);
+        g.reset(90);
+        const auto rest = g.cloths()[0].pos;
+        float ahead = 1e9f, pulled = 0;
+        for (int f = 0; f < 27; ++f) {
+            constexpr float kIn[] = {22, 16, 10, 6, 4, 2};
+            b += f < 9 ? glm::vec3(0, 0, 26) : f < 15 ? glm::vec3(0, 0, kIn[f - 9]) : glm::vec3(0, -3, 0);
+            g.trackBall(b, false, 0, g.stepTime(1.0f / 60), false);
+            g.step(1.0f / 60);
+            float front = -1e9f;
+            for (std::size_t i = 0; i < rest.size(); ++i) {
+                const glm::vec3 p = g.cloths()[0].pos[i], d = p - b;
+                if (glm::length(glm::vec2(d.x, d.y)) < 14) front = std::max(front, d.z);
+                pulled = std::max(pulled, rest[i].y - p.y);
+            }
+            if (f >= 9) ahead = std::min(ahead, front);
+        }
+        std::printf("drop in the pocket: cloth at least %.1f ahead of the ball's centre, pulled down %.1f units at most\n", ahead, pulled);
+        CHECK(ahead > 0 && pulled < 20);
+    }
+    {
+        // Only a ball that went out through the net is in a pocket. One against the outside of the back net goes 20
+        // units in and leaves again, one over the bar passes 30 units above the roof: the net reaches after neither.
+        // A cut with the ball in a pocket (the ball snapped where it is, a reset) leaves it in the pocket, and when
+        // the ball is back inside the net does not come after it.
+        const auto bulge = [](const PhysicsWorld& g, const std::vector<glm::vec3>& rest, glm::vec3 dir) {
+            float most = 0;
+            for (std::size_t i = 0; i < rest.size(); ++i) most = std::max(most, glm::dot(g.cloths()[0].pos[i] - rest[i], dir));
+            return most;
+        };
+        float outside = 0, over = 0, inward = 0, front = -1e9f;
+        for (int path = 0; path < 3; ++path) {
+            PhysicsWorld g;
+            g.addGoal(ns, glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, L)));
+            glm::vec3 b = path == 0 ? glm::vec3(0, 60, L + 306) : path == 1 ? glm::vec3(0, 182, L - 200) : glm::vec3(0, 60, L + 106 - 26.0f * 9);
+            g.trackBall(b, false, 0, 0, true);
+            g.reset(90);
+            const auto rest = g.cloths()[0].pos;
+            for (int f = 0; f < 45; ++f) {
+                constexpr float kIn[] = {22, 16, 10, 6, 4, 2};
+                b.z += path == 0 ? (f < 11 ? -20.0f : 10.0f) : path == 1 ? 20.0f : f < 9 ? 26.0f : f < 15 ? kIn[f - 9] : -4.0f;
+                g.trackBall(b, false, 0, g.stepTime(1.0f / 60), false);
+                g.step(1.0f / 60);
+                if (path == 0 && f >= 15) outside = std::max(outside, bulge(g, rest, glm::vec3(0, 0, 1)));
+                if (path == 1) over = std::max(over, bulge(g, rest, glm::vec3(0, 1, 0)));
+                if (path == 2 && f == 14) { // 60 units through the back net: the cut
+                    g.trackBall(b, false, 0, 0, true);
+                    g.reset(30);
+                    for (std::size_t i = 0; i < rest.size(); ++i)
+                        if (const glm::vec3 d = g.cloths()[0].pos[i] - b; glm::length(glm::vec2(d.x, d.y)) < 14) front = std::max(front, d.z);
+                }
+                if (path == 2 && f >= 35) inward = std::max(inward, bulge(g, rest, glm::vec3(0, 0, -1))); // 20 units inside and further
+            }
+        }
+        std::printf("no pocket: the net goes %.1f units after a ball leaving its outside, %.1f up to one over the bar; a cut in a pocket leaves the cloth %.1f ahead of the ball, and %.1f after it once it is back inside\n",
+                    outside, over, front, inward);
+        CHECK(outside < 30 && over < 5 && front > 0 && inward < 20);
+    }
 
     {
         // A keeper sliding along the goal line towards the side net: lying (a dive) his head goes 23 units through the

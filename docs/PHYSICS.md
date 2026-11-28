@@ -167,19 +167,38 @@ would slip through between them. After every substep `PhysicsWorld::pushCloth` t
 and each limb as a row of spheres a radius apart, sweeps each along its path of the substep in half-radius steps and
 moves every face a sphere touches out of its way (the face's unpinned corners, by their share of the touched point).
 The ball's sphere runs on the simulation's path (`trackBall`'s targets), not on the Jolt ball body's, and the ball's
-body does not collide with the nets (`layers::kNet`), so nothing holds it back. The simulation's own net is a flat
-spring: it lets a 25 m/s shot about 60 units past the drawn net within six frames and brings it back slowly. Edges
-stretched that far would pull a face back through the ball within one step, so on a net the corners of a pushed face
-are held where the push left them through the next step (their inverse mass is zero for it), and a face that was held
-is brought back to a sphere that has moved up to 10 units away from it, until the face is within 3 units of its rest
-place: the net goes into the pocket with the ball, rests on it and comes back with it. A flag only takes the push
-and the pusher's speed (it is too light to pull itself through anything). A face that would end more than 70 units
-from its rest place lets a limb go instead (a player walking through a net from behind passes through); the ball's
-limit is 160 units, more than the simulation ever takes it into a net. For two seconds after its last push a cloth
-has five times its linear damping, so it is calm again instead of swinging for several seconds. None of this acts on
-a cloth nothing touches: the nets hang and sway exactly as without it.
-The face tests run per group (the ball, each player within 150 units of a cloth) over the faces inside
-the group's bounds only.
+body does not collide with the nets (`layers::kNet`), so nothing holds it back. Edges stretched by a push would pull
+a face back through the sphere within one step, so on a net the corners of a pushed face are held where the push
+left them through the next step (their inverse mass is zero for it), and a face that was held is brought back to a
+sphere that has moved up to 10 units away from it, as long as that takes it nearer its rest place and until it is
+within 3 units of it: the net rests on a limb or the ball and comes back with it, and is not dragged along by one
+that slides over it. A flag only takes the push and the pusher's speed (it is too light to pull itself through
+anything). A face that would end more than 70 units from its rest place lets a limb go instead (a player walking
+through a net from behind passes through). For two seconds after its last push a cloth has five times its linear
+damping, so it is calm again instead of swinging for several seconds. None of this acts on a cloth nothing touches:
+the nets hang and sway exactly as without it. The face tests run per group (the ball, each player within 150 units
+of a cloth) over the faces inside the group's bounds only.
+
+**The ball in a net's pocket.** The simulation's own net is a flat spring: it lets a 25 m/s shot about 60 units past
+the drawn net within six frames and brings it back slowly, and the ball drops meanwhile. Faces pushed by the ball's
+sphere alone made a spike with the ball at its tip, and a ball dropping outside the net took them down with it like
+a sock. So once the ball has gone out through a net's rest surface (`Cloth::pierced`: its path of the substep
+crosses a rest face, and the surface is between the goal's inside and the ball) the net bulges as a whole instead:
+every unpinned vertex is at least a smooth bump's height beyond its rest place and held there like a pushed face,
+and the ball's own sphere does not push that net meanwhile. The bump is as high as the ball's far side plus 2
+units, flat for 18 units around its foot (the ball and a cell of the net: the faces between the vertices are flat)
+and falls from there as a raised cosine over 1.25 times its height (at least 40 units, so the cloth stretches by
+less than half). Its foot is where the ball is nearest the rest surface and it points from there to the ball,
+leaning as far as it takes for the panels around a corner from the foot to clear the ball as well (the side net,
+which a ball in the back net beside it would otherwise stand through). It moves along the net with the ball,
+shrinks as the ball comes back and ends when the ball crosses the surface again; further than 160 units from the
+surface (more than the simulation ever takes a ball into a net) there is none. The state follows the ball's
+positions alone, so it is the same live and in replays, played
+forwards or backwards: a move of up to 120 units in a substep is a path (a tick's, also over a cut or a reset, which
+leave the state alone), a longer one is the ball put somewhere, with no pocket until it goes through a net again. A
+ball that comes in through a net from outside (`Cloth::dented`: a shot against the side netting) only pushes the
+faces and is in no pocket when it leaves; one that goes around the frame (over the bar, wide of a post) never
+crosses the surface.
 
 **Corner flags.** The pole (`Surface::FlagPole`) is a 0.3 kg dynamic capsule on a sprung foot: a swing-twist
 constraint to the world at the foot (no twist, 70 degrees of lean any way) whose swing motor holds it upright at
@@ -210,24 +229,28 @@ bands near the camera, so a close net looked transparent). Only the strands cast
 **Tests.** `test_scene_physics`: pinned frames stay put, nets hang behind the goal line and sag, the flag drops, a
 rolling ball turns at v / r, a held ball has zero angular velocity and turns only with the keeper, a ball given the
 simulation's spin turns by it (capped in the air, not when held), a 25 m/s shot that goes 60 units into the back net
-and one 24 units into the roof take the cloth with them (pockets of 83 and 22 units) with cloth ahead of the ball's
-centre and none inside the ball all the way in and out, the net calm two seconds later and a reset hanging it bit
-for bit as before, a lying player takes the side panel with his head all the way where an upright one at the same
-feet leaves it untouched, a ball through a player's shins keeps
+and one 24 units into the roof have the net bulge over them (64 and 28 units along the shot) with cloth ahead of the
+ball's centre and none inside the ball all the way in and out, the net calm two seconds later and a reset hanging it
+bit for bit as before, a ball that drops 36 units in the pocket keeps the cloth ahead of it and pulls no part of the
+net down by more than 5 units (pushed faces followed it all 36), a ball against the outside of the back net and one
+over the bar get no pocket, a cut while the ball is in a pocket leaves it there and the net does not come after the
+ball once it is back inside, a lying player takes the side panel with his head all the way where an upright one at
+the same feet leaves it untouched, a ball through a player's shins keeps
 its spin while his chest changes it, a player running through a corner flag and a shot hitting it lean the pole to
 its 70-degree stop, it is upright and still 1.5 s later with the flag's pinned column on the pole throughout, and a
 reset reproduces the settled state (the flag bit for bit). `test_weather_physics` checks that
 rain splashes along a lying player, that snow melts on him, and that snow stays on a quiet net and falls off when a
 shot goes in.
 
-**Limits.** The cloth's faces are pushed one after another, not solved together, so a pocket is a tent with its tip
-up to 20 units ahead of the ball rather than a cup around it, a diving player's head has the side panel standing up
-to 18 units off it, and a ball backing straight out of a deep pocket leaves the tip out until it lets go of it. Deep
-in a pocket by a post, or sliding down inside one, the ball can still show through the cloth for a few frames (in a
-sweep of the same 25 m/s goal at six places across both nets the cloth stayed ahead of the ball throughout in 9 of
-12). Near the ground a net follows a ball rolling back out by a few units before it lets go. A cloth already
-hanging on the far side of the ball at a reset (a replay starting with the ball in the net) is not pulled back over
-it. Without shadow maps the planar flag shadow decal stays upright while
+**Limits.** The pocket is a shape, not a simulation of the net: a bump of one profile, as smooth on a hard shot as on
+a soft one. Vertices on the frame do not move, so right by a post, the bar or the ground the net cannot go over a
+ball the simulation has outside the frame (a ball dropped to the ground 60 units behind the back net's foot ends 23
+units outside it). A ball put beyond a net (a replay that starts, or is jumped to, with the ball in the pocket) is
+in no pocket and shows outside the net until it is back inside; a replay jumped to the moment a shot against the
+outside of a net has pushed it in takes that ball for one inside the goal, and the net follows it out when it
+leaves. The limbs' faces are pushed one after another, not solved together, so a diving player's head has the side
+panel standing up to 18 units off it. Near the ground a net follows a ball rolling back out by a few units before it
+lets go. Without shadow maps the planar flag shadow decal stays upright while
 the pole leans (as it stays still under the moving cloth). The alpha-blended net
 writes no motion vectors (as the static net before). Replays and highlights show the rule-based spin
 even of a match played with Jolt ball physics.
