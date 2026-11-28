@@ -2,6 +2,13 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.6.5 — 2026-11-28
+
+### Fixed
+- Rain and snow cost less CPU per frame: they ran twice on every third frame (the match clock steps 0.03 / 0.04 s,
+  the weather step limit was 1/30 s); now once. Frame build time in rain drops about a sixth on average and a quarter
+  in the slowest frames.
+
 ## 0.6.4 — 2026-11-28
 
 ### Fixed

@@ -27,8 +27,8 @@ part the old box did not cover, so all the ground in view is wet at once. Gravit
 one broad-phase query (`CollectTransformedShapes`) per step gathers the bodies of `PhysicsWorld` overlapping the
 volume (posts, crossbars, cloth nets, flags, player capsules, ball; the ground is the plane y = 0, the ground body is
 skipped); each particle below the highest of those bodies then ray-casts only the bodies whose bounds its step
-segment touches. Steps are at most
-1/30 s. The body's `Surface` user data decides what a hit does:
+segment touches. Steps are at most 1/20 s (one per 30 Hz tick: the match clock moves in hundredths, 0.03 / 0.04 s).
+The body's `Surface` user data decides what a hit does:
 
 - Rain: a small burst where a drop hits a body, and two short-lived droplets (crown on the grass, bounce off bar and
   players); hits on posts, crossbar and net queue a drip that falls from

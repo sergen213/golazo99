@@ -23,7 +23,7 @@ constexpr float kFlutter = 0.4f / kMetresPerUnit;   // snow's sideways sway
 constexpr float kSnowRate = 1.0f / 180.0f;         // pitch cover per second of snow (full in about three minutes)
 constexpr float kWetTime = 150.0f;                 // seconds of rain to soak the pitch to 1 - 1/e
 constexpr float kLineCap = 0.35f;                  // cover over the lines
-constexpr float kSubstep = 1.0f / 30.0f;
+constexpr float kSubstep = 1.0f / 20.0f; // the clock moves 0.03 / 0.04 s a tick: one step each (collisions are ray casts)
 constexpr std::size_t kMaxSecondary = 12000, kMaxSplash = 8192, kMaxSettled = 4000, kMaxDrips = 256; // a wide view's rain: ~5000 live splashes
 
 std::uint32_t hash(std::uint32_t x) {

@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.5" date="2026-11-28">
+      <description><p>Rain and snow use less CPU per frame.</p></description>
+    </release>
     <release version="0.6.4" date="2026-11-28">
       <description><p>Rain ripples cover all of the pitch in view and are subtler, rain no longer slides while the camera zooms, and goal nets stay solid and sharp close up instead of turning transparent.</p></description>
     </release>
