@@ -44,6 +44,12 @@ bool frame(Surface s) { return s == Surface::Crossbar || s == Surface::Post || s
 bool sheds(Surface s) { return s == Surface::Net || s == Surface::Flag || s == Surface::FlagPole; } // bodies that move under their snow
 // r wrapped into [-h, h): a coordinate relative to the volume centre, however far the centre jumped.
 float wrap(float r, float h) { return r - 2 * h * std::floor((r + h) / (2 * h)); }
+// Vertical speed after dt of falling: gravity, pulled back once past 1.15 x the terminal speed `fall`.
+float fallSpeed(float vy, float fall, float dt) {
+    vy -= kGravity * dt;
+    if (vy < -fall * 1.15f) vy += (-fall * 1.15f - vy) * std::min(1.0f, kGravity / fall * dt);
+    return vy;
+}
 
 } // namespace
 
@@ -75,7 +81,7 @@ void WeatherPhysics::respawn(Particle& p, glm::vec2 c, float half, float top) {
 
 void WeatherPhysics::prefill(glm::vec2 c, float half, float top) {
     rng_ = hash(cfg_.seed ^ std::uint32_t(std::lround(t_ * 100))) | 1; // the same time fills the same volume
-    p_.resize(count(half));
+    p_.resize(count(half, top));
     for (Particle& p : p_) respawn(p, c, half, top), p.pos.y = top * rand01();
     s_.clear(), splash_.clear(), drips_.clear();
     if (cfg_.kind == Kind::Rain) // ripples already ringing at every age, as if it had rained before
@@ -93,7 +99,12 @@ void WeatherPhysics::addRipple(float age) {
     splash_.push_back({{xz.x, 0, xz.y}, {0, 1, 0}, age, Surface::Ground});
 }
 
-std::size_t WeatherPhysics::count(float half) const {
+std::size_t WeatherPhysics::count(float half, float top) const {
+    if (cfg_.groundRate > 0) { // a fall's worth of landings is in the air
+        float y = top * 0.975f, vy = -kRainFall, fallTime = 0; // a mean new drop (respawn)
+        for (constexpr float dt = 1.0f / 60; y > 0; fallTime += dt) vy = fallSpeed(vy, kRainFall, dt), y += vy * dt;
+        return std::min(cfg_.count, std::size_t(cfg_.groundRate * 4 * half * half * fallTime));
+    }
     return cfg_.density > 0 ? std::min(cfg_.count, std::size_t(cfg_.density * 4 * half * half)) : cfg_.count;
 }
 
@@ -111,7 +122,7 @@ void WeatherPhysics::advance(float t, glm::vec2 centre, float half, float top, c
         // the old one did not cover. Left alone, the ground outside the old box stayed dry until new drops had
         // fallen all the way from the top.
         auto inBox = [](glm::vec3 p, glm::vec2 c, float h, float y) { return std::abs(p.x - c.x) <= h && std::abs(p.z - c.y) <= h && p.y <= y; };
-        const std::size_t want = count(half);
+        const std::size_t want = count(half, top);
         const float keep = (float(want) / (half * half * top)) / (float(std::max<std::size_t>(p_.size(), 1)) / (half_ * half_ * top_));
         std::erase_if(p_, [&](const Particle& p) { return !inBox(p.pos, centre, half, top) || rand01() >= keep; });
         while (p_.size() < want) {
@@ -182,8 +193,8 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
         glm::vec3 target = w;
         if (!rain) target += glm::vec3(std::sin(p.phase + tt * 2.1f), 0, std::cos(p.phase * 1.3f + tt * 1.7f)) * kFlutter;
         if (!primary && rain) target *= 0.3f; // droplets: mostly ballistic
-        p.vel += (glm::vec3(0, -kGravity, 0) + k * (target - glm::vec3(p.vel.x, 0, p.vel.z))) * dt;
-        if (p.vel.y < -fall * 1.15f) p.vel.y += (-fall * 1.15f - p.vel.y) * std::min(1.0f, k * dt);
+        p.vel += k * (target - glm::vec3(p.vel.x, 0, p.vel.z)) * dt;
+        p.vel.y = fallSpeed(p.vel.y, fall, dt);
     };
     glm::vec3 n;
     Surface s;

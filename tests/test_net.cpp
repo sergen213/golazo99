@@ -417,8 +417,9 @@ void p2p() {
 
 // P2pHost end to end on loopback: a fake IGD (HTTP description + SOAP control) and a fake STUN server answering on a
 // second UdpTransport. The real request / response code runs: AddPortMapping with a finite lease, GetExternalIPAddress,
-// the Binding exchange over the game's socket, DeletePortMapping when the host goes.
-void p2pHostLoopback() {
+// the Binding exchange over the game's socket, DeletePortMapping when the host goes. `v2`: an IGD:2-only router with a
+// chunked description that refuses lease 0 and AddPortMapping, and whose AddAnyPortMapping reserves port 50123.
+void p2pHostLoopback(bool v2) {
     const int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
     sockaddr_in la{};
     la.sin_family = AF_INET, la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
@@ -446,14 +447,24 @@ void p2pHostLoopback() {
                 if (cl == std::string::npos || req.size() >= h + 4 + std::stoul(req.substr(cl + 16))) break;
             }
             std::string body;
+            const std::string svcType = std::format("urn:schemas-upnp-org:service:WANIPConnection:{}", v2 ? 2 : 1);
+            int status = 200;
             if (req.starts_with("GET /desc.xml"))
-                body = "<root><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>"
+                body = "<root><device><serviceList><service><serviceType>" + svcType + "</serviceType>"
                        "<controlURL>/ctl</controlURL></service></serviceList></device></root>";
             else if (req.find("#GetExternalIPAddress") != std::string::npos)
                 body = "<s:Envelope><s:Body><u:GetExternalIPAddressResponse><NewExternalIPAddress>203.0.113.9</NewExternalIPAddress>"
                        "</u:GetExternalIPAddressResponse></s:Body></s:Envelope>";
+            else if (v2 && (req.find("<NewLeaseDuration>0<") != std::string::npos || req.find("#AddPortMapping") != std::string::npos))
+                status = 500, body = "<s:Envelope><s:Body><s:Fault><detail><UPnPError><errorCode>402</errorCode></UPnPError></detail></s:Fault></s:Body></s:Envelope>";
+            else if (v2 && req.find("#AddAnyPortMapping") != std::string::npos)
+                body = "<s:Envelope><s:Body><u:AddAnyPortMappingResponse><NewReservedPort>50123</NewReservedPort></u:AddAnyPortMappingResponse></s:Body></s:Envelope>";
             else body = "<s:Envelope><s:Body/></s:Envelope>";
-            const std::string resp = std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
+            std::string resp;
+            if (v2 && req.starts_with("GET")) // chunked, split inside a tag
+                resp = std::format("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n", 40, body.substr(0, 40),
+                                   body.size() - 40, body.substr(40));
+            else resp = std::format("HTTP/1.1 {} X\r\nContent-Length: {}\r\n\r\n{}", status, body.size(), body);
             send(c, resp.data(), resp.size(), MSG_NOSIGNAL);
             close(c);
             std::lock_guard l(m);
@@ -486,12 +497,12 @@ void p2pHostLoopback() {
             std::this_thread::sleep_for(std::chrono::milliseconds(5));
         }
         const auto i = host.info();
-        CHECK(i.upnp == P2pHost::Upnp::Mapped && i.routerIp == "203.0.113.9");
+        CHECK(i.upnp == P2pHost::Upnp::Mapped && i.routerIp == "203.0.113.9" && i.mappedPort == (v2 ? 50123 : game.port()));
         CHECK(i.public4 && i.public4->str() == "198.51.100.4:4242");
         const auto r4 = host.reachable4(); // the mapped port replaces the STUN one
-        CHECK(r4 && r4->str() == std::format("198.51.100.4:{}", game.port()) && joinCode(*r4) == encodeJoinCode(0xC6336404u, game.port()));
+        CHECK(r4 && r4->str() == std::format("198.51.100.4:{}", i.mappedPort) && joinCode(*r4) == encodeJoinCode(0xC6336404u, i.mappedPort));
         std::lock_guard l(m);
-        CHECK(requests.size() == 3 && requests[1].find("#AddPortMapping") != std::string::npos);
+        CHECK(requests.size() == 3 && requests[1].find(v2 ? "WANIPConnection:2#AddAnyPortMapping" : "WANIPConnection:1#AddPortMapping") != std::string::npos);
         CHECK(requests[1].find(std::format("<NewExternalPort>{0}</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>{0}</NewInternalPort>"
                                            "<NewInternalClient>127.0.0.1</NewInternalClient>", game.port())) != std::string::npos);
         CHECK(requests[1].find("<NewLeaseDuration>7200</NewLeaseDuration>") != std::string::npos);
@@ -500,7 +511,7 @@ void p2pHostLoopback() {
     igd.join();
     close(ls);
     CHECK(requests.size() == 4 && requests[3].find("#DeletePortMapping") != std::string::npos &&
-          requests[3].find(std::format("<NewExternalPort>{}</NewExternalPort>", game.port())) != std::string::npos);
+          requests[3].find(std::format("<NewExternalPort>{}</NewExternalPort>", v2 ? 50123 : game.port())) != std::string::npos);
 }
 
 // PCP / NAT-PMP wire formats (RFC 6887 / RFC 6886).
@@ -604,7 +615,8 @@ void pmpHostLoopback(bool pcp) {
 
 int main() {
     p2p();
-    p2pHostLoopback();
+    p2pHostLoopback(false);
+    p2pHostLoopback(true);
     pmpCodec();
     pmpHostLoopback(true);
     pmpHostLoopback(false);

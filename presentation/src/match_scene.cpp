@@ -257,7 +257,7 @@ struct MatchScene::Impl {
     // particles; snow cover map, puddles and the pitch's wetness. Created on the first lit frame of the match.
     std::unique_ptr<WeatherPhysics> weather3d;
     float weatherT = -1;              // game time of the last advance (tracks are stamped once per time step)
-    TextureId snowMap = 0, puddleTex = 0, rippleTex = 0, flake3d = 0;
+    TextureId snowMap = 0, puddleTex = 0, rippleTex = 0, flake3d = 0, dropTex = 0, beadTex = 0;
     render::Image snowImage;
     std::vector<std::size_t> pitchDraws; // statics of the pitch mesh: darker and glossier as it gets wet
     void drawWeather3d(const MatchSnapshot& s, const render::Camera& cam, bool redraw);
@@ -1915,6 +1915,27 @@ void MatchScene::Impl::loadWeather() {
     if (weather == 2 || weather == 3) {
         rippleTex = radial([](float r) { const float d = (r - 0.8f) / 0.12f; return r < 1 ? std::exp(-d * d) : 0.0f; }, "weather3d:ripple");
         puddleTex = texture(WeatherPhysics::puddles(dims), render::Wrap::Clamp, "weather3d:puddles");
+        // Water drops: clear in the middle, a darker refracting rim and a bright glint (u across, v along: 0 top).
+        // halfWidth(v) gives the outline, 0..1 of the card's half-width.
+        auto drop = [&](auto halfWidth, glm::vec2 glint, const char* key) {
+            Image img{64, 64, std::vector<std::uint8_t>(64 * 64 * 4, 0)};
+            for (std::uint32_t y = 0; y < 64; ++y)
+                for (std::uint32_t x = 0; x < 64; ++x) {
+                    const float u = (float(x) + 0.5f) / 32.0f - 1.0f, v = (float(y) + 0.5f) / 64.0f, w = halfWidth(v);
+                    const float cover = glm::clamp((w - std::abs(u)) / 0.15f, 0.0f, 1.0f), rim = std::abs(u) / std::max(w, 0.05f);
+                    const glm::vec2 g = (glm::vec2(u, v * 2 - 1) - glint) / 0.22f;
+                    const float shine = std::exp(-glm::dot(g, g));
+                    const glm::vec3 c = glm::mix(glm::mix(glm::vec3(235, 240, 245), glm::vec3(165, 180, 198), rim * rim), glm::vec3(255), shine);
+                    std::uint8_t* px = &img.rgba[(y * 64 + x) * 4];
+                    px[0] = std::uint8_t(c.r), px[1] = std::uint8_t(c.g), px[2] = std::uint8_t(c.b);
+                    px[3] = std::uint8_t(std::lround(255 * cover * std::min(1.0f, 0.4f + 0.6f * rim * rim + shine)));
+                }
+            return texture(img, render::Wrap::Clamp, key);
+        };
+        // Falling: tapered tail (v = 0) to a round head (v = 1). Sitting on a player: a round bead.
+        dropTex = drop([](float v) { return v > 0.6f ? std::sqrt(std::max(0.0f, 1 - (v - 0.6f) * (v - 0.6f) / 0.16f)) : std::pow(v / 0.6f, 1.5f); },
+                       glm::vec2(-0.35f, 0.65f), "weather3d:drop");
+        beadTex = drop([](float v) { return std::sqrt(std::max(0.0f, 1 - (2 * v - 1) * (2 * v - 1))); }, glm::vec2(-0.35f, -0.4f), "weather3d:bead");
     } else if (weather == 4)
         flake3d = radial([](float r) { return glm::smoothstep(1.0f, 0.35f, r); }, "weather3d:flake");
 }
@@ -1925,8 +1946,9 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         WeatherPhysics::Config c;
         c.kind = snow ? WeatherPhysics::Kind::Snow : WeatherPhysics::Kind::Rain;
         c.pitch = dims;
-        c.count = snow ? 16000 : 24000;     // wide views get thinner rather than costlier (each drop is a quad a frame)
-        c.density = snow ? 0.004f : 0.006f; // per square unit: the 1000-unit box of a close view holds 4000 / 6000
+        c.count = snow ? 16000 : 24000; // wide views get thinner rather than costlier (each drop is a quad a frame)
+        if (snow) c.density = 0.004f;   // per square unit: the 1000-unit box of a close view holds 4000
+        else c.groundRate = WeatherPhysics::kRippleRate; // drops land as often as the ground's ripples ring
         c.seed ^= std::uint32_t(weather); // fixed: the same match time looks the same in every render
         weather3d = std::make_unique<WeatherPhysics>(c);
         weather3d->keepVisible(fineLines);
@@ -2004,8 +2026,10 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         }
         Material rm{rippleTex, render::Blend::Alpha};
         rm.doubleSided = true, rm.roughness = 0.1f, rm.specular = 0.3f;
-        Material bm{white, render::Blend::Alpha};
-        bm.roughness = 0.3f, bm.specular = 0.1f, bm.emissive = 0.05f;
+        Material bm{beadTex, render::Blend::Alpha};
+        bm.roughness = 0.1f, bm.specular = 0.3f, bm.emissive = 0.05f;
+        Material dm = bm;
+        dm.texture = dropTex;
         for (const WeatherPhysics::Splash& sp : W.splashes()) {
             if (!visible(sp.pos)) continue;
             const float a = sp.age / WeatherPhysics::kSplashLife;
@@ -2016,8 +2040,8 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
                 const glm::vec3 c(sp.pos.x, 0.6f, sp.pos.z);
                 world.quad(rm, {c + glm::vec3(-rr, 0, -rr), c + glm::vec3(-rr, 0, rr), c + glm::vec3(rr, 0, rr), c + glm::vec3(rr, 0, -rr)}, {0, 0, 1, 1},
                            render::packRgba(220, 228, 235, alpha));
-            } else
-                world.billboard(bm, sp.pos, glm::vec2(0.8f + 1.5f * a), across, up, {0, 0, 1, 1}, render::packRgba(220, 228, 240, alpha));
+            } else // a bead on whatever it hit (player, ball, frame, flag), sliding off as it fades
+                world.billboard(bm, sp.pos - glm::vec3(0, 3 * a, 0), glm::vec2(0.7f + 0.4f * a), across, up, {0, 0, 1, 1}, render::packRgba(235, 240, 248, alpha));
         }
         // Streaks along each drop's velocity over a film exposure: motion-blurred rain.
         constexpr float kExposure = 1.0f / 25.0f;
@@ -2025,14 +2049,16 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
             for (const WeatherPhysics::Particle& p : span) {
                 if (!visible(p.pos)) continue;
                 glm::vec3 d = p.vel * kExposure;
-                if (const float len = glm::length(d); len > 30) d *= 30 / len;
+                const float w = thin(p.pos, p.size), len = glm::length(d);
+                if (len > 30) d *= 30 / len;
+                else if (len < 4 * w) d = (len > 1e-4f ? d / len : glm::vec3(0, -1, 0)) * (4 * w); // slow droplets: still drop-shaped, never a dot
                 const glm::vec3 side = glm::cross(d, p.pos - cam.eye);
                 if (glm::dot(side, side) <= 0) continue;
-                const glm::vec3 sw = glm::normalize(side) * thin(p.pos, p.size);
+                const glm::vec3 sw = glm::normalize(side) * w;
                 const float a = (p.life < 0 ? 28.0f : 60.0f) * nearFade(p.pos) * farFade(p.pos);
                 if (a < 1) continue;
                 const std::uint32_t head = render::packRgba(255, 255, 255, std::uint8_t(a)), tail = render::packRgba(200, 210, 225, 0);
-                world.quad(bm, {p.pos - d - sw, p.pos - sw, p.pos + sw, p.pos - d + sw}, {0, 0, 1, 1}, {tail, head, head, tail});
+                world.quad(dm, {p.pos - d - sw, p.pos - sw, p.pos + sw, p.pos - d + sw}, {0, 0, 1, 1}, {tail, head, head, tail});
             }
         world.setNormal({});
         return;

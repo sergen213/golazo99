@@ -30,6 +30,7 @@ public:
         glm::vec2 pitch{3648, 5088}; // pitch dimensions (x, z)
         std::size_t count = 5000;    // falling particles in the volume (with density: at most)
         float density = 0;           // > 0: particles per square unit of the volume's footprint, so a wider view gets more
+        float groundRate = 0;        // > 0 (rain): drops reaching the ground per square unit per second; the count follows the volume
         float wind = 1;              // wind strength scale (0 = still air)
         std::uint32_t seed = 0x9E3779B9u;
     };
@@ -61,7 +62,7 @@ public:
     // kRippleRate per square unit per second anywhere in this ground rectangle, the ground in view. Set before
     // advance().
     void setRippleArea(glm::vec2 lo, glm::vec2 hi) { rippleLo_ = lo, rippleHi_ = hi; }
-    static constexpr float kRippleRate = 0.0006f; // about a third of the drops' own ground hits
+    static constexpr float kRippleRate = 0.0006f; // rings per square unit per second; the match's drops land at the same rate
     // Snow tracks: clears the cover in a disc (feet, the rolling ball); call after advance() each step.
     void stamp(glm::vec2 xz, float radius);
     // Lines stay visible through the snow (groundsmen keep them brushed): cover capped along these polylines.
@@ -97,7 +98,7 @@ private:
     };
     float rand01();
     void prefill(glm::vec2 centre, float half, float top);
-    [[nodiscard]] std::size_t count(float half) const; // particles for a volume of this half-size
+    [[nodiscard]] std::size_t count(float half, float top) const; // particles for a volume of this half-size and height
     [[nodiscard]] float rippleArea() const;
     void addRipple(float age); // a ground ripple at a random place in the ripple area
     void respawn(Particle& p, glm::vec2 centre, float half, float top);

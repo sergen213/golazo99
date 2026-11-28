@@ -21,8 +21,10 @@ the last time something cleared it.
 60 m) and the air between it and the eye: the xz bounds of the eye and of the frustum's corner rays where they
 meet the pitch. Drops and splashes fade out over the last 30 % of that reach. The box wraps round as the camera
 moves; when it grows, shrinks or rises (most frames of a zoom) no drop moves: those outside the new box go, the
-rest thin to a fixed density (rain 0.006, snow 0.004 per square unit, at most 24000 / 16000), and new ones fill the
-part the old box did not cover, so all the ground in view is wet at once. Gravity, air drag towards the wind velocity (terminal fall
+rest thin to the box's count, and new ones fill the part the old box did not cover, so all the ground in view is
+wet at once. Rain's count is set so its drops land 0.0006 times per square unit per second, the rate the ripples
+ring at (`Config::groundRate`: that rate x box area x the time a drop takes to fall the box's height, at most
+24000); snow keeps a fixed density (0.004 per square unit, at most 16000). Gravity, air drag towards the wind velocity (terminal fall
 7.5 m/s for rain, 1 m/s for snow), a slowly veering, gusting wind, and for snow a per-flake flutter. Collision:
 one broad-phase query (`CollectTransformedShapes`) per step gathers the bodies of `PhysicsWorld` overlapping the
 volume (posts, crossbars, cloth nets, flags, player limbs, ball; the ground is the plane y = 0, the ground body is
@@ -34,7 +36,9 @@ The body's `Surface` user data decides what a hit does:
   players); hits on posts, crossbar and net queue a drip that falls from
   under the frame a moment later. The pitch darkens and its highlight sharpens with wetness
   (`1 - exp(-t / 150 s)`; roughness towards 0.3, albedo down to 72 %), and from about a quarter wet standing water
-  (a fixed puddle mask, more in the goal mouths and the centre) shows as a dark, glossy layer.
+  (a fixed puddle mask, more in the goal mouths and the centre) shows as a dark, glossy layer. Falling drops are
+  drawn as tapered drops along their motion (a round head with a glint, at least four times as long as wide, so a
+  slow droplet is never a dot) and bursts on bodies as round beads with a bright rim that slide down as they fade.
   Ground ripples are not the drops' hits (the drop volume stops where drops get too small to see): rings spread at
   0.0006 per square unit per second anywhere on the ground in view (the frustum's footprint on the pitch and its
   surround, `setRippleArea`), already ringing at every age on the first frame.

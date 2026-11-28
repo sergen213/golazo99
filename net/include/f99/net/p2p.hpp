@@ -128,6 +128,7 @@ private:
     std::uint64_t nextSend_ = 0;
     std::atomic<bool> stop_{false};
     std::string controlUrl_, serviceType_; // the UPnP mapping to delete (worker-owned until joined)
+    std::uint16_t upnpPort_ = 0;           // its external port (AddAnyPortMapping may reserve another than port_)
     int pcpFd_ = -1;                       // socket connected to the PCP / NAT-PMP server, with the mapping to delete
     std::vector<std::uint8_t> pcpDelete_;  // the request that deletes it
     std::thread thread_;

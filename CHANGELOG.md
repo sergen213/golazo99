@@ -2,6 +2,19 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.7.1 — 2026-11-28
+
+### Fixed
+- Rain was a wall of streaks that made the game hard to follow. There are now only as many falling drops as the
+  ripples on the ground show: drops land at the same rate the ripples ring (about five times fewer drops than
+  before in the usual camera).
+- Water on players, the ball and the goal frame showed as small squares. Splashes are round water beads with a
+  bright rim and a glint that slide down as they fade, and falling drops are tapered with a round head, so slow
+  droplets no longer look like dots or squares.
+- Hosting an Internet game could not open the port on routers that only speak UPnP IGD version 2. The game now
+  searches for IGDv2 connection services too, asks an IGDv2 router for the port with AddAnyPortMapping (and shares
+  the port the router picks if ours is taken), reads chunked router answers, and keeps the lease within IGDv2 limits.
+
 ## 0.7.0 — 2026-11-28
 
 Enhanced presentation only; the original presentation and network games are unchanged.

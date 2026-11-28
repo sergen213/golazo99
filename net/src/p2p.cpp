@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <charconv>
 #include <chrono>
 #include <cstdio>
 #include <cstring>
@@ -343,7 +344,7 @@ std::optional<std::uint32_t> defaultGateway() {
     return gw;
 }
 
-// One HTTP/1.0 exchange (no chunked bodies), the whole of it within `timeoutMs`. `localIp` = this end's address.
+// One HTTP/1.0 exchange (a chunked answer is joined), the whole of it within `timeoutMs`. `localIp` = this end's address.
 std::optional<std::string> http(const HttpUrl& u, const std::string& request, int timeoutMs, const std::atomic<bool>& stop, std::string* localIp = nullptr) {
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
     addrinfo hints{}, *res = nullptr;
@@ -394,7 +395,28 @@ std::optional<std::string> http(const HttpUrl& u, const std::string& request, in
         if (n < 0 && errno != EAGAIN) return std::nullopt;
         if (n > 0) out.append(buf, std::size_t(n));
     }
-    return out;
+    // Transfer-Encoding: chunked (HTTP/1.1 servers do it even to HTTP/1.0): chunk-size lines would split XML tags.
+    const auto h = out.find("\r\n\r\n");
+    if (h == std::string::npos) return out;
+    bool chunked = false;
+    for (std::size_t p = 0; p < h;) {
+        auto e = out.find("\r\n", p);
+        std::string_view line = std::string_view(out).substr(p, e - p);
+        if (istarts(line, "Transfer-Encoding:"))
+            for (std::size_t i = 18; i + 7 <= line.size(); ++i) chunked |= ieq(line.substr(i, 7), "chunked");
+        p = e + 2;
+    }
+    if (!chunked) return out;
+    std::string joined = out.substr(0, h + 4);
+    for (std::size_t p = h + 4; p < out.size();) {
+        std::size_t size = 0;
+        const auto [end, ec] = std::from_chars(out.data() + p, out.data() + out.size(), size, 16);
+        const auto e = out.find("\r\n", p);
+        if (ec != std::errc() || size == 0 || e == std::string::npos) break;
+        joined.append(out, e + 2, size); // a truncated last chunk keeps what came
+        p = e + 2 + size + 2;
+    }
+    return joined;
 }
 
 std::string hostHeader(const HttpUrl& u) { return (u.host.find(':') != std::string::npos ? "[" + u.host + "]" : u.host) + ":" + u.port; }
@@ -428,8 +450,8 @@ P2pHost::~P2pHost() {
     if (!controlUrl_.empty()) { // DeletePortMapping (the router answered moments ago: a short timeout)
         std::atomic<bool> never{false};
         const auto r = soap(controlUrl_, serviceType_, "DeletePortMapping",
-                            {{"NewRemoteHost", ""}, {"NewExternalPort", std::to_string(port_)}, {"NewProtocol", "UDP"}}, never, 1500);
-        log::info("net: UPnP DeletePortMapping UDP {}: {}", port_, r && httpStatus(*r) == 200 ? "done" : soapError(r));
+                            {{"NewRemoteHost", ""}, {"NewExternalPort", std::to_string(upnpPort_)}, {"NewProtocol", "UDP"}}, never, 1500);
+        log::info("net: UPnP DeletePortMapping UDP {}: {}", upnpPort_, r && httpStatus(*r) == 200 ? "done" : soapError(r));
     }
     if (pcpFd_ >= 0) { // lifetime 0; not waited for: if the datagram is lost the lease still runs out
         send(pcpFd_, pcpDelete_.data(), pcpDelete_.size(), MSG_NOSIGNAL);
@@ -498,7 +520,8 @@ bool P2pHost::mapUpnp(std::string& why) {
         const auto gwIp = defaultGateway();
         if (gwIp) gw.sin_addr.s_addr = *gwIp;
         for (const char* st : {"urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
-                               "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANPPPConnection:1"}) {
+                               "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANIPConnection:2",
+                               "urn:schemas-upnp-org:service:WANPPPConnection:1"}) {
             const std::string q = ssdpSearch(st);
             sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&to), sizeof to);
             if (gwIp) sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&gw), sizeof gw);
@@ -528,30 +551,41 @@ bool P2pHost::mapUpnp(std::string& why) {
         if (!desc || httpStatus(*desc) != 200) { why = "UPnP: cannot read the router description " + loc; continue; }
         const auto svc = igdService(httpBody(*desc), loc);
         if (!svc || localIp.empty()) continue;
-        auto add = [&](const char* lease) {
-            return soap(svc->controlUrl, svc->serviceType, "AddPortMapping",
-                        {{"NewRemoteHost", ""}, {"NewExternalPort", std::to_string(port_)}, {"NewProtocol", "UDP"},
+        std::uint16_t ext = port_;
+        auto add = [&](const char* action, int lease) {
+            return soap(svc->controlUrl, svc->serviceType, action,
+                        {{"NewRemoteHost", ""}, {"NewExternalPort", std::to_string(ext)}, {"NewProtocol", "UDP"},
                          {"NewInternalPort", std::to_string(port_)}, {"NewInternalClient", localIp}, {"NewEnabled", "1"},
-                         {"NewPortMappingDescription", "Golazo99"}, {"NewLeaseDuration", lease}},
+                         {"NewPortMappingDescription", "Golazo99"}, {"NewLeaseDuration", std::to_string(lease)}},
                         stop_);
         };
-        int lease = cfg_.leaseSeconds; // a finite lease: a crashed game's mapping expires
-        auto r = add(std::to_string(lease).c_str());
+        // A finite lease (a crashed game's mapping expires); IGD:2 takes 1..604800 s and refuses 0 / anything longer.
+        int lease = std::clamp(cfg_.leaseSeconds, 120, 604800);
+        std::optional<std::string> r;
+        if (!svc->serviceType.ends_with(":1")) { // IGD:2: AddAnyPortMapping reserves our port, or a free one if it is taken
+            r = add("AddAnyPortMapping", lease);
+            const auto reserved = r && httpStatus(*r) == 200 ? xmlText(httpBody(*r), "NewReservedPort") : std::nullopt;
+            unsigned v = 0;
+            if (reserved && std::from_chars(reserved->data(), reserved->data() + reserved->size(), v).ec == std::errc() && v > 0 && v < 65536)
+                ext = std::uint16_t(v);
+            else if (!r || httpStatus(*r) != 200 || reserved) r.reset(); // refused or garbled: AddPortMapping instead
+        }
+        if (!r) r = add("AddPortMapping", lease);
         if (r && httpStatus(*r) != 200 && xmlText(httpBody(*r), "errorCode") == "725") // OnlyPermanentLeasesSupported (IGD:1)
-            lease = 0, r = add("0");
+            lease = 0, r = add("AddPortMapping", 0);
         if (!r || httpStatus(*r) != 200) { why = "UPnP: " + soapError(r); continue; }
-        const auto ext = soap(svc->controlUrl, svc->serviceType, "GetExternalIPAddress", {}, stop_);
+        const auto extIp = soap(svc->controlUrl, svc->serviceType, "GetExternalIPAddress", {}, stop_);
         std::optional<std::string> ip;
-        if (ext && httpStatus(*ext) == 200) ip = xmlText(httpBody(*ext), "NewExternalIPAddress");
-        log::info("net: UPnP mapped UDP {} -> {}:{} on {} (external {})", port_, localIp, port_, svc->controlUrl, ip.value_or("?"));
-        controlUrl_ = svc->controlUrl, serviceType_ = svc->serviceType;
-        mapped("UPnP", port_, ip);
-        while (lease > 0 && !stop_) { // renew at half the lease until the service closes
+        if (extIp && httpStatus(*extIp) == 200) ip = xmlText(httpBody(*extIp), "NewExternalIPAddress");
+        log::info("net: UPnP mapped UDP {} -> {}:{} on {} (external {})", ext, localIp, port_, svc->controlUrl, ip.value_or("?"));
+        controlUrl_ = svc->controlUrl, serviceType_ = svc->serviceType, upnpPort_ = ext;
+        mapped("UPnP", ext, ip);
+        while (lease > 0 && !stop_) { // renew at half the lease until the service closes (AddPortMapping updates our own entry)
             for (auto until = Clock::now() + std::chrono::seconds(lease / 2); !stop_ && Clock::now() < until;)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
             if (!stop_) {
-                const auto rr = add(std::to_string(lease).c_str());
-                log::info("net: UPnP renewed UDP {}: {}", port_, rr && httpStatus(*rr) == 200 ? "done" : soapError(rr));
+                const auto rr = add("AddPortMapping", lease);
+                log::info("net: UPnP renewed UDP {}: {}", ext, rr && httpStatus(*rr) == 200 ? "done" : soapError(rr));
             }
         }
         return true;

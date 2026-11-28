@@ -180,6 +180,22 @@ void ripplesCoverTheGroundInView() { // ripples ring where the view's ground is,
     CHECK(float(far) > 0.4f * float(w.splashes().size()) && outside == 0);
 }
 
+void dropsLandAsOftenAsRipples() { // groundRate: the drops in the air land at the rate the ripples ring, in low and high views
+    for (const float top : {450.0f, 1200.0f}) {
+        WeatherPhysics::Config c;
+        c.count = 100000, c.wind = 0, c.groundRate = WeatherPhysics::kRippleRate;
+        WeatherPhysics w(c);
+        float t = 0;
+        w.advance(t, {0, 0}, 1000, top, nullptr);
+        for (int i = 0; i < 300; ++i) w.advance(t += 1.0f / 60, {0, 0}, 1000, top, nullptr); // settle past the first fall
+        const std::uint32_t h0 = w.hits(Surface::Ground);
+        for (int i = 0; i < 300; ++i) w.advance(t += 1.0f / 60, {0, 0}, 1000, top, nullptr);
+        const float rate = float(w.hits(Surface::Ground) - h0) / (2000.0f * 2000.0f * 5.0f);
+        std::printf("drops: top %.0f, %zu in the air, %.5f landings per square unit per second\n", top, w.particles().size(), rate);
+        CHECK(std::abs(rate - WeatherPhysics::kRippleRate) < 0.2f * WeatherPhysics::kRippleRate);
+    }
+}
+
 void stepCost() { // informational: the match's rain at its volume size, with the goal-sized slab in it
     PhysicsWorld world;
     addBox(world);
@@ -204,6 +220,7 @@ int main() {
     sameTimeSameVolume();
     rainFillsAWiderView();
     ripplesCoverTheGroundInView();
+    dropsLandAsOftenAsRipples();
     stepCost();
     std::puts("weather physics ok");
     return 0;
