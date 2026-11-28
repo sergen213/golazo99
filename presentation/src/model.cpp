@@ -58,16 +58,36 @@ std::vector<ModelPart> walk(const PcmdModel& m, const NodeFilter& filter, Corner
 
 glm::vec3 v3(const Vec3& v) { return {v[0], v[1], v[2]}; }
 
-// Smooth normals over all `parts` together (normals do not break at material seams); `pos` holds every
-// vertex position, part after part.
-std::vector<glm::vec3> partNormals(const std::vector<ModelPart>& parts, std::span<const glm::vec3> pos, bool clockwise, float creaseDeg = 60.0f) {
+constexpr float kLift = 16.0f; // refineSkinnedParts: most an edge end leaves its corner's tangent plane by (model units, 0.25 game units)
+constexpr float kWeld = 0.01f; // refineSkinnedParts: one corner within this (model units; the shortest player edge is 2)
+
+// The triangles of all `parts` together (normals do not break at material seams), indexing every vertex,
+// part after part.
+std::vector<std::uint32_t> partTris(const std::vector<ModelPart>& parts) {
     std::vector<std::uint32_t> tris;
     std::uint32_t base = 0;
     for (const ModelPart& p : parts) {
         for (std::uint32_t i : p.mesh.indices) tris.push_back(base + i);
         base += std::uint32_t(p.mesh.vertices.size());
     }
-    return smoothNormals(pos, tris, clockwise, creaseDeg);
+    return tris;
+}
+
+glm::vec3 skinned(const render::SkinVertex& s, std::span<const glm::mat4> palette) {
+    glm::vec3 q(0);
+    for (std::size_t i = 0; i < 3; ++i) q += s.weight[int(i)] * glm::vec3(palette[(s.joints >> (8 * i)) & 0xFF] * glm::vec4(s.pos[i], 1));
+    return q;
+}
+
+// Smooth normals of a posed player, pointing out of the body.
+std::vector<glm::vec3> bodyNormals(std::span<const glm::vec3> pos, std::span<const std::uint32_t> tris) {
+    // Orientation from the signed volume (player parts are closed) rather than trusting the winding, so the
+    // normals point out of the body (the player models are counter-clockwise, volume > 0).
+    double volume = 0;
+    for (std::size_t i = 0; i + 2 < tris.size(); i += 3) volume += glm::dot(pos[tris[i]], glm::cross(pos[tris[i + 1]], pos[tris[i + 2]]));
+    // No crease on bodies: the low-poly limbs and kits fold by more than 60 degrees between neighbouring faces, and
+    // hard edges there shade single triangles as dark facets; cloth and skin have no intended hard edges.
+    return smoothNormals(pos, tris, volume < 0, 180.0f);
 }
 
 } // namespace
@@ -88,7 +108,7 @@ std::vector<ModelPart> buildStaticParts(const PcmdModel& m, const NodeFilter& fi
     std::vector<glm::vec3> pos;
     for (const ModelPart& p : parts)
         for (const render::Vertex& v : p.mesh.vertices) pos.push_back(v.pos);
-    const std::vector<glm::vec3> nrm = partNormals(parts, pos, false);
+    const std::vector<glm::vec3> nrm = smoothNormals(pos, partTris(parts), false);
     std::size_t k = 0;
     for (ModelPart& p : parts)
         for (render::Vertex& v : p.mesh.vertices) v.normal = nrm[k++];
@@ -141,25 +161,8 @@ std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& ri
     }
     std::vector<glm::vec3> pos;
     for (const ModelPart& p : parts)
-        for (const render::SkinVertex& s : p.mesh.skin) {
-            glm::vec3 q(0);
-            for (std::size_t i = 0; i < 3; ++i) q += s.weight[int(i)] * glm::vec3(ref[(s.joints >> (8 * i)) & 0xFF] * glm::vec4(s.pos[i], 1));
-            pos.push_back(q);
-        }
-    // Orientation from the signed volume (player parts are closed) rather than trusting the winding, so the
-    // normals point out of the body (the player models are counter-clockwise, volume > 0).
-    double volume = 0;
-    {
-        std::size_t base = 0;
-        for (const ModelPart& p : parts) {
-            for (std::size_t i = 0; i + 2 < p.mesh.indices.size(); i += 3)
-                volume += glm::dot(pos[base + p.mesh.indices[i]], glm::cross(pos[base + p.mesh.indices[i + 1]], pos[base + p.mesh.indices[i + 2]]));
-            base += p.mesh.vertices.size();
-        }
-    }
-    // No crease on bodies: the low-poly limbs and kits fold by more than 60 degrees between neighbouring faces, and
-    // hard edges there shade single triangles as dark facets; cloth and skin have no intended hard edges.
-    const std::vector<glm::vec3> nrm = partNormals(parts, pos, volume < 0, 180.0f);
+        for (const render::SkinVertex& s : p.mesh.skin) pos.push_back(skinned(s, ref));
+    const std::vector<glm::vec3> nrm = bodyNormals(pos, partTris(parts));
     std::size_t k = 0;
     for (ModelPart& p : parts)
         for (std::size_t v = 0; v < p.mesh.skin.size(); ++v, ++k) {
@@ -169,6 +172,143 @@ std::vector<ModelPart> buildSkinnedParts(const PcmdModel& m, const PlayerRig& ri
                 if (s.weight[int(i)] > 0) s.normal[i] = glm::normalize(glm::inverse(glm::mat3(ref[(s.joints >> (8 * i)) & 0xFF])) * nrm[k]);
         }
     return parts;
+}
+
+void refineSkinnedParts(std::vector<ModelPart>& parts, std::span<const glm::mat4, PlayerRig::kJoints> pose, int levels) {
+    const int n = 1 << levels;
+    std::array<glm::mat3, PlayerRig::kJoints> toJoint;
+    for (std::size_t j = 0; j < PlayerRig::kJoints; ++j) toJoint[j] = glm::inverse(glm::mat3(pose[j]));
+    // The surface is a function of the welded corners alone (never of UVs, materials, mesh nodes or the triangle
+    // a corner belongs to), and the points of an edge are made once for all of its sides: no cracks in any pose.
+    // Mesh nodes meet in rings of vertices with equal positions but their own influence lists (arm and neck
+    // holes of the torso), a few 1e-4 units apart after skinning, so the weld has a tolerance.
+    struct Corner {
+        render::SkinVertex s;
+        glm::vec3 p, n;
+    };
+    std::vector<Corner> corners;
+    std::vector<std::uint32_t> cornerOf; // per vertex, part after part
+    for (const ModelPart& p : parts)
+        for (const render::SkinVertex& s : p.mesh.skin) {
+            const glm::vec3 q = skinned(s, pose);
+            auto it = std::ranges::find_if(corners, [&](const Corner& c) { return glm::distance(c.p, q) < kWeld; });
+            if (it == corners.end()) it = corners.insert(it, {s, q, {}});
+            cornerOf.push_back(std::uint32_t(it - corners.begin()));
+        }
+    {
+        std::vector<glm::vec3> pos;
+        for (const Corner& c : corners) pos.push_back(c.p);
+        std::vector<std::uint32_t> tris = partTris(parts);
+        for (std::uint32_t& i : tris) i = cornerOf[i];
+        const std::vector<glm::vec3> nrm = bodyNormals(pos, tris);
+        for (std::size_t c = 0; c < corners.size(); ++c) corners[c].n = nrm[c];
+    }
+    struct Point {
+        render::SkinVertex s;
+        glm::vec3 n;
+    };
+    auto jointNormals = [&](render::SkinVertex& s, glm::vec3 normal) {
+        for (std::size_t i = 0; i < 3; ++i)
+            if (s.weight[int(i)] > 0) s.normal[i] = glm::normalize(toJoint[(s.joints >> (8 * i)) & 0xFF] * normal);
+    };
+    // The point at barycentric `w` of the curved PN triangle (Vlachos et al. 2001) over three corners.
+    auto eval = [&](const Corner& a, const Corner& b, const Corner& c, glm::vec3 w) {
+        // Edge control point next to p: a third along the edge, projected onto p's tangent plane.
+        // The plain projection makes barrels of the big flat panels (a 94-unit edge of the back or the seat rose by
+        // 8 units, a hunch in profile): the lift saturates at kLift, which leaves short edges (heads, limbs) round.
+        auto control = [&](const Corner& p, const Corner& q) { return (2.0f * p.p + q.p - kLift * std::tanh(glm::dot(q.p - p.p, p.n) / kLift) * p.n) / 3.0f; };
+        const glm::vec3 ab = control(a, b), ba = control(b, a), bc = control(b, c), cb = control(c, b), ca = control(c, a), ac = control(a, c);
+        const glm::vec3 mid = (ab + ba + bc + cb + ca + ac) / 4.0f - (a.p + b.p + c.p) / 6.0f;
+        const glm::vec3 target = a.p * (w.x * w.x * w.x) + b.p * (w.y * w.y * w.y) + c.p * (w.z * w.z * w.z) +
+                                 3.0f * (ab * (w.x * w.x * w.y) + ba * (w.x * w.y * w.y) + bc * (w.y * w.y * w.z) + cb * (w.y * w.z * w.z) +
+                                         ca * (w.z * w.z * w.x) + ac * (w.z * w.x * w.x)) +
+                                 6.0f * mid * (w.x * w.y * w.z);
+        // Influences merged per joint: weight and joint-space position are the barycentric blends, i.e. the point
+        // of the flat skinned triangle in every pose.
+        struct Influence {
+            std::uint32_t joint;
+            float weight;
+            glm::vec3 pos;
+        };
+        std::array<Influence, 9> in;
+        std::size_t count = 0;
+        for (const auto& [corner, share] : {std::pair{&a, w.x}, std::pair{&b, w.y}, std::pair{&c, w.z}})
+            for (std::size_t i = 0; i < 3; ++i) {
+                const float x = share * corner->s.weight[int(i)];
+                if (!(x > 0)) continue;
+                const std::uint32_t joint = (corner->s.joints >> (8 * i)) & 0xFF;
+                auto it = std::find_if(in.begin(), in.begin() + count, [&](const Influence& f) { return f.joint == joint; });
+                if (it == in.begin() + count) in[count++] = {joint, 0, glm::vec3(0)};
+                it->weight += x, it->pos += x * corner->s.pos[i];
+            }
+        // SkinVertex holds three: the largest stay, and the point is put back on the surface in `pose` below.
+        std::stable_sort(in.begin(), in.begin() + count, [](const Influence& f, const Influence& g) { return f.weight > g.weight; });
+        count = std::min<std::size_t>(count, 3);
+        float sum = 0;
+        for (std::size_t i = 0; i < count; ++i) sum += in[i].weight;
+        Point out;
+        for (std::size_t i = 0; i < count; ++i) {
+            out.s.pos[i] = in[i].pos / in[i].weight;
+            out.s.weight[int(i)] = in[i].weight / sum;
+            out.s.joints |= in[i].joint << (8 * i);
+        }
+        // The curve's offset from the flat point rides every kept joint (it turns with the blended limb).
+        const glm::vec3 offset = target - skinned(out.s, pose);
+        for (std::size_t i = 0; i < count; ++i) out.s.pos[i] += toJoint[in[i].joint] * offset;
+        const glm::vec3 normal = w.x * a.n + w.y * b.n + w.z * c.n;
+        out.n = glm::dot(normal, normal) > 0 ? glm::normalize(normal) : a.n;
+        jointNormals(out.s, out.n);
+        return out;
+    };
+    std::map<std::array<std::uint32_t, 3>, Point> edges; // (corner, corner, step from the first) -> point
+    auto edgePoint = [&](std::uint32_t from, std::uint32_t to, int step) -> const Point& {
+        if (from > to) std::swap(from, to), step = n - step;
+        auto [it, fresh] = edges.try_emplace({from, to, std::uint32_t(step)});
+        if (fresh) it->second = eval(corners[from], corners[to], corners[from], {float(n - step) / float(n), float(step) / float(n), 0});
+        return it->second;
+    };
+    auto mixColour = [](std::uint32_t a, std::uint32_t b, std::uint32_t c, glm::vec3 w) {
+        std::uint32_t out = 0;
+        for (int s = 0; s < 32; s += 8)
+            out |= std::uint32_t(std::lround(w.x * float((a >> s) & 0xFF) + w.y * float((b >> s) & 0xFF) + w.z * float((c >> s) & 0xFF))) << s;
+        return out;
+    };
+    std::size_t base = 0;
+    std::vector<std::uint32_t> grid(std::size_t(n + 1) * std::size_t(n + 1));
+    for (ModelPart& part : parts) {
+        render::MeshData& md = part.mesh;
+        const std::size_t original = md.vertices.size();
+        for (std::size_t v = 0; v < original; ++v) md.vertices[v].normal = corners[cornerOf[base + v]].n, jointNormals(md.skin[v], md.vertices[v].normal);
+        const std::vector<std::uint32_t> tris = std::move(md.indices);
+        md.indices.clear();
+        for (std::size_t t = 0; t + 2 < tris.size(); t += 3) {
+            const std::array<std::uint32_t, 3> v{tris[t], tris[t + 1], tris[t + 2]};
+            const std::array<std::uint32_t, 3> g{cornerOf[base + v[0]], cornerOf[base + v[1]], cornerOf[base + v[2]]};
+            auto at = [&](int i, int j) -> std::uint32_t& { return grid[std::size_t(i) * std::size_t(n + 1) + std::size_t(j)]; };
+            // Grid point (i, j): i steps towards corner 0 and j towards corner 1 from corner 2.
+            for (int i = 0; i <= n; ++i)
+                for (int j = 0; i + j <= n; ++j) {
+                    const int k = n - i - j;
+                    if (i == n || j == n || k == n) {
+                        at(i, j) = v[i == n ? 0 : j == n ? 1 : 2];
+                        continue;
+                    }
+                    const glm::vec3 w = glm::vec3(i, j, k) / float(n);
+                    Point p = k == 0 ? edgePoint(g[0], g[1], j) : i == 0 ? edgePoint(g[1], g[2], k) : j == 0 ? edgePoint(g[2], g[0], i) : eval(corners[g[0]], corners[g[1]], corners[g[2]], w);
+                    for (std::size_t l = 0; l < 4; ++l) p.s.light[l] = mixColour(md.skin[v[0]].light[l], md.skin[v[1]].light[l], md.skin[v[2]].light[l], w);
+                    at(i, j) = std::uint32_t(md.vertices.size());
+                    md.vertices.push_back({{}, p.n, w.x * md.vertices[v[0]].uv + w.y * md.vertices[v[1]].uv + w.z * md.vertices[v[2]].uv,
+                                           mixColour(md.vertices[v[0]].rgba, md.vertices[v[1]].rgba, md.vertices[v[2]].rgba, w)});
+                    md.skin.push_back(p.s);
+                }
+            for (int i = 0; i < n; ++i)
+                for (int j = 0; i + j < n; ++j) {
+                    md.indices.insert(md.indices.end(), {at(i, j), at(i + 1, j), at(i, j + 1)});
+                    if (i + j + 1 < n) md.indices.insert(md.indices.end(), {at(i + 1, j), at(i + 1, j + 1), at(i, j + 1)});
+                }
+        }
+        base += original;
+    }
 }
 
 ExePose toExePose(const sim::AnimPose& p) {

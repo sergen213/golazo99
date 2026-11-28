@@ -59,6 +59,39 @@ first light, colour rparms +0x40.
   (0,50)(40,80)(70,150)(140,1000) and budgets ≤ 4 shi, ≤ 8 med. Scale 0.25, head joint × 1.03.
 * GPU skinning: `render::SkinVertex` carries every influence's position in its joint frame (PCMD layout) — exact
   against `formats::skinMesh` (test). Parts: torso, hair group mesh per style, closed hands (GK open/gk hands).
+* Enhanced lit frames draw every player with `shi` (no LOD levels), rounded: `MatchScene::Impl::roundBody` builds
+  the nodes of one (skin tone, hair group, goalkeeper) body as one surface and `refineSkinnedParts`
+  (`model.hpp`) splits every triangle into 16 (`kRoundLevels` 2: 8700..9800 triangles per player, about 2 ms
+  per body, made by `prewarm` in Enhanced mode) on its PN triangle (Vlachos et al. 2001): cubic edges through
+  the corners, tangent to the corner normals, so heads, limbs and shoulders get round silhouettes. Original mode
+  and LODs 0..2 keep the per-node flat meshes (`lodNode`).
+  * Stance: the PCMD node transforms stack all limbs along x (a vertex's influences lie up to 177 units apart
+    there), so corner positions and smooth normals are taken in `FSTNDA1` key 0 (`roundPose`), where the body
+    stands.
+  * Welding: corners within 0.01 units in the stance are one corner whatever their UVs, material or node. The
+    arm and head nodes meet the torso in rings of vertices that skin to the same place (4e-4 units apart at most
+    over all clips) from different influence lists; the first one seen (the torso's) stands for the ring. Corner
+    normals come from the welded triangles, so shading does not break at those rings either.
+  * No cracks: an edge's points depend on its two corners only and are made once for every triangle on it.
+    Interior points use the three corners. Texture coordinates, vertex colours and the four `.lm` colours are the
+    barycentric blend of the triangle's own corners, so seams in them stay where they were.
+  * Skin of a new vertex: per joint, weight and joint-space position are the barycentric blends of the corners'
+    (the flat skinned triangle's point in every pose); the three heaviest joints are kept and renormalised (one
+    torso triangle has four), then the vector from that point to the PN point in the stance is added in every
+    kept joint's frame, so it rides the blended limb. Source vertices keep their skin data; their normals are the
+    stance's. A mesh keeps byte joint indices 0..14 and fewer than 65536 vertices.
+  * Size of the change: an edge end leaves its corner's tangent plane by `kLift` · tanh(rise / `kLift`), `kLift`
+    16 model units (the plain projection made barrels of the 94-unit back and seat panels, a hunch in profile).
+    A point leaves its flat triangle by at most 4.2 model units, about 1 game unit (a player is 490 model units
+    tall); short edges (heads, limbs) are not affected by the limit.
+  * Open borders (neck, sleeves, hems) keep their vertices, stay open and curve along the border like any edge.
+    A hem keeps a corner where its ring itself turns sharply (the shorts): border normals come from the faces of
+    one side only. Sock tops and collars are texture.
+  * Motion vectors, shadow maps and the ray-tracing BLAS take the same draw items (the previous pose skins the
+    same refined mesh).
+  * Cost at 3840x2160, FSR native, ray-traced shadows and GI, 2000 ticks of the seed-7 match offscreen: GPU frame
+    p50 8.25 -> 8.38 ms, p95 9.8 -> 10.0 ms; scene build p50 1.1 ms, p95 1.8 ms either way; 796 -> 658 draw calls
+    (one mesh per material and body instead of per node).
 * Colour: `.lm` files are corner-major (4 light directions per corner, `docs/formats/CMAP.md` corrected), bytes
   B,G,R,A (D3DCOLOR; `Lm_convertColours` 0x40DF60 feeds byte 2 to the hue math as red); 4 skin
   tone variants through the SKIN.SHD HSV curves (gamma 235 day / 205 night); per frame two directions blended by
@@ -70,6 +103,29 @@ first light, colour rparms +0x40.
   (home, away), (away, home), (away, away), else the last pair with team 1's colours from table 0x5814E8;
   special team-id pairs override. The front end's kit choice is not an input to it. GK kits GK01/GK02 with
   team shorts/socks, referee RK01/02 with black shorts/socks.
+* Enhanced lit frames sample the `shi` pages magnified 4x (`upscale4x`, `upscale.hpp`; `texturesFor(..., sharp)`,
+  own cache and texture keys `player:4x:<content hash>`; Original mode and LODs 0..2 keep the composed pages). The
+  pages are whole opaque images sampled with `Wrap::Repeat` (16x24 .. 128x128; none is an atlas with keyed
+  borders), palette-dithered, with one-texel staircases on numbers, stripes, collars and crests.
+  * Two 2x passes in the manner of Super-xBR (Hyllian 2015): source texels stay, the middle of every 2x2 is the
+    4-tap filter (-0.13, 0.63, 0.63, -0.13) along the diagonal its 4x4 neighbourhood varies less along, and the two
+    remaining texels come the same way from the diamond around them. The direction counts only where the two
+    variations differ by more than 100..400 weighted levels and 10..40 % of their sum; elsewhere (cloth and skin
+    gradients, dither) the mean of both diagonals is taken, which is a smooth interpolation. Every result is
+    clamped to the four texels around it (no ringing). A last Catmull-Rom half-texel shift, clamped the same way,
+    puts source texel x back on 4x+1.5.
+  * The neighbourhood wraps around both axes. Values are the stored gamma-space bytes. Colour is filtered
+    premultiplied, and every output alpha is the nearer extreme of the four source alphas around it: a cut-out
+    stays 0 / 255 with a straight border, and a transparent texel's colour reaches nothing drawn.
+  * Team-mates share most pages (skin, shorts, socks, boots), so a page is magnified and uploaded once per content:
+    in the seed-7 match the 23 starters ask for 322 pages and 86 are made (23.7 MB of texels before mips), in
+    370 ms (16 ms per player; 3.3 ms per 64x64 page).
+  * Nothing of this is built during play: `prewarm` makes the pages and bodies of the players on the pitch and
+    the referee, and `prewarmSquads` (`app/match_play.cpp`) those of every squad member in every slot of his team
+    (a substitute is drawn with his slot's hair and face and his own number and skin tone). Seed-7 match: 313
+    looks, 167 pages (44 MB of texels before mips), 20 bodies (about 1.2 MB each), 0.7 s more loading than
+    without magnified pages and round bodies. Original mode builds none of it. The offscreen `--scene
+    match-demo` and the front-end preview build on first use; the preview draws flat meshes and composed pages.
 * Animation: poses are the exe's own. `PlayerView::pose` carries the 16-slot pose buffer 0x6757FC as 0x468220
   leaves it: live play fills it from `sim::Anim_renderPose` (0x4609B4: newest clip, every older cross-fading
   instance at 1 − weight, normalise 0x5019F4, head yaw 0x502EDC / pitch 0x503084; or 0x460854, newest clip only,
@@ -168,7 +224,14 @@ build-matchrender/app/fifa99 --scene match-demo --camera tele --mode original --
 build-matchrender/app/fifa99 --scene match-demo --camera ball --mode enhanced --aspect wide --screenshot ball.png --width 1920 --height 1080
 build-matchrender/app/fifa99 --scene match-demo --stadium GEN1 --night --weather r   # window: F1..F8 cameras, F9 replay orbit
 ```
-Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips), `test_matchrender_math` (interpolation, angle
+Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips; the rounded bodies of all 8 hair / hand sets: source
+vertices kept, every vertex within 1e-3 units of the PN point of its corners in the stance, open edges = source
+open edges x subdivision, bulge < 0.15 of the longest edge and < 5 units, welded vertices within 2e-3 units and no further apart
+than the source's in one pose of each of the 636 clips), `test_upscale` (4x size; flat page within 1/255; 45 degree
+and 1:2 two-colour edges: half-way crossing of every row within 0.5 output texels of one line (a 4x staircase: 1.5
+and 3), rows monotonic, 10-90 % of the step within 4 texels per texel of run; cut-out alpha stays 0 / 255 with no
+key colour in opaque texels; moving the source around the torus moves the result exactly; 4x4 block means within
+2 levels of a smooth source), `test_matchrender_math` (interpolation, angle
 helpers, camera conventions/state machine), `test_matchrender_demo` (all cameras, original + wide, zero
 validation messages, scoreboard pixel).
 

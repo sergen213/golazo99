@@ -158,6 +158,26 @@ pr::DirectorView directorViewOf(const sim::World& w) {
     return d;
 }
 
+namespace {
+// A substitute is drawn in his slot with his own shirt number and skin tone (snapshotOf): the lit pages and bodies
+// of every squad member in every slot of his team now, so that a substitution builds nothing during play.
+void prewarmSquads(pr::MatchScene& scene, const sim::World& w, pr::MatchSnapshot s) {
+    scene.prewarm(s); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
+    if (!w.data) return;
+    for (std::size_t member = 0;; ++member) {
+        bool any = false;
+        for (pr::PlayerView& v : s.players) {
+            const auto& squad = w.data->sheets[v.team & 1].squad;
+            if (!v.visible || member >= squad.size()) continue;
+            const pr::Look look = pr::lookOf(squad[member]);
+            v.shirtNumber = std::uint8_t(look.number), v.skinTone = std::int8_t(look.skin), any = true;
+        }
+        if (!any) break;
+        scene.prewarm(s, true);
+    }
+}
+} // namespace
+
 pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr::MatchSnapshot& base, std::span<const sim::HumanBinding> humans) {
     pr::MatchSnapshot s = base;
     for (auto& p : s.players) p.visible = false;
@@ -396,7 +416,7 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     cur_ = prev_ = snapshotOf(world(), clips_, base_, humans_);
     camera.tick(cur_, 0); // kick-off snap before the first tick (reset flags of Cam_applyPendingMode 0x45A578)
     prevCam_ = viewCamera();
-    scene_->prewarm(cur_); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
+    prewarmSquads(*scene_, world(), cur_);
 }
 
 void MatchPlay::setSurface(int column) {
@@ -410,7 +430,7 @@ void MatchPlay::setSurface(int column) {
     scene_ = std::make_unique<pr::MatchScene>(*renderer_, *gameData_, ps);
     clips_ = makeClipMap(data_->anim, *scene_);
     base_.pitch = cur_.pitch = prev_.pitch = ps.pitch;
-    scene_->prewarm(cur_);
+    prewarmSquads(*scene_, world(), cur_);
     log::info("match: weather changed to surface {} at tick {}", column, ticks_);
 }
 

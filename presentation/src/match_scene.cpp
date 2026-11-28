@@ -8,6 +8,7 @@
 #include "f99/log.hpp"
 #include "f99/presentation/kits.hpp"
 #include "f99/presentation/model.hpp"
+#include "f99/presentation/upscale.hpp"
 #include "f99/sim/ball.hpp"
 #include "f99/sim/fixed.hpp"
 #include "f99/sim/skeleton.hpp"
@@ -120,12 +121,15 @@ glm::mat4 shadowMatrix(glm::vec3 obj, const Light& l, float lift) {
     return m;
 }
 
+constexpr int kRoundLevels = 2; // lit frames: 16 triangles per shi.xxx triangle (refineSkinnedParts)
+
 // One player model LOD: per mesh node, per material skinned meshes, built per skin tone on demand.
 struct PlayerLod {
     PcmdModel model;
     PlayerRig rig;
     std::vector<std::array<std::uint8_t, 4>> lm; // corner-major, 4 light directions per corner
     std::map<int, std::map<std::size_t, std::vector<std::pair<std::uint32_t, MeshId>>>> meshes; // skin -> node -> parts
+    std::map<int, std::vector<std::pair<std::uint32_t, MeshId>>> round; // roundBody() cache: (skin, hair group, gk) -> parts
     std::map<std::string, std::size_t> nodes; // normalized name -> node index (first)
     std::map<int, std::vector<std::array<std::uint32_t, 4>>> light; // skin -> lodNode() corner colours (shared by all nodes)
 };
@@ -190,9 +194,10 @@ struct MatchScene::Impl {
     std::array<Kit, 2> teamKits{};
     std::array<Kit, 2> gkKits{};
     Kit refKit;
-    std::map<std::string, std::map<std::string, TextureId>> playerTex; // key -> tag -> texture
+    std::array<std::map<std::string, std::map<std::string, TextureId>>, 2> playerTex; // [sharp] key -> tag -> texture
+    std::unordered_map<std::uint64_t, TextureId> sharpTex; // texturesFor(sharp): page content (FNV-1a) -> its 4x texture
     // texturesFor() result per draw slot with the key inputs it was looked up with (no per-frame key string).
-    std::array<std::pair<std::array<int, 10>, const std::map<std::string, TextureId>*>, 26> slotTex{};
+    std::array<std::array<std::pair<std::array<int, 10>, const std::map<std::string, TextureId>*>, 26>, 2> slotTex{}; // [sharp]
     std::map<int, std::vector<std::size_t>> partNodes; // partsFor() cache: (lod, hair group, gk) -> node indices
     struct Item {
         const PlayerView* p;
@@ -211,6 +216,7 @@ struct MatchScene::Impl {
     std::vector<std::string> clipNames;
     std::vector<sim::AnimClip> simClips; // the same entries decoded by the exe code (0x5034F0), for poses
     sim::AnimPose basePoseScratch{};     // 0x6757FC after 0x45F960: AAAAAA key 0
+    std::array<glm::mat4, PlayerRig::kJoints> roundPose{}; // FSTNDA1 key 0: the stance refineSkinnedParts rounds the players in
 
     // HUD
     FfnFont font;
@@ -367,8 +373,10 @@ struct MatchScene::Impl {
     void loadHud();
     std::uint32_t brightnessColour(glm::vec2 xz) const;
     int brightness(glm::vec2 xz) const;
-    const std::map<std::string, TextureId>& texturesFor(KitKind kind, int team, const Kit& kit, const Look& look);
+    const std::map<std::string, TextureId>& texturesFor(KitKind kind, int team, const Kit& kit, const Look& look, bool sharp = false);
+    const std::vector<std::array<std::uint32_t, 4>>& lodLight(int lod, int skin);
     const std::vector<std::pair<std::uint32_t, MeshId>>& lodNode(int lod, int skin, std::size_t node);
+    const std::vector<std::pair<std::uint32_t, MeshId>>& roundBody(int skin, int hairGroupIndex, bool gk);
     struct Dress {
         KitKind kind;
         int team;
@@ -1092,6 +1100,10 @@ void MatchScene::Impl::loadPlayers() {
         if (sc.name.size() == 6 && std::ranges::all_of(sc.name, [](char ch) { return ch == 'A' || ch == 'a'; }))
             sim::Pose_sample(basePoseScratch, sc, 0, 0, 0, false, 0, nullptr);
     }
+    // The PCMD node transforms stack every limb along x, which is no body to take a surface from.
+    const auto stand = std::ranges::find_if(simClips, [](const sim::AnimClip& c) { return lower(c.name) == "fstnda1"; });
+    if (stand == simClips.end()) throw std::runtime_error("MOAI.VIV has no clip FSTNDA1");
+    roundPose = exePalette(toExePose(clipPose(basePoseScratch, *stand, 0, false, 0, 0x10000)));
 }
 
 void MatchScene::Impl::loadHud() {
@@ -1116,23 +1128,33 @@ void MatchScene::Impl::loadHud() {
     }
 }
 
-const std::map<std::string, TextureId>& MatchScene::Impl::texturesFor(KitKind kind, int team, const Kit& kit, const Look& look) {
+// `sharp`: the shi.xxx pages of lit frames, magnified 4x (upscale4x). Team-mates share most pages (skin, shorts,
+// socks, boots), so a page is magnified and uploaded once per content.
+const std::map<std::string, TextureId>& MatchScene::Impl::texturesFor(KitKind kind, int team, const Kit& kit, const Look& look, bool sharp) {
     std::string key = std::format("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", int(kind), team, kit.file, kit.col[2], kit.col[5], look.skin, look.hairColour,
                                   look.hairStyle, look.facialHair * 16 + look.face, look.number);
-    auto it = playerTex.find(key);
-    if (it != playerTex.end()) return it->second;
+    auto it = playerTex[sharp].find(key);
+    if (it != playerTex[sharp].end()) return it->second;
     std::map<std::string, TextureId> out;
-    for (auto& [tag, img] : kits->build(kind, kit, look)) out[tag] = texture(img, render::Wrap::Repeat, "player:" + key + ":" + tag);
-    return playerTex.emplace(key, std::move(out)).first->second;
+    for (auto& [tag, img] : kits->build(kind, kit, look)) {
+        if (!sharp) {
+            out[tag] = texture(img, render::Wrap::Repeat, "player:" + key + ":" + tag);
+            continue;
+        }
+        if (std::ranges::none_of(lods[3].model.materials, [&](const PcmdMaterial& m) { return trimTag(m.texture) == tag; })) continue;
+        std::uint64_t hash = 0xcbf29ce484222325ull ^ img.width;
+        for (std::uint8_t b : img.rgba) hash = (hash ^ b) * 0x100000001b3ull;
+        auto [page, fresh] = sharpTex.try_emplace(hash);
+        if (fresh) page->second = texture(upscale4x(img), render::Wrap::Repeat, std::format("player:4x:{:016x}", hash));
+        out[tag] = page->second;
+    }
+    return playerTex[sharp].emplace(key, std::move(out)).first->second;
 }
 
-const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::lodNode(int l, int skin, std::size_t node) {
+// Skin-tone variant of the .lm colours (Lm_convertColours 0x40DF3C), 4 directions per corner; the same for every
+// node of this LOD and skin, so computed once.
+const std::vector<std::array<std::uint32_t, 4>>& MatchScene::Impl::lodLight(int l, int skin) {
     PlayerLod& lod = lods[std::size_t(l)];
-    auto& perSkin = lod.meshes[skin];
-    auto it = perSkin.find(node);
-    if (it != perSkin.end()) return it->second;
-    // Skin-tone variant of the .lm colours (Lm_convertColours 0x40DF3C), 4 directions per corner; the same for
-    // every node of this LOD and skin, so computed once.
     auto [lit, fresh] = lod.light.try_emplace(skin);
     std::vector<std::array<std::uint32_t, 4>>& light = lit->second;
     if (fresh) {
@@ -1151,10 +1173,30 @@ const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::lodNode(i
                 light[c][s] = m->second;
             }
     }
+    return light;
+}
+
+const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::lodNode(int l, int skin, std::size_t node) {
+    PlayerLod& lod = lods[std::size_t(l)];
+    auto& perSkin = lod.meshes[skin];
+    auto it = perSkin.find(node);
+    if (it != perSkin.end()) return it->second;
     std::vector<std::pair<std::uint32_t, MeshId>> out;
-    for (auto& p : buildSkinnedParts(lod.model, lod.rig, [&](std::size_t n) { return n == node; }, {}, light))
+    for (auto& p : buildSkinnedParts(lod.model, lod.rig, [&](std::size_t n) { return n == node; }, {}, lodLight(l, skin)))
         out.emplace_back(p.material, r.createMesh(p.mesh, std::format("player:{}:{}:{}:{}", l, skin, node, p.material)));
     return perSkin.emplace(node, std::move(out)).first->second;
+}
+
+// Lit frames: the shi.xxx nodes of one player (partsFor) as one rounded surface, welded where the nodes meet.
+const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::roundBody(int skin, int group, bool gk) {
+    PlayerLod& lod = lods[3];
+    auto [it, fresh] = lod.round.try_emplace(skin * 8 + group * 2 + int(gk));
+    if (!fresh) return it->second;
+    const std::vector<std::size_t>& nodes = partsFor(3, group, gk);
+    auto parts = buildSkinnedParts(lod.model, lod.rig, [&](std::size_t n) { return std::ranges::find(nodes, n) != nodes.end(); }, {}, lodLight(3, skin));
+    refineSkinnedParts(parts, roundPose, kRoundLevels);
+    for (auto& p : parts) it->second.emplace_back(p.material, r.createMesh(p.mesh, std::format("player:round:{}:{}:{}:{}", skin, group, int(gk), p.material)));
+    return it->second;
 }
 
 MatchScene::Impl::Dress MatchScene::Impl::dressOf(const PlayerView& p, int slot) const {
@@ -1234,12 +1276,12 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
     const Look& look = dress.look;
     const std::array<int, 10> texKey{int(dress.kind), dress.team,     dress.kit->file, dress.kit->col[2],  dress.kit->col[5],
                                      look.skin,       look.hairColour, look.hairStyle,  look.facialHair * 16 + look.face, look.number};
-    auto& cached = slotTex[std::size_t(slot)];
-    if (!cached.second || cached.first != texKey) cached = {texKey, &texturesFor(dress.kind, dress.team, *dress.kit, look)};
+    const bool round = litFrame && lod == 3; // the close-up body and its magnified pages
+    auto& cached = slotTex[round][std::size_t(slot)];
+    if (!cached.second || cached.first != texKey) cached = {texKey, &texturesFor(dress.kind, dress.team, *dress.kit, look, round)};
     const auto& tex = *cached.second;
 
     PlayerLod& L3 = lods[std::size_t(lod)];
-    const std::vector<std::size_t>& nodes = partsFor(lod, hairGroup(look.hairStyle), gk);
     // .lm blend by heading (0x411918): two of the four light directions weighted by the sine table
     // (0x46DDB0 on the 1024-per-turn index, each weight >> 8 before Model_blendLights 0x40E0C8).
     float h = std::fmod(p.facing / 1024.0f + 1.0f, 1.0f);
@@ -1252,23 +1294,27 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
     blend[3 - ((q + 1) & 3)] += wSin;
     // Model_setTint 0x40E04C (0x411940..0x411983): RPARMS colour lerp at +0 by the pitch brightness under the player.
     const std::uint32_t tint = argbToRgba(rp.lerp(0x00, brightness(glm::vec2(p.pos.x, p.pos.z))));
-    for (std::size_t n : nodes)
-        for (auto [mat, mesh] : lodNode(lod, look.skin, n)) {
-            const PcmdMaterial& pm = L3.model.materials[mat];
-            auto it = tex.find(trimTag(pm.texture));
-            TextureId t = pm.type == 0 ? dark : it != tex.end() ? it->second : white;
-            Material m{t};
-            m.alphaCutoff = kAlphaTest;
-            if (litFrame) {
-                const Material& look = playerLook[std::size_t(lod)][mat];
-                m.roughness = look.roughness, m.specular = look.specular, m.emissive = look.emissive, m.lit = look.lit;
-            }
-            render::DrawItem d{.mesh = mesh, .material = m, .model = model, .prevModel = prevModel, .jointOffset = jointBase};
-            // The .lm prelight is the 1998 lighting, baked for four headings: lit frames light the bare texture.
-            if (!litFrame) d.lightBlend = blend, d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
-            d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
-            draws.push_back(d);
+    auto draw = [&](std::uint32_t mat, MeshId mesh) {
+        const PcmdMaterial& pm = L3.model.materials[mat];
+        auto it = tex.find(trimTag(pm.texture));
+        TextureId t = pm.type == 0 ? dark : it != tex.end() ? it->second : white;
+        Material m{t};
+        m.alphaCutoff = kAlphaTest;
+        if (litFrame) {
+            const Material& look = playerLook[std::size_t(lod)][mat];
+            m.roughness = look.roughness, m.specular = look.specular, m.emissive = look.emissive, m.lit = look.lit;
         }
+        render::DrawItem d{.mesh = mesh, .material = m, .model = model, .prevModel = prevModel, .jointOffset = jointBase};
+        // The .lm prelight is the 1998 lighting, baked for four headings: lit frames light the bare texture.
+        if (!litFrame) d.lightBlend = blend, d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
+        d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
+        draws.push_back(d);
+    };
+    if (round)
+        for (auto [mat, mesh] : roundBody(look.skin, hairGroup(look.hairStyle), gk)) draw(mat, mesh);
+    else
+        for (std::size_t n : partsFor(lod, hairGroup(look.hairStyle), gk))
+            for (auto [mat, mesh] : lodNode(lod, look.skin, n)) draw(mat, mesh);
     // Referee card (0x411824 -> 0x417C14 -> 0x41858C): when the clip's hand shape is 4 (render +0x304 bits
     // 3..5, else bits 6..8) a flat quad x 0..30, y 10..50 moved by (98, 0, 8) (left) or (98, 0, -8) (right,
     // models 0x57C46C / 0x57C4B0 built by 0x417A40) rides the LLowArm / RLowArm matrix; colour 0xFFC80000
@@ -2027,14 +2073,20 @@ const AnimClip& MatchScene::clip(std::uint16_t i) const { return impl_->clips.at
 std::size_t MatchScene::clipCount() const { return impl_->clips.size(); }
 const std::array<std::string, 2>& MatchScene::teamNames() const { return impl_->names; }
 
-void MatchScene::prewarm(const MatchSnapshot& s) {
+void MatchScene::prewarm(const MatchSnapshot& s, bool litOnly) {
     Impl& m = *impl_;
     auto warm = [&](const PlayerView& p, int slot) {
         if (!p.visible) return;
         const Impl::Dress d = m.dressOf(p, slot);
-        (void)m.texturesFor(d.kind, d.team, *d.kit, d.look);
-        for (int lod = 0; lod < 4; ++lod)
-            for (std::size_t n : m.partsFor(lod, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper)) (void)m.lodNode(lod, d.look.skin, n);
+        if (!litOnly) {
+            (void)m.texturesFor(d.kind, d.team, *d.kit, d.look);
+            for (int lod = 0; lod < 4; ++lod)
+                for (std::size_t n : m.partsFor(lod, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper)) (void)m.lodNode(lod, d.look.skin, n);
+        }
+        if (m.r.settings().mode == render::PresentMode::Enhanced) { // lit frames
+            (void)m.texturesFor(d.kind, d.team, *d.kit, d.look, true);
+            (void)m.roundBody(d.look.skin, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper);
+        }
     };
     for (std::size_t i = 0; i < s.players.size(); ++i) warm(s.players[i], int(i));
     for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i) warm(s.officials[i], int(22 + i));
