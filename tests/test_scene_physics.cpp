@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Scene physics (presentation/src/physics_world.cpp): cloth frames stay pinned, nets hang behind the goal line,
-// a held ball never spins, a rolling ball rolls, a punt out of the hands spins, and a reset reproduces the same state.
+// a held ball never spins, a rolling ball rolls, a punt out of the hands spins, limbs push the nets but only the
+// upper body turns the ball, and a reset reproduces the same state.
 #include "check.hpp"
 #include "physics_world.hpp"
 
@@ -10,6 +11,26 @@
 #include <cstdio>
 
 using namespace f99::presentation;
+
+namespace {
+
+// A 112-unit player as limb axes: `feet` under him, `up` towards his head, `side` to his left (unit vectors).
+PlayerPose body(glm::vec3 feet, glm::vec3 up, glm::vec3 side) {
+    const glm::vec3 fwd = glm::cross(side, up);
+    const auto at = [&](float h, float s) { return feet + up * h + side * s; };
+    PlayerPose p;
+    const auto set = [&](Limb l, glm::vec3 a, glm::vec3 b) { p[std::size_t(l)] = {a, b}; };
+    set(Limb::Head, at(100, 0), at(105, 0));
+    set(Limb::Chest, at(84, 0), at(96, 0));
+    set(Limb::Hips, at(68, 0), at(80, 0));
+    set(Limb::LUpperArm, at(100, 14), at(80, 14)), set(Limb::LForearm, at(80, 14), at(52, 14));
+    set(Limb::RUpperArm, at(100, -14), at(80, -14)), set(Limb::RForearm, at(80, -14), at(52, -14));
+    set(Limb::LThigh, at(62, 5), at(34, 5)), set(Limb::LShin, at(34, 5), at(6, 5)), set(Limb::LFoot, at(3, 5), at(3, 5) + fwd * 14.0f);
+    set(Limb::RThigh, at(62, -5), at(34, -5)), set(Limb::RShin, at(34, -5), at(6, -5)), set(Limb::RFoot, at(3, -5), at(3, -5) + fwd * 14.0f);
+    return p;
+}
+
+} // namespace
 
 int main() {
     // Meshes: pinned frame on the posts / crossbar / ground, no stray vertices.
@@ -82,6 +103,60 @@ int main() {
         }
         std::printf("net bulge %.1f units\n", bulge);
         CHECK(bulge > 15);
+    }
+
+    {
+        // A keeper sliding along the goal line towards the side net: lying (a dive) his head goes 25 units through the
+        // net's plane and carries the cloth out; upright with the same feet he stays 80 units short of it and the net
+        // hangs as if nobody were there.
+        std::vector<glm::vec3> net3[3]; // nobody, upright, dive
+        for (int k = 0; k < 3; ++k) {
+            PhysicsWorld g;
+            g.addGoal(ns, glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, L)));
+            const glm::vec3 up = k == 2 ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0), side = k == 2 ? glm::vec3(0, 0, 1) : glm::vec3(1, 0, 0);
+            glm::vec3 feet(ns.halfWidth - 180, k == 2 ? 40 : 0, L + 50);
+            PlayerPose pose = body(feet, up, side);
+            if (k) g.trackPlayer(0, &pose, 0, true);
+            g.reset(90);
+            for (int f = 0; f < 45; ++f) {
+                if (f < 30) feet.x += 3;
+                pose = body(feet, up, side);
+                if (k) g.trackPlayer(0, &pose, g.stepTime(1.0f / 60), false);
+                g.step(1.0f / 60);
+            }
+            net3[k] = g.cloths()[0].pos;
+        }
+        float out = 0, upright = 0;
+        for (std::size_t i = 0; i < net3[0].size(); ++i) {
+            upright = std::max(upright, glm::length(net3[1][i] - net3[0][i]));
+            if (glm::length(net3[0][i] - glm::vec3(ns.halfWidth, 40, L + 50)) < 30) out = std::max(out, net3[2][i].x - net3[0][i].x);
+        }
+        std::printf("side net pushed out %.1f units by a dive, moved %.3f by an upright keeper\n", out, upright);
+        CHECK(out > 5 && upright < 0.01f);
+    }
+    {
+        // A ball flying through a standing player: at shin height (the legs' layer) it keeps exactly the spin it has
+        // without him; at chest height the contact changes it.
+        glm::vec3 spin[3];
+        for (int k = 0; k < 3; ++k) { // 0 nobody, 1 through the shins, 2 into the chest
+            PhysicsWorld g;
+            const PlayerPose pose = body(glm::vec3(0), glm::vec3(0, 1, 0), glm::vec3(1, 0, 0));
+            glm::vec3 b(-60, k == 2 ? 90 : 20, 0);
+            if (k) g.trackPlayer(0, &pose, 0, true);
+            g.trackBall(b, false, 0, 0, true);
+            g.reset(0);
+            for (int f = 0; f < 20; ++f) {
+                b.x += 6;
+                if (k) g.trackPlayer(0, &pose, g.stepTime(1.0f / 60), false);
+                g.trackBall(b, false, 0, g.stepTime(1.0f / 60), false);
+                g.step(1.0f / 60);
+            }
+            spin[k] = g.ballAngularVelocity();
+        }
+        std::printf("spin past a player: free %.2f %.2f %.2f, shins %.2f %.2f %.2f, chest %.2f %.2f %.2f\n", spin[0].x, spin[0].y, spin[0].z, spin[1].x, spin[1].y,
+                    spin[1].z, spin[2].x, spin[2].y, spin[2].z);
+        CHECK(spin[1] == spin[0]);
+        CHECK(glm::length(spin[2] - spin[0]) > 5);
     }
 
     // Rolling: on the ground, travelling +x, the ball turns about -z at v / r.

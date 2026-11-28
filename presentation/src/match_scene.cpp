@@ -273,11 +273,13 @@ struct MatchScene::Impl {
     TextureId ballPanels = 0;
     glm::mat4 lastBallModel{1.0f};
     void setupBall3d();
-    // Enhanced lit matches: Jolt world for presentation-only physics (ball spin, nets, flags, player capsules,
+    // Enhanced lit matches: Jolt world for presentation-only physics (ball spin, nets, flags, player limbs,
     // weather); created on the first lit frame, stepped by snapshot time (HudView::timer100) after the frame's
     // targets are set, never on redraws or repeated snapshots; reset to a settled rest state on markCut, time jumps
     // and creation, so one snapshot always renders the same.
     std::unique_ptr<PhysicsWorld> physics;
+    std::array<PlayerPose, 26> limbPose{}; // per draw slot: this build's limb axes (drawPlayer), for stepPhysics
+    std::array<bool, 26> limbShown{};
     std::uint32_t physicsTime = 0; // timer100 of the last step
     bool physicsReset = true;      // MatchScene::markCut
     bool clothJump = false;        // this frame reset the cloth: no motion history
@@ -1209,6 +1211,35 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
 
     // The pose carries the placement yaw (Pose_sample turns slot 0 by the instance angle).
     glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(p.pos.x, 0, p.pos.z)) * glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale));
+    if (litFrame) {
+        // Limb capsule axes for the scene physics (PhysicsWorld::trackPlayer), in the joint's frame (model units, bones
+        // run along +x): rig joint, both ends. Measured on the top model (hig.xxx); in Limb order.
+        struct Bone {
+            int joint;
+            glm::vec3 a, b;
+        };
+        static constexpr std::array<Bone, std::size_t(Limb::Count)> kBones{{
+            {4, {8, 2, 0}, {26, 2, 0}},        // head: the skull above the neck
+            {2, {6, 12, 0}, {54, 12, 0}},      // chest: UpperTorso up to the neck
+            {1, {-14, 14, 0}, {34, 14, 0}},    // hips: LowerTorso; the thigh tops fill in below
+            {5, {0, -4, 0}, {80, -4, 0}},      // shoulder to elbow
+            {6, {0, -4, 0}, {116, -2, 8}},     // elbow to the hand
+            {7, {0, -4, 0}, {80, -4, 0}},
+            {8, {0, -4, 0}, {116, -2, -8}},
+            {12, {0, -10, -3}, {115, -8, 0}},  // hip to knee
+            {13, {0, -8, 0}, {112, -10, 0}},   // knee to ankle
+            {14, {-6, -20, -8}, {56, 10, -8}}, // heel to toes, a capsule radius above the sole
+            {9, {0, -10, 3}, {115, -8, 0}},
+            {10, {0, -8, 0}, {112, -10, 0}},
+            {11, {-6, -20, 8}, {56, 10, 8}},
+        }};
+        PlayerPose& limbs = limbPose[std::size_t(slot)];
+        for (std::size_t l = 0; l < kBones.size(); ++l) {
+            const glm::mat4 joint = model * pal[std::size_t(kBones[l].joint)];
+            limbs[l] = {glm::vec3(joint * glm::vec4(kBones[l].a, 1)), glm::vec3(joint * glm::vec4(kBones[l].b, 1))};
+        }
+        limbShown[std::size_t(slot)] = true;
+    }
     glm::mat4 prevModel(0.0f); // lit frames: last frame's placement and palette (motion vectors)
     if (litFrame) {
         const auto s = std::size_t(slot);
@@ -1465,9 +1496,7 @@ void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
     const std::int32_t adv = std::int32_t(s.hud.timer100 - physicsTime);
     const bool reset = physicsReset || adv < 0 || adv > 25;
     const float dt = reset ? 0 : physics->stepTime(float(adv) * 0.01f);
-    for (std::size_t i = 0; i < s.players.size(); ++i) physics->trackPlayer(i, s.players[i].pos, s.players[i].visible, dt, reset);
-    for (std::size_t i = 0; i < s.officials.size(); ++i)
-        physics->trackPlayer(22 + i, s.officials[i].pos, i < s.officialCount && s.officials[i].visible, dt, reset);
+    for (std::size_t i = 0; i < limbPose.size(); ++i) physics->trackPlayer(i, limbShown[i] ? &limbPose[i] : nullptr, dt, reset);
     if (s.ball.visible) {
         float yaw = 0, best = 1e30f; // the holder: the goalkeeper nearest the ball
         for (const PlayerView& p : s.players)
@@ -2098,6 +2127,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     static constexpr int kBudget[4] = {23, 23, 8, 4};
     int used[4] = {};
     m.shadowUsed = {};
+    m.limbShown = {};
     for (const Impl::Item& it : items) {
         int& L = m.lodState[std::size_t(it.slot)];
         while (L > 0 && it.metric < kLo[L]) --L;
@@ -2108,7 +2138,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
         m.drawPlayer(*it.p, it.slot, lod, it.metric, s.card);
     }
-    if (m.litFrame) { // after the players: their capsules and the ball follow this frame's snapshot, then the step
+    if (m.litFrame) { // after the players: their limbs and the ball follow this frame's snapshot, then the step
         if (!redraw) m.stepPhysics(s);
         m.drawCloth();
     }

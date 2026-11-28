@@ -24,6 +24,7 @@ constexpr float kSnowRate = 1.0f / 180.0f;         // pitch cover per second of 
 constexpr float kWetTime = 150.0f;                 // seconds of rain to soak the pitch to 1 - 1/e
 constexpr float kLineCap = 0.35f;                  // cover over the lines
 constexpr float kSubstep = 1.0f / 20.0f; // the clock moves 0.03 / 0.04 s a tick: one step each (collisions are ray casts)
+constexpr float kCell = 64, kTravel = 48; // collider map squares; further than wind or spray carries a particle in a step
 constexpr std::size_t kMaxSecondary = 12000, kMaxSplash = 8192, kMaxSettled = 4000, kMaxDrips = 256; // a wide view's rain: ~5000 live splashes
 
 std::uint32_t hash(std::uint32_t x) {
@@ -157,6 +158,14 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
         }
         // Tallest first: a drop stops looking at the first body whose top is below it.
         std::ranges::sort(shapes_, std::greater{}, [](const Shape& sh) { return sh.bounds.mMax.GetY(); });
+        // Nearly every drop falls where nothing stands: those skip the candidates (a player alone is thirteen bodies).
+        cellMin_ = {c.x - half - kCell, c.y - half - kCell}, cellN_ = int(2 * half / kCell) + 3;
+        cells_.assign(std::size_t(cellN_) * std::size_t(cellN_), 0);
+        const auto cell = [&](float metres, float min) { return std::clamp(int((metres / kMetresPerUnit - min) / kCell), 0, cellN_ - 1); };
+        for (const Shape& sh : shapes_)
+            for (int z = cell(sh.bounds.mMin.GetZ(), cellMin_.y + kTravel); z <= cell(sh.bounds.mMax.GetZ(), cellMin_.y - kTravel); ++z)
+                for (int x = cell(sh.bounds.mMin.GetX(), cellMin_.x + kTravel); x <= cell(sh.bounds.mMax.GetX(), cellMin_.x - kTravel); ++x)
+                    cells_[std::size_t(z * cellN_ + x)] = 1;
         // Snow on a cloth that woke up (ball in the net, a gust in the flag) is shaken off.
         for (std::size_t i = 0; i < settled_.size();) {
             if (!settled_[i].body.IsInvalid() && bi.IsActive(settled_[i].body)) {
@@ -215,7 +224,9 @@ bool WeatherPhysics::move(Particle& p, float dt, glm::vec3& normal, Surface& sur
     const glm::vec3 next = p.pos + p.vel * dt;
     float best = 2;
     if (next.y <= 0) best = p.pos.y > 0 ? p.pos.y / (p.pos.y - next.y) : 0, normal = {0, 1, 0}, surface = Surface::Ground, body = {};
-    if (std::min(p.pos.y, next.y) <= shapesTop_) { // most drops are still above every body
+    const auto cell = [&](float v, float min) { return std::clamp(int((v - min) / kCell), 0, cellN_ - 1); };
+    // Most drops are still above every body, most of the rest far from one.
+    if (!shapes_.empty() && std::min(p.pos.y, next.y) <= shapesTop_ && cells_[std::size_t(cell(p.pos.z, cellMin_.y) * cellN_ + cell(p.pos.x, cellMin_.x))]) {
         const JPH::Vec3 a = toJolt(p.pos), b = toJolt(next);
         const JPH::AABox seg(JPH::Vec3::sMin(a, b), JPH::Vec3::sMax(a, b));
         const JPH::RRayCast ray(a, b - a);

@@ -129,6 +129,10 @@ private:
     std::vector<Drip> drips_;
     std::vector<Shape> shapes_; // this step's candidate colliders (bodies overlapping the volume)
     float shapesTop_ = -1;      // their highest point (units); -1: none
+    // Coarse xz map over the volume: 1 where a candidate stands within a step's travel of the square.
+    std::vector<std::uint8_t> cells_;
+    glm::vec2 cellMin_{};
+    int cellN_ = 0;
     std::array<std::uint32_t, 9> hits_{};
     // Snow map per texel: cover regrows from clearT at the noise-varied rate, plus landed flakes (extra).
     glm::vec2 min_{}, max_{};
