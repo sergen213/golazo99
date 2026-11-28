@@ -94,7 +94,8 @@ The in-match screens (`DATA/BEART/PM*`) run on the front-end runtime: `ui::Front
 inGame = true)` loads only the pause-kind layouts, drops the FE hot keys and uses the pause fonts; the controllers
 are in `ui/src/screens/pause.cpp`, the match side is `ui::MatchHost` (`PauseHost` in app/match_play.cpp). While a
 screen is up the local sim is held (network: local pads send 0, the other machines keep playing), and so is the
-match audio (`Mixer::pauseAll`: crowd, commentary and effects resume where they stopped when the screen closes).
+match audio of a local game (`Mixer::pauseAll`: crowd, commentary and effects resume where they stopped when the screen
+closes; network games play on under the menu, as their sim does).
 The screens draw the original pointer (`app/menu_cursor.cpp`: mouse.fsh "ptr0", stored transposed, drawn as an
 arrow; the front end uses fecursor.fsh "CRSR"; FE init 0x4868E0, in-game flag 0x65F96C).
 

@@ -38,8 +38,9 @@ MenuCursor::MenuCursor(const std::filesystem::path& gameDir, bool inGame) {
 }
 
 void MenuCursor::draw(render::Renderer& r, render::SpriteBatch& batch, SDL_Window* window) {
+    if (img_.rgba.empty()) return; // no art: the system cursor stays
     if (SDL_CursorVisible()) SDL_HideCursor();
-    if (img_.rgba.empty() || SDL_GetMouseFocus() != window) return;
+    if (SDL_GetMouseFocus() != window) return;
     if (!tex_) tex_ = r.createTexture(img_, render::Wrap::Clamp);
     float mx = 0, my = 0;
     SDL_GetMouseState(&mx, &my);

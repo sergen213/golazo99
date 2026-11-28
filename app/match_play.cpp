@@ -1283,8 +1283,10 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     };
     auto start = [&] { // kick-off; again on Restart (0x57C604 = 7, MatchLoop re-entered)
         keepRand();
+        const int surface = match ? match->surface() : setup.options.surfaceColumn; // a weather set from the menu stays
         match.reset();
         match = std::make_unique<MatchPlay>(gameDir, setup, humans, opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
+        match->setSurface(surface); // before attachRenderer: the scene is built with it
         match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
         match->attachRenderer(r, opt.camera, opt.radar, opt.numbers, opt.indicators);
         if (opt.audio) {
@@ -1523,7 +1525,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             if (match->finished() && !pause.open) break; // full time: after the pmfull / pmpostg screens
         }
         match->menuOpen = pause.open; // 0x57EC80 != 0 (in-match menu)
-        if (mixer && audioHeld != pause.open) mixer->pauseAll(audioHeld = pause.open); // the menu holds crowd, commentary, sfx
+        // The menu holds crowd, commentary and sfx; network games play on under it (the other machines keep playing).
+        if (mixer && !opt.net && audioHeld != pause.open) mixer->pauseAll(audioHeld = pause.open);
         if (const auto [pw, ph] = window.pixelSize(); ph > 0) match->viewAspect = float(pw) / float(ph);
         render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), opt.enhanced);
         if (pause.open || inReplay) {
