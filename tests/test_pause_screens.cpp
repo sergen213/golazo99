@@ -166,6 +166,17 @@ int main() {
     CHECK(h.drillStarted == 1);
     CHECK(h.closed == 4);
 
+    // The top button is the penalty shoot-out (type 3): straight to pmobjec2, titled with the penalty drill (English data:
+    // button "Penalty Shootout", drill title "Penalties").
+    open(fe, h, 0x18);
+    CHECK(text(fe, "LIN1").starts_with("Penalt"));
+    click(fe, "LIN1");
+    CHECK(h.training.type == 3);
+    CHECK(fe.currentName() == "PMOBJEC2");
+    CHECK(text(fe, "SUBT").starts_with("Penalt"));
+    click(fe, "BUT1");
+    CHECK(h.drill.type == 3 && h.drill.attackers == 1 && h.drill.keeper2 == 1);
+
     // Drawn friendly at the end of normal time: pmtie, penalties -> next period 4 and pmhalf.
     h.w.opt.gameMode = 0;
     h.w.match.score[1] = 2, h.w.match.periodIndex = 1;

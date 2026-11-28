@@ -1,6 +1,8 @@
 #include "match_play.hpp"
 #include "replay_record.hpp"
 #include "input_map.hpp"
+#include "menu_cursor.hpp"
+#include "f99/sim/ball.hpp"
 
 #include "f99/audio/mixer.hpp"
 #include "f99/file.hpp"
@@ -373,6 +375,7 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
 MatchPlay::~MatchPlay() = default;
 
 void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers, bool indicators) {
+    renderer_ = &r;
     gameData_ = std::make_unique<pr::GameData>(gameDir_);
     const pr::MatchSetup ps = presentationSetup(setup_);
     scene_ = std::make_unique<pr::MatchScene>(r, *gameData_, ps);
@@ -391,6 +394,21 @@ void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool ra
     camera.tick(cur_, 0); // kick-off snap before the first tick (reset flags of Cam_applyPendingMode 0x45A578)
     prevCam_ = viewCamera();
     scene_->prewarm(cur_); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
+}
+
+void MatchPlay::setSurface(int column) {
+    column = std::clamp(column, 0, 4);
+    if (column == setup_.options.surfaceColumn) return;
+    setup_.options.surfaceColumn = world().opt.surfaceColumn = column;
+    sim::Ball_setSurface(world(), column); // restitution, roll, flight set (as Ball_init does at kick-off)
+    if (!scene_) return;
+    const pr::MatchSetup ps = presentationSetup(setup_);
+    scene_.reset(); // its textures and meshes go before the replacement loads
+    scene_ = std::make_unique<pr::MatchScene>(*renderer_, *gameData_, ps);
+    clips_ = makeClipMap(data_->anim, *scene_);
+    base_.pitch = cur_.pitch = prev_.pitch = ps.pitch;
+    scene_->prewarm(cur_);
+    log::info("match: weather changed to surface {} at tick {}", column, ticks_);
 }
 
 audio::match::SessionStatics& MatchPlay::audioSession() {
@@ -1073,6 +1091,13 @@ public:
     void startReplay() override { replayRequest = true; }
     void replayMenu() override { replayResume = true, open = false; }
     void setGoldenGoalTarget(int goals) override { m->world().opt.goldenGoalTarget = goals; }
+    // pmoption SM_PURGE (after a commit): port addition, a changed Weather row applies to the running match (the match
+    // may have its weather from the stadium screen, so only a change counts). Random (5) keeps the current weather;
+    // network games keep theirs (every machine must simulate the same surface).
+    void optionsChanged() override {
+        const int v = game_.options[gameplay::opt::Weather];
+        if (std::exchange(weatherRow_, v) != v && !net_ && v < 5) m->setSurface(v);
+    }
     bool startTrainingDrill(const ui::TrainingBlock& b) override {
         if (m->startTrainingDrill(b.type, b.attackers, b.defenders, b.keeper, b.keeper2)) return true;
         log::error("training: drill {} ({} attackers, {} defenders, keepers {} / {}) rejected by the sim", b.type, b.attackers, b.defenders, b.keeper, b.keeper2);
@@ -1104,6 +1129,7 @@ private:
     gameplay::Game& game_;
     const gameplay::MatchSetup& setup_;
     net::Session* net_;
+    int weatherRow_ = game_.options[gameplay::opt::Weather]; // the Weather row when the match started / last applied
     ui::Resources res_;
     ui::FrontEnd fe_;
     ui::HiResCompositor hires_;
@@ -1251,6 +1277,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     if (opt.net) pause.fe().setFrameDriven(true); // the in-match screens run on the session's frames
     std::uint32_t netKey = 0; // this machine's in-match key word (record +0 in input mode 2, 0x48135C)
     int pauseOwner = 0;       // 0x6605EA while an in-match screen is up
+    MenuCursor cursor(gameDir, true); // the in-match screens' pointer (mouse.fsh)
     auto keepRand = [&] { // the match's 0x49715C state back into the front end's stream
         if (opt.audioRand && match && match->director()) *opt.audioRand = match->director()->randState();
     };
@@ -1298,6 +1325,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     std::uint64_t last = net::nowMs(); // the session clock: a network game's session was polled with it already
     std::uint32_t prevPad = 0;
     bool periodMenuShown = false; // status 8 / 0x10 with the end-of-period sequence done (0x20): menu opened once
+    bool audioHeld = false;       // the match's voices paused while an in-match menu is up
     log::info("match: kick-off, {} human controller(s)", humans.size());
     double prevFrameStart = 0;
     long netDue = 0; // --perf-report: ticks the 30 Hz clock asked for since kick-off (network lag)
@@ -1310,6 +1338,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     auto leave = [&](std::optional<gameplay::MatchResult> res) {
         keepRand();
         if (pauseTex) r.destroyTexture(pauseTex);
+        cursor.release(r);
         if (opt.perf) opt.perf->notes += perf::threadCpuTable(); // while the match's Mixer threads are alive
         return res;
     };
@@ -1494,6 +1523,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             if (match->finished() && !pause.open) break; // full time: after the pmfull / pmpostg screens
         }
         match->menuOpen = pause.open; // 0x57EC80 != 0 (in-match menu)
+        if (mixer && audioHeld != pause.open) mixer->pauseAll(audioHeld = pause.open); // the menu holds crowd, commentary, sfx
         if (const auto [pw, ph] = window.pixelSize(); ph > 0) match->viewAspect = float(pw) / float(ph);
         render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), opt.enhanced);
         if (pause.open || inReplay) {
@@ -1503,6 +1533,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             pauseTex = r.createTexture(inReplay ? replayMenu.image(us) : pause.image(us), render::Wrap::Clamp);
             overlay = f.ui ? *f.ui : render::SpriteBatch{};
             overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
+            overlay.setAnchor(render::SpriteBatch::Anchor::Center);
+            cursor.draw(r, overlay, window.sdl());
             f.ui = &overlay;
         }
         {

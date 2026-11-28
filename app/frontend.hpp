@@ -2,6 +2,7 @@
 // Interactive front end scene: f99_ui FrontEnd + gameplay::Game, drawn through the SpriteBatch.
 #include "f99/gameplay/game.hpp"
 #include "frontend_preview.hpp"
+#include "menu_cursor.hpp"
 #include "input_map.hpp"
 #include "f99/renderer/renderer.hpp"
 #include "f99/ui/frontend.hpp"
@@ -27,6 +28,8 @@ public:
     render::Frame frame(render::Renderer& r);
     // Output size the next frames are rendered at (picks the hi-res composite scale).
     void setOutputSize(std::uint32_t w, std::uint32_t h) { outSize_ = {w, h}; }
+    // Windowed runs: frames draw the menu pointer (fecursor.fsh) at the mouse over `window`.
+    void showPointer(SDL_Window* window) { pointerWindow_ = window; }
 
 private:
     std::filesystem::path gameDir_;
@@ -39,6 +42,8 @@ private:
     std::unique_ptr<ui::HiResCompositor> hires_;
     render::Image hiImg_; // last hi-res composite
     std::pair<std::uint32_t, std::uint32_t> outSize_{1280, 960};
+    MenuCursor pointer_{gameDir_, false};
+    SDL_Window* pointerWindow_ = nullptr;
 };
 
 // Scripted input, ';'-separated steps (FE time advances 20 ms per frame):

@@ -1,6 +1,7 @@
 // Playable match glue (app/match_play): World -> MatchSnapshot mapping (render record FUN_004688CC /
 // FUN_00504730), render-rate independent sim stepping (TickClock), result -> gameplay::ingestResult.
 #include "check.hpp"
+#include "vk_test.hpp"
 #include "match_play.hpp"
 
 #include "f99/gameplay/competition.hpp"
@@ -417,6 +418,34 @@ void audioIndependence(const std::filesystem::path& root) {
     fs::remove_all(fs::temp_directory_path() / "f99_test_noaudio");
 }
 
+// The pause menu's Weather row mid-match (MatchPlay::setSurface): the sim's ball surface follows and the rebuilt scene
+// draws the new pitch (snow is far brighter than clear grass), without validation messages. Runs last: no Vulkan
+// device skips the binary (exit 77).
+void weatherChange(const std::filesystem::path& root) {
+    gameplay::Game g = gameplay::Game::load(root);
+    g.mode = gameplay::GameMode::Friendly;
+    g.selection.sides[0].team = 110, g.selection.sides[1].team = 69;
+    g.seed = 0x77;
+    auto setup = gameplay::makeMatchSetup(g);
+    setup.options.surfaceColumn = 0; // clear
+    VkTest t;
+    MatchPlay m(root, setup, {});
+    m.attachRenderer(*t.r, presentation::CameraMode::Tele);
+    for (int i = 0; i < 60; ++i) m.tick();
+    auto shot = [&] { return t.r->renderOffscreen(m.frame(1.0f, false), 320, 240); };
+    const render::Image clear = shot();
+    m.setSurface(3); // snow ("chrsw"); ball tables differ only on surface row 1 (0x581CBC), so the column is what counts
+    CHECK(m.world().opt.surfaceColumn == 3 && m.surface() == 3);
+    for (int i = 0; i < 2; ++i) m.tick();
+    const render::Image snow = shot();
+    double diff = 0; // snowfall and the snow lighting rig over the same view
+    for (std::size_t i = 0; i < clear.rgba.size(); ++i) diff += std::abs(int(clear.rgba[i]) - int(snow.rgba[i]));
+    diff /= double(clear.rgba.size());
+    std::printf("weather change: mean pixel difference clear -> snow %.1f\n", diff);
+    CHECK(diff > 4);
+    t.finish();
+}
+
 } // namespace
 
 int main() {
@@ -429,5 +458,6 @@ int main() {
     audioIndependence(root);
     fullMatch(root);
     trophyMatch(root);
+    weatherChange(root);
     return 0;
 }

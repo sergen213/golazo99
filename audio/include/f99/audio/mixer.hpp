@@ -37,6 +37,8 @@ public:
     // Playback rate multiplier (AL_PITCH).
     void setPitch(SoundId id, float ratio);
     void setMasterGain(float gain);
+    // Pauses every playing voice (the in-match menu); false resumes exactly those. Voices started meanwhile play.
+    void pauseAll(bool pause);
     // Loopback devices only: refills streams and renders interleaved stereo output.
     void render(std::span<std::int16_t> stereo);
 

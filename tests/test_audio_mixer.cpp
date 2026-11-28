@@ -76,6 +76,14 @@ int main() {
     auto lid = mixer.stream(file, s, 1.0f, true);
     for (int sec = 0; sec < 4; ++sec) mixer.render(out);
     CHECK(mixer.playing(lid) && rms(out) > 2000);
+
+    // pauseAll (in-match menu): silent while held, the stream survives the hold and resumes.
+    mixer.pauseAll(true);
+    for (int sec = 0; sec < 2; ++sec) mixer.render(out);
+    CHECK(mixer.playing(lid) && rms(std::span(out).subspan(2048)) < 1);
+    mixer.pauseAll(false);
+    mixer.render(out);
+    CHECK(rms(std::span(out).subspan(2048)) > 2000);
     mixer.stop(lid);
     CHECK(!mixer.playing(lid));
     mixer.render(out);

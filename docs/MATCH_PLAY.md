@@ -93,7 +93,10 @@ half-time and full-time (docs/REPLAY_CUTSCENES.md).
 The in-match screens (`DATA/BEART/PM*`) run on the front-end runtime: `ui::FrontEnd(res, game, nullptr,
 inGame = true)` loads only the pause-kind layouts, drops the FE hot keys and uses the pause fonts; the controllers
 are in `ui/src/screens/pause.cpp`, the match side is `ui::MatchHost` (`PauseHost` in app/match_play.cpp). While a
-screen is up the local sim is held (network: local pads send 0, the other machines keep playing).
+screen is up the local sim is held (network: local pads send 0, the other machines keep playing), and so is the
+match audio (`Mixer::pauseAll`: crowd, commentary and effects resume where they stopped when the screen closes).
+The screens draw the original pointer (`app/menu_cursor.cpp`: mouse.fsh "ptr0", stored transposed, drawn as an
+arrow; the front end uses fecursor.fsh "CRSR"; FE init 0x4868E0, in-game flag 0x65F96C).
 
 - Opening (0x43CB40 → chooser 0x43CC24, `ui::pauseMenuScreen`): reason 1 ESC / pad pause → PMPAUSG (PMPAUST in
   training); 2 / 3 at half / full time (status 8 / 0x10 with the end-of-period sequence 0x20 done) → PMTIE for a
@@ -108,8 +111,11 @@ screen is up the local sim is held (network: local pads send 0, the other machin
   to Windows (`MatchPlayOptions::exitRequested`), 7 restart (new `MatchPlay`, 0x62D4D8 = 0).
 - Statistics PMMATCH / PMHALF / PMFULL 0x4279B0 (0x427BF4 stats, 100 s auto return), PMSCORE / PMBOKSUM 0x427124
   (goal / card logs, clock 0x42784C, card icons 0x4278E4); PMCAMERA 0x42975C (current camera disabled; clients
-  cannot change it); PMCNTRL 0x42B928 → FCONTROL; PMOPTION 0x42BA7C → FOPTION; PMGOLD 0x4280C4 (target 1..10 →
-  `world().opt.goldenGoalTarget`); PMSCENE 0x428AE8 / PMNUMBER 0x42A96C / PMOBJEC1-2 0x428464 (drill block
+  cannot change it); PMCNTRL 0x42B928 → FCONTROL; PMOPTION 0x42BA7C → FOPTION (port addition: a changed Weather row
+  applies to a local match at once through `MatchPlay::setSurface`, the sim surface column 0x65EED4 plus a rebuilt
+  scene; Random keeps the current weather, network games keep theirs); PMGOLD 0x4280C4 (target 1..10 →
+  `world().opt.goldenGoalTarget`); PMSCENE 0x428AE8 (0x428B6C: LIN1 penalty shoot-out = drill 3, LIN2 free kicks 1,
+  LIN3 corners 0, LIN4 training match 2) / PMNUMBER 0x42A96C / PMOBJEC1-2 0x428464 (drill block
   0x62BA78..0x62BA90, objectives wrapped by 0x42880C) → `SimRunner::startTrainingDrill` (0x46D420 + 0x46D570);
   PMTIE 0x42C650 (GOLD extra time, PENT next period 4, TIEG draw); PMSAVE 0x428F04 (slots 0..99, name edit,
   highlight header +4 name) from PMREPLAY.

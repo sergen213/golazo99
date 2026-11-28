@@ -146,6 +146,10 @@ public:
     [[nodiscard]] sim::World& world() { return runner_->world(); } // pause screens: golden-goal target, pmtie
     // pmscene / pmobject / pmpaust (0x4284F0): 0x46D420 + 0x46D570; false = values out of range (nothing changed).
     bool startTrainingDrill(int type, int n0, int n1, int keepers0, int keepers1) { return runner_->startTrainingDrill(type, n0, n1, keepers0, keepers1); }
+    // Port addition: the pause menu's Weather option applied mid-match (local games). Surface column 0..4 ("chrsw",
+    // 0x65EED4): the sim's ball surface (0x474DC0) and a scene rebuilt with that pitch, weather and lighting.
+    void setSurface(int column);
+    [[nodiscard]] int surface() const { return setup_.options.surfaceColumn; }
     [[nodiscard]] std::span<const sim::HumanBinding> humans() const { return humans_; }
     [[nodiscard]] const presentation::MatchSnapshot& snapshot() const { return cur_; }
     [[nodiscard]] const audio::match::Director* director() const { return director_.get(); }
@@ -173,6 +177,7 @@ private:
     // presentation
     std::unique_ptr<presentation::GameData> gameData_;
     std::unique_ptr<presentation::MatchScene> scene_;
+    render::Renderer* renderer_ = nullptr; // attachRenderer's (setSurface rebuilds the scene)
     ClipMap clips_;
     presentation::MatchSnapshot base_, prev_, cur_;
     render::Camera prevCam_; // viewCamera() at prev_ (frame() interpolates toward the current one)

@@ -445,8 +445,8 @@ bool scene(FrontEnd& fe, const ScreenMsg& m) {
         if (yes(m) && (fe.dialogCode() == 1 || fe.dialogCode() == 2)) h.request(2), h.closeMenu();
         return true;
     case SM_HOTKEY: if (m.param1 == 1) confirm(fe, 2); return true;
-    case SM_GOTO_SCREEN: {
-        int t = m.from("LIN1") ? 0 : m.from("LIN2") ? 1 : m.from("LIN3") ? 3 : m.from("LIN4") ? 2 : -1;
+    case SM_GOTO_SCREEN: { // 0x428B6C: LIN1 penalties (3), LIN2 free kicks (1), LIN3 corners (0), LIN4 training match (2)
+        int t = m.from("LIN1") ? 3 : m.from("LIN2") ? 1 : m.from("LIN3") ? 0 : m.from("LIN4") ? 2 : -1;
         if (t >= 0) {
             h.training.type = t;
             drillDefaults(fe);

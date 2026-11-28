@@ -55,6 +55,7 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
     }
     batch_.clear();
     batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
+    if (pointerWindow_) pointer_.draw(r, batch_, pointerWindow_);
     return {{}, {}, &batch_, {0, 0, 0, 1}, {}, nullptr, {}, nullptr, {}};
 }
 
@@ -229,6 +230,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
     };
     cfg.drawableSize = [&] { return window.pixelSize(); };
     auto renderer = render::createVulkanRenderer(cfg, settings);
+    scene.showPointer(window.sdl());
     scene.game().seed = std::uint32_t(SDL_GetTicksNS()); // 0x43AA06: the exe seeds the input RNG from rdtsc
     std::unique_ptr<audio::Mixer> mixer;
     std::unique_ptr<FrontEndAudio> feAudio;

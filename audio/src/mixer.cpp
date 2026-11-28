@@ -35,6 +35,7 @@ struct Mixer::Voice {
     std::vector<std::int16_t> pending;
     std::uint32_t rate = 0, channels = 0;
     bool loop = false, exhausted = false;
+    bool held = false; // paused by pauseAll(true)
 };
 
 Mixer::Mixer(std::optional<std::uint32_t> loopbackRate) : loopback_(loopbackRate.has_value()) {
@@ -200,6 +201,16 @@ void Mixer::setPitch(SoundId id, float ratio) {
 void Mixer::setMasterGain(float gain) {
     std::lock_guard lk(mu_);
     alListenerf(AL_GAIN, gain);
+}
+
+void Mixer::pauseAll(bool pause) {
+    std::lock_guard lk(mu_);
+    for (auto& v : voices_) {
+        ALint state = 0;
+        alGetSourcei(v->source, AL_SOURCE_STATE, &state);
+        if (pause && state == AL_PLAYING) alSourcePause(v->source), v->held = true;
+        else if (!pause && v->held) alSourcePlay(v->source), v->held = false;
+    }
 }
 
 void Mixer::render(std::span<std::int16_t> stereo) {
