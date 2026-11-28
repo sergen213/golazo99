@@ -27,6 +27,8 @@
 #include <QSpinBox>
 #include <QStackedWidget>
 #include <QTableWidget>
+#include <QTcpServer>
+#include <QTcpSocket>
 #include <QThread>
 #include <QTimer>
 #include <QTreeWidget>
@@ -201,10 +203,26 @@ int main(int argc, char** argv) {
                "golazo99-99.0.0-x86_64.tar.gz\n"
             << h.result().toHex().toStdString() << "  golazo99-99.0.0-x86_64.AppImage\n";
     }
-    setenv("F99_UPDATE_URL", ("file://" + (tmp / "rel/tag/v99.0.0").string()).c_str(), 1);
     setenv("APPIMAGE", appImage.c_str(), 1);
 
     QApplication app(argc, argv);
+    // github.com answers releases/latest with a 302 to …/releases/tag/vX; the updater reads that redirect.
+    QTcpServer latest;
+    int redirects = 0;
+    CHECK(latest.listen(QHostAddress::LocalHost));
+    QObject::connect(&latest, &QTcpServer::newConnection, [&] {
+        while (QTcpSocket* s = latest.nextPendingConnection()) {
+            QObject::connect(s, &QTcpSocket::disconnected, s, &QObject::deleteLater);
+            QObject::connect(s, &QTcpSocket::readyRead, s, [&, s] {
+                s->readAll();
+                ++redirects;
+                s->write("HTTP/1.1 302 Found\r\nLocation: file://" + QByteArray::fromStdString((tmp / "rel/tag/v99.0.0").string()) +
+                         "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                s->disconnectFromHost();
+            });
+        }
+    });
+    setenv("F99_UPDATE_URL", qPrintable(QString("http://127.0.0.1:%1/releases/latest").arg(latest.serverPort())), 1);
     launcher::MainWindow w;
     window = &w;
     w.show();
@@ -420,7 +438,7 @@ int main(int argc, char** argv) {
     bool announced = false;
     for (auto* l : page(8)->findChildren<QLabel*>())
         announced = announced || l->text().contains("v99.0.0 is available");
-    CHECK(announced);
+    CHECK(announced && redirects > 0);
     shot("updates");
     update->click();
     CHECK(waitFor([&] { return fs::exists(restarted); }, 10000));
