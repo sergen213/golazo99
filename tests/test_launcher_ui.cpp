@@ -186,24 +186,22 @@ int main(int argc, char** argv) {
     // script that leaves a marker when the launcher restarts into it.
     auto appImage = tmp / "old.AppImage", restarted = tmp / "restarted";
     std::ofstream(appImage) << "old";
-    fs::create_directories(tmp / "rel");
+    // Laid out like github.com: the tag page …/releases/tag/vX, the assets in …/releases/download/vX/.
+    const auto rel = tmp / "rel/download/v99.0.0";
+    fs::create_directories(rel);
+    fs::create_directories(tmp / "rel/tag");
+    std::ofstream(tmp / "rel/tag/v99.0.0") << "release notes";
     const std::string newApp = "#!/bin/sh\ntouch '" + restarted.string() + "'\n";
-    std::ofstream(tmp / "rel/golazo99-99.0.0-x86_64.AppImage") << newApp;
+    std::ofstream(rel / "golazo99-99.0.0-x86_64.AppImage") << newApp;
     {
         QCryptographicHash h(QCryptographicHash::Sha256);
         h.addData(QByteArray::fromStdString(newApp));
-        std::ofstream(tmp / "rel/SHA256SUMS")
+        std::ofstream(rel / "SHA256SUMS")
             << "0000000000000000000000000000000000000000000000000000000000000000  "
                "golazo99-99.0.0-x86_64.tar.gz\n"
             << h.result().toHex().toStdString() << "  golazo99-99.0.0-x86_64.AppImage\n";
-        std::ofstream(tmp / "rel/release.json")
-            << R"({"tag_name":"v99.0.0","html_url":"file:///notes","assets":[)"
-            << R"({"name":"golazo99-99.0.0-x86_64.AppImage","browser_download_url":"file://)"
-            << (tmp / "rel/golazo99-99.0.0-x86_64.AppImage").string() << R"("},)"
-            << R"({"name":"SHA256SUMS","browser_download_url":"file://)" << (tmp / "rel/SHA256SUMS").string()
-            << R"("}]})";
     }
-    setenv("F99_UPDATE_URL", ("file://" + (tmp / "rel/release.json").string()).c_str(), 1);
+    setenv("F99_UPDATE_URL", ("file://" + (tmp / "rel/tag/v99.0.0").string()).c_str(), 1);
     setenv("APPIMAGE", appImage.c_str(), 1);
 
     QApplication app(argc, argv);
@@ -454,23 +452,18 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "stage installed update\n");
     auto restarted2 = tmp / "restarted2";
     const std::string newLauncher = "#!/bin/sh\ntouch '" + restarted2.string() + "'\n";
-    writeTarGz(tmp / "rel/golazo99-99.0.0-x86_64.tar.gz",
+    writeTarGz(rel / "golazo99-99.0.0-x86_64.tar.gz",
                {{"golazo99-99.0.0-x86_64/", ""},
                 {"golazo99-99.0.0-x86_64/usr/bin/", ""},
                 {"golazo99-99.0.0-x86_64/usr/bin/fifa99-launcher", newLauncher},
                 {"golazo99-99.0.0-x86_64/fifa99", "->usr/bin/fifa99-launcher"}});
-    std::ofstream(tmp / "rel/SHA256SUMS")
+    std::ofstream(rel / "SHA256SUMS")
         << std::string(64, '0') << "  golazo99-99.0.0-x86_64.AppImage\n"
-        << QCryptographicHash::hash(QByteArray::fromStdString(slurp(tmp / "rel/golazo99-99.0.0-x86_64.tar.gz")),
+        << QCryptographicHash::hash(QByteArray::fromStdString(slurp(rel / "golazo99-99.0.0-x86_64.tar.gz")),
                                     QCryptographicHash::Sha256)
                .toHex()
                .toStdString()
         << "  golazo99-99.0.0-x86_64.tar.gz\n";
-    std::ofstream(tmp / "rel/release.json")
-        << R"({"tag_name":"v99.0.0","assets":[{"name":"golazo99-99.0.0-x86_64.tar.gz","browser_download_url":"file://)"
-        << (tmp / "rel/golazo99-99.0.0-x86_64.tar.gz").string()
-        << R"("},{"name":"SHA256SUMS","browser_download_url":"file://)" << (tmp / "rel/SHA256SUMS").string()
-        << R"("}]})";
     unsetenv("APPIMAGE");
     setenv("F99_INSTALL_ROOT", inst.c_str(), 1);
     {

@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.6.1 — 2026-11-28
+
+### Fixed
+- Launcher updates: the update check failed with "server replied with status code 403" once GitHub's limit of 60
+  API calls an hour for your network was used up (shared by every program on it). The launcher now reads the
+  latest release from where github.com's releases/latest page redirects and fetches the assets by their names,
+  which has no such limit. Launchers older than 0.6.1 still use the API: if one shows the 403, wait up to an hour
+  and check again, or download 0.6.1 from the releases page.
+
 ## 0.6.0 — 2026-11-27
 
 ### Added

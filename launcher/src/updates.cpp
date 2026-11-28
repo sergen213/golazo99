@@ -2,6 +2,9 @@
 // it downloads the release tar.gz (sha256-checked against SHA256SUMS), unpacks it into versions/<v>,
 // switches `current` and restarts; the previous version stays for rollback. Run from the AppImage, it
 // replaces the AppImage file and restarts it. Other builds get a link.
+// The latest tag comes from where github.com/.../releases/latest redirects (…/releases/tag/vX), not from the
+// REST API: unauthenticated API calls are limited to 60 an hour per IP and then fail with 403. Assets are found
+// by their fixed names next to it (…/releases/download/vX/golazo99-X-x86_64.{AppImage,tar.gz}, SHA256SUMS).
 #include "install.hpp"
 #include "mainwindow.hpp"
 
@@ -11,9 +14,6 @@
 #include <QFileInfo>
 #include <QFutureWatcher>
 #include <QHBoxLayout>
-#include <QJsonArray>
-#include <QJsonDocument>
-#include <QJsonObject>
 #include <QLabel>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -31,7 +31,6 @@ namespace f99::launcher {
 namespace {
 namespace fs = std::filesystem;
 
-constexpr auto kLatest = "https://api.github.com/repos/sergen213/golazo99/releases/latest";
 constexpr auto kReleases = "https://github.com/sergen213/golazo99/releases/latest";
 
 // The AppImage runtime exports APPIMAGE (the .AppImage file itself); only that file can be replaced in place.
@@ -83,22 +82,29 @@ class UpdatesPage : public QWidget {
         apply_->setEnabled(!expectedSum_.isEmpty());
     }
 
-    // GET the latest release; when newer, remember its package and checksum and tell the user.
+    // Find the latest release tag; when newer, remember its package and checksum and tell the user.
     void checkUpdates() {
         check_->setEnabled(false);
         apply_->setEnabled(false);
         expectedSum_.clear();
         setStatus("Checking for updates…");
-        QNetworkRequest req(QUrl(qEnvironmentVariable("F99_UPDATE_URL", kLatest)));
+        QNetworkRequest req(QUrl(qEnvironmentVariable("F99_UPDATE_URL", kReleases)));
+        req.setAttribute(QNetworkRequest::RedirectPolicyAttribute, QNetworkRequest::ManualRedirectPolicy);
         req.setTransferTimeout(15000);
         auto* r = net_.get(req);
         connect(r, &QNetworkReply::finished, this, [this, r] {
             r->deleteLater();
             check_->setEnabled(true);
-            const auto rel = QJsonDocument::fromJson(r->readAll()).object();
-            const QString tag = rel["tag_name"].toString();
-            if (r->error() != QNetworkReply::NoError || tag.isEmpty()) {
+            if (r->error() != QNetworkReply::NoError) {
                 setStatus("Update check failed: " + r->errorString());
+                return;
+            }
+            // github.com answers with a redirect to …/releases/tag/vX; a file:// test release is that page itself.
+            const QUrl target = r->attribute(QNetworkRequest::RedirectionTargetAttribute).toUrl();
+            const QUrl page = target.isEmpty() ? r->url() : r->url().resolved(target);
+            const QString tag = page.path().section('/', -1);
+            if (page.path().section('/', -2, -2) != "tag") {
+                setStatus("Update check failed: no release found at " + r->url().toString());
                 return;
             }
             version_ = tag.startsWith('v') ? tag.mid(1) : tag;
@@ -112,24 +118,17 @@ class UpdatesPage : public QWidget {
                 return;
             }
             ctx_.status(QString("Golazo99 %1 is available — see the Updates page.").arg(tag));
-            const QString suffix = root_.empty() ? "-x86_64.AppImage" : "-x86_64.tar.gz";
-            assetUrl_.clear();
-            QUrl sums;
-            for (const auto& a : rel["assets"].toArray()) {
-                const QString n = a.toObject()["name"].toString();
-                const QUrl u(a.toObject()["browser_download_url"].toString());
-                if (n.endsWith(suffix))
-                    assetName_ = n, assetUrl_ = u;
-                else if (n == "SHA256SUMS")
-                    sums = u;
-            }
-            const QString page = rel["html_url"].toString(kReleases);
-            if ((root_.empty() && appImage().isEmpty()) || assetUrl_.isEmpty() || sums.isEmpty()) {
-                setStatus(QString("%1 is available: <a href=\"%2\">%2</a>").arg(tag, page));
+            const QString link = page.toString();
+            if (root_.empty() && appImage().isEmpty()) {
+                setStatus(QString("%1 is available: <a href=\"%2\">%2</a>").arg(tag, link));
                 return;
             }
+            const QUrl dir = page.resolved(QUrl("../download/" + tag + "/")); // …/releases/download/vX/
+            assetName_ = "golazo99-" + version_ + (root_.empty() ? "-x86_64.AppImage" : "-x86_64.tar.gz");
+            assetUrl_ = dir.resolved(QUrl(assetName_));
+            const QUrl sums = dir.resolved(QUrl("SHA256SUMS"));
             setStatus(QString("%1 is available (<a href=\"%2\">release notes</a>). Press “Update and restart”.")
-                          .arg(tag, page));
+                          .arg(tag, link));
             // SHA256SUMS lines are "<hex>  <name>"; fetch it first so the download is verified as it streams.
             auto* s = net_.get(QNetworkRequest(sums));
             connect(s, &QNetworkReply::finished, this, [this, s] {

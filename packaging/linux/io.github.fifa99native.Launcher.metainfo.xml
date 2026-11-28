@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.6.1" date="2026-11-28">
+      <description><p>The launcher's update check no longer fails with "status code 403" when GitHub's hourly API limit for your network is used up: it reads the latest release from the GitHub releases page instead.</p></description>
+    </release>
     <release version="0.6.0" date="2026-11-27">
       <description><p>Every graphics setting can be changed from the game's own Options screen, also from the pause menu, and applies at once. The Multiplayer lobby opens on network play and adds Internet play by join code or address, with automatic router port mapping. The original mouse pointer is drawn in the menus, the Penalty Shootout drill starts penalties, pausing a match pauses its sound, and weather changed from the pause menu changes the running match.</p></description>
     </release>
