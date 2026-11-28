@@ -67,13 +67,13 @@ struct LitFrame {
     //   normal R16G16B16A16_SFLOAT: xy = octahedral world normal (octEncode in lit_common.glsl), z = roughness,
     //          w = specular F0, or -1 for unlit pixels (Material::lit = false / no normals: output = albedo)
     //   motion R16G16_SFLOAT: previous UV - current UV (unjittered), UV space 0..1
-    //   hdr    R16G16B16A16_SFLOAT: linear scene radiance after composite + transparents (sky/background included)
+    //   hdr    R16G16B16A16_SFLOAT: linear scene radiance after composite + transparents (sky included)
     Target depth, albedo, normal, motion, hdr;
     // Composite inputs (render extent; defaults are 1x1: shadowMask/ao white, gi black).
     //   shadowMask: channel c = visibility of light shadowMaskLight[c] (index into Frame::lighting.lights, -1 = unused);
     //               such lights ignore their shadow map. ao: r = ambient occlusion (multiplies ambient + GI),
     //               g = contact-shadow visibility of the key light (lit_common.glsl keyLight()).
-    //   gi: rgb = irradiance added as albedo * gi * Lighting::giIntensity; giReplacesAmbient drops the hemisphere term.
+    //   gi: rgb = irradiance added as albedo * gi * Lighting::giIntensity; giReplacesAmbient drops the analytic ambient.
     Target shadowMask, ao, gi;
     std::array<std::int32_t, 4> shadowMaskLight{-1, -1, -1, -1};
     bool giReplacesAmbient = false;

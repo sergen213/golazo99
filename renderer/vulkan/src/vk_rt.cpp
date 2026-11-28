@@ -7,8 +7,9 @@
 //   2. RT shadows: per texel one soft-shadow ray per shadow-channel light (up to 4 lights with castsRtShadow, the sun
 //      first, then the brightest), cone/disk sampled by LocalLight::sourceRadius with IGN + R2 noise -> temporal
 //      accumulation -> a-trous -> lf.shadowMask; lf.shadowMaskLight maps the channels (those lights skip their maps).
-//   3. RT GI: one-bounce diffuse at a quarter of the shadow resolution, same denoise chain, bilateral upsample ->
-//      lf.gi with giReplacesAmbient (the traced sky/ground hemisphere replaces the analytic ambient).
+//   3. RT GI: one diffuse bounce over short rays (rt_gi.comp: the surroundings occlude and bounce, beyond them a ray
+//      sees the analytic environment) at a quarter of the shadow resolution, same denoise chain, bilateral upsample
+//      -> lf.gi with giReplacesAmbient.
 // Shadows trace at full G-buffer resolution up to ~2.6 MP and at half resolution above (4K); both then upsample.
 #include "vk_backend.hpp"
 
@@ -50,7 +51,7 @@ struct LightGpu {
 };
 struct RtUbo { // rt_common.glsl RtUbo (std140)
     glm::mat4 invViewProj;
-    glm::vec4 eye, sky, ground, renderSize;
+    glm::vec4 eye, sky, horizon, ground, renderSize;
     glm::uvec4 frame;
     glm::ivec4 chan;
     std::array<LightGpu, Lighting::kMaxLights> lights;
@@ -328,8 +329,9 @@ public:
         RtUbo u{};
         u.invViewProj = lf.invViewProj;
         u.eye = {lf.eye, float(nLights)};
-        u.sky = {f.lighting.skyColor * f.lighting.ambientIntensity, f.lighting.bakedLightMix};
-        u.ground = {f.lighting.groundColor * f.lighting.ambientIntensity, 0};
+        u.sky = {f.lighting.skyColor, f.lighting.bakedLightMix};
+        u.horizon = {f.lighting.horizonColor, 0};
+        u.ground = {f.lighting.groundColor, 0};
         const VkExtent2D re = lf.renderExtent;
         u.renderSize = {float(re.width), float(re.height), 1.0f / float(re.width), 1.0f / float(re.height)};
         u.frame = {std::uint32_t(counter_), 0, 0, 0};

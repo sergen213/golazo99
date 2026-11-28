@@ -15,8 +15,9 @@ layout(set = 0, binding = 0) uniform accelerationStructureEXT tlas;
 layout(set = 0, binding = 1) uniform RtUbo {
     mat4 invViewProj; // jittered, like the G-buffer
     vec4 eye;         // xyz, w = light count
-    vec4 sky;         // rgb = sky * ambientIntensity, w = bakedLightMix
-    vec4 ground;      // rgb = ground * ambientIntensity
+    vec4 sky;         // rgb = sky radiance at the zenith, w = bakedLightMix
+    vec4 horizon;     // rgb = sky radiance at the horizon
+    vec4 ground;      // rgb = ground radiance
     vec4 renderSize;  // xy = G-buffer size, zw = 1 / size
     uvec4 frame;      // x = frame counter
     ivec4 chan;       // shadow channel c -> light index (-1 unused)
@@ -68,11 +69,10 @@ vec2 disk(vec2 u) {
     float r = sqrt(u.x), a = 6.2831853 * u.y;
     return r * vec2(cos(a), sin(a));
 }
-// Radiance of the environment seen along d: sky above the horizon, ground below (its cosine-weighted mean over a
-// hemisphere is the composite's analytic ambient mix(ground, sky, N.y * 0.5 + 0.5)).
-vec3 envRadiance(vec3 d) { return mix(rt.ground.rgb, rt.sky.rgb, smoothstep(-0.05, 0.05, d.y)); }
-// Irradiance-style hemisphere ambient of a surface with normal n (as the composite).
-vec3 hemi(vec3 n) { return mix(rt.ground.rgb, rt.sky.rgb, n.y * 0.5 + 0.5); }
+// The environment and its ambient light, as the composite (lit_common.glsl).
+#include "sky.glsl"
+vec3 envRadiance(vec3 d) { return skyRadiance(d, rt.sky.rgb, rt.horizon.rgb, rt.ground.rgb); }
+vec3 envAmbient(vec3 n) { return skyAmbient(n, rt.sky.rgb, rt.horizon.rgb, rt.ground.rgb); }
 
 // Triangle corner indices of primitive `prim` of instance `ii`.
 uvec3 triIndices(RtInstance r, uint prim) {

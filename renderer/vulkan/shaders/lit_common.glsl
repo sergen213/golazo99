@@ -15,10 +15,11 @@ layout(set = 2, binding = 0) uniform LitUbo {
     mat4 viewProjNoJitter; // motion vectors
     mat4 prevViewProj;     // previous frame, no jitter
     vec4 eye;              // xyz, w = light count
-    vec4 sky;              // rgb = sky colour * ambientIntensity, w = bakedLightMix
-    vec4 ground;           // rgb = ground colour * ambientIntensity, w = giIntensity
+    vec4 sky;              // rgb = sky radiance at the zenith, w = bakedLightMix
+    vec4 horizon;          // rgb = sky radiance at the horizon
+    vec4 ground;           // rgb = ground radiance, w = giIntensity
     vec4 fogColor;         // linear rgb, a = 1: fog on
-    vec4 fogRange;         // x = start, y = end, z = 1: gi replaces the hemisphere ambient, w = texture LOD bias (upscaling)
+    vec4 fogRange;         // x = start, y = end, z = 1: gi replaces the analytic ambient, w = texture LOD bias (upscaling)
     vec4 renderSize;       // xy = G-buffer size, zw = 1 / size
     Light lights[16];
 } lit;
@@ -26,12 +27,16 @@ layout(set = 2, binding = 0) uniform LitUbo {
 struct DrawInfo {
     mat4 prevModel;
     vec4 material; // x = roughness, y = specular F0, z = emissive, w = 1: lit
-    uvec4 misc;    // x = joint offset (prevJoints), y = 1: double-sided, z = 1: no fog
+    uvec4 misc;    // x = joint offset (prevJoints), y = 1: double-sided
 };
 layout(std430, set = 2, binding = 1) readonly buffer DrawInfos { DrawInfo draws[]; };
 layout(std430, set = 2, binding = 2) readonly buffer PrevJoints { mat4 prevJoints[]; };
 
 const float PI = 3.14159265;
+
+#include "sky.glsl"
+vec3 envRadiance(vec3 d) { return skyRadiance(d, lit.sky.rgb, lit.horizon.rgb, lit.ground.rgb); }
+vec3 envAmbient(vec3 n) { return skyAmbient(n, lit.sky.rgb, lit.horizon.rgb, lit.ground.rgb); }
 
 vec3 srgbToLinear(vec3 c) { return mix(c / 12.92, pow((c + 0.055) / 1.055, vec3(2.4)), greaterThan(c, vec3(0.04045))); }
 
@@ -89,11 +94,12 @@ int keyLight() {
 }
 
 // Linear radiance of a lit surface. mask: shadowMask texel (channels per vk_passes.hpp; useMask false = none),
-// ao multiplies the ambient and GI terms.
+// ao occludes the ambient light, gi is the traced irradiance / pi (zero without it).
 vec3 shade(vec3 P, vec3 N, vec3 albedo, float rough, float f0, vec4 mask, bool useMask, float ao, vec3 gi) {
     vec3 V = normalize(lit.eye.xyz - P);
     float NdV = max(dot(N, V), 1e-4);
     float a = max(rough * rough, 0.002), a2 = a * a, k = (rough + 1.0) * (rough + 1.0) / 8.0;
+    float f90 = min(50.0 * f0, 1.0); // a material with almost no specular (F0 under 0.02) loses its grazing reflection too
     vec3 c = vec3(0.0);
     int n = int(lit.eye.w);
     for (int i = 0; i < n; ++i) {
@@ -121,13 +127,23 @@ vec3 shade(vec3 P, vec3 N, vec3 albedo, float rough, float f0, vec4 mask, bool u
         float NdH = max(dot(N, H), 0.0), VdH = max(dot(V, H), 0.0);
         float D = a2 / (PI * pow(NdH * NdH * (a2 - 1.0) + 1.0, 2.0));
         float G = NdV / (NdV * (1.0 - k) + k) * NdL / (NdL * (1.0 - k) + k);
-        float F = f0 + (1.0 - f0) * pow(1.0 - VdH, 5.0);
+        float F = f0 + (f90 - f0) * pow(1.0 - VdH, 5.0);
         vec3 spec = vec3(D * G * F / (4.0 * NdV * NdL));
         c += (albedo * (1.0 - F) / PI + spec) * l.colorShadow.rgb * e * NdL;
     }
-    vec3 hemi = mix(lit.ground.rgb, lit.sky.rgb, N.y * 0.5 + 0.5);
-    vec3 ambient = (lit.fogRange.z > 0.5 ? vec3(0.0) : hemi) + gi * lit.ground.w;
-    return c + albedo * ambient * ao;
+    // Ambient. Diffuse: the environment's light (or the traced GI that replaces it) under multi-bounce AO (Jimenez et
+    // al. 2016: a bright crease relights itself). Specular, for glossy materials only (roughness under 0.8: a matte
+    // 1998 texture already carries its dull reflection of the sky): the split-sum BRDF (Karis's fit) of what the
+    // reflection sees, the sky above the stands (its mean for a rough lobe) and the ground's radiance up to their
+    // height (a stadium has no horizon), under Lagarde's specular occlusion.
+    vec3 diffuse = (lit.fogRange.z > 0.5 ? vec3(0.0) : envAmbient(N)) + gi * lit.ground.w;
+    vec3 aoMb = max(vec3(ao), ((ao * (2.0404 * albedo - 0.3324) + 0.6417 - 4.7951 * albedo) * ao + 2.7552 * albedo + 0.6903) * ao);
+    vec3 R = reflect(-V, N);
+    vec3 mirror = mix(lit.ground.rgb, mix(envAmbient(vec3(0.0, 1.0, 0.0)), envRadiance(R), (1.0 - rough) * (1.0 - rough)), smoothstep(0.1, 0.5, R.y));
+    vec4 r = rough * vec4(-1.0, -0.0275, -0.572, 0.022) + vec4(1.0, 0.0425, 1.04, -0.04);
+    vec2 ab = vec2(-1.04, 1.04) * (min(r.x * r.x, exp2(-9.28 * NdV)) * r.x + r.y) + r.zw;
+    float so = clamp(pow(NdV + ao, exp2(-16.0 * rough - 1.0)) - 1.0 + ao, 0.0, 1.0) * clamp(2.0 - 2.5 * rough, 0.0, 1.0);
+    return c + albedo * diffuse * aoMb + mirror * (f0 * ab.x + f90 * ab.y) * so;
 }
 
 vec3 applyFog(vec3 c, vec3 P) {

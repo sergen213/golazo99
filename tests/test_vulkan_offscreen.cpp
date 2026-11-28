@@ -239,7 +239,7 @@ int main() {
         f.joints = {&joint, 1};
         f.lighting.enabled = true;
         f.lighting.lights = {&sun, 1};
-        f.lighting.skyColor = f.lighting.groundColor = glm::vec3(0.05f);
+        f.lighting.skyColor = f.lighting.horizonColor = f.lighting.groundColor = glm::vec3(0.05f);
         auto lum = [](std::array<int, 4> c) { return c[0] + c[1] + c[2]; };
         // Bloom spill from the moving highlight and metered exposure would shift the unlit quad between renders.
         RenderSettings post = t.r->settings();
@@ -259,6 +259,19 @@ int main() {
         CHECK(lum(at({-2.5f + 1.1f, 0, 1.0f})) + 30 < lum(at({-2.5f - 1.1f, 0, 1.0f})));
         CHECK(near(at({0, 2.7f, 0}), unlitPx[0], unlitPx[1], unlitPx[2], 1));
         CHECK(unlitPx[0] > unlitPx[1] && unlitPx[1] > unlitPx[2]);
+
+        // Empty pixels show the environment: the zenith colour falling to the horizon colour, the ground's colour
+        // below the horizon, and the first directional light's disc where the light comes from.
+        f.lighting.skyColor = {0, 0.1f, 1}, f.lighting.horizonColor = {0.5f, 0.1f, 0}, f.lighting.groundColor = {0.05f, 0.4f, 0.05f};
+        const glm::vec3 toSun = glm::normalize(glm::vec3(0.45f, 0.3f, -1));
+        sun.direction = -toSun, sun.sourceRadius = 0.02f;
+        img = t.r->renderOffscreen(f, 640, 480);
+        const auto zenith = pixel(img, 20, 4), horizon = pixel(img, 20, 236), ground = pixel(img, 20, 400), disc = at(ls.cam.eye + toSun * 50.0f);
+        std::fprintf(stderr, "sky: top %d %d %d, horizon %d %d %d, ground %d %d %d, sun %d %d %d\n", zenith[0], zenith[1], zenith[2], horizon[0], horizon[1],
+                     horizon[2], ground[0], ground[1], ground[2], disc[0], disc[1], disc[2]);
+        CHECK(zenith[2] > zenith[0] + 40 && horizon[0] > horizon[2] + 100 && ground[1] > 2 * ground[0] && ground[1] > 2 * ground[2]);
+        CHECK(lum(disc) > lum(zenith) + 150);
+        sun.sourceRadius = 0;
 
         // Settings changed between frames (the in-game graphics pages): MSAA samples, shadow map size, upscaler / FSR
         // contexts, render scale, AO / GI / RT shadows and the presentation switch rebuild their resources at runtime;

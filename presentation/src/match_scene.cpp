@@ -488,7 +488,17 @@ void MatchScene::Impl::restyle() {
     for (std::size_t l = 0; l < lods.size(); ++l) {
         const auto& mats = lods[l].model.materials;
         playerLook[l].assign(mats.size(), Material{});
-        for (std::size_t k = 0; k < mats.size(); ++k) applyMaterial(R, trimTag(mats[k].texture), "player", playerLook[l][k]);
+        for (std::size_t k = 0; k < mats.size(); ++k) {
+            // Skin with its sheen, boot leather, satin polyester kits (the keeper's gloves and the slo hair stay matte);
+            // the tag's first letter is the LOD. The rig's [material.*] sections apply over these.
+            const std::string tag = trimTag(mats[k].texture);
+            const std::string_view part = std::string_view(tag).substr(std::min<std::size_t>(tag.size(), 1));
+            Material& look = playerLook[l][k];
+            if (part == "arm" || part == "leg" || part == "hdc" || part == "hdo" || part == "ifa" || part == "dfa") look.roughness = 0.55f, look.specular = 0.028f;
+            else if (part == "clt") look.roughness = 0.45f, look.specular = 0.05f;
+            else if (part != "gvc" && part != "gvo" && part != "air") look.roughness = 0.65f;
+            applyMaterial(R, tag, "player", look);
+        }
     }
     ballLook = Material{};
     ballLook.roughness = 0.45f, ballLook.specular = 0.05f; // the 3D ball's leather
@@ -1254,8 +1264,8 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
                 m.roughness = look.roughness, m.specular = look.specular, m.emissive = look.emissive, m.lit = look.lit;
             }
             render::DrawItem d{.mesh = mesh, .material = m, .model = model, .prevModel = prevModel, .jointOffset = jointBase};
-            d.lightBlend = blend;
-            d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
+            // The .lm prelight is the 1998 lighting, baked for four headings: lit frames light the bare texture.
+            if (!litFrame) d.lightBlend = blend, d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
             d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
             draws.push_back(d);
         }
@@ -1878,12 +1888,14 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
     // ... and fade out towards kReach, so the volume's edge is no line on the pitch.
     auto farFade = [&](glm::vec3 p) { return 1 - glm::smoothstep(0.7f * kReach, kReach, glm::length(glm::vec2(p.x, p.z) - eye)); };
     auto thin = [&](glm::vec3 p, float size) { return std::min(size, glm::length(p - cam.eye) * 0.0015f); };
+    world.setNormal({0, 1, 0}); // drops, splashes and flakes are lit from above like the ground, not as cards facing the eye
     if (!snow) {
-        // Soaking pitch: darker grass with a wetter, sharper highlight; standing water in the low spots.
+        // Soaking pitch: darker grass with a wetter, sharper highlight; standing water in the low spots. Blades of
+        // grass are no mirror: the film on them reflects with a fraction of water's F0 (0.02).
         const float w = W.wetness();
         for (std::size_t i : pitchDraws) {
             Material& mt = draws[i].material;
-            mt.roughness = glm::mix(mt.roughness, 0.3f, w), mt.specular = glm::mix(mt.specular, 0.08f, w), mt.colorScale *= 1 - 0.28f * w;
+            mt.roughness = glm::mix(mt.roughness, 0.3f, w), mt.specular = glm::mix(mt.specular, 0.007f, w), mt.colorScale *= 1 - 0.28f * w;
         }
         const float pool = glm::smoothstep(0.25f, 0.9f, w);
         if (pool > 0) {
@@ -1923,6 +1935,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
                 const std::uint32_t head = render::packRgba(255, 255, 255, std::uint8_t(a)), tail = render::packRgba(200, 210, 225, 0);
                 world.quad(bm, {p.pos - d - sw, p.pos - sw, p.pos + sw, p.pos - d + sw}, {0, 0, 1, 1}, {tail, head, head, tail});
             }
+        world.setNormal({});
         return;
     }
     if (snowMap) {
@@ -1937,6 +1950,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
     for (auto span : {W.particles(), W.secondaries()})
         for (const WeatherPhysics::Particle& p : span)
             if (visible(p.pos)) world.billboard(fm, p.pos, glm::vec2(p.size), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, std::uint8_t(225 * nearFade(p.pos) * farFade(p.pos))));
+    world.setNormal({});
 }
 
 // 0x4221A4 with the frame's camera globals (yaw 0x5A3E50, eye 0x5A3E64 / 0x5A3E6C, game units); the first
@@ -2063,8 +2077,8 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     const float focal = 240.0f / std::tan(cam.verticalFovDeg * std::numbers::pi_v<float> / 360.0f); // 640x480 reference
 
     // Sky (FUN_0041DCA4): gradient rparms +0xE0 at the viewport top to +0xE4 at the horizon row (ground
-    // point 21000 render units ahead); below the horizon the clear colour +0xE8.
-    {
+    // point 21000 render units ahead); below the horizon the clear colour +0xE8. Lit frames show the rig's sky.
+    if (!m.litFrame) {
         glm::vec3 fwd = cam.target - cam.eye;
         glm::vec3 flat = glm::normalize(glm::vec3(fwd.x, 0, fwd.z));
         glm::vec3 side = glm::normalize(glm::cross(glm::vec3(0, 1, 0), flat));
@@ -2137,8 +2151,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         render::Lighting& L = m.frame.lighting;
         L.enabled = true;
         L.lights = m.litLights;
-        L.skyColor = R.sky, L.groundColor = R.ground;
-        L.ambientIntensity = R.ambientIntensity, L.bakedLightMix = R.bakedLightMix, L.giIntensity = R.giIntensity;
+        fillEnvironment(R, L);
         m.frame.post = R.post;
         // Replays and cut-scenes keep every player and the ball in frame sharp (a depth span from the nearest to the
         // farthest of them, not a focus plane), so only the foreground and the stands blur; a celebrating group or a

@@ -162,7 +162,10 @@ public:
         Material material;
         std::uint32_t firstVertex, vertexCount;
     };
-    void clear() { vertices_.clear(), runs_.clear(); }
+    void clear() { vertices_.clear(), runs_.clear(), normal_ = {}; }
+    // Quads added from now on take this normal instead of their face's ({} = the face's again): a camera-facing
+    // particle is lit like the surface it stands for (a snowflake: lit from above), not like a card turned to the eye.
+    void setNormal(glm::vec3 n) { normal_ = n; }
     // c = corners top-left, bottom-left, bottom-right, top-right; uv = {u0, v0, u1, v1}.
     void quad(const Material& m, const std::array<glm::vec3, 4>& c, glm::vec4 uv = {0, 0, 1, 1}, std::uint32_t rgba = 0xFFFFFFFFu);
     void quad(const Material& m, const std::array<glm::vec3, 4>& c, glm::vec4 uv, const std::array<std::uint32_t, 4>& rgba); // per corner
@@ -176,6 +179,7 @@ public:
 private:
     std::vector<Vertex> vertices_; // 6 per quad, 3 per triangle
     std::vector<Run> runs_;
+    glm::vec3 normal_{};
 };
 
 // Linear fog over eye distance; disabled when end <= start.
@@ -193,7 +197,7 @@ enum class OutputFilter { Nearest, Integer, SharpBilinear, Crt }; // original: h
 enum class PostAA { None, Fxaa };                               // enhanced (unlit path)
 enum class Upscaler { Off, Taa, FsrNative, FsrQuality, FsrBalanced, FsrPerformance }; // lit path
 enum class AmbientOcclusion { Off, Ssao, Gtao };
-enum class GlobalIllumination { Off, Ambient, RayTraced }; // Ambient = sky/ground hemisphere only
+enum class GlobalIllumination { Off, Ambient, RayTraced }; // Ambient = the analytic environment (Lighting) only
 enum class Tonemapper { Aces, Agx, Reinhard, Off }; // Off: exposed linear colour, clipped at white (HDR10: at peak)
 
 struct RenderSettings {
@@ -283,8 +287,10 @@ struct Lighting {
     bool enabled = false;
     static constexpr std::size_t kMaxLights = 16;
     std::span<const LocalLight> lights;
-    glm::vec3 skyColor{0.35f, 0.45f, 0.6f}, groundColor{0.12f, 0.14f, 0.08f}; // hemisphere ambient / GI sky
-    float ambientIntensity = 1.0f;
+    // The environment, as radiance: the sky from skyColor at the zenith to horizonColor at the horizon, groundColor
+    // below it. The visible sky shows it (with the first directional light's disc and aureole), the ambient light is
+    // its irradiance, GI ray misses see it and smooth surfaces mirror it (sky.glsl).
+    glm::vec3 skyColor{0.2f, 0.27f, 0.42f}, horizonColor{0.52f, 0.58f, 0.64f}, groundColor{0.06f, 0.11f, 0.05f};
     // 0 = the 1998 vertex colours / .lm prelight are ignored (albedo = texture), 1 = they multiply the
     // albedo fully (the baked shading stays on top of the dynamic lighting).
     float bakedLightMix = 0.35f;
@@ -313,7 +319,8 @@ struct Frame {
     std::span<const glm::mat4> joints; // skin palettes (world-from-joint before DrawItem::model)
     const WorldBatch* world = nullptr;
     Fog fog;
-    // Drawn first, without depth test or depth write (sky gradients behind everything); unfogged.
+    // Drawn first, without depth test or depth write (sky gradients behind everything); unfogged. Not drawn in lit
+    // frames: there the empty pixels show Lighting's sky.
     const WorldBatch* background = nullptr;
     // Enhanced shadow maps (ignored when RenderSettings::shadows is off or in original mode).
     std::span<const ShadowLight> shadowLights;

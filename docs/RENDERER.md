@@ -148,11 +148,15 @@ the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
    occluders leave no halo; a joint-bilateral 4×4 resolve (depth plane + normal weights) and motion-vector temporal
    accumulation (reprojected-depth disocclusion, history clamped to the local range, reset on `historyValid`);
    contact shadows: 16-step depth march of 16 units towards the key light — first directional light, else the
-   strongest spot — with a 8-unit occluder thickness, on up-facing receivers only; `ao` g = its visibility); 3. the **HDR pass** (`RGBA16F`): background (unlit), fullscreen **composite**
+   strongest spot — with a 8-unit occluder thickness, on up-facing receivers only; `ao` g = its visibility); 3. the **HDR pass** (`RGBA16F`): fullscreen **composite**
    (GGX + Lambert per `LocalLight`: directional = colour; point/spot E = colour·(1000/d)²·saturate(1−(d/range)⁴)²,
    spot cone smoothstep(outerCos, innerCos); visibility from the RT shadow mask or the PCF shadow map of
-   `shadowMap ≥ 0` lights; hemisphere ambient mix(ground, sky, N.y·½+½)·ambientIntensity × AO, + GI; the key light × contact shadow; emissive;
-   linear fog), then alpha draws / alpha world runs forward-lit (shadow maps, no screen-space terms);
+   `shadowMap ≥ 0` lights; ambient = the environment's irradiance / π (`sky.glsl`: `Lighting::skyColor` at the
+   zenith falling to `horizonColor` with (1 − y)², `groundColor` below) or the traced GI, × multi-bounce AO, plus for
+   roughness < 0.8 the environment mirrored through the split-sum BRDF under specular occlusion; the key light ×
+   contact shadow; emissive; linear fog; pixels without geometry show the sky with the first directional light's
+   disc and aureole, so `Frame::background` is not drawn in lit frames), then alpha draws / alpha world runs
+   forward-lit (shadow maps, no screen-space terms);
 4. hooks **upscale** then **post** (below) into the RGBA8 output;
 5. the UI into that output, then the usual output pass (blit or `post.frag`) and present / readback.
 
@@ -198,10 +202,11 @@ plain alpha-blended draws are left out). Shadow rays only see `kCastShadow`/`kSh
 then the brightest) get a mask channel; one cone/disk-sampled ray (`sourceRadius`) per texel and light, IGN + R2
 noise, 4 rays on a history reset, temporal accumulation (motion-vector reprojection, distance-based disocclusion,
 3×3 mean ± 1.25σ clamp, ≤ 24 frames), edge-aware à-trous (steps 1/2/4, skipped where the history is long).
-GI: one cosine ray per texel at ¼ of the shadow resolution (miss = sky above / ground below the horizon; hit =
-albedo × (direct light with a shadow ray for the mask lights + hemisphere) + emissive; hits within ~16 units fade
-to the environment), the same denoise (≤ 32 frames), joint-bilateral upsample, `giReplacesAmbient` (forward-lit
-transparents keep the hemisphere). Shadows trace at full resolution up to 2.6 MP and half above (4K). RX 7900 XTX,
+GI: one cosine ray per texel at ¼ of the shadow resolution, 600 units long (miss = the environment along the ray;
+hit = albedo × (direct light with a shadow ray for the mask lights + the environment's ambient) + emissive; hits
+within ~16 units and in the far half of the ray fade to the environment, so GI adds local occlusion and bounce
+while the picture's level stays that of the analytic ambient), the same denoise (≤ 32 frames), joint-bilateral
+upsample, `giReplacesAmbient` (forward-lit transparents keep the analytic ambient). Shadows trace at full resolution up to 2.6 MP and half above (4K). RX 7900 XTX,
 day / floodlit night: +0.9 / +1.0 ms at 1080p, +1.8 / +1.9 ms at 4K. `F99_VK_NO_RT=1` hides ray query (fallback
 testing).
 
@@ -289,8 +294,9 @@ any message.
 * GPU skinning: `MeshData::skin` (`SkinVertex`: 3 joint-frame positions, weights, joint bytes, optional 4
   light colours) on a second vertex stream; palettes in `Frame::joints` (per-frame storage buffer, set 0
   binding 1), `DrawItem::jointOffset`, `DrawItem::lightBlend`.
-* `Material::colorScale`, `WorldBatch` (per-frame world triangles: billboards, shadows, markers, lines),
-  `Frame::background` (no depth, drawn first), `Frame::fog` (linear eye-distance fog in the fragment shader),
+* `Material::colorScale`, `WorldBatch` (per-frame world triangles: billboards, shadows, markers, lines; lit by their
+  face normal, or by `setNormal`'s for particles: rain and snow are lit from above),
+  `Frame::background` (no depth, drawn first; unlit frames only), `Frame::fog` (linear eye-distance fog in the fragment shader),
   `Camera::leftHanded` (D3D-style view; front face flipped dynamically).
 
 ## Not yet

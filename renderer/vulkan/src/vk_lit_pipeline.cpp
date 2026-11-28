@@ -1,6 +1,6 @@
 // Enhanced lit pipeline (Frame::lighting.enabled in enhanced mode), frame order:
-//   G-buffer (opaque draws + opaque world runs) -> ao hook -> rt hook -> HDR pass: background, composite, forward-lit
-//   transparents -> upscale hook -> post hook -> UI into the LDR output -> core output pass (vk_renderer.cpp).
+//   G-buffer (opaque draws + opaque world runs) -> ao hook -> rt hook -> HDR pass: composite (lit pixels and the sky),
+//   forward-lit transparents -> upscale hook -> post hook -> UI into the LDR output -> core output pass (vk_renderer.cpp).
 // The hooks and target encodings are documented in vk_passes.hpp.
 #include "vk_lit.hpp"
 
@@ -36,7 +36,7 @@ struct LightGpu {
 };
 struct LitUbo { // lit_common.glsl LitUbo (std140)
     glm::mat4 viewProj, invViewProj, viewProjNoJitter, prevViewProj;
-    glm::vec4 eye, sky, ground, fogColor, fogRange, renderSize;
+    glm::vec4 eye, sky, horizon, ground, fogColor, fogRange, renderSize;
     std::array<LightGpu, Lighting::kMaxLights> lights;
 };
 struct DrawInfo { // lit_common.glsl DrawInfo (std430)
@@ -54,7 +54,7 @@ float halton(std::uint32_t i, std::uint32_t base) {
 float srgbToLinear(float c) { return c <= 0.04045f ? c / 12.92f : std::pow((c + 0.055f) / 1.055f, 2.4f); }
 glm::vec3 srgbToLinear(glm::vec3 c) { return {srgbToLinear(c.r), srgbToLinear(c.g), srgbToLinear(c.b)}; }
 
-enum class Pipe { Gbuf, GbufSkin, GbufBiased, GbufSkinBiased, Fwd, FwdSkin, Background, Composite, Count };
+enum class Pipe { Gbuf, GbufSkin, GbufBiased, GbufSkinBiased, Fwd, FwdSkin, Composite, Count };
 
 } // namespace
 
@@ -199,9 +199,9 @@ struct LitPipeline::Impl {
             }
             d.colorFormats = isGbuf ? std::span<const VkFormat>(gbuf) : std::span<const VkFormat>(&hdrFmt, 1);
             d.depthFormat = kDepthFormat;
-            d.depthTest = p != Pipe::Background && p != Pipe::Composite;
+            d.depthTest = p != Pipe::Composite;
             d.depthWrite = isGbuf;
-            d.blend = p == Pipe::Fwd || p == Pipe::FwdSkin || p == Pipe::Background ? PipelineDesc::Blend::Alpha : PipelineDesc::Blend::None;
+            d.blend = p == Pipe::Fwd || p == Pipe::FwdSkin ? PipelineDesc::Blend::Alpha : PipelineDesc::Blend::None;
             // depthWrite = false opaque draws (the 1998 pitch, drawn with the z buffer off) still need G-buffer depth;
             // pushed back so coplanar decals drawn later stay in front.
             if (p == Pipe::GbufBiased || p == Pipe::GbufSkinBiased) d.depthBiasConstant = 16.0f, d.depthBiasSlope = 4.0f;
@@ -263,10 +263,9 @@ struct LitPipeline::Impl {
         vkUpdateDescriptorSets(b.device_, 1, &w, 0, nullptr);
     }
 
-    std::uint32_t addInfo(const glm::mat4& model, const glm::mat4& prevModel, const Material& m, std::uint32_t jointOffset, bool noFog) {
+    std::uint32_t addInfo(const glm::mat4& model, const glm::mat4& prevModel, const Material& m, std::uint32_t jointOffset) {
         const bool samePrev = prevModel == glm::mat4(0.0f);
-        infos.push_back({samePrev ? model : prevModel, {m.roughness, m.specular, m.emissive, m.lit ? 1.0f : 0.0f},
-                         {jointOffset, m.doubleSided ? 1u : 0u, noFog ? 1u : 0u, 0u}});
+        infos.push_back({samePrev ? model : prevModel, {m.roughness, m.specular, m.emissive, m.lit ? 1.0f : 0.0f}, {jointOffset, m.doubleSided ? 1u : 0u, 0u, 0u}});
         return std::uint32_t(infos.size() - 1);
     }
 
@@ -306,10 +305,10 @@ struct LitPipeline::Impl {
         lf.gi = {black.image, black.view, kColorFormat, {1, 1}, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
 
         // Per-draw data (prevModel, material) in recording order; buffers sized first (descriptors cannot change once bound).
-        const std::size_t worldRuns = f.world ? f.world->runs().size() : 0, bgRuns = f.background ? f.background->runs().size() : 0;
+        const std::size_t worldRuns = f.world ? f.world->runs().size() : 0;
         infos.clear();
-        infos.reserve(f.draws.size() + worldRuns + bgRuns);
-        ensureStorage(s, s.draws, 1, (f.draws.size() + worldRuns + bgRuns) * sizeof(DrawInfo));
+        infos.reserve(f.draws.size() + worldRuns);
+        ensureStorage(s, s.draws, 1, (f.draws.size() + worldRuns) * sizeof(DrawInfo));
         const std::span<const glm::mat4> prevJ = f.prevJoints.size() == f.joints.size() ? f.prevJoints : f.joints;
         ensureStorage(s, s.prevJoints, 2, prevJ.size_bytes());
         if (!prevJ.empty()) std::memcpy(s.prevJoints.mapped, prevJ.data(), prevJ.size_bytes());
@@ -346,7 +345,7 @@ struct LitPipeline::Impl {
             bind(skinned ? skinnedPipe : rigid);
             vkCmdSetCullMode(cmd, d.material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &b.textures_[d.material.texture].sets[1], 0, nullptr);
-            const std::uint32_t idx = addInfo(d.model, d.prevModel, d.material, d.jointOffset, false);
+            const std::uint32_t idx = addInfo(d.model, d.prevModel, d.material, d.jointOffset);
             Push push{d.model, {d.material.alphaCutoff, d.material.colorScale, 0, 0}, {d.jointOffset, 0, d.tint, idx}, d.lightBlend};
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
             std::array<VkBuffer, 2> vbs{m.vb.buf, m.sb.buf};
@@ -356,18 +355,16 @@ struct LitPipeline::Impl {
             vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
             ++stats.draws, ++stats.descriptorBinds;
         };
-        auto drawRuns = [&](const WorldBatch& wb, const Buffer& vb, bool opaque, Pipe p, bool background) {
+        auto drawRuns = [&](const WorldBatch& wb, const Buffer& vb, bool opaque, Pipe p) {
             VkDeviceSize off = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &vb.buf, &off);
             for (const WorldBatch::Run& r : wb.runs()) {
-                if (!background && (r.material.blend == Blend::Opaque) != opaque) continue;
+                if ((r.material.blend == Blend::Opaque) != opaque) continue;
                 bind(opaque && !r.material.depthWrite ? Pipe::GbufBiased : p);
-                vkCmdSetCullMode(cmd, background || r.material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
+                vkCmdSetCullMode(cmd, r.material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &b.textures_[r.material.texture].sets[1], 0, nullptr);
-                Material m = r.material;
-                if (background) m.lit = false; // the sky gradient is drawn as is
-                const std::uint32_t idx = addInfo(glm::mat4(1.0f), glm::mat4(0.0f), m, 0, background);
-                Push push{glm::mat4(1.0f), {background ? 0.0f : r.material.alphaCutoff, r.material.colorScale, 0, 0}, {0, 0, 0, idx}};
+                const std::uint32_t idx = addInfo(glm::mat4(1.0f), glm::mat4(0.0f), r.material, 0);
+                Push push{glm::mat4(1.0f), {r.material.alphaCutoff, r.material.colorScale, 0, 0}, {0, 0, 0, idx}};
                 vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
                 vkCmdDraw(cmd, r.vertexCount, 1, r.firstVertex, 0);
                 ++stats.draws, ++stats.descriptorBinds;
@@ -412,7 +409,7 @@ struct LitPipeline::Impl {
             const bool biased = !(*it)->material.depthWrite;
             drawItem(**it, biased ? Pipe::GbufBiased : Pipe::Gbuf, biased ? Pipe::GbufSkinBiased : Pipe::GbufSkin);
         }
-        if (f.world && !f.world->vertices().empty()) drawRuns(*f.world, pf.world, true, Pipe::Gbuf, false);
+        if (f.world && !f.world->vertices().empty()) drawRuns(*f.world, pf.world, true, Pipe::Gbuf);
         vkCmdEndRendering(cmd);
         transition(cmd, lf.albedo, RO, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         transition(cmd, lf.normal, RO, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
@@ -449,16 +446,14 @@ struct LitPipeline::Impl {
             vkUpdateDescriptorSets(b.device_, 6, w.data(), 0, nullptr);
         }
 
-        // ---- HDR: background, composite, forward-lit transparents
+        // ---- HDR: composite (every pixel: lit surfaces and the sky), forward-lit transparents
         b.beginLabel(cmd, "lighting");
         transition(cmd, lf.hdr, CA, COLOR_OUT, CW);
         VkRenderingAttachmentInfo ha{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         ha.imageView = lf.hdr.view;
         ha.imageLayout = CA;
-        ha.loadOp = VK_ATTACHMENT_LOAD_OP_CLEAR;
+        ha.loadOp = VK_ATTACHMENT_LOAD_OP_DONT_CARE;
         ha.storeOp = VK_ATTACHMENT_STORE_OP_STORE;
-        const glm::vec3 clear = srgbToLinear(glm::vec3(f.clearColor));
-        ha.clearValue.color = {{clear.r, clear.g, clear.b, 1.0f}};
         VkRenderingAttachmentInfo hd{VK_STRUCTURE_TYPE_RENDERING_ATTACHMENT_INFO};
         hd.imageView = lf.depth.view;
         hd.imageLayout = DRO; // read-only: depth-tested transparents while the composite samples it
@@ -473,7 +468,6 @@ struct LitPipeline::Impl {
         vkCmdSetFrontFace(cmd, f.camera.leftHanded ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
         bound = VK_NULL_HANDLE;
         bindSets();
-        if (f.background && !f.background->vertices().empty()) drawRuns(*f.background, pf.background, false, Pipe::Background, true);
         bind(Pipe::Composite);
         vkCmdSetCullMode(cmd, VK_CULL_MODE_NONE);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 3, 1, &s.gbufSet, 0, nullptr);
@@ -485,7 +479,7 @@ struct LitPipeline::Impl {
         ++stats.draws;
         vkCmdSetFrontFace(cmd, f.camera.leftHanded ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
         for (auto it = firstAlpha; it != order.end(); ++it) drawItem(**it, Pipe::Fwd, Pipe::FwdSkin);
-        if (f.world && !f.world->vertices().empty()) drawRuns(*f.world, pf.world, false, Pipe::Fwd, false);
+        if (f.world && !f.world->vertices().empty()) drawRuns(*f.world, pf.world, false, Pipe::Fwd);
         vkCmdEndRendering(cmd);
         transition(cmd, lf.hdr, RO, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         b.endLabel(cmd);
@@ -542,8 +536,9 @@ struct LitPipeline::Impl {
         const Lighting& L = f.lighting;
         const std::size_t n = std::min(L.lights.size(), Lighting::kMaxLights);
         u.eye = {f.camera.eye, float(n)};
-        u.sky = {L.skyColor * L.ambientIntensity, L.bakedLightMix};
-        u.ground = {L.groundColor * L.ambientIntensity, L.giIntensity};
+        u.sky = {L.skyColor, L.bakedLightMix};
+        u.horizon = {L.horizonColor, 0};
+        u.ground = {L.groundColor, L.giIntensity};
         const bool fog = f.fog.end > f.fog.start;
         u.fogColor = {srgbToLinear(f.fog.color), fog ? 1.0f : 0.0f};
         // w: texture LOD bias; upscaled frames sample display-resolution detail (AMD FSR: log2(render / display) - 1).

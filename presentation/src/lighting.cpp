@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <format>
 #include <fstream>
+#include <numbers>
 #include <sstream>
 #include <system_error>
 
@@ -88,8 +89,9 @@ bool postEqual(const render::PostParams& a, const render::PostParams& b) {
 } // namespace
 
 bool LightingRig::operator==(const LightingRig& o) const {
-    return sun == o.sun && floodlights == o.floodlights && sky == o.sky && ground == o.ground && ambientIntensity == o.ambientIntensity &&
-           bakedLightMix == o.bakedLightMix && giIntensity == o.giIntensity && postEqual(post, o.post) && materials == o.materials;
+    return sun == o.sun && floodlights == o.floodlights && sky == o.sky && horizon == o.horizon && ground == o.ground &&
+           ambientIntensity == o.ambientIntensity && bakedLightMix == o.bakedLightMix && giIntensity == o.giIntensity && postEqual(post, o.post) &&
+           materials == o.materials;
 }
 
 glm::vec3 kelvinToRgb(float kelvin) {
@@ -104,6 +106,24 @@ glm::vec3 kelvinToRgb(float kelvin) {
 }
 
 glm::vec3 RigColor::linear() const { return (temperature > 0 ? kelvinToRgb(temperature) : color) * intensity; }
+
+void fillEnvironment(const LightingRig& rig, render::Lighting& out) {
+    out.skyColor = rig.sky * rig.ambientIntensity, out.horizonColor = rig.horizon * rig.ambientIntensity;
+    glm::vec3 e = (5.0f * out.skyColor + out.horizonColor) / 6.0f; // sky.glsl skyAmbient, straight up
+    for (const render::LocalLight& l : out.lights) { // lit_common.glsl shade(), at the centre spot
+        if (l.type == render::LocalLight::Type::Directional) {
+            e += l.color * (std::max(-glm::normalize(l.direction).y, 0.0f) / std::numbers::pi_v<float>);
+            continue;
+        }
+        const float dist = std::max(glm::length(l.position), 1e-3f), r = dist / std::max(l.range, 1e-3f);
+        const float win = std::clamp(1.0f - r * r * r * r, 0.0f, 1.0f);
+        float s = (1000.0f / dist) * (1000.0f / dist) * win * win * std::max(l.position.y / dist, 0.0f);
+        if (l.type == render::LocalLight::Type::Spot) s *= glm::smoothstep(l.outerCos, l.innerCos, glm::dot(-l.position / dist, l.direction));
+        e += l.color * (s / std::numbers::pi_v<float>);
+    }
+    out.groundColor = rig.ground * e;
+    out.bakedLightMix = rig.bakedLightMix, out.giIntensity = rig.giIntensity;
+}
 
 std::string rigName(Pitch weather, bool night) {
     static constexpr std::array<const char*, 5> kNames = {"clear", "hot", "rain", "sleet", "snow"};
@@ -120,13 +140,17 @@ LightingRig defaultRig(Pitch weather, bool night) {
     r.sun.position = {10800, float(kSunY[w] * 16), 8000};
     r.sun.light = {{1, 1, 1}, kTemp[w], kSunI[w]};
     r.sun.angularRadiusDeg = kRadius[w];
-    static constexpr glm::vec3 kSky[5] = {{0.42f, 0.55f, 0.75f}, {0.45f, 0.55f, 0.70f}, {0.50f, 0.54f, 0.60f}, {0.50f, 0.53f, 0.58f}, {0.60f, 0.65f, 0.72f}};
-    static constexpr glm::vec3 kGround[5] = {{0.16f, 0.18f, 0.10f}, {0.18f, 0.18f, 0.10f}, {0.12f, 0.14f, 0.10f}, {0.12f, 0.13f, 0.11f}, {0.45f, 0.46f, 0.48f}};
-    static constexpr float kAmbient[5] = {1.0f, 1.0f, 1.6f, 1.6f, 1.8f};
-    static constexpr float kSat[5] = {1.0f, 1.05f, 0.85f, 0.8f, 0.85f}, kContrast[5] = {1.0f, 1.05f, 0.95f, 0.95f, 0.95f};
-    r.sky = kSky[w], r.ground = kGround[w];
-    r.ambientIntensity = kAmbient[w];
-    r.post.saturation = kSat[w], r.post.contrast = kContrast[w];
+    // Sky radiance on the sun's scale (the sun's intensity is the illuminance it gives a surface facing it). Clear:
+    // a hazy summer sky, pale at the horizon, a third of the sun's light on the ground; overcast: the CIE sky, brightest
+    // overhead, several times the sun that shows through it. Ground: the mean reflectance of that weather's pitch.
+    static constexpr glm::vec3 kSky[5] = {{0.20f, 0.27f, 0.42f}, {0.19f, 0.26f, 0.44f}, {0.86f, 0.92f, 1.00f}, {0.84f, 0.89f, 0.97f}, {1.05f, 1.12f, 1.22f}};
+    static constexpr glm::vec3 kHorizon[5] = {{0.52f, 0.58f, 0.64f}, {0.58f, 0.60f, 0.60f}, {0.34f, 0.37f, 0.41f}, {0.33f, 0.36f, 0.40f}, {0.48f, 0.52f, 0.58f}};
+    static constexpr glm::vec3 kGround[5] = {{0.055f, 0.11f, 0.05f}, {0.085f, 0.105f, 0.055f}, {0.04f, 0.095f, 0.06f}, {0.05f, 0.10f, 0.06f}, {0.20f, 0.27f, 0.19f}};
+    // The look of a broadcast camera: sunny days exposed and saturated for the grass, bad weather muted.
+    static constexpr float kSat[5] = {1.15f, 1.15f, 0.9f, 0.85f, 0.9f}, kContrast[5] = {1.05f, 1.05f, 1, 1, 1};
+    static constexpr float kExposure[5] = {0.4f, 0.4f, 0, 0, 0};
+    r.sky = kSky[w], r.horizon = kHorizon[w], r.ground = kGround[w];
+    r.post.saturation = kSat[w], r.post.contrast = kContrast[w], r.post.exposureEv = kExposure[w];
     if (w == 1) r.post.tint = {1.03f, 1.0f, 0.95f};
     if (night) {
         r.sun.enabled = false;
@@ -136,16 +160,18 @@ LightingRig defaultRig(Pitch weather, bool night) {
             for (int sz : {-1, 1}) {
                 RigSpot s;
                 s.position = {float(sx) * 2160, 2400, float(sz) * 1600};
-                s.light = {{1, 1, 1}, 5000, 13};
+                s.light = {{1, 1, 1}, 5800, 13};
                 r.floodlights.push_back(s);
             }
-        r.sky = kSky[w] * 0.08f, r.ground = kGround[w] * 0.25f;
+        // Night: no sky light to speak of, a glow of stadium light in the haze low over the stands.
+        r.sky = {0.004f, 0.006f, 0.012f}, r.horizon = {0.02f, 0.022f, 0.03f};
         r.post.bloomIntensity = 0.08f;
         r.post.exposureEv = 0.5f;
         r.materials.push_back({"floodlight_glow", "glow", "*", std::nullopt, std::nullopt, 4.0f, false});
     }
     r.materials.push_back({"adboards", "add*", "*", 0.5f, 0.05f, std::nullopt, std::nullopt});
-    if (w == 2 || w == 3) r.materials.push_back({"wet_grass", "gras", "*", 0.35f, 0.05f, std::nullopt, std::nullopt});
+    // Damp grass as the rain starts (the match soaks it further): a faint sheen, a fraction of water's F0.
+    if (w == 2 || w == 3) r.materials.push_back({"wet_grass", "gras", "*", 0.5f, 0.004f, std::nullopt, std::nullopt});
     return r;
 }
 
@@ -238,6 +264,7 @@ std::vector<std::string> applyRig(LightingRig& rig, std::string_view text) {
             else if (!colour(spot->light)) bad("unknown key '" + key + "' in [" + section + "]");
         } else if (section == "ambient") {
             if (key == "sky") setV(rig.sky);
+            else if (key == "horizon") setV(rig.horizon);
             else if (key == "ground") setV(rig.ground);
             else if (key == "intensity") setF(rig.ambientIntensity);
             else if (key == "baked_light_mix") setF(rig.bakedLightMix);
@@ -293,6 +320,7 @@ std::string formatRig(const LightingRig& r) {
     }
     o += "\n[ambient]\n";
     kv("sky", f(r.sky));
+    kv("horizon", f(r.horizon));
     kv("ground", f(r.ground));
     kv("intensity", f(r.ambientIntensity));
     kv("baked_light_mix", f(r.bakedLightMix));

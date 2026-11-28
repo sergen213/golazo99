@@ -1,15 +1,19 @@
 #version 460
 #extension GL_GOOGLE_include_directive : require
-// RT GI, trace: one cosine-weighted ray per trace texel. A miss sees the sky/ground hemisphere; a hit returns its
-// diffuse radiance: albedo * (direct light, shadowed by a ray for the shadow-channel lights, + hemisphere ambient)
+// RT GI, trace: one cosine-weighted ray per trace texel, kReach long. The traced light is local (what the pitch,
+// players, boards and the stand next to a surface block and bounce); past kReach and on a miss the ray sees the
+// environment, so a surface in the open gets exactly the analytic ambient it replaces. A hit returns its diffuse
+// radiance: albedo * (direct light, shadowed by a ray for the shadow-channel lights, + the environment's ambient)
 // + emissive. Output rgb = mean incoming radiance (the composite adds albedo * gi * giIntensity).
 #include "rt_common.glsl"
 layout(local_size_x = 8, local_size_y = 8) in;
 layout(push_constant) uniform Pc { uint scale, dst, spp, pad; } pc;
 
+const float kReach = 600.0; // ~14 m
+
 vec3 incoming(vec3 o, vec3 d, ivec2 q, uint n) {
     rayQueryEXT rq;
-    rayQueryInitializeEXT(rq, tlas, 0u, kMaskGi, o, gTMin, d, 20000.0);
+    rayQueryInitializeEXT(rq, tlas, 0u, kMaskGi, o, gTMin, d, kReach);
     while (rayQueryProceedEXT(rq))
         if (alphaPass(rayQueryGetIntersectionInstanceCustomIndexEXT(rq, false), rayQueryGetIntersectionPrimitiveIndexEXT(rq, false),
                       rayQueryGetIntersectionBarycentricsEXT(rq, false)))
@@ -48,13 +52,15 @@ vec3 incoming(vec3 o, vec3 d, ivec2 q, uint n) {
         if (l.cone.w >= 0.0) e *= lightVisibility(l, ho, L, dist, rand2(q, n * 7u + uint(li)), kMaskShadow);
         direct += l.colorShadow.rgb * (e * NdL);
     }
-    vec3 L = albedo * (direct / PI + hemi(Ns) * 0.8 + r.emissive);
+    vec3 L = albedo * (direct / PI + envAmbient(Ns) + r.emissive);
     gTMin = primaryTMin;
     float lum = dot(L, vec3(0.2126, 0.7152, 0.0722));
     L = lum > 8.0 ? L * (8.0 / lum) : L; // firefly clamp
     // Hits within a few units are mostly the low-poly mesh of the surface itself (the smooth G-buffer normal points
     // into neighbouring facets): fade them towards the environment so folds do not show as faceted dark patches.
-    return mix(envRadiance(d), L, smoothstep(primaryTMin, primaryTMin + 16.0, rayQueryGetIntersectionTEXT(rq, true)));
+    // The far half of the reach fades out too, so nothing pops as it comes into range.
+    float far = rayQueryGetIntersectionTEXT(rq, true);
+    return mix(envRadiance(d), L, smoothstep(primaryTMin, primaryTMin + 16.0, far) * (1.0 - smoothstep(0.5 * kReach, kReach, far)));
 }
 
 void main() {

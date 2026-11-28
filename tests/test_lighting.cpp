@@ -78,6 +78,16 @@ void testRigs() {
     // Colour temperature: normalised to luminance 1, warm is red-heavy.
     const glm::vec3 warm = kelvinToRgb(3000), cool = kelvinToRgb(9000);
     CHECK(std::abs(glm::dot(warm, glm::vec3(0.2126f, 0.7152f, 0.0722f)) - 1) < 1e-4f && warm.r > warm.b && cool.b > cool.r);
+    // The environment the renderer gets: sky and horizon as given, the ground's radiance = its reflectance times the
+    // irradiance / pi at the centre spot (the sky's mean straight up, (5 * 0.6 + 1.2) / 6 = 0.7, plus a noon sun of pi).
+    LightingRig env = defaultRig(Pitch::C, false);
+    env.sky = glm::vec3(0.6f), env.horizon = glm::vec3(1.2f), env.ground = {0.5f, 0.25f, 0};
+    const render::LocalLight noon{.direction = {0, -1, 0}, .color = glm::vec3(3.14159265f)};
+    render::Lighting lighting;
+    lighting.lights = {&noon, 1};
+    fillEnvironment(env, lighting);
+    CHECK(near(lighting.skyColor, env.sky) && near(lighting.horizonColor, env.horizon) && near(lighting.groundColor, glm::vec3(0.85f, 0.425f, 0)));
+    CHECK(applyRig(env, "[ambient]\nhorizon = 0.1, 0.2, 0.3\n").empty() && env.horizon == glm::vec3(0.1f, 0.2f, 0.3f) && env.sky == glm::vec3(0.6f));
 }
 
 void testRigSource() {

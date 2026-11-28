@@ -28,7 +28,7 @@ void WorldBatch::quad(const Material& m, const std::array<glm::vec3, 4>& c, glm:
 }
 
 void WorldBatch::quad(const Material& m, const std::array<glm::vec3, 4>& c, glm::vec4 uv, const std::array<std::uint32_t, 4>& rgba) {
-    glm::vec3 n = glm::cross(c[1] - c[0], c[2] - c[0]);
+    glm::vec3 n = normal_ == glm::vec3(0) ? glm::cross(c[1] - c[0], c[2] - c[0]) : normal_;
     n = glm::dot(n, n) > 0 ? glm::normalize(n) : glm::vec3(0, 1, 0);
     auto v = [&](int i, float u, float t) { vertices_.push_back({c[i], n, {u, t}, rgba[std::size_t(i)]}); };
     auto first = static_cast<std::uint32_t>(vertices_.size());
