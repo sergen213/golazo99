@@ -3,6 +3,7 @@
 // files) and per-screen controllers ported from the exe's screen handlers (registered in the exe by
 // 0x485F34(name, handler); one controller per handler). Docs: docs/FRONTEND.md.
 #include "f99/gameplay/game.hpp"
+#include "f99/config/settings.hpp"
 #include "f99/gameplay/match_setup.hpp"
 #include "f99/net/session.hpp"
 #include "f99/ui/ui.hpp"
@@ -85,12 +86,29 @@ struct AudioSink {
     }
 };
 
+// Port addition: the launcher's graphics settings inside FOPTION / PMOPTION (Audio/Visual tab, docs/FRONTEND.md). The
+// app implements it over its renderer and window; without one (offscreen shots, tests) the graphics rows stay hidden.
+struct GraphicsHost {
+    struct Caps {
+        bool rayQuery = false;  // render::RenderCaps::rayQuery: ray-traced shadows / GI
+        bool hdrOutput = false; // render::RenderCaps::hdrOutput: an HDR10-capable surface
+    };
+    virtual ~GraphicsHost() = default;
+    [[nodiscard]] virtual config::GraphicsSettings graphics() = 0; // current [graphics] values
+    [[nodiscard]] virtual Caps caps() = 0;
+    // Selectable window sizes (display modes and the current size); {0, 0} = desktop size is always offered too.
+    [[nodiscard]] virtual std::vector<std::pair<std::uint32_t, std::uint32_t>> resolutions() = 0;
+    // Applies at once (renderer, swapchain, window) and saves settings.ini.
+    virtual void apply(const config::GraphicsSettings& g) = 0;
+};
+
 class FrontEnd {
 public:
     // inGame: the in-match screen set (DATA/BEART pm*, 0x45C224 = 1) driven by app/match_play through `match`.
     FrontEnd(Resources& res, gameplay::Game& game, AudioSink* audio = nullptr, bool inGame = false);
     [[nodiscard]] bool inGame() const { return inGame_; } // 0x45C224
     MatchHost* match = nullptr;
+    GraphicsHost* graphics = nullptr; // port addition: in-game graphics settings (FOPTION Audio/Visual tab)
     void setAudio(AudioSink* audio) { audio_ = audio; }
     ~FrontEnd();
 
@@ -342,5 +360,7 @@ void registerOptionsSaveScreens(Registry& r);     // FeOptionsSaves: foption, lo
 void registerMatchFlowScreens(Registry& r);       // FeMatchFlow: x TEAM, x CONTROL, x STADIUM, x LOAD
 void registerMultiplayerScreens(Registry& r);     // MLTIPLYR lobby (ui/src/screens/multiplayer.cpp)
 void registerPauseScreens(Registry& r);           // in-match pm* screens (ui/src/screens/pause.cpp)
+// FOPTION / PMOPTION: true while one of the graphics pages (port addition) is shown instead of the tab rows.
+[[nodiscard]] bool optionsGraphicsPage();
 
 } // namespace f99::ui

@@ -52,6 +52,7 @@ void Window::toggleFullscreen() {
     if (!SDL_SetWindowFullscreen(window_, !full)) sdlFail("SDL_SetWindowFullscreen");
 }
 
+        SDL_SyncWindow(window_); // leaving fullscreen restores the old windowed size asynchronously; resize after it
 bool Window::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
 
 std::pair<std::uint32_t, std::uint32_t> Window::pixelSize() const {

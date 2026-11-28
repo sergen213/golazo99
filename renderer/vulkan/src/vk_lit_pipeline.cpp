@@ -283,7 +283,8 @@ struct LitPipeline::Impl {
         LitFrame lf{b, f, st};
         lf.cmd = cmd, lf.frameSlot = slot, lf.frameNumber = frameNumber, lf.offscreen = offscreen;
         lf.renderExtent = render, lf.displayExtent = display;
-        lf.historyValid = frameNumber > 0 && !f.cameraCut && st.upscaler == prevUpscaler;
+        const bool settingsChanged = std::exchange(b.historyReset_, false);
+        lf.historyValid = frameNumber > 0 && !f.cameraCut && st.upscaler == prevUpscaler && !settingsChanged;
         const glm::mat4 flipY = glm::scale(glm::mat4(1.0f), glm::vec3(1, -1, 1));
         lf.view = f.camera.view();
         lf.projNoJitter = flipY * f.camera.projection(float(render.width) / float(render.height));

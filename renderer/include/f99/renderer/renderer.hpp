@@ -231,6 +231,7 @@ struct RenderSettings {
     bool motionBlur = false;
     // --- original ---
     OutputFilter outputFilter = OutputFilter::Nearest; // post only: the 640x480 image itself is unchanged
+    bool operator==(const RenderSettings&) const = default;
 };
 
 struct Rect {
@@ -352,6 +353,8 @@ public:
     // New texels for a texture of the same size (mips rebuilt). Waits until earlier frames stop sampling it, so
     // meant for a few updates per second (a slowly changing map), not per-frame streaming.
     virtual void updateTexture(TextureId id, const Image& img) = 0;
+    // Changes apply from the next frame: render targets, shadow maps and upscaler state are rebuilt as needed and
+    // temporal history (TAA / FSR / AO / GI / exposure) restarts, so the old look never blends into the new one.
     virtual void setSettings(const RenderSettings& s) = 0;
     [[nodiscard]] virtual const RenderSettings& settings() const = 0;
     // Renders and presents to the window surface. Returns false when no frame was presented
@@ -364,6 +367,9 @@ public:
     [[nodiscard]] virtual std::string deviceName() const = 0;
     [[nodiscard]] virtual RenderStats stats() const { return {}; }
     [[nodiscard]] virtual RenderCaps caps() const { return {}; }
+    // Swapchain pacing at runtime (VulkanConfig::presentMode / frameLimit): vsync = FIFO, else mailbox (immediate where
+    // unavailable); frameLimit fps (0 = off). The swapchain is recreated before the next present.
+    virtual void setPresentMode(bool vsync, double frameLimit) { (void)vsync, (void)frameLimit; }
 };
 
 } // namespace f99::render
