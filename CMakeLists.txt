@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.28)
-project(fifa99native VERSION 0.6.5 LANGUAGES CXX)
+project(fifa99native VERSION 0.7.0 LANGUAGES CXX)
 
 # C++26 (ISO DIS approved March 2026; GCC 16 / Clang 23 support it). Only C++23-era
 # library features are relied on; see docs/TOOLCHAIN.md.

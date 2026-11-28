@@ -2,6 +2,53 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.7.0 — 2026-11-28
+
+Enhanced presentation only; the original presentation and network games are unchanged.
+
+### Fixed
+- Players (and the whole picture) turned darker with ray tracing on. Ray-traced global illumination looked at the
+  dark 1998 stand and crowd textures instead of the sky, and at a ground twice as bright as the real pitch. GI rays
+  now cover the surroundings (about 14 m: the pitch, players, boards, the stand beside you) and see the same sky and
+  ground as the plain ambient light beyond that, so the picture is as bright with ray tracing as without it; contact
+  shadows and colour bleeding are what ray tracing adds.
+
+### Changed
+- Lighting that follows daylight instead of two flat colours: every weather has a sky that runs from its zenith
+  colour to its horizon colour (clear: deep overhead, pale and bright at the horizon; overcast: brightest overhead),
+  and the pitch bounces back the light that actually falls on it, in its own colour. That one environment is the
+  ambient light of every surface, the sky you see where the stadium is open (with the sun's disc and glow), what
+  glossy things reflect (wet grass, boards, the ball, boots, skin) and what ray-traced GI sees.
+- Creases and folds no longer go grey in bright light (multi-bounce ambient occlusion).
+- Sunny days are exposed and graded like a broadcast picture (brighter, more saturated grass and kits); floodlights
+  are a neutral 5800 K instead of yellowish; rain, sleet and snow keep their muted look with a little more contrast.
+- Players are lit by the match's lights alone: the 1998 light map baked into the player models (four fixed light
+  directions) is no longer multiplied in, which dulled kits and skin; skin, boots and kits have their own sheen.
+- A soaking pitch reflects like a film of water on grass, not like a mirror; rain and snow are lit from above, so
+  snow is white by day and bright under the floodlights.
+- Lighting rig files (`lighting/*.ini`): `[ambient] horizon` is new and `ground` is now the ground's reflectance.
+  A rig of your own from an older version keeps working, but copy the new values if it looks too bright from below.
+
+### Added
+- Rounded player bodies in close-ups and all enhanced lit frames: the 1998 meshes are refined into curved surfaces
+  (16 triangles per original triangle, smooth normals, welded across the body parts), so shoulders, legs, heads and
+  boots lose their facets; shadows and ray tracing use the same shape.
+- Sharper player textures: kits, numbers, faces and boots are magnified four times with an edge-directed filter
+  (clean diagonals and digits instead of blocky or blurred texels).
+- Goal nets that catch things: the ball and every limb of a player push the cloth ahead of them instead of slipping
+  through between its knots. A goal bulges the net out over the ball, the bulge goes down the net with the dropping
+  ball and comes back with it (live and in replays); a diving keeper or a player sliding into the goal takes the net
+  with him, and the net is calm again two seconds later.
+- Corner flags on sprung poles: a player running through one or a shot hitting it bends it over, and it swings
+  back upright.
+- Players are thirteen moving shapes on the animated skeleton for the scene physics (head, chest, hips, arms,
+  hands, thighs, shins, feet) instead of one upright capsule: rain splashes along a player lying on the pitch and
+  snow melts on him, and arms and legs move nets and flags.
+- With Jolt ball physics the ball you see spins as the gameplay ball does: backspin on lofted balls, the spin of a
+  curled shot, and the change of spin off a post or the bar.
+- Jolt ball physics: the ball can meet several surfaces in one step (off the underside of the bar onto the line,
+  post to post, the ground at the foot of a post) instead of only the first one.
+
 ## 0.6.5 — 2026-11-28
 
 ### Fixed

@@ -12,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.6.5)
+## Features (0.7.0)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -30,11 +30,13 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   menu) and applies at once; weather changed from the pause menu changes the running match.
 * **Presentation**: *original* (640×480, pixel-exact 4:3, optional integer/sharp/CRT scaling) or
   *enhanced* (native resolution, widescreen, high-resolution menus, HUD scale, frame limiter, and a lit
-  HDR match renderer: editable per-weather lighting rigs with smooth normals, GTAO/SSAO and contact
-  shadows, ray-traced soft shadows and global illumination, TAA or AMD FSR 3.1 upscaling with frame
-  generation, auto exposure, bloom, replay depth of field, motion blur, AgX/ACES tone mapping, grading,
-  HDR10 output, a 3D ball, and Jolt Physics scene effects: cloth goal nets and corner flags, physical ball
-  spin, 3D rain and snow that wet the pitch and settle in tracks). Gameplay is identical in both unless the
+  HDR match renderer: editable per-weather lighting rigs with one sky / horizon / ground environment behind the
+  ambient light, the visible sky, reflections and ray-traced GI, smooth normals, GTAO/SSAO and contact
+  shadows, ray-traced soft shadows and global illumination, rounded player bodies with magnified textures,
+  TAA or AMD FSR 3.1 upscaling with frame generation, auto exposure, bloom, replay depth of field, motion
+  blur, AgX/ACES tone mapping, grading, HDR10 output, a 3D ball, and Jolt Physics scene effects: cloth goal
+  nets that catch the ball and players, sprung corner flags, limb colliders on the animated players, physical
+  ball spin, 3D rain and snow that wet the pitch and settle in tracks). Gameplay is identical in both unless the
   optional Jolt ball physics (enhanced only, default on; round posts, crossbar and ground contacts with spin)
   is enabled; network games always use the original ball.
 * **Setup and launcher** (Qt 6): the AppImage installs Golazo99 for your user from your CD, ISO/ZIP or

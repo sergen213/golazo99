@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.0" date="2026-11-28">
+      <description><p>Enhanced matches: daylight-like lighting from one sky model (no more darker picture with ray tracing on), rounded player bodies with sharper textures, and more physics: goal nets that catch the ball and players, sprung corner flags, players' limbs moving the cloth, and a ball that can hit the bar and the ground in one step.</p></description>
+    </release>
     <release version="0.6.5" date="2026-11-28">
       <description><p>Rain and snow use less CPU per frame.</p></description>
     </release>
