@@ -13,6 +13,7 @@
 #include <Jolt/Core/TempAllocator.h>
 #include <Jolt/Physics/Collision/BroadPhase/BroadPhaseLayer.h>
 #include <Jolt/Physics/Collision/ObjectLayer.h>
+#include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
 
 #include <glm/glm.hpp>
@@ -32,12 +33,13 @@ inline JPH::Vec3 toJolt(glm::vec3 p) { return JPH::Vec3(p.x, p.y, p.z) * kMetres
 inline glm::vec3 fromJolt(JPH::Vec3Arg p) { return glm::vec3(p.GetX(), p.GetY(), p.GetZ()) / kMetresPerUnit; }
 
 namespace layers {
-inline constexpr JPH::ObjectLayer kStatic = 0;  // posts, crossbars, flag poles
+inline constexpr JPH::ObjectLayer kStatic = 0;  // posts, crossbars
 inline constexpr JPH::ObjectLayer kMoving = 1;  // cloth, kinematic player limbs from the hips up
 inline constexpr JPH::ObjectLayer kGround = 2;  // the pitch (top face y = 0)
 inline constexpr JPH::ObjectLayer kBall = 3;    // the ball: never touches kGround (it rolls by rule, its height is the sim's) nor kLegs
 inline constexpr JPH::ObjectLayer kLegs = 4;    // kinematic thighs, shins and feet: a dribbled ball's spin stays its roll
-inline constexpr JPH::ObjectLayer kCount = 5;
+inline constexpr JPH::ObjectLayer kFlag = 5;    // corner flags, sprung pole and cloth: only limbs and the ball meet them
+inline constexpr JPH::ObjectLayer kCount = 6;
 } // namespace layers
 
 // Body user data: what a ray or contact hit.
@@ -87,8 +89,8 @@ public:
     void setClock(float seconds) { clock_ = seconds; }
     // Wind over the cloth, m/s in Jolt axes (gusts vary it with the clock).
     void setWind(glm::vec3 metresPerSecond) { wind_ = metresPerSecond; }
-    // Deterministic rest state: cloth back to its rest shape, ball and limbs stopped (ball orientation
-    // identity), then `settleSteps` substeps so the cloth hangs. The accumulator restarts.
+    // Deterministic rest state: cloth back to its rest shape, flag poles upright, ball and limbs stopped (ball
+    // orientation identity), then `settleSteps` substeps so the cloth hangs. The accumulator restarts.
     void reset(int settleSteps);
 
     struct Hit {
@@ -111,8 +113,13 @@ public:
     };
     // Goal at `xf` (rigid, scene units): posts and crossbar statics plus the net cloth. Returns the cloth index.
     std::size_t addGoal(const NetShape& s, const glm::mat4& xf);
-    // Corner flag with its foot at `base`: pole static plus the flag cloth. Returns the cloth index.
+    // Corner flag with its foot at `base`: a sprung pole (a dynamic capsule that leans about its foot when a limb
+    // or the ball knocks it and swings back upright) plus the flag cloth, whose pinned column rides the pole.
+    // Returns the cloth index.
     std::size_t addCornerFlag(const FlagShape& s, glm::vec3 base);
+    // Where corner flag `flag` (in addCornerFlag order) has its pole: the rigid transform from the upright rest pose
+    // (scene units), identity at rest.
+    [[nodiscard]] glm::mat4 flagPole(std::size_t flag) const;
     [[nodiscard]] const std::vector<Cloth>& cloths() const { return cloths_; }
 
     // The ball follows the simulation: `centre` (scene units) is where it must be after `dt` seconds of step().
@@ -146,6 +153,15 @@ private:
     float accumulator_ = 0, clock_ = 0;
     glm::vec3 wind_{0};
     std::vector<Cloth> cloths_;
+    struct Pole {
+        JPH::BodyID body;
+        JPH::Ref<JPH::SwingTwistConstraint> spring;
+        JPH::RVec3 rest; // the upright capsule's centre (m)
+        glm::vec3 foot;  // scene units
+        std::size_t cloth;
+    };
+    std::vector<Pole> poles_;
+    void carryFlags(); // pinned flag columns onto their poles
     JPH::BodyID ball_;
     bool ballHeld_ = false;
     glm::quat heldRel_{1, 0, 0, 0}; // ball orientation in the keeper's yaw frame while held

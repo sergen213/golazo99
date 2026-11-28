@@ -15,6 +15,8 @@
 #include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
 #include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
 
+#include <glm/gtc/matrix_transform.hpp>
+
 #include <algorithm>
 #include <cmath>
 #include <thread>
@@ -37,7 +39,7 @@ public:
 #endif
 };
 
-bool moves(JPH::ObjectLayer l) { return l == layers::kMoving || l == layers::kBall || l == layers::kLegs; }
+bool moves(JPH::ObjectLayer l) { return l == layers::kMoving || l == layers::kBall || l == layers::kLegs || l == layers::kFlag; }
 
 class ObjectVsBroadPhase final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
@@ -47,9 +49,11 @@ public:
 class ObjectPairs final : public JPH::ObjectLayerPairFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        if (a == layers::kBall || b == layers::kBall)
-            if (const JPH::ObjectLayer o = a == layers::kBall ? b : a; o == layers::kGround || o == layers::kLegs) return false;
-        return moves(a) || moves(b);
+        const auto skips = [](JPH::ObjectLayer l, JPH::ObjectLayer o) {
+            return (l == layers::kBall && (o == layers::kGround || o == layers::kLegs)) ||
+                   (l == layers::kFlag && (o == layers::kGround || o == layers::kStatic || o == layers::kFlag));
+        };
+        return !skips(a, b) && !skips(b, a) && (moves(a) || moves(b));
     }
 };
 
@@ -260,7 +264,27 @@ void PhysicsWorld::substep() {
         }
     }
     system_.Update(kStep, 1, temp_.get(), jobs_.get());
+    carryFlags();
     clock_ += kStep;
+}
+
+void PhysicsWorld::carryFlags() {
+    for (const Pole& p : poles_) {
+        const glm::mat4 lean = flagPole(std::size_t(&p - poles_.data()));
+        const Cloth& c = cloths_[p.cloth];
+        JPH::BodyLockWrite lock(system_.GetBodyLockInterface(), c.body);
+        if (!lock.Succeeded()) continue;
+        const JPH::RMat44 inv = lock.GetBody().GetCenterOfMassTransform().InversedRotationTranslation();
+        auto& v = static_cast<JPH::SoftBodyMotionProperties*>(lock.GetBody().GetMotionProperties())->GetVertices();
+        for (std::size_t i = 0; i < v.size(); ++i)
+            if (c.rest.pinned[i]) v[i].mPosition = v[i].mPreviousPosition = inv * presentation::toJolt(glm::vec3(lean * glm::vec4(c.rest.pos[i], 1)));
+    }
+}
+
+glm::mat4 PhysicsWorld::flagPole(std::size_t flag) const {
+    // About the foot exactly: the joint gives a few units under a hard knock, the drawn pole stays planted.
+    const Pole& p = poles_[flag];
+    return glm::translate(glm::mat4(1.0f), p.foot) * glm::mat4_cast(fromJolt(system_.GetBodyInterface().GetRotation(p.body))) * glm::translate(glm::mat4(1.0f), -p.foot);
 }
 
 void PhysicsWorld::step(float seconds) {
@@ -286,6 +310,12 @@ void PhysicsWorld::reset(int settleSteps) {
             v[i].mPosition = v[i].mPreviousPosition = p;
             v[i].mVelocity = JPH::Vec3::sZero();
         }
+    }
+    for (const Pole& p : poles_) { // upright and asleep: only a knock wakes it
+        bi.SetPositionAndRotation(p.body, p.rest, JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
+        bi.SetLinearAndAngularVelocity(p.body, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        bi.DeactivateBody(p.body);
+        p.spring->ResetWarmStart();
     }
     bi.SetLinearAndAngularVelocity(ball_, JPH::Vec3::sZero(), JPH::Vec3::sZero());
     bi.SetRotation(ball_, JPH::Quat::sIdentity(), JPH::EActivation::Activate);
@@ -356,7 +386,7 @@ struct ClothParams {
 } // namespace
 
 static std::size_t addClothBody(JPH::PhysicsSystem& sys, std::vector<PhysicsWorld::Cloth>& out, ClothMesh mesh, glm::vec3 origin, const ClothParams& p,
-                                float wind) {
+                                float wind, JPH::ObjectLayer layer) {
     JPH::Ref<JPH::SoftBodySharedSettings> s = new JPH::SoftBodySharedSettings;
     for (std::size_t i = 0; i < mesh.pos.size(); ++i) {
         const JPH::Vec3 q = presentation::toJolt(mesh.pos[i] - origin);
@@ -373,7 +403,7 @@ static std::size_t addClothBody(JPH::PhysicsSystem& sys, std::vector<PhysicsWorl
         e.mRestLength *= 1 + (p.slack - 1) * up * up;
     }
     s->Optimize();
-    JPH::SoftBodyCreationSettings cs(s, presentation::toJolt(origin), JPH::Quat::sIdentity(), layers::kMoving);
+    JPH::SoftBodyCreationSettings cs(s, presentation::toJolt(origin), JPH::Quat::sIdentity(), layer);
     cs.mUserData = std::uint64_t(p.surface);
     cs.mUpdatePosition = false; // attached to the static frame
     cs.mAllowSleeping = false;  // wind keeps it moving
@@ -403,15 +433,39 @@ std::size_t PhysicsWorld::addGoal(const NetShape& s, const glm::mat4& xf) {
               rot * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 0.5f * JPH::JPH_PI), Surface::Crossbar);
     ClothMesh m = goalNetMesh(s);
     for (glm::vec3& p : m.pos) p = at(p);
-    return addClothBody(system_, cloths_, std::move(m), glm::vec3(xf[3]), {0.006f, 1e-2f, 0.05f, 1.03f, 0.4f, Surface::Net}, 0.3f);
+    return addClothBody(system_, cloths_, std::move(m), glm::vec3(xf[3]), {0.006f, 1e-2f, 0.05f, 1.03f, 0.4f, Surface::Net}, 0.3f, layers::kMoving);
 }
 
 std::size_t PhysicsWorld::addCornerFlag(const FlagShape& s, glm::vec3 base) {
-    addStatic(new JPH::CylinderShape(s.poleHeight / 2 * kMetresPerUnit, s.poleRadius * kMetresPerUnit), base + glm::vec3(s.poleX, s.poleHeight / 2, 0),
-              JPH::Quat::sIdentity(), Surface::FlagPole);
+    // A plastic pole on a sprung foot: free to lean 70 degrees any way, a swing motor holding it upright at 3 Hz with
+    // damping 0.5 (set as 6 Hz / 1.0: Jolt tunes the motor to the capsule's inertia about its centre, a quarter of
+    // that about the foot), so a knock swings it over and it is back at rest within a second. Weightless in the
+    // world's gravity (the spring's rest is exactly upright) and asleep until something touches it.
+    const glm::vec3 foot = base + glm::vec3(s.poleX, 0, 0);
+    JPH::BodyCreationSettings b(new JPH::CapsuleShape((s.poleHeight / 2 - s.poleRadius) * kMetresPerUnit, s.poleRadius * kMetresPerUnit),
+                                presentation::toJolt(foot + glm::vec3(0, s.poleHeight / 2, 0)), JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, layers::kFlag);
+    b.mUserData = std::uint64_t(Surface::FlagPole);
+    b.mGravityFactor = 0;
+    b.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+    b.mMassPropertiesOverride.mMass = 0.3f;
+    JPH::Body* pole = system_.GetBodyInterface().CreateBody(b);
+    system_.GetBodyInterface().AddBody(pole->GetID(), JPH::EActivation::DontActivate);
+    JPH::SwingTwistConstraintSettings j;
+    j.mPosition1 = j.mPosition2 = presentation::toJolt(foot);
+    j.mTwistAxis1 = j.mTwistAxis2 = JPH::Vec3::sAxisY();
+    j.mPlaneAxis1 = j.mPlaneAxis2 = JPH::Vec3::sAxisX();
+    j.mNormalHalfConeAngle = j.mPlaneHalfConeAngle = 1.2f;
+    j.mSwingMotorSettings = JPH::MotorSettings(6.0f, 1.0f);
+    j.mNumVelocityStepsOverride = 20, j.mNumPositionStepsOverride = 10; // a limb pushing the pole must not drag its foot along
+    JPH::Ref<JPH::SwingTwistConstraint> spring = static_cast<JPH::SwingTwistConstraint*>(j.Create(JPH::Body::sFixedToWorld, *pole));
+    spring->SetSwingMotorState(JPH::EMotorState::Position);
+    spring->SetTargetOrientationCS(JPH::Quat::sIdentity());
+    system_.AddConstraint(spring);
     ClothMesh m = flagMesh(s);
     for (glm::vec3& p : m.pos) p += base;
-    return addClothBody(system_, cloths_, std::move(m), base, {0.003f, 1e-6f, 2e-3f, 1.0f, 0.2f, Surface::Flag}, 1.0f);
+    const std::size_t cloth = addClothBody(system_, cloths_, std::move(m), base, {0.003f, 1e-6f, 2e-3f, 1.0f, 0.2f, Surface::Flag}, 1.0f, layers::kFlag);
+    poles_.push_back({pole->GetID(), spring, pole->GetCenterOfMassPosition(), foot, cloth});
+    return cloth;
 }
 
 void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float dt, bool snap) {

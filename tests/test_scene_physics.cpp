@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Scene physics (presentation/src/physics_world.cpp): cloth frames stay pinned, nets hang behind the goal line,
 // a held ball never spins, a rolling ball rolls, a punt out of the hands spins, limbs push the nets but only the
-// upper body turns the ball, and a reset reproduces the same state.
+// upper body turns the ball, a knocked corner flag pole leans and swings back, and a reset reproduces the same state.
 #include "check.hpp"
 #include "physics_world.hpp"
 
@@ -157,6 +157,57 @@ int main() {
                     spin[1].z, spin[2].x, spin[2].y, spin[2].z);
         CHECK(spin[1] == spin[0]);
         CHECK(glm::length(spin[2] - spin[0]) > 5);
+    }
+    {
+        // Corner flag: a player running through it and a shot hitting it lean the sprung pole over, it swings back
+        // upright and comes to rest, the flag's pinned column rides the pole all the while, and a reset stands it up.
+        PhysicsWorld g;
+        const FlagShape fs;
+        const glm::vec3 base(1824, 0, L), foot = base + glm::vec3(fs.poleX, 0, 0);
+        const PhysicsWorld::Cloth& c = g.cloths()[g.addCornerFlag(fs, base)];
+        g.trackBall(glm::vec3(0, PhysicsWorld::kBallRadius, 0), false, 0, 0, true);
+        g.reset(90);
+        CHECK(g.flagPole(0) == glm::mat4(1.0f));
+        const auto settled = c.pos;
+        const auto tilt = [&] { return glm::degrees(std::acos(std::clamp(g.flagPole(0)[1].y, -1.0f, 1.0f))); };
+        const auto step = [&] {
+            g.step(1.0f / 60);
+            const glm::mat4 lean = g.flagPole(0);
+            const glm::vec3 at = glm::vec3(lean * glm::vec4(foot, 1)), axis = glm::vec3(lean[1]);
+            CHECK(glm::length(at - foot) < 0.01f); // it leans about its foot
+            for (std::size_t i = 0; i < c.pos.size(); ++i)
+                if (c.rest.pinned[i]) {
+                    CHECK(std::abs(glm::length(glm::cross(c.pos[i] - at, axis)) - (fs.x0 - fs.poleX)) < 0.01f);
+                    CHECK(std::abs(glm::dot(c.pos[i] - at, axis) - c.rest.pos[i].y) < 0.01f);
+                }
+        };
+        float knocked[2];
+        for (int shot = 0; shot < 2; ++shot) { // a player at 3.9 m/s, then a 23 m/s shot at half height
+            float most = 0;
+            for (int f = 0; f < 60; ++f) {
+                const float dt = g.stepTime(1.0f / 60);
+                if (shot) g.trackBall(foot + glm::vec3(-240 + 24 * float(f), 48, 0), false, 0, dt, f == 0);
+                else {
+                    const PlayerPose pose = body(foot + glm::vec3(-60 + 4 * float(f), 0, 0), glm::vec3(0, 1, 0), glm::vec3(0, 0, 1));
+                    g.trackPlayer(0, &pose, dt, false);
+                }
+                step();
+                most = std::max(most, tilt());
+            }
+            knocked[shot] = most;
+            g.trackPlayer(0, nullptr, 0, false);
+            g.trackBall(glm::vec3(0, PhysicsWorld::kBallRadius, 0), false, 0, 0, true);
+            for (int f = 0; f < 89; ++f) step();
+            const float before = tilt();
+            step();
+            std::printf("flag pole: %s leans it %.1f degrees; 1.5 s later %.2f degrees, turning %.3f degrees/s\n", shot ? "a shot" : "a player", most, tilt(),
+                        std::abs(tilt() - before) * 60);
+            CHECK(tilt() < 2 && std::abs(tilt() - before) * 60 < 1);
+        }
+        CHECK(knocked[0] > 20 && knocked[1] > 5);
+        g.reset(90);
+        CHECK(g.flagPole(0) == glm::mat4(1.0f));
+        for (std::size_t i = 0; i < settled.size(); ++i) CHECK(c.pos[i] == settled[i]);
     }
 
     // Rolling: on the ground, travelling +x, the ball turns about -z at v / r.

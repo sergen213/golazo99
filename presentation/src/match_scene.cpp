@@ -285,7 +285,7 @@ struct MatchScene::Impl {
     bool clothJump = false;        // this frame reset the cloth: no motion history
     // Cloth (nets, flags) replaces these net.pc / cflag.pc parts in lit frames; the posts and poles then cast shadow
     // maps and the planar net / flag shadow decals give way to them.
-    enum class LitRole : std::uint8_t { None, Cloth, Decal, Caster };
+    enum class LitRole : std::uint8_t { None, Cloth, Decal, Caster, Pole };
     std::vector<LitRole> litRole; // per static (shorter: None)
     NetShape netShape;
     FlagShape flagShape;
@@ -309,6 +309,10 @@ struct MatchScene::Impl {
     std::vector<std::vector<glm::mat4>> clothLast; // per cloth vertex: last frame's joint
     std::vector<glm::mat4> clothJoint; // per frame scratch: each cloth vertex's joint
     std::uint64_t clothSeen = 0;
+    // Corner flag poles lean with their sprung bodies in lit frames (LitRole::Pole): static index and flag, and each
+    // flag's last drawn lean (motion vectors).
+    std::vector<std::pair<std::size_t, std::size_t>> poleStatics;
+    std::array<glm::mat4, 4> poleLast{};
     void setupPhysics();
     void stepPhysics(const MatchSnapshot& s);
     void drawCloth();
@@ -822,7 +826,10 @@ void MatchScene::Impl::loadProps() {
         glm::vec3 pos{(i & 1 ? -1.0f : 1.0f) * dims.x / 2, -flo * fs, (i & 2 ? -1.0f : 1.0f) * dims.y / 2};
         flagBase[std::size_t(i)] = {pos.x, 0, pos.z};
         glm::mat4 xf = glm::translate(glm::mat4(1.0f), pos) * glm::scale(glm::mat4(1.0f), glm::vec3(fs));
+        const std::size_t first = statics.size();
         place(flag, xf, argbToRgba(rp.lerp(0xC0, brightness({pos.x, pos.z}))), false, "cflag.pc", [&](const render::MeshData& m) { return maxOf(m, 0) > 10; });
+        for (std::size_t k = first; k < statics.size(); ++k)
+            if (litRole[k] == LitRole::Caster) litRole[k] = LitRole::Pole, poleStatics.emplace_back(k, std::size_t(i));
         if (shadowCol >> 24)
             for (const Light& l : lights) {
                 for (auto& part : buildStaticParts(flag)) {
@@ -1513,6 +1520,16 @@ void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
 void MatchScene::Impl::drawCloth() {
     const bool keep = keepHistory(clothSeen) && !clothJump;
     clothSeen = frameNo;
+    std::array<glm::mat4, 4> lean;
+    for (std::size_t f = 0; f < lean.size(); ++f) lean[f] = physics->flagPole(f);
+    for (const auto& [index, f] : poleStatics) {
+        render::DrawItem d = statics[index];
+        d.prevModel = (keep ? poleLast[f] : lean[f]) * d.model;
+        d.model = lean[f] * d.model;
+        d.shadow = render::DrawItem::kCastShadow;
+        draws.push_back(d);
+    }
+    poleLast = lean;
     for (std::size_t ci = 0; ci < physics->cloths().size() && ci < clothLooks.size(); ++ci) {
         const PhysicsWorld::Cloth& c = physics->cloths()[ci];
         const ClothLook& look = clothLooks[ci];
@@ -2080,12 +2097,13 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     else m.shadowCount = 0;
     if (m.shadowCount) m.fitShadows(cam);
     if (m.litFrame && !m.physics) m.setupPhysics();
-    // Lit frames: the cloth replaces the static net / flag parts, the posts and poles cast, and with shadow maps the
-    // planar net / flag shadows give way to the real ones. Other frames draw the statics as built.
+    // Lit frames: the cloth replaces the static net / flag parts, the posts cast, the flag poles are drawn where their
+    // bodies lean (drawCloth), and with shadow maps the planar net / flag shadows give way to the real ones. Other
+    // frames draw the statics as built.
     m.draws.clear();
     for (std::size_t i = 0; i < m.statics.size(); ++i) {
         const Impl::LitRole role = m.litFrame && i < m.litRole.size() ? m.litRole[i] : Impl::LitRole::None;
-        if (role == Impl::LitRole::Cloth || (role == Impl::LitRole::Decal && m.shadowCount)) continue;
+        if (role == Impl::LitRole::Cloth || role == Impl::LitRole::Pole || (role == Impl::LitRole::Decal && m.shadowCount)) continue;
         m.draws.push_back(m.statics[i]);
         if (role == Impl::LitRole::Caster) m.draws.back().shadow = render::DrawItem::kCastShadow;
     }

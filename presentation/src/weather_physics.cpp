@@ -41,7 +41,7 @@ float valueNoise(float x, float y, std::uint32_t seed) {
 }
 glm::vec3 glmOf(JPH::Vec3Arg v) { return {v.GetX(), v.GetY(), v.GetZ()}; }
 bool frame(Surface s) { return s == Surface::Crossbar || s == Surface::Post || s == Surface::Net; }
-bool cloth(Surface s) { return s == Surface::Net || s == Surface::Flag; }
+bool sheds(Surface s) { return s == Surface::Net || s == Surface::Flag || s == Surface::FlagPole; } // bodies that move under their snow
 // r wrapped into [-h, h): a coordinate relative to the volume centre, however far the centre jumped.
 float wrap(float r, float h) { return r - 2 * h * std::floor((r + h) / (2 * h)); }
 
@@ -166,7 +166,7 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
             for (int z = cell(sh.bounds.mMin.GetZ(), cellMin_.y + kTravel); z <= cell(sh.bounds.mMax.GetZ(), cellMin_.y - kTravel); ++z)
                 for (int x = cell(sh.bounds.mMin.GetX(), cellMin_.x + kTravel); x <= cell(sh.bounds.mMax.GetX(), cellMin_.x - kTravel); ++x)
                     cells_[std::size_t(z * cellN_ + x)] = 1;
-        // Snow on a cloth that woke up (ball in the net, a gust in the flag) is shaken off.
+        // Snow on a cloth or a flag pole that woke up (ball in the net, a gust in the flag, a knocked pole) is shaken off.
         for (std::size_t i = 0; i < settled_.size();) {
             if (!settled_[i].body.IsInvalid() && bi.IsActive(settled_[i].body)) {
                 if (s_.size() < kMaxSecondary) s_.push_back({settled_[i].pos, glm::vec3(0, -20, 0), 0, settled_[i].size, 4.0f});
@@ -267,7 +267,7 @@ void WeatherPhysics::hit(Particle& p, bool primary, glm::vec3 n, Surface surface
     }
     if (surface == Surface::Ground) deposit({p.pos.x, p.pos.z});
     else if (primary && n.y > 0.3f && surface != Surface::Player && surface != Surface::Ball) { // players and the ball melt it
-        const Settled st{p.pos + n * 0.4f, p.size, cloth(surface) ? body : JPH::BodyID()};
+        const Settled st{p.pos + n * 0.4f, p.size, sheds(surface) ? body : JPH::BodyID()};
         if (settled_.size() < kMaxSettled) settled_.push_back(st);
         else settled_[settledNext_++ % kMaxSettled] = st;
     }
