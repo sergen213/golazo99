@@ -111,9 +111,10 @@ void checkRefinement(const GameData& gd, const std::filesystem::path& dir) {
         return std::size_t(0);
     };
     // Bounds (model units; a player is 490 tall): a new vertex leaves its flat triangle by at most kBulge of the
-    // triangle's longest edge, and vertices welded in the stance stay within kGap of each other in every pose.
-    constexpr float kOnSurface = 1e-3f, kWeldEps = 2e-3f, kBulge = 0.15f, kGap = 2e-3f;
-    float worstSurface = 0, worstBulge = 0, worstGap = 0, worstSourceGap = 0;
+    // triangle's longest edge and kRise units, and vertices welded in the stance stay within kGap of each other in every pose.
+    constexpr float kOnSurface = 1e-3f, kWeldEps = 2e-3f, kBulge = 0.15f, kRise = 5.0f, kGap = 2e-3f;
+    constexpr float kLift = 16.0f; // model.cpp
+    float worstSurface = 0, worstBulge = 0, worstRise = 0, worstGap = 0, worstSourceGap = 0;
     std::size_t sets = 0, triangles = 0;
     for (const char* hair : {"shaved", "long", "hair", "dread"})
         for (const char* hands : {"closed", "gk_open"}) {
@@ -162,7 +163,7 @@ void checkRefinement(const GameData& gd, const std::filesystem::path& dir) {
                             const std::uint32_t v = a.indices[3 * t + k];
                             c[k] = pos[base + v], cn[k] = b.vertices[v].normal, uv[k] = a.vertices[v].uv;
                         }
-                        auto control = [&](std::size_t i, std::size_t j) { return (2.0f * c[i] + c[j] - glm::dot(c[j] - c[i], cn[i]) * cn[i]) / 3.0f; };
+                        auto control = [&](std::size_t i, std::size_t j) { return (2.0f * c[i] + c[j] - kLift * std::tanh(glm::dot(c[j] - c[i], cn[i]) / kLift) * cn[i]) / 3.0f; };
                         const glm::vec3 e01 = control(0, 1), e10 = control(1, 0), e12 = control(1, 2), e21 = control(2, 1), e20 = control(2, 0), e02 = control(0, 2);
                         const glm::vec3 mid = (e01 + e10 + e12 + e21 + e20 + e02) / 4.0f - (c[0] + c[1] + c[2]) / 6.0f;
                         const float longest = std::max({glm::distance(c[0], c[1]), glm::distance(c[1], c[2]), glm::distance(c[2], c[0])});
@@ -182,7 +183,9 @@ void checkRefinement(const GameData& gd, const std::filesystem::path& dir) {
                                 for (std::uint32_t v : block)
                                     if (glm::distance(b.vertices[v].uv, wantUv) < 1e-5f) best = std::min(best, glm::distance(pos[base + v], want));
                                 worstSurface = std::max(worstSurface, best);
-                                if (longest > 0) worstBulge = std::max(worstBulge, glm::distance(want, closest(want, c[0], c[1], c[2])) / longest);
+                                const float bulge = glm::distance(want, closest(want, c[0], c[1], c[2]));
+                                worstRise = std::max(worstRise, bulge);
+                                if (longest > 0) worstBulge = std::max(worstBulge, bulge / longest);
                             }
                     }
                     triangles += b.indices.size() / 3;
@@ -211,12 +214,12 @@ void checkRefinement(const GameData& gd, const std::filesystem::path& dir) {
             }
             ++sets;
         }
-    std::fprintf(stderr, "refined bodies: %zu sets x 2 levels, %zu triangles, %zu poses: off the PN surface %g units, bulge %.3f of the longest edge, "
+    std::fprintf(stderr, "refined bodies: %zu sets x 2 levels, %zu triangles, %zu poses: off the PN surface %g units, bulge %.3f of the longest edge and %.2f units, "
                          "welded gap in motion %g units (source mesh %g)\n",
-                 sets, triangles, poses.size(), worstSurface, worstBulge, worstGap, worstSourceGap);
+                 sets, triangles, poses.size(), worstSurface, worstBulge, worstRise, worstGap, worstSourceGap);
     CHECK(sets == 8);
     CHECK(worstSurface < kOnSurface);
-    CHECK(worstBulge < kBulge);
+    CHECK(worstBulge < kBulge && worstRise < kRise);
     CHECK(worstGap < kGap && worstGap <= worstSourceGap + 1e-5f); // only the node seams the source has, no wider
 }
 

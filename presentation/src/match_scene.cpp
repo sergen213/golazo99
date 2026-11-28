@@ -2059,14 +2059,16 @@ const AnimClip& MatchScene::clip(std::uint16_t i) const { return impl_->clips.at
 std::size_t MatchScene::clipCount() const { return impl_->clips.size(); }
 const std::array<std::string, 2>& MatchScene::teamNames() const { return impl_->names; }
 
-void MatchScene::prewarm(const MatchSnapshot& s) {
+void MatchScene::prewarm(const MatchSnapshot& s, bool litOnly) {
     Impl& m = *impl_;
     auto warm = [&](const PlayerView& p, int slot) {
         if (!p.visible) return;
         const Impl::Dress d = m.dressOf(p, slot);
-        (void)m.texturesFor(d.kind, d.team, *d.kit, d.look);
-        for (int lod = 0; lod < 4; ++lod)
-            for (std::size_t n : m.partsFor(lod, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper)) (void)m.lodNode(lod, d.look.skin, n);
+        if (!litOnly) {
+            (void)m.texturesFor(d.kind, d.team, *d.kit, d.look);
+            for (int lod = 0; lod < 4; ++lod)
+                for (std::size_t n : m.partsFor(lod, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper)) (void)m.lodNode(lod, d.look.skin, n);
+        }
         if (m.r.settings().mode == render::PresentMode::Enhanced) { // lit frames
             (void)m.texturesFor(d.kind, d.team, *d.kit, d.look, true);
             (void)m.roundBody(d.look.skin, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper);

@@ -80,12 +80,18 @@ first light, colour rparms +0x40.
     torso triangle has four), then the vector from that point to the PN point in the stance is added in every
     kept joint's frame, so it rides the blended limb. Source vertices keep their skin data; their normals are the
     stance's. A mesh keeps byte joint indices 0..14 and fewer than 65536 vertices.
-  * Size of the change: a point leaves its flat triangle by at most 0.125 of the longest edge (8 units on the
-    94-unit back and seat edges; a player is 490 tall). Open borders (neck, sleeves, hems) keep their vertices
-    and stay open; nothing is clamped.
-  * Shadow maps and the ray-tracing BLAS take the same draw items. Cost at 3840x2160 with ray-traced shadows and
-    GI, 400 intro ticks offscreen: GPU frame p50 7.84 -> 8.02 ms; 795 -> 657 draw calls (one mesh per material
-    and body instead of per node).
+  * Size of the change: an edge end leaves its corner's tangent plane by `kLift` · tanh(rise / `kLift`), `kLift`
+    16 model units (the plain projection made barrels of the 94-unit back and seat panels, a hunch in profile).
+    A point leaves its flat triangle by at most 4.2 model units, about 1 game unit (a player is 490 model units
+    tall); short edges (heads, limbs) are not affected by the limit.
+  * Open borders (neck, sleeves, hems) keep their vertices, stay open and curve along the border like any edge.
+    A hem keeps a corner where its ring itself turns sharply (the shorts): border normals come from the faces of
+    one side only. Sock tops and collars are texture.
+  * Motion vectors, shadow maps and the ray-tracing BLAS take the same draw items (the previous pose skins the
+    same refined mesh).
+  * Cost at 3840x2160, FSR native, ray-traced shadows and GI, 2000 ticks of the seed-7 match offscreen: GPU frame
+    p50 8.25 -> 8.38 ms, p95 9.8 -> 10.0 ms; scene build p50 1.1 ms, p95 1.8 ms either way; 796 -> 658 draw calls
+    (one mesh per material and body instead of per node).
 * Colour: `.lm` files are corner-major (4 light directions per corner, `docs/formats/CMAP.md` corrected), bytes
   B,G,R,A (D3DCOLOR; `Lm_convertColours` 0x40DF60 feeds byte 2 to the hue math as red); 4 skin
   tone variants through the SKIN.SHD HSV curves (gamma 235 day / 205 night); per frame two directions blended by
@@ -112,8 +118,14 @@ first light, colour rparms +0x40.
     premultiplied, and every output alpha is the nearer extreme of the four source alphas around it: a cut-out
     stays 0 / 255 with a straight border, and a transparent texel's colour reaches nothing drawn.
   * Team-mates share most pages (skin, shorts, socks, boots), so a page is magnified and uploaded once per content:
-    in the seed-7 match 23 players ask for 322 pages and 86 are made (23.7 MB of texels before mips), in 370 ms
-    altogether (16 ms per player; 3.3 ms per 64x64 page), by `prewarm` in Enhanced mode.
+    in the seed-7 match the 23 starters ask for 322 pages and 86 are made (23.7 MB of texels before mips), in
+    370 ms (16 ms per player; 3.3 ms per 64x64 page).
+  * Nothing of this is built during play: `prewarm` makes the pages and bodies of the players on the pitch and
+    the referee, and `prewarmSquads` (`app/match_play.cpp`) those of every squad member in every slot of his team
+    (a substitute is drawn with his slot's hair and face and his own number and skin tone). Seed-7 match: 313
+    looks, 167 pages (44 MB of texels before mips), 20 bodies (about 1.2 MB each), 0.7 s more loading than
+    without magnified pages and round bodies. Original mode builds none of it. The offscreen `--scene
+    match-demo` and the front-end preview build on first use; the preview draws flat meshes and composed pages.
 * Animation: poses are the exe's own. `PlayerView::pose` carries the 16-slot pose buffer 0x6757FC as 0x468220
   leaves it: live play fills it from `sim::Anim_renderPose` (0x4609B4: newest clip, every older cross-fading
   instance at 1 − weight, normalise 0x5019F4, head yaw 0x502EDC / pitch 0x503084; or 0x460854, newest clip only,
@@ -214,7 +226,7 @@ build-matchrender/app/fifa99 --scene match-demo --stadium GEN1 --night --weather
 ```
 Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips; the rounded bodies of all 8 hair / hand sets: source
 vertices kept, every vertex within 1e-3 units of the PN point of its corners in the stance, open edges = source
-open edges x subdivision, bulge < 0.15 of the longest edge, welded vertices within 2e-3 units and no further apart
+open edges x subdivision, bulge < 0.15 of the longest edge and < 5 units, welded vertices within 2e-3 units and no further apart
 than the source's in one pose of each of the 636 clips), `test_upscale` (4x size; flat page within 1/255; 45 degree
 and 1:2 two-colour edges: half-way crossing of every row within 0.5 output texels of one line (a 4x staircase: 1.5
 and 3), rows monotonic, 10-90 % of the step within 4 texels per texel of run; cut-out alpha stays 0 / 255 with no

@@ -58,6 +58,7 @@ std::vector<ModelPart> walk(const PcmdModel& m, const NodeFilter& filter, Corner
 
 glm::vec3 v3(const Vec3& v) { return {v[0], v[1], v[2]}; }
 
+constexpr float kLift = 16.0f; // refineSkinnedParts: most an edge end leaves its corner's tangent plane by (model units, 0.25 game units)
 constexpr float kWeld = 0.01f; // refineSkinnedParts: one corner within this (model units; the shortest player edge is 2)
 
 // The triangles of all `parts` together (normals do not break at material seams), indexing every vertex,
@@ -213,7 +214,9 @@ void refineSkinnedParts(std::vector<ModelPart>& parts, std::span<const glm::mat4
     // The point at barycentric `w` of the curved PN triangle (Vlachos et al. 2001) over three corners.
     auto eval = [&](const Corner& a, const Corner& b, const Corner& c, glm::vec3 w) {
         // Edge control point next to p: a third along the edge, projected onto p's tangent plane.
-        auto control = [&](const Corner& p, const Corner& q) { return (2.0f * p.p + q.p - glm::dot(q.p - p.p, p.n) * p.n) / 3.0f; };
+        // The plain projection makes barrels of the big flat panels (a 94-unit edge of the back or the seat rose by
+        // 8 units, a hunch in profile): the lift saturates at kLift, which leaves short edges (heads, limbs) round.
+        auto control = [&](const Corner& p, const Corner& q) { return (2.0f * p.p + q.p - kLift * std::tanh(glm::dot(q.p - p.p, p.n) / kLift) * p.n) / 3.0f; };
         const glm::vec3 ab = control(a, b), ba = control(b, a), bc = control(b, c), cb = control(c, b), ca = control(c, a), ac = control(a, c);
         const glm::vec3 mid = (ab + ba + bc + cb + ca + ac) / 4.0f - (a.p + b.p + c.p) / 6.0f;
         const glm::vec3 target = a.p * (w.x * w.x * w.x) + b.p * (w.y * w.y * w.y) + c.p * (w.z * w.z * w.z) +
