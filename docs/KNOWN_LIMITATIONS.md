@@ -16,6 +16,10 @@ Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the
   audio device does not change the match ([MATCH_AUDIO.md](MATCH_AUDIO.md#data)).
 * **Performance** — profiled on one machine (RX 7900 XTX, RADV): per frame, whole 90-minute matches,
   extra time / shoot-outs, network lockstep, replays and the front end ([PERFORMANCE.md](PERFORMANCE.md)).
+* **Long sessions in the Original presentation** — textures are kept for the session and the renderer holds
+  4095 of them. A match between two teams not seen before adds about 900 kit pages there (the Enhanced
+  presentation at most 167), so after a handful of such matches in one sitting the next one cannot load:
+  restart the game ([MATCH_RENDERING.md](MATCH_RENDERING.md)).
 * **Editions** — only the Europe CD 1.0 (+ patch 1.1) is known to Validate; other regional editions
   are untested.
 

@@ -124,8 +124,15 @@ first light, colour rparms +0x40.
     the referee, and `prewarmSquads` (`app/match_play.cpp`) those of every squad member in every slot of his team
     (a substitute is drawn with his slot's hair and face and his own number and skin tone). Seed-7 match: 313
     looks, 167 pages (44 MB of texels before mips), 20 bodies (about 1.2 MB each), 0.7 s more loading than
-    without magnified pages and round bodies. Original mode builds none of it. The offscreen `--scene
-    match-demo` and the front-end preview build on first use; the preview draws flat meshes and composed pages.
+    without magnified pages and round bodies. Original mode builds none of it, and Enhanced mode none of the
+    composed 1x pages and LOD meshes (`prewarm` builds one set per presentation; changing the presentation
+    during a match builds the other on first use). The offscreen `--scene match-demo` and the front-end preview
+    build on first use; the preview draws flat meshes and composed pages.
+  * Like every keyed texture the pages stay in the renderer for the session, and it holds 4095 textures. The
+    seed-7 match takes 301 of them in Enhanced mode (167 are magnified pages) and 1050 in Original (about 900
+    composed 1x pages: every LOD's, about 40 per look). A pair of teams not met before adds its own pages: in
+    Enhanced mode at most those 167, up to about 60 MB of video memory with mips (skin, face, boot and sock pages
+    are shared by content); in Original mode up to those 900 small ones (docs/KNOWN_LIMITATIONS.md).
 * Animation: poses are the exe's own. `PlayerView::pose` carries the 16-slot pose buffer 0x6757FC as 0x468220
   leaves it: live play fills it from `sim::Anim_renderPose` (0x4609B4: newest clip, every older cross-fading
   instance at 1 − weight, normalise 0x5019F4, head yaw 0x502EDC / pitch 0x503084; or 0x460854, newest clip only,

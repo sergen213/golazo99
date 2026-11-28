@@ -43,11 +43,11 @@ public:
     // Enhanced lit pipeline: the next frame starts new motion history (Frame::cameraCut: camera reset / snap,
     // replay jump). Large camera jumps between frames are detected without it.
     void markCut();
-    // Creates the kit textures and the meshes of all four LODs (in Enhanced mode also the rounded bodies and magnified
-    // texture pages of lit frames) for every player in `s` now instead of on first use (a 0.5-4 s hitch after kick-off,
-    // docs/PERFORMANCE.md). Same resources, so rendering is unchanged.
-    // `litOnly`: just what lit frames draw (nothing in Original mode); the magnified pages are shared by content, so
-    // this is cheap enough for every squad member in every slot (MatchPlay does that for the substitutes).
+    // Creates what the renderer's presentation draws of every player in `s` now instead of on first use (a 0.5-4 s
+    // hitch after kick-off, docs/PERFORMANCE.md): the kit textures and the meshes of all four LODs, or in Enhanced
+    // mode the rounded bodies and magnified texture pages of lit frames. Same resources, so rendering is unchanged.
+    // `litOnly`: nothing in Original mode; the magnified pages are shared by content, so this is cheap enough for
+    // every squad member in every slot (MatchPlay does that for the substitutes).
     void prewarm(const MatchSnapshot& s, bool litOnly = false);
 
     [[nodiscard]] const MatchSetup& setup() const { return setup_; }

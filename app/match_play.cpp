@@ -162,7 +162,7 @@ namespace {
 // A substitute is drawn in his slot with his own shirt number and skin tone (snapshotOf): the lit pages and bodies
 // of every squad member in every slot of his team now, so that a substitution builds nothing during play.
 void prewarmSquads(pr::MatchScene& scene, const sim::World& w, pr::MatchSnapshot s) {
-    scene.prewarm(s); // kit textures + all LOD meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
+    scene.prewarm(s); // textures and meshes now, not as a hitch after kick-off (docs/PERFORMANCE.md)
     if (!w.data) return;
     for (std::size_t member = 0;; ++member) {
         bool any = false;

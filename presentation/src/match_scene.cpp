@@ -1983,7 +1983,11 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
     // ... and fade out towards kReach, so the volume's edge is no line on the pitch.
     auto farFade = [&](glm::vec3 p) { return 1 - glm::smoothstep(0.7f * kReach, kReach, glm::length(glm::vec2(p.x, p.z) - eye)); };
     auto thin = [&](glm::vec3 p, float size) { return std::min(size, glm::length(p - cam.eye) * 0.0015f); };
-    world.setNormal({0, 1, 0}); // drops, splashes and flakes are lit from above like the ground, not as cards facing the eye
+    // Drops, splashes and flakes are lit from above like the ground, not as cards facing the eye. Their cards are
+    // single-sided: a double-sided material's normal is turned to the viewer's side (lit_surface.glsl), which would
+    // light every particle above the eye from below.
+    world.setNormal({0, 1, 0});
+    const glm::vec3 across = cam.leftHanded ? -right : right; // the billboard winding that faces this camera
     if (!snow) {
         // Soaking pitch: darker grass with a wetter, sharper highlight; standing water in the low spots. Blades of
         // grass are no mirror: the film on them reflects with a fraction of water's F0 (0.02).
@@ -2001,7 +2005,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         Material rm{rippleTex, render::Blend::Alpha};
         rm.doubleSided = true, rm.roughness = 0.1f, rm.specular = 0.3f;
         Material bm{white, render::Blend::Alpha};
-        bm.doubleSided = true, bm.roughness = 0.3f, bm.specular = 0.1f, bm.emissive = 0.05f;
+        bm.roughness = 0.3f, bm.specular = 0.1f, bm.emissive = 0.05f;
         for (const WeatherPhysics::Splash& sp : W.splashes()) {
             if (!visible(sp.pos)) continue;
             const float a = sp.age / WeatherPhysics::kSplashLife;
@@ -2013,7 +2017,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
                 world.quad(rm, {c + glm::vec3(-rr, 0, -rr), c + glm::vec3(-rr, 0, rr), c + glm::vec3(rr, 0, rr), c + glm::vec3(rr, 0, -rr)}, {0, 0, 1, 1},
                            render::packRgba(220, 228, 235, alpha));
             } else
-                world.billboard(bm, sp.pos, glm::vec2(0.8f + 1.5f * a), right, up, {0, 0, 1, 1}, render::packRgba(220, 228, 240, alpha));
+                world.billboard(bm, sp.pos, glm::vec2(0.8f + 1.5f * a), across, up, {0, 0, 1, 1}, render::packRgba(220, 228, 240, alpha));
         }
         // Streaks along each drop's velocity over a film exposure: motion-blurred rain.
         constexpr float kExposure = 1.0f / 25.0f;
@@ -2039,12 +2043,12 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         world.quad(sm, ground(0.4f), {0, 0, 1, 1});
     }
     Material fm{flake3d, render::Blend::Alpha};
-    fm.doubleSided = true, fm.roughness = 0.9f, fm.emissive = 0.05f;
+    fm.roughness = 0.9f, fm.emissive = 0.05f;
     for (const WeatherPhysics::Settled& st : W.settled())
-        if (visible(st.pos)) world.billboard(fm, st.pos, glm::vec2(st.size * 1.3f), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, 255));
+        if (visible(st.pos)) world.billboard(fm, st.pos, glm::vec2(st.size * 1.3f), across, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, 255));
     for (auto span : {W.particles(), W.secondaries()})
         for (const WeatherPhysics::Particle& p : span)
-            if (visible(p.pos)) world.billboard(fm, p.pos, glm::vec2(p.size), right, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, std::uint8_t(225 * nearFade(p.pos) * farFade(p.pos))));
+            if (visible(p.pos)) world.billboard(fm, p.pos, glm::vec2(p.size), across, up, {0, 0, 1, 1}, render::packRgba(245, 248, 255, std::uint8_t(225 * nearFade(p.pos) * farFade(p.pos))));
     world.setNormal({});
 }
 
@@ -2127,14 +2131,16 @@ void MatchScene::prewarm(const MatchSnapshot& s, bool litOnly) {
     auto warm = [&](const PlayerView& p, int slot) {
         if (!p.visible) return;
         const Impl::Dress d = m.dressOf(p, slot);
-        if (!litOnly) {
+        // One set per presentation: lit frames draw only the magnified pages on the round bodies, every other frame
+        // the 1998 pages on the LOD meshes (changing the presentation during a match builds the other set on first
+        // use). Textures stay for the session and the renderer has 4096 of them: both sets would use them up sooner.
+        if (m.r.settings().mode == render::PresentMode::Enhanced) {
+            (void)m.texturesFor(d.kind, d.team, *d.kit, d.look, true);
+            (void)m.roundBody(d.look.skin, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper);
+        } else if (!litOnly) {
             (void)m.texturesFor(d.kind, d.team, *d.kit, d.look);
             for (int lod = 0; lod < 4; ++lod)
                 for (std::size_t n : m.partsFor(lod, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper)) (void)m.lodNode(lod, d.look.skin, n);
-        }
-        if (m.r.settings().mode == render::PresentMode::Enhanced) { // lit frames
-            (void)m.texturesFor(d.kind, d.team, *d.kit, d.look, true);
-            (void)m.roundBody(d.look.skin, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper);
         }
     };
     for (std::size_t i = 0; i < s.players.size(); ++i) warm(s.players[i], int(i));
