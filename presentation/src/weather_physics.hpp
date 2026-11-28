@@ -44,7 +44,7 @@ public:
         float age = 0;
         Surface surface = Surface::Ground;
     };
-    struct Settled { // snow lying on a body; flakes on a moving body (net, flag, flag pole) are shaken off when it wakes
+    struct Settled { // snow lying on a body; flakes on a pushed net, a flag or a knocked flag pole are shaken off
         glm::vec3 pos{};
         float size = 1;
         JPH::BodyID body;

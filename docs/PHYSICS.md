@@ -39,8 +39,9 @@ The body's `Surface` user data decides what a hit does:
   0.0006 per square unit per second anywhere on the ground in view (the frustum's footprint on the pitch and its
   surround, `setRippleArea`), already ringing at every age on the first frame.
 - Snow: flakes landing on the ground add to the cover map; on top surfaces (normal up) of the goal frame, flag
-  poles and cloth they settle and stay; snow on a cloth (net, flag) or a flag pole falls off again when the body
-  wakes (ball in the net, gusts, a knocked pole). Players and the ball melt what lands on them.
+  poles and nets they settle and stay; snow on a net falls off while and two seconds after the ball or a limb pushes
+  it (`PhysicsWorld::shaking`), snow on a knocked flag pole while it swings, and none stays on the flags, which
+  never stop moving in the wind. Players and the ball melt what lands on them.
 
 **Snow cover.** A 384 x 512 map over the pitch plus a 700-unit border (the surround), fading out over its last 40 texels: per texel, cover = rate x (t - last
 cleared) + landed flakes, with the rate varied by low-frequency noise (drifts) and the result shown in patches
@@ -52,8 +53,9 @@ receiving quad over the pitch.
 **Cost.** About 6000 particles x a handful of AABB tests plus a few dozen narrow-phase ray casts per step; the
 snow map is rebuilt (200 k texels) at most about seven times a second.
 
-**Limits.** Splashes and settled flakes are billboards in `WorldBatch` (no instancing); settled snow on a moving
-cloth or flag pole is not carried with it, it is shaken off instead; stadium roofs and stands are not in the physics world, so
+**Limits.** Splashes and settled flakes are billboards in `WorldBatch` (no instancing); settled snow on a pushed
+net or a swinging flag pole is not carried with it, the whole body's snow is shaken off instead; flakes on a net
+swaying in the wind stay where they landed; stadium roofs and stands are not in the physics world, so
 nothing settles there.
 
 ## Gameplay ball
@@ -80,6 +82,10 @@ ground, posts, crossbars, stand walls (0x41DF38) and fun-mode walls become Jolt 
   contact point, so slip turns into spin and spin into tangential speed. Ground: the surface's restitution, friction
   1 - bounceRetain (the exe's tables per pitch); posts and bar: 0.5 restitution (the exe's halving), friction 0.25;
   stand walls 0.6, fun walls 0.75. The rest of the step continues along the new velocity.
+- That rest of the step is cast again from the contact point, up to `kJoltContacts` (4) contacts per step, so a ball
+  meets two surfaces in the same 1/60 s: post and bar in the angle, the turf and a post at the post's foot, a wall
+  and the turf. Every contact sets its own flags, stamps and events; the bounce list gets one entry per frame. A
+  ball still below the ground after that (or after a net hit) bounces where it is.
 - On the ground the ball skids with sliding friction (friction x g per frame) until its contact point stops
   slipping, then rolls with the exe's rolling decay and stop threshold: topspin runs on after a bounce, backspin
   bites. Ground passes start rolling, so their roll distance matches the exe's solver.
@@ -100,11 +106,14 @@ contacts are stateless shape casts against immutable shapes cached per goal-fram
 `CROSS_PLATFORM_DETERMINISTIC` and `ball_jolt.cpp` compiled without FP contraction; the response is integer math.
 `tests/test_ball_jolt.cpp` checks that a shot integrates identically after unrelated shots and on another thread,
 that shots either side of a post's centre glance off to that side with the post flag, that the bar is hit, that a
-goal still scores through the net routines, that a ground pass comes to rest with rolling spin, that topspin skids
-further than backspin, and that two full matches with Jolt physics reach full time with equal state hashes.
+goal still scores through the net routines, that the angle of post and bar, the foot of a post and a fun-mode wall
+at ground level each give both surfaces' flags in one step with the ball leaving away from both, that no step of
+those adds energy beyond gravity's or ends below the ground, that a ball rolled into the foot of a post turns away
+with the post event, that a ground pass comes to rest with rolling spin, that a curled shot's vertical spin has the
+sign of its bend, that topspin skids further than backspin, and that two full matches with Jolt physics reach full time with equal state hashes.
 
-**Limits.** One contact per step (a second surface in the same 1/60 s is met the step after; the ground is always
-resolved so the ball never sinks). The goal frame is the exe's: posts and bar have the exe's 6-unit thickness, and the
+**Limits.** After a Jolt contact the rest of that step is not tested against the exe's net surfaces and goal line (the
+next step tests from where it ended), and a fifth surface in one step is met the step after. The goal frame is the exe's: posts and bar have the exe's 6-unit thickness, and the
 nets keep the exe's flat-surface behaviour (cloth nets are presentation only).
 
 ## Scene physics
@@ -121,15 +130,15 @@ settle it for 90 fixed 60 Hz substeps, so the same snapshot always renders the s
 their phase from snapshot time. Each build first moves the player limbs and the ball to the frame's snapshot, then
 steps (`MatchScene::Impl::stepPhysics`).
 
-**Layers.** `kStatic` (posts, crossbars), `kMoving` (net cloth, player limbs from the hips up), `kLegs` (thighs,
-shins, feet), `kGround` (the pitch box, top at y = 0), `kBall`, `kFlag` (corner flag poles and cloth). The ball never
-touches the ground body (its height is the simulation's and it rolls by rule) nor `kLegs`; `kFlag` meets only limbs,
-legs and the ball.
+**Layers.** `kStatic` (posts, crossbars), `kMoving` (player limbs from the hips up), `kLegs` (thighs, shins, feet),
+`kGround` (the pitch box, top at y = 0), `kBall`, `kFlag` (corner flag poles and cloth), `kNet` (goal net cloth). The
+ball never touches the ground body (its height is the simulation's and it rolls by rule), `kLegs` nor `kNet` (the
+nets take the ball's push face by face, below); `kFlag` meets only limbs, legs and the ball.
 
 **Ball.** A 6-unit dynamic sphere (the enhanced ball's drawn size) whose linear velocity is set each step towards the
 snapshot position (`trackBall`; jumps over 200 units or a reset teleport it, keeping the orientation). On the ground it
 rolls without slipping (w = up x v / r); in flight it keeps its spin (light angular damping); contacts with posts,
-crossbars, nets and the players' heads, bodies and arms change it; their legs do not (a dribbled ball keeps its roll). A strike in the air (goal kick, punt or throw out of the keeper's
+crossbars and the players' heads, bodies and arms change it; their legs do not (a dribbled ball keeps its roll). A strike in the air (goal kick, punt or throw out of the keeper's
 hands, volley, header: the imposed velocity jumps by more than 3 m/s beyond gravity from rest or turns by more than
 20°) gives it a forward roll in its direction, capped at 50 rad/s (about a real kick's 8 rev/s; the no-slip rate of
 a punt would strobe at 60 Hz). The 3D ball draws the body's rotation at the snapshot position.
@@ -156,17 +165,20 @@ crossbar are static cylinders (`Surface::Post` / `Crossbar`).
 **Cloth against the ball and limbs.** Jolt collides a cloth's vertices only, 12..24 units apart, so the ball and limbs
 would slip through between them. After every substep `PhysicsWorld::pushCloth` therefore treats the ball as a sphere
 and each limb as a row of spheres a radius apart, sweeps each along its path of the substep in half-radius steps and
-moves every face a sphere touches out of its way (the face's unpinned corners, by their share of the touched point),
-handing it the sphere's velocity: the cloth rides ahead of whatever flies or falls into it and is never left behind
-it. A face that would end more than 70 units from its rest place lets go instead (a player walking through a net
-from behind passes through). Because the simulation stops its ball dead at the net surface, the shot's momentum
-would never reach the cloth: a second sphere, critically sprung to the ball (12.75 rad/s), flies with it and runs on
-past where the ball stops by 0.029 s of its speed (45 units for a 25 m/s shot) before coming back. Taut edges would
-hold the cloth back from it, so while that sphere is away from the ball the edges within 80 units of it are up to 20
-times as compliant and the vertices there are damped: the net gives into a pocket and returns with the sphere. For
-two seconds after its last push a cloth has five times its linear damping, so it is calm again instead of swinging
-for several seconds. None of this acts on a cloth nothing touches: the nets hang and sway exactly as without it.
-The face tests run per group (the ball's two spheres, each player within 150 units of a cloth) over the faces inside
+moves every face a sphere touches out of its way (the face's unpinned corners, by their share of the touched point).
+The ball's sphere runs on the simulation's path (`trackBall`'s targets), not on the Jolt ball body's, and the ball's
+body does not collide with the nets (`layers::kNet`), so nothing holds it back. The simulation's own net is a flat
+spring: it lets a 25 m/s shot about 60 units past the drawn net within six frames and brings it back slowly. Edges
+stretched that far would pull a face back through the ball within one step, so on a net the corners of a pushed face
+are held where the push left them through the next step (their inverse mass is zero for it), and a face that was held
+is brought back to a sphere that has moved up to 10 units away from it, until the face is within 3 units of its rest
+place: the net goes into the pocket with the ball, rests on it and comes back with it. A flag only takes the push
+and the pusher's speed (it is too light to pull itself through anything). A face that would end more than 70 units
+from its rest place lets a limb go instead (a player walking through a net from behind passes through); the ball's
+limit is 160 units, more than the simulation ever takes it into a net. For two seconds after its last push a cloth
+has five times its linear damping, so it is calm again instead of swinging for several seconds. None of this acts on
+a cloth nothing touches: the nets hang and sway exactly as without it.
+The face tests run per group (the ball, each player within 150 units of a cloth) over the faces inside
 the group's bounds only.
 
 **Corner flags.** The pole (`Surface::FlagPole`) is a 0.3 kg dynamic capsule on a sprung foot: a swing-twist
@@ -197,19 +209,25 @@ bands near the camera, so a close net looked transparent). Only the strands cast
 
 **Tests.** `test_scene_physics`: pinned frames stay put, nets hang behind the goal line and sag, the flag drops, a
 rolling ball turns at v / r, a held ball has zero angular velocity and turns only with the keeper, a ball given the
-simulation's spin turns by it (capped in the air, not when held), 25 m/s shots into the back net and the roof carry the
-cloth into a pocket (67 and 25 units) with no vertex left behind the ball, the net calm two seconds later and a reset
-hanging it bit for bit as before, a lying player takes the side panel with his head all the way where an upright one
-at the same feet leaves it untouched, a ball through a player's shins keeps
+simulation's spin turns by it (capped in the air, not when held), a 25 m/s shot that goes 60 units into the back net
+and one 24 units into the roof take the cloth with them (pockets of 83 and 22 units) with cloth ahead of the ball's
+centre and none inside the ball all the way in and out, the net calm two seconds later and a reset hanging it bit
+for bit as before, a lying player takes the side panel with his head all the way where an upright one at the same
+feet leaves it untouched, a ball through a player's shins keeps
 its spin while his chest changes it, a player running through a corner flag and a shot hitting it lean the pole to
 its 70-degree stop, it is upright and still 1.5 s later with the flag's pinned column on the pole throughout, and a
 reset reproduces the settled state (the flag bit for bit). `test_weather_physics` checks that
-rain splashes along a lying player and snow melts on him.
+rain splashes along a lying player, that snow melts on him, and that snow stays on a quiet net and falls off when a
+shot goes in.
 
-**Limits.** The pocket behind a shot is the momentum sphere's, not the drawn ball's: the ball stays where the
-simulation stops it while the net runs on and comes back. If a limb blocks the scene's ball body on its way, the cloth
-is pushed off where that body is, not where the ball is drawn. A cloth already hanging on the far side of the ball at
-a reset (a replay starting with the ball in the net) is not pulled back over it. Without shadow maps the planar flag shadow decal stays upright while
+**Limits.** The cloth's faces are pushed one after another, not solved together, so a pocket is a tent with its tip
+up to 20 units ahead of the ball rather than a cup around it, a diving player's head has the side panel standing up
+to 18 units off it, and a ball backing straight out of a deep pocket leaves the tip out until it lets go of it. Deep
+in a pocket by a post, or sliding down inside one, the ball can still show through the cloth for a few frames (in a
+sweep of the same 25 m/s goal at six places across both nets the cloth stayed ahead of the ball throughout in 9 of
+12). Near the ground a net follows a ball rolling back out by a few units before it lets go. A cloth already
+hanging on the far side of the ball at a reset (a replay starting with the ball in the net) is not pulled back over
+it. Without shadow maps the planar flag shadow decal stays upright while
 the pole leans (as it stays still under the moving cloth). The alpha-blended net
 writes no motion vectors (as the static net before). Replays and highlights show the rule-based spin
 even of a match played with Jolt ball physics.

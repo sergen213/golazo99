@@ -7,6 +7,7 @@
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
 
 #include "check.hpp"
+#include <algorithm>
 #include <chrono>
 #include <cstdio>
 
@@ -107,6 +108,29 @@ void weatherMeetsALyingPlayer() { // limb capsules along x, 10 units up: rain sp
     }
 }
 
+void snowStaysOnAQuietNet() { // the net's cloth never sleeps: only a push (here a shot into the back) shakes its snow off
+    PhysicsWorld world;
+    world.addGoal({}, glm::mat4(1.0f));
+    world.reset(90);
+    WeatherPhysics::Config c;
+    c.kind = WeatherPhysics::Kind::Snow, c.count = 2000, c.wind = 0;
+    WeatherPhysics w(c);
+    const auto onNet = [&] { return std::ranges::count(w.settled(), world.cloths()[0].body, &WeatherPhysics::Settled::body); };
+    float t = 0;
+    glm::vec3 ball{0, 60, -100};
+    world.trackBall(ball, false, 0, 0, true);
+    const auto frame = [&](float dz) {
+        world.trackBall(ball += glm::vec3(0, 0, dz), false, 0, world.stepTime(1.0f / 60), false);
+        world.step(1.0f / 60);
+        w.advance(t += 1.0f / 60, {0, 60}, 60, 300, &world);
+    };
+    for (int i = 0; i < 600; ++i) frame(0);
+    const auto quiet = onNet();
+    for (int i = 0; i < 40; ++i) frame(ball.z < 136 ? 7 : 0);
+    std::printf("net: %td flakes lying on it after 10 s, %td after a shot\n", quiet, onNet());
+    CHECK(quiet > 20 && onNet() < quiet / 4);
+}
+
 void sameTimeSameVolume() { // a replay jump / fresh scene at time t fills the volume identically
     WeatherPhysics::Config c;
     WeatherPhysics a(c), b(c);
@@ -176,6 +200,7 @@ int main() {
     rainHitsTheBox();
     snowSettlesAndClears();
     weatherMeetsALyingPlayer();
+    snowStaysOnAQuietNet();
     sameTimeSameVolume();
     rainFillsAWiderView();
     ripplesCoverTheGroundInView();

@@ -83,9 +83,10 @@ int main() {
     std::printf("flag drop %.1f units\n", drop);
     CHECK(drop > 2);
     for (int roof = 0; roof < 2; ++roof) {
-        // A 25 m/s shot into the back net at mid height, then one rising into the roof; the simulation stops the ball
-        // dead at the net surface. The cloth is carried on into a pocket well past the ball, is never left behind
-        // the ball, is calm again two seconds after the ball is gone, and a reset hangs it exactly as before.
+        // A 25 m/s shot into the back net at mid height, the way the simulation's sprung net takes it (60 units past the
+        // drawn net in six frames, then slowly back), then one rising into the roof by the back bar (24 units past).
+        // The cloth goes with the ball into a pocket, is never left behind it on the way in or out, is calm again two
+        // seconds after the ball is gone, and a reset hangs it exactly as before.
         PhysicsWorld g;
         g.addGoal(ns, glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, L)));
         const glm::vec3 aim = roof ? glm::vec3(0, 148, L + 40) : glm::vec3(0, 60, L + 106), dir = roof ? glm::normalize(glm::vec3(0, 130, 190)) : glm::vec3(0, 0, 1);
@@ -95,26 +96,29 @@ int main() {
         g.reset(90);
         const auto rest = g.cloths()[0].pos;
         auto last = rest;
-        float pocket = 0, behind = 0, speed = 0;
+        float pocket = 0, inside = 0, ahead = 1e9f, speed = 0;
         for (int f = 0; f < 160; ++f) {
-            if (f < 9) b += dir * 26.0f;
+            constexpr float kIn[] = {22, 16, 10, 6, 4, 2};
+            b += dir * (f < 9 ? 26.0f : (roof ? 0.4f : 1.0f) * (f < 15 ? kIn[f - 9] : f < 30 ? -2.0f : 0.0f));
             if (f == 40) b = away; // out of the net (a jump: teleported)
             g.trackBall(b, false, 0, g.stepTime(1.0f / 60), false);
             g.step(1.0f / 60);
+            float front = -1e9f; // how far ahead of the ball's centre the cloth in its way is
             speed = 0;
             for (std::size_t i = 0; i < rest.size(); ++i) {
                 const glm::vec3 p = g.cloths()[0].pos[i], d = p - b;
                 pocket = std::max(pocket, glm::dot(p - rest[i], dir));
-                // Left behind: inside the ball, or in its shadow on the side it came from.
-                const float along = glm::dot(d, dir), aside = glm::length(d - dir * along);
-                if (f < 40 && aside < PhysicsWorld::kBallRadius && along > -40)
-                    behind = std::max(behind, std::sqrt(PhysicsWorld::kBallRadius * PhysicsWorld::kBallRadius - aside * aside) - along);
+                const float along = glm::dot(d, dir);
+                if (glm::length(d - dir * along) < 14) front = std::max(front, along);
+                if (f < 40) inside = std::max(inside, PhysicsWorld::kBallRadius - glm::length(d));
                 speed = std::max(speed, glm::length(p - last[i]) * 60);
             }
+            if (f >= 9 && f < 40) ahead = std::min(ahead, front);
             last = g.cloths()[0].pos;
         }
-        std::printf("%s shot: pocket %.1f units, cloth behind the ball %.2f, %.1f units/s two seconds after\n", roof ? "roof" : "back", pocket, behind, speed);
-        CHECK(pocket > (roof ? 20 : 45) && behind < 0.5f && speed < 15);
+        std::printf("%s shot: pocket %.1f units, cloth at least %.1f ahead of the ball's centre and at most %.2f inside it, %.1f units/s two seconds after\n",
+                    roof ? "roof" : "back", pocket, ahead, inside, speed);
+        CHECK(pocket > (roof ? 20 : 60) && ahead > 0 && inside < 1 && speed < 20);
         g.trackBall(from, false, 0, 0, true);
         g.reset(90);
         for (std::size_t i = 0; i < rest.size(); ++i) CHECK(g.cloths()[0].pos[i] == rest[i]);

@@ -15,7 +15,6 @@
 #include <Jolt/Physics/Collision/ObjectLayer.h>
 #include <Jolt/Physics/Constraints/SwingTwistConstraint.h>
 #include <Jolt/Physics/PhysicsSystem.h>
-#include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
 
 #include <glm/glm.hpp>
 #include <glm/gtc/quaternion.hpp>
@@ -35,12 +34,13 @@ inline glm::vec3 fromJolt(JPH::Vec3Arg p) { return glm::vec3(p.GetX(), p.GetY(),
 
 namespace layers {
 inline constexpr JPH::ObjectLayer kStatic = 0;  // posts, crossbars
-inline constexpr JPH::ObjectLayer kMoving = 1;  // cloth, kinematic player limbs from the hips up
+inline constexpr JPH::ObjectLayer kMoving = 1;  // kinematic player limbs from the hips up
 inline constexpr JPH::ObjectLayer kGround = 2;  // the pitch (top face y = 0)
-inline constexpr JPH::ObjectLayer kBall = 3;    // the ball: never touches kGround (it rolls by rule, its height is the sim's) nor kLegs
+inline constexpr JPH::ObjectLayer kBall = 3;    // the ball: never touches kGround (it rolls by rule, its height is the sim's), kLegs nor kNet
 inline constexpr JPH::ObjectLayer kLegs = 4;    // kinematic thighs, shins and feet: a dribbled ball's spin stays its roll
 inline constexpr JPH::ObjectLayer kFlag = 5;    // corner flags, sprung pole and cloth: only limbs and the ball meet them
-inline constexpr JPH::ObjectLayer kCount = 6;
+inline constexpr JPH::ObjectLayer kNet = 6;     // goal net cloth: the ball takes it along face by face (pushCloth) and is not slowed by it
+inline constexpr JPH::ObjectLayer kCount = 7;
 } // namespace layers
 
 // Body user data: what a ray or contact hit.
@@ -111,10 +111,9 @@ public:
         ClothMesh rest; // world-space rest shape
         std::vector<glm::vec3> pos, normal;
         float wind = 0; // aerodynamic drag scale
-        JPH::Ref<JPH::SoftBodySharedSettings> edges; // this cloth's own constraints
-        std::vector<float> compliance;               // per edge constraint, as built
-        bool soft = false;                           // some edges are eased for a shot's pocket
         float damping = 0, stirred = 0;              // linear damping at rest; seconds left of the heavier one after a push
+        std::vector<float> held;                     // per vertex: its inverse mass while a pusher holds it (it has none then), else 0
+        bool holding = false;                        // some vertex is held
     };
     // Goal at `xf` (rigid, scene units): posts and crossbar statics plus the net cloth. Returns the cloth index.
     std::size_t addGoal(const NetShape& s, const glm::mat4& xf);
@@ -126,9 +125,12 @@ public:
     // (scene units), identity at rest.
     [[nodiscard]] glm::mat4 flagPole(std::size_t flag) const;
     [[nodiscard]] const std::vector<Cloth>& cloths() const { return cloths_; }
+    // Whether snow lying on `body` falls off now: a net while and two seconds after the ball or a limb pushes it (its
+    // cloth never sleeps, so being awake says nothing), anything else while it is awake (a flag in the wind, a knocked pole).
+    [[nodiscard]] bool shaking(JPH::BodyID body) const;
 
     // The ball follows the simulation: `centre` (scene units) is where it must be after `dt` seconds of step().
-    // Free, it is a dynamic sphere whose velocity is set towards the target (contacts with posts, nets and
+    // Free, it is a dynamic sphere whose velocity is set towards the target (contacts with posts and
     // players change its spin; touching the ground it rolls without slipping; a kick, header or throw in the air
     // gives it the matching forward roll). Held by a goalkeeper (`held`) it is
     // kinematic and keeps its orientation relative to his facing `keeperYaw` (radians about +y): no spin.
@@ -173,9 +175,6 @@ private:
     bool ballHeld_ = false;
     glm::quat heldRel_{1, 0, 0, 0}; // ball orientation in the keeper's yaw frame while held
     JPH::Vec3 ballVel_ = JPH::Vec3::sZero(); // last velocity imposed by trackBall (m/s)
-    // The ball's momentum for the cloth: a point sprung to the ball that runs on where the simulation stops the ball
-    // dead at a net (m, m/s).
-    JPH::Vec3 carry_ = JPH::Vec3::sZero(), carryVel_ = JPH::Vec3::sZero();
     struct LimbBody {
         JPH::BodyID id;
         float half = 0; // half the capsule's axis (m)
@@ -184,11 +183,13 @@ private:
     std::array<bool, 26> playerShown_{};
     struct Pusher {
         JPH::Vec3 from, to, velocity; // a sphere's centre over the substep (m), m/s
-        float radius;
+        float radius, give;           // give: how far from its rest place it takes a face (m)
     };
+    JPH::Vec3 pushBall_ = JPH::Vec3::sZero(), pushVel_ = JPH::Vec3::sZero(); // the tracked ball for the cloth: on the simulation's path whatever its body meets (m, m/s)
     std::vector<Pusher> pushers_;      // substep scratch: the ball and the limbs near a cloth, as spheres
-    std::vector<std::size_t> pushEnd_; // ... in groups (the ball's two, each player's): one past each group's last
+    std::vector<std::size_t> pushEnd_; // ... in groups (the ball, each player's): one past each group's last
     std::vector<std::size_t> pushFaces_; // ... and the faces of a cloth a group can reach
+    std::vector<std::uint8_t> pushHeld_; // ... and the vertices of a cloth the pushers hold after this substep
     void pushCloth();             // the cloth's faces out of the pushers' way
 };
 

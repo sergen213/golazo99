@@ -166,9 +166,9 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
             for (int z = cell(sh.bounds.mMin.GetZ(), cellMin_.y + kTravel); z <= cell(sh.bounds.mMax.GetZ(), cellMin_.y - kTravel); ++z)
                 for (int x = cell(sh.bounds.mMin.GetX(), cellMin_.x + kTravel); x <= cell(sh.bounds.mMax.GetX(), cellMin_.x - kTravel); ++x)
                     cells_[std::size_t(z * cellN_ + x)] = 1;
-        // Snow on a cloth or a flag pole that woke up (ball in the net, a gust in the flag, a knocked pole) is shaken off.
+        // Snow on a net something pushes, on a flag in the wind and on a knocked flag pole is shaken off.
         for (std::size_t i = 0; i < settled_.size();) {
-            if (!settled_[i].body.IsInvalid() && bi.IsActive(settled_[i].body)) {
+            if (!settled_[i].body.IsInvalid() && world->shaking(settled_[i].body)) {
                 if (s_.size() < kMaxSecondary) s_.push_back({settled_[i].pos, glm::vec3(0, -20, 0), 0, settled_[i].size, 4.0f});
                 settled_[i] = settled_.back(), settled_.pop_back();
             } else ++i;
