@@ -18,10 +18,13 @@ struct JoltContact {
 // the velocity by tspin * 0.15 rad per frame, so a typical kick spin (3..25 x 500) spins at 1..8 rev/s.
 inline constexpr Fixed kSpinToOmega = 4;
 
-// Earliest contact the ball (bottom point b.tprev -> b.tpos, sphere centre radius above it) makes this step with a
-// surface it moves into. Ground only when b.tpos.y < 0, posts/bar near a goal line outside net contact (the same
-// gates as the exe), stadium walls outside the pitch, fun-mode walls with DAT_0065EF55 & 1.
-bool BallJolt_sweep(const World& w, JoltContact* out);
+// Earliest contact the ball (bottom point from -> b.tpos, sphere centre radius above it) makes on that stretch of
+// the step with a surface it moves into; out->t is the fraction of the stretch. Ground only when b.tpos.y < 0,
+// posts/bar near a goal line outside net contact (the same gates as the exe), stadium walls outside the pitch,
+// fun-mode walls with DAT_0065EF55 & 1. `from` is b.tprev for the step's first contact, then the last contact point.
+bool BallJolt_sweep(const World& w, const Vec3& from, JoltContact* out);
+// Contacts resolved per step: bar then ground, post then post, ground and post at a post's foot, wall and ground.
+inline constexpr int kJoltContacts = 4;
 // Impulse response of a hollow sphere (I = 2/3 m r^2) at normal n: restitution and Coulomb friction at the
 // contact point, which turns tangential slip into spin and spin into tangential velocity (b.tvel, b.tomega).
 void BallJolt_respond(BallState& b, const Vec3& n, Fixed restitution, Fixed friction);

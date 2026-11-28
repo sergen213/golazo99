@@ -152,16 +152,16 @@ void spinFromFriction(BallState& b, const Vec3& n, const Vec3& dv) {
 
 } // namespace
 
-bool BallJolt_sweep(const World& w, JoltContact* out) {
+bool BallJolt_sweep(const World& w, const Vec3& from, JoltContact* out) {
     const BallState& b = w.ball;
-    const Vec3 d{b.tpos.x - b.tprev.x, b.tpos.y - b.tprev.y, b.tpos.z - b.tprev.z};
+    const Vec3 d{b.tpos.x - from.x, b.tpos.y - from.y, b.tpos.z - from.z};
     if (d.x == 0 && d.y == 0 && d.z == 0) return false;
     const Shapes& sh_ = shapesFor(w);
     const struct {
         std::int32_t hl, hw, ghw, post, r;
     } g{w.pitch.halfLength, w.pitch.halfWidth, w.pitch.goalHalfWidth, w.pitch.postThickness, b.radius};
     // Gates (a pure function of the step, so skipping a cast never changes a result it could have produced).
-    const Fixed absZ = iabs(b.tpos.z), absPZ = iabs(b.tprev.z), absX = iabs(b.tpos.x), absPX = iabs(b.tprev.x);
+    const Fixed absZ = iabs(b.tpos.z), absPZ = iabs(from.z), absX = iabs(b.tpos.x), absPX = iabs(from.x);
     const Fixed z0 = sh(g.hl - (g.post + g.r) - 2), z1 = sh(g.hl + g.r + 2), xo = sh(g.post + g.r + g.ghw + 2);
     const bool nearFrame = b.contactMode != 2 && (z0 <= absZ || z0 <= absPZ) && !(z1 < absZ && z1 < absPZ) && !(xo < absX && xo < absPX);
     const bool outside = sh(g.hl + g.r) < absZ || sh(g.hw + g.r) < absX;
@@ -177,7 +177,7 @@ bool BallJolt_sweep(const World& w, JoltContact* out) {
         {(w.opt.funModes & 1) != 0, sh_.side.GetPtr(), JPH::Vec3::sZero(), JoltSurface::FunWall},
         {(w.opt.funModes & 1) != 0 && b.stamp[6] == -1, sh_.end.GetPtr(), JPH::Vec3::sZero(), JoltSurface::FunWall},
     };
-    const JPH::Vec3 start(toM(b.tprev.x), toM(b.tprev.y + sh(b.radius)), toM(b.tprev.z));
+    const JPH::Vec3 start(toM(from.x), toM(from.y + sh(b.radius)), toM(from.z));
     const JPH::Vec3 dir(toM(d.x), toM(d.y), toM(d.z));
     const JPH::ShapeCast cast(sh_.ball.GetPtr(), JPH::Vec3::sOne(), JPH::Mat44::sTranslation(start), dir);
     JPH::ShapeCastSettings settings;

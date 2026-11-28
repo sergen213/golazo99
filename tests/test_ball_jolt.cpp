@@ -5,6 +5,7 @@
 #include "f99/sim/sim.hpp"
 
 #include <array>
+#include <cmath>
 #include <cstdio>
 #include <thread>
 
@@ -72,6 +73,34 @@ Fixed skid(const World& base, Fixed spinX) {
     return w.ball.ring[99].pos.z;
 }
 
+// Twice the kinetic energy per unit mass of the hollow ball (v^2 + 2/3 r^2 w^2), in units^2 per frame^2.
+double energy(const BallState& b) {
+    const auto sq = [](const Vec3& v) { return (double(v.x) * v.x + double(v.y) * v.y + double(v.z) * v.z) / (65536.0 * 65536.0); };
+    return sq(b.tvel) + 2.0 / 3.0 * b.radius * b.radius * sq(b.tomega);
+}
+
+// Plays a kick frame by frame until one frame's entry has every flag of `both` (two surfaces met in that one step):
+// returns the velocity after that frame. No frame may add energy beyond what gravity gives, the ball never sinks.
+Vec3 twoContacts(const World& base, const Vec3& pos, const Vec3& vel, std::uint32_t both, std::uint8_t fun = 0) {
+    World w = base;
+    w.opt.funModes = fun;
+    w.ball.pos = pos;
+    w.ball.lastToucher = -1;
+    w.events.clear();
+    Ball_kick(w, vel.x, vel.y, vel.z, 0, 0);
+    for (int f = 0; f < 40; ++f) {
+        const double before = energy(w.ball);
+        Ball_integrateTrajectory(w, 1);
+        const BallEntry& e = w.ball.ring[(w.ball.writeIdx + kRingSize - 1) % kRingSize];
+        const double vy = std::abs(w.ball.tvel.y / 65536.0), g = 0x2f5c / 65536.0;
+        CHECK(energy(w.ball) <= before + 2 * g * vy + g * g + 1e-3);
+        CHECK(e.pos.y >= 0);
+        if ((e.flags & both) == both) return w.ball.tvel;
+    }
+    CHECK(!"the two surfaces were not met in one step");
+    return {};
+}
+
 } // namespace
 
 int main() {
@@ -114,6 +143,25 @@ int main() {
         CHECK(firstFlag(t, kEntBar) > 0 && hasEvent(w, EventType::BarHit));
     }
 
+    // Several contacts in one step: the angle of post and bar sends the ball back out and down, a ball landing at the
+    // foot of a post comes off both the turf and the post, a fun-mode wall and the turf turn it back and up; a ball
+    // rolled into the foot of a post is turned away.
+    {
+        const Fixed px = (p.goalHalfWidth + (p.postThickness >> 1)) * U, pz = (p.halfLength - (p.postThickness >> 1)) * U;
+        const Vec3 angle = twoContacts(base, {px - 8 * U, (p.goalHeight - 22) * U, pz - 100 * U}, {0x4000, 3 * U, 20 * U}, kEntPost | kEntBar);
+        const Vec3 foot = twoContacts(base, {px - 8 * U, 7 * U, pz - 60 * U}, {0, -U, 12 * U}, kEntPost | kEntGround);
+        const Vec3 wall = twoContacts(base, {(p.halfWidth - 60) * U, 9 * U, 0}, {8 * U, -U, 0}, kEntWall | kEntGround, 1);
+        std::fprintf(stderr, "two contacts: angle %d %d %d, foot %d %d %d, wall %d %d %d\n", angle.x, angle.y, angle.z, foot.x, foot.y, foot.z, wall.x, wall.y, wall.z);
+        CHECK(angle.x < 0 && angle.y < 0 && angle.z < 20 * U);
+        CHECK(foot.x < 0 && foot.y > 0 && foot.z < 12 * U);
+        CHECK(wall.x < 0 && wall.y > 0);
+        World w = base;
+        const Traj t = kick(w, {px - 2 * U, 0, pz - 60 * U}, {0, 0, 6 * U});
+        const int k = firstFlag(t, kEntPost);
+        CHECK(k > 0 && k + 2 < kRingSize && hasEvent(w, EventType::PostHit) && w.ball.stamp[8] == k);
+        CHECK(t.ring[k + 2].pos.z < t.ring[k + 1].pos.z && t.ring[k + 2].pos.x < t.ring[k + 1].pos.x); // back and inwards
+    }
+
     // Goals still go through the exe's goal line and net routines.
     {
         World w = base;
@@ -135,6 +183,13 @@ int main() {
         World d = base;
         const Traj drop = kick(d, {0, 60 * U, 0}, {0, 0, 4 * U});
         CHECK(firstFlag(drop, kEntGround) > 0 && d.ball.bounceCount > 0 && d.ball.landingFrame > 0);
+    }
+
+    // Curl: the spin about the vertical has the sign of the bend (omega x velocity: +y and +z bend to +x).
+    for (const Fixed spin : {6000, -6000}) {
+        World w = base;
+        const Traj t = kick(w, {0, 10 * U, 0}, {0, 0x30000, 20 * U}, spin);
+        CHECK(t.omega[0].y != 0 && (t.omega[0].y > 0) == (spin > 0) && (t.ring[30].pos.x > 0) == (spin > 0));
     }
 
     // Spin: topspin skids on after the bounce, backspin bites.

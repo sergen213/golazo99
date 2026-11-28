@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // 3D weather (presentation/src/weather_physics.cpp): rain collides with a body instead of passing through it,
-// snow builds up where flakes land, settles on top of a body, is cleared by a stamped track, and nothing
-// moves while the game time stands still.
+// snow builds up where flakes land, settles on top of a body but not on a player's limbs, is cleared by a stamped
+// track, and nothing moves while the game time stands still.
 #include "weather_physics.hpp"
 
 #include <Jolt/Physics/Collision/Shape/BoxShape.h>
@@ -85,6 +85,28 @@ void snowSettlesAndClears() {
     CHECK(!w.map(img)); // unchanged time: no new map
 }
 
+void weatherMeetsALyingPlayer() { // limb capsules along x, 10 units up: rain splashes on him head to foot, snow melts
+    PlayerPose pose;
+    for (std::size_t l = 0; l < pose.size(); ++l) pose[l] = {{-52 + 8 * float(l), 10, 0}, {-44 + 8 * float(l), 10, 0}};
+    for (const WeatherPhysics::Kind kind : {WeatherPhysics::Kind::Rain, WeatherPhysics::Kind::Snow}) {
+        PhysicsWorld world;
+        world.trackPlayer(0, &pose, 0, true);
+        WeatherPhysics::Config c;
+        c.kind = kind, c.count = 2000, c.wind = 0;
+        WeatherPhysics w(c);
+        float t = 10, lo = 0, hi = 0;
+        for (int i = 0; i < 600; ++i) {
+            w.advance(t += 1.0f / 60, {0, 0}, 60, 300, &world);
+            for (const WeatherPhysics::Splash& s : w.splashes())
+                if (s.surface == Surface::Player) lo = std::min(lo, s.pos.x), hi = std::max(hi, s.pos.x);
+        }
+        std::printf("lying player: %u %s hits over x %.0f..%.0f, %zu settled\n", w.hits(Surface::Player), kind == WeatherPhysics::Kind::Rain ? "rain" : "snow", lo, hi,
+                    w.settled().size());
+        CHECK(w.hits(Surface::Player) > 50 && w.settled().empty());
+        if (kind == WeatherPhysics::Kind::Rain) CHECK(lo < -45 && hi > 45);
+    }
+}
+
 void sameTimeSameVolume() { // a replay jump / fresh scene at time t fills the volume identically
     WeatherPhysics::Config c;
     WeatherPhysics a(c), b(c);
@@ -153,6 +175,7 @@ void stepCost() { // informational: the match's rain at its volume size, with th
 int main() {
     rainHitsTheBox();
     snowSettlesAndClears();
+    weatherMeetsALyingPlayer();
     sameTimeSameVolume();
     rainFillsAWiderView();
     ripplesCoverTheGroundInView();

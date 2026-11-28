@@ -58,6 +58,15 @@ void mapping() {
     base.hud.teamNames = {"HOME", "AWAY"};
     const sim::HumanBinding humans[1] = {{0, 0, 0}};
     const auto s = snapshotOf(w, clips, base, humans);
+    {
+        // The simulation's ball spin reaches the snapshot with Jolt ball physics only (rad per 60 Hz frame -> rad/s).
+        CHECK(!s.ball.spun);
+        sim::World j = w;
+        j.opt.ballPhysics = sim::BallPhysics::Jolt;
+        j.ball.omega = {0x8000, -0x4000, 0x10000};
+        const auto js = snapshotOf(j, clips, base, humans);
+        CHECK(js.ball.spun && js.ball.spin == glm::vec3(30, -15, 60));
+    }
 
     const auto& v = s.players[3];
     CHECK(v.visible && v.pos == glm::vec3(100, 0, -200));

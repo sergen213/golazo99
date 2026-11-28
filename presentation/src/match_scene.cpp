@@ -279,17 +279,19 @@ struct MatchScene::Impl {
     TextureId ballPanels = 0;
     glm::mat4 lastBallModel{1.0f};
     void setupBall3d();
-    // Enhanced lit matches: Jolt world for presentation-only physics (ball spin, nets, flags, player capsules,
+    // Enhanced lit matches: Jolt world for presentation-only physics (ball spin, nets, flags, player limbs,
     // weather); created on the first lit frame, stepped by snapshot time (HudView::timer100) after the frame's
     // targets are set, never on redraws or repeated snapshots; reset to a settled rest state on markCut, time jumps
     // and creation, so one snapshot always renders the same.
     std::unique_ptr<PhysicsWorld> physics;
+    std::array<PlayerPose, 26> limbPose{}; // per draw slot: this build's limb axes (drawPlayer), for stepPhysics
+    std::array<bool, 26> limbShown{};
     std::uint32_t physicsTime = 0; // timer100 of the last step
     bool physicsReset = true;      // MatchScene::markCut
     bool clothJump = false;        // this frame reset the cloth: no motion history
     // Cloth (nets, flags) replaces these net.pc / cflag.pc parts in lit frames; the posts and poles then cast shadow
     // maps and the planar net / flag shadow decals give way to them.
-    enum class LitRole : std::uint8_t { None, Cloth, Decal, Caster };
+    enum class LitRole : std::uint8_t { None, Cloth, Decal, Caster, Pole };
     std::vector<LitRole> litRole; // per static (shorter: None)
     NetShape netShape;
     FlagShape flagShape;
@@ -313,6 +315,10 @@ struct MatchScene::Impl {
     std::vector<std::vector<glm::mat4>> clothLast; // per cloth vertex: last frame's joint
     std::vector<glm::mat4> clothJoint; // per frame scratch: each cloth vertex's joint
     std::uint64_t clothSeen = 0;
+    // Corner flag poles lean with their sprung bodies in lit frames (LitRole::Pole): static index and flag, and each
+    // flag's last drawn lean (motion vectors).
+    std::vector<std::pair<std::size_t, std::size_t>> poleStatics;
+    std::array<glm::mat4, 4> poleLast{};
     void setupPhysics();
     void stepPhysics(const MatchSnapshot& s);
     void drawCloth();
@@ -838,7 +844,10 @@ void MatchScene::Impl::loadProps() {
         glm::vec3 pos{(i & 1 ? -1.0f : 1.0f) * dims.x / 2, -flo * fs, (i & 2 ? -1.0f : 1.0f) * dims.y / 2};
         flagBase[std::size_t(i)] = {pos.x, 0, pos.z};
         glm::mat4 xf = glm::translate(glm::mat4(1.0f), pos) * glm::scale(glm::mat4(1.0f), glm::vec3(fs));
+        const std::size_t first = statics.size();
         place(flag, xf, argbToRgba(rp.lerp(0xC0, brightness({pos.x, pos.z}))), false, "cflag.pc", [&](const render::MeshData& m) { return maxOf(m, 0) > 10; });
+        for (std::size_t k = first; k < statics.size(); ++k)
+            if (litRole[k] == LitRole::Caster) litRole[k] = LitRole::Pole, poleStatics.emplace_back(k, std::size_t(i));
         if (shadowCol >> 24)
             for (const Light& l : lights) {
                 for (auto& part : buildStaticParts(flag)) {
@@ -1261,6 +1270,35 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
 
     // The pose carries the placement yaw (Pose_sample turns slot 0 by the instance angle).
     glm::mat4 model = glm::translate(glm::mat4(1.0f), glm::vec3(p.pos.x, 0, p.pos.z)) * glm::scale(glm::mat4(1.0f), glm::vec3(kPlayerScale));
+    if (litFrame) {
+        // Limb capsule axes for the scene physics (PhysicsWorld::trackPlayer), in the joint's frame (model units, bones
+        // run along +x): rig joint, both ends. Measured on the top model (hig.xxx); in Limb order.
+        struct Bone {
+            int joint;
+            glm::vec3 a, b;
+        };
+        static constexpr std::array<Bone, std::size_t(Limb::Count)> kBones{{
+            {4, {8, 2, 0}, {26, 2, 0}},        // head: the skull above the neck
+            {2, {6, 12, 0}, {54, 12, 0}},      // chest: UpperTorso up to the neck
+            {1, {-14, 14, 0}, {34, 14, 0}},    // hips: LowerTorso; the thigh tops fill in below
+            {5, {0, -4, 0}, {80, -4, 0}},      // shoulder to elbow
+            {6, {0, -4, 0}, {116, -2, 8}},     // elbow to the hand
+            {7, {0, -4, 0}, {80, -4, 0}},
+            {8, {0, -4, 0}, {116, -2, -8}},
+            {12, {0, -10, -3}, {115, -8, 0}},  // hip to knee
+            {13, {0, -8, 0}, {112, -10, 0}},   // knee to ankle
+            {14, {-6, -20, -8}, {56, 10, -8}}, // heel to toes, a capsule radius above the sole
+            {9, {0, -10, 3}, {115, -8, 0}},
+            {10, {0, -8, 0}, {112, -10, 0}},
+            {11, {-6, -20, 8}, {56, 10, 8}},
+        }};
+        PlayerPose& limbs = limbPose[std::size_t(slot)];
+        for (std::size_t l = 0; l < kBones.size(); ++l) {
+            const glm::mat4 joint = model * pal[std::size_t(kBones[l].joint)];
+            limbs[l] = {glm::vec3(joint * glm::vec4(kBones[l].a, 1)), glm::vec3(joint * glm::vec4(kBones[l].b, 1))};
+        }
+        limbShown[std::size_t(slot)] = true;
+    }
     glm::mat4 prevModel(0.0f); // lit frames: last frame's placement and palette (motion vectors)
     if (litFrame) {
         const auto s = std::size_t(slot);
@@ -1521,15 +1559,16 @@ void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
     const std::int32_t adv = std::int32_t(s.hud.timer100 - physicsTime);
     const bool reset = physicsReset || adv < 0 || adv > 25;
     const float dt = reset ? 0 : physics->stepTime(float(adv) * 0.01f);
-    for (std::size_t i = 0; i < s.players.size(); ++i) physics->trackPlayer(i, s.players[i].pos, s.players[i].visible, dt, reset);
-    for (std::size_t i = 0; i < s.officials.size(); ++i)
-        physics->trackPlayer(22 + i, s.officials[i].pos, i < s.officialCount && s.officials[i].visible, dt, reset);
+    for (std::size_t i = 0; i < limbPose.size(); ++i) physics->trackPlayer(i, limbShown[i] ? &limbPose[i] : nullptr, dt, reset);
     if (s.ball.visible) {
         float yaw = 0, best = 1e30f; // the holder: the goalkeeper nearest the ball
         for (const PlayerView& p : s.players)
             if (const float d = glm::length(glm::vec2(p.pos.x - s.ball.pos.x, p.pos.z - s.ball.pos.z)); p.visible && p.role == Role::Goalkeeper && d < best)
                 best = d, yaw = p.facing * (2 * std::numbers::pi_v<float> / 1024);
-        physics->trackBall(s.ball.pos + glm::vec3(0, PhysicsWorld::kBallRadius, 0), s.ball.held, yaw, dt, reset);
+        // The simulation's ball is 5 units, the drawn one kBallRadius: its spin scaled so a rolling ball's skin keeps
+        // pace with the ground.
+        const glm::vec3 spin = s.ball.spin * (5.0f / PhysicsWorld::kBallRadius);
+        physics->trackBall(s.ball.pos + glm::vec3(0, PhysicsWorld::kBallRadius, 0), s.ball.held, yaw, dt, reset, s.ball.spun ? &spin : nullptr);
     }
     physics->setClock(float(s.hud.timer100) * 0.01f);
     if (reset) physics->reset(90); // 1.5 s: the nets sag and the flags fall into the wind
@@ -1540,6 +1579,16 @@ void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
 void MatchScene::Impl::drawCloth() {
     const bool keep = keepHistory(clothSeen) && !clothJump;
     clothSeen = frameNo;
+    std::array<glm::mat4, 4> lean;
+    for (std::size_t f = 0; f < lean.size(); ++f) lean[f] = physics->flagPole(f);
+    for (const auto& [index, f] : poleStatics) {
+        render::DrawItem d = statics[index];
+        d.prevModel = (keep ? poleLast[f] : lean[f]) * d.model;
+        d.model = lean[f] * d.model;
+        d.shadow = render::DrawItem::kCastShadow;
+        draws.push_back(d);
+    }
+    poleLast = lean;
     for (std::size_t ci = 0; ci < physics->cloths().size() && ci < clothLooks.size(); ++ci) {
         const PhysicsWorld::Cloth& c = physics->cloths()[ci];
         const ClothLook& look = clothLooks[ci];
@@ -2117,12 +2166,13 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     else m.shadowCount = 0;
     if (m.shadowCount) m.fitShadows(cam);
     if (m.litFrame && !m.physics) m.setupPhysics();
-    // Lit frames: the cloth replaces the static net / flag parts, the posts and poles cast, and with shadow maps the
-    // planar net / flag shadows give way to the real ones. Other frames draw the statics as built.
+    // Lit frames: the cloth replaces the static net / flag parts, the posts cast, the flag poles are drawn where their
+    // bodies lean (drawCloth), and with shadow maps the planar net / flag shadows give way to the real ones. Other
+    // frames draw the statics as built.
     m.draws.clear();
     for (std::size_t i = 0; i < m.statics.size(); ++i) {
         const Impl::LitRole role = m.litFrame && i < m.litRole.size() ? m.litRole[i] : Impl::LitRole::None;
-        if (role == Impl::LitRole::Cloth || (role == Impl::LitRole::Decal && m.shadowCount)) continue;
+        if (role == Impl::LitRole::Cloth || role == Impl::LitRole::Pole || (role == Impl::LitRole::Decal && m.shadowCount)) continue;
         m.draws.push_back(m.statics[i]);
         if (role == Impl::LitRole::Caster) m.draws.back().shadow = render::DrawItem::kCastShadow;
     }
@@ -2164,6 +2214,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     static constexpr int kBudget[4] = {23, 23, 8, 4};
     int used[4] = {};
     m.shadowUsed = {};
+    m.limbShown = {};
     for (const Impl::Item& it : items) {
         int& L = m.lodState[std::size_t(it.slot)];
         while (L > 0 && it.metric < kLo[L]) --L;
@@ -2174,7 +2225,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         if (it.p->lod >= 0) lod = std::array{3, 3, 2, 1, 0}[std::size_t(std::min<int>(it.p->lod, 4))];
         m.drawPlayer(*it.p, it.slot, lod, it.metric, s.card);
     }
-    if (m.litFrame) { // after the players: their capsules and the ball follow this frame's snapshot, then the step
+    if (m.litFrame) { // after the players: their limbs and the ball follow this frame's snapshot, then the step
         if (!redraw) m.stepPhysics(s);
         m.drawCloth();
     }

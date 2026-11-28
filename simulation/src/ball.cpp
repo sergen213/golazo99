@@ -485,14 +485,14 @@ void groundMarks(BallState& b) {
     b.bounceAt[b.bounceCount++] = static_cast<std::int16_t>(b.step);
 }
 
-// Jolt contact at step fraction c.t: impulse response, the rest of the step along the new velocity, and the
-// exe's bookkeeping for the surface (bounce 0x40 + landing, post 0x1000 / bar 0x2000 + stamp 8 + event, fun wall
-// 0x8000, stand wall stamp 7). Materials: the surface's restitution with friction 1 - bounceRetain (the exe's
-// horizontal retain) on the ground, the exe's halving on the woodwork, its 0.6 / 0.75 on the walls.
-void joltResolve(World& w, BallEntry& e, const JoltContact& c) {
+// Jolt contact at fraction c.t of the stretch from -> b.tpos, with `left` of the step (16.16) still to go at `from`:
+// impulse response, the rest of the step along the new velocity, and the exe's bookkeeping for the surface (bounce
+// 0x40 + landing, post 0x1000 / bar 0x2000 + stamp 8 + event, fun wall 0x8000, stand wall stamp 7). Materials: the
+// surface's restitution with friction 1 - bounceRetain (the exe's horizontal retain) on the ground, the exe's
+// halving on the woodwork, its 0.6 / 0.75 on the walls. Returns the contact point; `left` becomes what is left there.
+Vec3 joltResolve(World& w, BallEntry& e, const Vec3& from, Fixed& left, const JoltContact& c) {
     BallState& b = w.ball;
-    Vec3 p{b.tprev.x + fx(c.t, b.tpos.x - b.tprev.x), b.tprev.y + fx(c.t, b.tpos.y - b.tprev.y),
-           b.tprev.z + fx(c.t, b.tpos.z - b.tprev.z)};
+    Vec3 p{from.x + fx(c.t, b.tpos.x - from.x), from.y + fx(c.t, b.tpos.y - from.y), from.z + fx(c.t, b.tpos.z - from.z)};
     switch (c.surface) {
     case JoltSurface::Ground: p.y = 0; BallJolt_respond(b, c.n, b.restitution, 0x10000 - b.bounceRetain); break;
     case JoltSurface::Post:
@@ -500,13 +500,13 @@ void joltResolve(World& w, BallEntry& e, const JoltContact& c) {
     case JoltSurface::StadiumWall: BallJolt_respond(b, c.n, 0x9999, 0x4000); break;
     case JoltSurface::FunWall: BallJolt_respond(b, c.n, 0xc000, 0x2000); break;
     }
-    const Fixed rest = 0x10000 - c.t;
-    b.tpos = {p.x + fx(rest, b.tvel.x), p.y + fx(rest, b.tvel.y), p.z + fx(rest, b.tvel.z)};
+    left = fx(left, 0x10000 - c.t);
+    b.tpos = {p.x + fx(left, b.tvel.x), p.y + fx(left, b.tvel.y), p.z + fx(left, b.tvel.z)};
     switch (c.surface) {
     case JoltSurface::Ground:
-        e.flags |= 0x40;
         if (b.tvel.y < 0xc000) b.tvel.y = 0, b.tpos.y = 0;
-        groundMarks(b);
+        if (!(e.flags & 0x40)) groundMarks(b); // one entry in the bounce list per frame
+        e.flags |= 0x40;
         break;
     case JoltSurface::Post: woodwork(w, e, 0x1000, EventType::PostHit); break;
     case JoltSurface::Bar: woodwork(w, e, 0x2000, EventType::BarHit); break;
@@ -517,9 +517,9 @@ void joltResolve(World& w, BallEntry& e, const JoltContact& c) {
             for (Fixed* v : {&b.tvel.x, &b.tvel.z}) *v = *v < -0x50000 ? -0x50000 : (*v > 0x50000 ? 0x50000 : *v);
         break;
     }
-    if (b.tpos.y < 0) b.tpos.y = 0;
     b.tspin = b.tomega.y / kSpinToOmega; // contacts change the curve the air model applies
     absPos(b);
+    return p;
 }
 
 void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
@@ -529,7 +529,7 @@ void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
     Fixed best = 0x10001;
     const bool jolt = w.opt.ballPhysics == BallPhysics::Jolt;
     JoltContact jc;
-    const bool jhit = jolt && BallJolt_sweep(w, &jc); // nets below still win when they come first
+    const bool jhit = jolt && BallJolt_sweep(w, b.tprev, &jc); // nets below still win when they come first
     if (jhit) best = jc.t;
     heightMarker(b, e, 0x8e0000, 0x400, b.cross142Count, b.cross142At, b.cross142Pos, b.cross142Frame);
     heightMarker(b, e, 0x550000, 0x800, b.cross85Count, b.cross85At, b.cross85Pos, b.cross85Frame);
@@ -600,9 +600,14 @@ void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
         b.absX = iabs(b.tpos.x);
         b.absZ = iabs(b.tpos.z);
     } else if (jhit) {
-        joltResolve(w, e, jc);
+        // Each contact sends the ball on along its new velocity for what is left of the step, where it may meet the
+        // next surface (off the bar's underside onto the line, post to post, the ground at a post's foot).
+        Fixed left = 0x10000;
+        Vec3 at = joltResolve(w, e, b.tprev, left, jc);
+        for (int i = 1; i < kJoltContacts && left > 0 && BallJolt_sweep(w, at, &jc); ++i) at = joltResolve(w, e, at, left, jc);
     }
-    if (jolt && b.tpos.y < 0) joltResolve(w, e, {0x10000, {0, kOne, 0}, JoltSurface::Ground}); // after a net hit
+    // Below the ground still (after a net hit, or the last of the contacts above sent it there): it bounces where it is.
+    if (Fixed left = 0; jolt && b.tpos.y < 0) joltResolve(w, e, Vec3(b.tpos), left, {0, {0, kOne, 0}, JoltSurface::Ground});
     if (sh(g.hl + g.r) < b.absZ || sh(g.hw + g.r) < b.absX) { // out of the pitch
         stampOnce(b, 5);
         e.flags |= 0x10;

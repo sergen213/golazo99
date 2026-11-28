@@ -3,6 +3,7 @@
 
 #include "f99/physics/jolt.hpp"
 
+#include <Jolt/Geometry/ClosestPoint.h>
 #include <Jolt/Physics/Body/BodyCreationSettings.h>
 #include <Jolt/Physics/Body/BodyLock.h>
 #include <Jolt/Physics/Collision/CastResult.h>
@@ -14,6 +15,8 @@
 #include <Jolt/Physics/SoftBody/SoftBodyCreationSettings.h>
 #include <Jolt/Physics/SoftBody/SoftBodyMotionProperties.h>
 #include <Jolt/Physics/SoftBody/SoftBodySharedSettings.h>
+
+#include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
 #include <cmath>
@@ -37,7 +40,7 @@ public:
 #endif
 };
 
-bool moves(JPH::ObjectLayer l) { return l == layers::kMoving || l == layers::kBall; }
+bool moves(JPH::ObjectLayer l) { return l == layers::kMoving || l == layers::kBall || l == layers::kLegs || l == layers::kFlag; }
 
 class ObjectVsBroadPhase final : public JPH::ObjectVsBroadPhaseLayerFilter {
 public:
@@ -47,13 +50,20 @@ public:
 class ObjectPairs final : public JPH::ObjectLayerPairFilter {
 public:
     bool ShouldCollide(JPH::ObjectLayer a, JPH::ObjectLayer b) const override {
-        if ((a == layers::kBall && b == layers::kGround) || (b == layers::kBall && a == layers::kGround)) return false;
-        return moves(a) || moves(b);
+        const auto skips = [](JPH::ObjectLayer l, JPH::ObjectLayer o) {
+            return (l == layers::kBall && (o == layers::kGround || o == layers::kLegs)) ||
+                   (l == layers::kFlag && (o == layers::kGround || o == layers::kStatic || o == layers::kFlag));
+        };
+        return !skips(a, b) && !skips(b, a) && (moves(a) || moves(b));
     }
 };
 
 constexpr float kStep = 1.0f / 60.0f;
-constexpr float kParkY = -6000; // scene units: hidden capsules wait well below the ground box
+constexpr float kParkY = -6000; // scene units: hidden limbs wait well below the ground box
+
+// Capsule radius per Limb (scene units): the top model's girth, the thin ones a little fatter (cloth collides per
+// vertex, 12 units apart).
+constexpr std::array<float, std::size_t(Limb::Count)> kLimbRadius = {8, 9.5f, 9, 4, 3.5f, 4, 3.5f, 6.5f, 4.5f, 3, 6.5f, 4.5f, 3};
 
 JPH::Quat toJolt(const glm::quat& q) { return JPH::Quat(q.x, q.y, q.z, q.w); }
 glm::quat fromJolt(JPH::QuatArg q) { return glm::quat(q.GetW(), q.GetX(), q.GetY(), q.GetZ()); }
@@ -189,29 +199,11 @@ void PhysicsWorld::substep() {
     const float t = clock_;
     const float gust = 0.8f + 0.25f * std::sin(0.9f * t) + 0.12f * std::sin(2.7f * t + 1.0f);
     const glm::vec3 air = glm::vec3(glm::angleAxis(0.3f * std::sin(0.37f * t), glm::vec3(0, 1, 0)) * wind_) * gust;
-    // Ball impacts: the simulation stops its ball at the net surface, so a shot's momentum would never reach the
-    // cloth; vertices within reach get the ball's velocity component pushing them away (falling off with distance).
-    JPH::BodyInterface& bi = system_.GetBodyInterface();
-    const JPH::Vec3 ballPos = bi.GetCenterOfMassPosition(ball_), ballVel = bi.GetLinearVelocity(ball_);
-    constexpr float kReach = 30 * kMetresPerUnit;
     for (const Cloth& c : cloths_) {
-        const bool blow = c.wind > 0 && glm::dot(air, air) > 0;
-        if (!blow && ballVel.LengthSq() < 1) continue;
+        if (c.wind <= 0) continue;
         JPH::BodyLockWrite lock(system_.GetBodyLockInterface(), c.body);
         if (!lock.Succeeded()) continue;
         auto& v = static_cast<JPH::SoftBodyMotionProperties*>(lock.GetBody().GetMotionProperties())->GetVertices();
-        const JPH::Vec3 ball = JPH::Vec3(lock.GetBody().GetCenterOfMassTransform().InversedRotationTranslation() * ballPos);
-        if (ballVel.LengthSq() >= 1)
-            for (JPH::SoftBodyVertex& x : v) {
-                const JPH::Vec3 d = x.mPosition - ball;
-                const float len = d.Length();
-                if (x.mInvMass == 0 || len >= kReach || len < 1e-6f) continue;
-                const JPH::Vec3 dir = d / len;
-                const float push = (ballVel - x.mVelocity).Dot(dir);
-                const float w = (1 - len / kReach) * (1 - len / kReach);
-                if (push > 0) x.mVelocity += dir * (push * w * 0.6f);
-            }
-        if (!blow) continue;
         for (std::size_t f = 0; f + 2 < c.rest.tris.size(); f += 3) {
             JPH::SoftBodyVertex& a = v[c.rest.tris[f]];
             JPH::SoftBodyVertex& b = v[c.rest.tris[f + 1]];
@@ -227,7 +219,141 @@ void PhysicsWorld::substep() {
         }
     }
     system_.Update(kStep, 1, temp_.get(), jobs_.get());
+    pushCloth();
+    carryFlags();
     clock_ += kStep;
+}
+
+void PhysicsWorld::pushCloth() {
+    // Jolt collides a cloth's vertices only, and they are 12..24 units apart: the ball and every limb would slip
+    // through between them. So after the step each is a sphere (a limb a row of them) swept along its substep path
+    // that moves the faces it touches out of its way and hands them its velocity: the cloth rides ahead of whatever
+    // flies or falls into it, however fast, and is never left behind it.
+    JPH::BodyInterface& bi = system_.GetBodyInterface();
+    constexpr float kNear = 150 * kMetresPerUnit; // a player this far from a cloth's bounds cannot reach it
+    constexpr float kGive = 70 * kMetresPerUnit;  // further than this from its rest place a face lets go: the body passes
+    constexpr float kFace = 36 * kMetresPerUnit;  // longer than any cloth edge plus the largest sphere's radius
+    pushers_.clear(), pushEnd_.clear();
+    const auto add = [&](JPH::Vec3Arg at, JPH::Vec3Arg velocity, float radius) { pushers_.push_back({at - velocity * kStep, at, velocity, radius}); };
+    // The simulation stops its ball dead at the net surface, so the shot's momentum would never reach the cloth. A
+    // second sphere carries it: critically sprung to the ball, it flies with it and runs on past where the ball
+    // stops, 0.029 s of the ball's speed (45 units for a 25 m/s shot), then comes back to it.
+    constexpr float kCarry = 12.75f; // rad/s
+    const JPH::Vec3 ballPos = bi.GetCenterOfMassPosition(ball_), ballVel = bi.GetLinearVelocity(ball_);
+    carryVel_ += (kCarry * kCarry * (ballPos - carry_) - 2 * kCarry * (carryVel_ - ballVel)) * kStep;
+    carry_ += carryVel_ * kStep;
+    add(carry_, carryVel_, kBallRadius * kMetresPerUnit);
+    add(ballPos, ballVel, kBallRadius * kMetresPerUnit);
+    pushEnd_.push_back(pushers_.size());
+    for (std::size_t p = 0; p < players_.size(); ++p) {
+        if (!playerShown_[p]) continue;
+        const JPH::Vec3 hips = bi.GetCenterOfMassPosition(players_[p][std::size_t(Limb::Hips)].id);
+        if (std::ranges::none_of(cloths_, [&](const Cloth& c) { return bi.GetTransformedShape(c.body).GetWorldSpaceBounds().GetSqDistanceTo(hips) < kNear * kNear; })) continue;
+        for (std::size_t l = 0; l < players_[p].size(); ++l) {
+            const LimbBody& b = players_[p][l];
+            const float radius = kLimbRadius[l] * kMetresPerUnit;
+            const JPH::Vec3 centre = bi.GetCenterOfMassPosition(b.id), half = bi.GetRotation(b.id).RotateAxisY() * b.half;
+            const JPH::Vec3 linear = bi.GetLinearVelocity(b.id), angular = bi.GetAngularVelocity(b.id);
+            const int n = int(std::ceil(2 * b.half / radius)); // spheres a radius apart along the axis
+            for (int i = 0; i <= n; ++i) {
+                const JPH::Vec3 on = half * (2 * float(i) / float(n) - 1);
+                add(centre + on, linear + angular.Cross(on), radius);
+            }
+        }
+        pushEnd_.push_back(pushers_.size());
+    }
+    // Taut edges would hold the cloth back from that sphere (a 45-unit pocket stretches them 15 %), so while it is
+    // away from the ball the edges within kPocket of it are up to 20 times as compliant and the vertices there lose
+    // their own speed (they follow the sphere instead of flying on past it).
+    constexpr float kPocket = 80 * kMetresPerUnit;
+    const float ease = 1 + 19 * std::min((carry_ - ballPos).Length() / (10 * kMetresPerUnit), 1.0f);
+    for (Cloth& c : cloths_) {
+        JPH::BodyLockWrite lock(system_.GetBodyLockInterface(), c.body);
+        if (!lock.Succeeded()) continue;
+        const JPH::AABox bounds = lock.GetBody().GetWorldSpaceBounds();
+        const JPH::Vec3 origin = JPH::Vec3(lock.GetBody().GetCenterOfMassPosition()); // cloth bodies never turn
+        auto& v = static_cast<JPH::SoftBodyMotionProperties*>(lock.GetBody().GetMotionProperties())->GetVertices();
+        if (const bool soft = ease > 1 && bounds.GetSqDistanceTo(carry_) < kPocket * kPocket; soft || c.soft) {
+            c.soft = soft;
+            if (soft)
+                for (JPH::SoftBodyVertex& x : v)
+                    if ((x.mPosition + origin - carry_).LengthSq() < kPocket * kPocket) x.mVelocity *= 0.8f;
+            for (std::size_t e = 0; e < c.compliance.size(); ++e) {
+                auto& edge = c.edges->mEdgeConstraints[e];
+                edge.mCompliance = c.compliance[e] * (soft && (v[edge.mVertex[0]].mPosition + origin - carry_).LengthSq() < kPocket * kPocket ? ease : 1.0f);
+            }
+        }
+        bool pushed = false;
+        const auto push = [&](const Pusher& p) {
+            const int steps = std::clamp(int(std::ceil((p.to - p.from).Length() / (0.5f * p.radius))), 1, 16); // never over the cloth in one go
+            for (int s = 1; s <= steps; ++s) {
+                const JPH::Vec3 centre = p.from + (p.to - p.from) * (float(s) / float(steps)) - origin;
+                for (const std::size_t f : pushFaces_) {
+                    const std::uint32_t index[3] = {c.rest.tris[f], c.rest.tris[f + 1], c.rest.tris[f + 2]};
+                    const JPH::Vec3 a = v[index[0]].mPosition - centre, b = v[index[1]].mPosition - centre, d = v[index[2]].mPosition - centre;
+                    if (a.LengthSq() > JPH::Square(p.radius + kFace)) continue;
+                    std::uint32_t set;
+                    const JPH::Vec3 nearest = JPH::ClosestPoint::GetClosestPointOnTriangle(a, b, d, set);
+                    const float distance = nearest.Length();
+                    if (distance >= p.radius || distance < 1e-6f) continue;
+                    float w[3];
+                    JPH::ClosestPoint::GetBaryCentricCoordinates(a - nearest, b - nearest, d - nearest, w[0], w[1], w[2]);
+                    float free = 0; // of the face's hold on the point, the part its unpinned corners have
+                    for (int k = 0; k < 3; ++k) free += v[index[k]].mInvMass > 0 ? w[k] * w[k] : 0;
+                    if (free < 1e-6f) continue;
+                    const JPH::Vec3 out = nearest / distance;
+                    JPH::Vec3 moved[3];
+                    bool held = true;
+                    for (int k = 0; k < 3; ++k) {
+                        moved[k] = v[index[k]].mPosition + out * ((p.radius - distance) * w[k] / free);
+                        held = held && (moved[k] + origin - presentation::toJolt(c.rest.pos[index[k]])).LengthSq() < kGive * kGive;
+                    }
+                    if (!held) continue;
+                    pushed = true;
+                    for (int k = 0; k < 3; ++k) {
+                        JPH::SoftBodyVertex& x = v[index[k]];
+                        if (x.mInvMass == 0 || w[k] <= 0) continue;
+                        x.mPosition = moved[k];
+                        if (const float speed = (p.velocity - x.mVelocity).Dot(out); speed > 0) x.mVelocity += out * (speed * std::min(w[k] / free, 1.0f));
+                    }
+                }
+            }
+        };
+        for (std::size_t g = 0, first = 0; g < pushEnd_.size(); first = pushEnd_[g++]) {
+            JPH::AABox reach;
+            for (std::size_t i = first; i < pushEnd_[g]; ++i) reach.Encapsulate(pushers_[i].from), reach.Encapsulate(pushers_[i].to);
+            reach.ExpandBy(JPH::Vec3::sReplicate(kFace));
+            if (!bounds.Overlaps(reach)) continue;
+            reach.Translate(-origin);
+            pushFaces_.clear(); // the faces with their first corner in the group's reach: few or none for most groups
+            for (std::size_t f = 0; f + 2 < c.rest.tris.size(); f += 3)
+                if (reach.Contains(v[c.rest.tris[f]].mPosition)) pushFaces_.push_back(f);
+            if (!pushFaces_.empty()) std::for_each(pushers_.begin() + std::ptrdiff_t(first), pushers_.begin() + std::ptrdiff_t(pushEnd_[g]), push);
+        }
+        // A net that was pushed swings for seconds on its own damping; for two seconds after the last push it gets five
+        // times as much.
+        if (c.stirred = pushed ? 2.0f : std::max(c.stirred - kStep, 0.0f); pushed || c.stirred > 0 || lock.GetBody().GetMotionProperties()->GetLinearDamping() != c.damping)
+            lock.GetBody().GetMotionProperties()->SetLinearDamping(c.stirred > 0 ? 5 * c.damping : c.damping);
+    }
+}
+
+void PhysicsWorld::carryFlags() {
+    for (const Pole& p : poles_) {
+        const glm::mat4 lean = flagPole(std::size_t(&p - poles_.data()));
+        const Cloth& c = cloths_[p.cloth];
+        JPH::BodyLockWrite lock(system_.GetBodyLockInterface(), c.body);
+        if (!lock.Succeeded()) continue;
+        const JPH::RMat44 inv = lock.GetBody().GetCenterOfMassTransform().InversedRotationTranslation();
+        auto& v = static_cast<JPH::SoftBodyMotionProperties*>(lock.GetBody().GetMotionProperties())->GetVertices();
+        for (std::size_t i = 0; i < v.size(); ++i)
+            if (c.rest.pinned[i]) v[i].mPosition = v[i].mPreviousPosition = inv * presentation::toJolt(glm::vec3(lean * glm::vec4(c.rest.pos[i], 1)));
+    }
+}
+
+glm::mat4 PhysicsWorld::flagPole(std::size_t flag) const {
+    // About the foot exactly: the joint gives a few units under a hard knock, the drawn pole stays planted.
+    const Pole& p = poles_[flag];
+    return glm::translate(glm::mat4(1.0f), p.foot) * glm::mat4_cast(fromJolt(system_.GetBodyInterface().GetRotation(p.body))) * glm::translate(glm::mat4(1.0f), -p.foot);
 }
 
 void PhysicsWorld::step(float seconds) {
@@ -253,13 +379,24 @@ void PhysicsWorld::reset(int settleSteps) {
             v[i].mPosition = v[i].mPreviousPosition = p;
             v[i].mVelocity = JPH::Vec3::sZero();
         }
+        for (std::size_t e = 0; e < c.compliance.size(); ++e) c.edges->mEdgeConstraints[e].mCompliance = c.compliance[e];
+        lock.GetBody().GetMotionProperties()->SetLinearDamping(c.damping);
+        c.soft = false, c.stirred = 0;
+    }
+    for (const Pole& p : poles_) { // upright and asleep: only a knock wakes it
+        bi.SetPositionAndRotation(p.body, p.rest, JPH::Quat::sIdentity(), JPH::EActivation::DontActivate);
+        bi.SetLinearAndAngularVelocity(p.body, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        bi.DeactivateBody(p.body);
+        p.spring->ResetWarmStart();
     }
     bi.SetLinearAndAngularVelocity(ball_, JPH::Vec3::sZero(), JPH::Vec3::sZero());
     bi.SetRotation(ball_, JPH::Quat::sIdentity(), JPH::EActivation::Activate);
     heldRel_ = glm::quat(1, 0, 0, 0), ballHeld_ = false, ballVel_ = JPH::Vec3::sZero();
+    carry_ = bi.GetCenterOfMassPosition(ball_), carryVel_ = JPH::Vec3::sZero();
     bi.SetMotionType(ball_, JPH::EMotionType::Dynamic, JPH::EActivation::Activate);
-    for (const JPH::BodyID& p : players_)
-        if (!p.IsInvalid()) bi.SetLinearAndAngularVelocity(p, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+    for (const auto& limbs : players_)
+        for (const LimbBody& l : limbs)
+            if (!l.id.IsInvalid()) bi.SetLinearAndAngularVelocity(l.id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
     accumulator_ = 0;
     for (int i = 0; i < settleSteps; ++i) {
         bi.SetLinearAndAngularVelocity(ball_, JPH::Vec3::sZero(), JPH::Vec3::sZero()); // nothing pushes the ball while settling
@@ -322,7 +459,7 @@ struct ClothParams {
 } // namespace
 
 static std::size_t addClothBody(JPH::PhysicsSystem& sys, std::vector<PhysicsWorld::Cloth>& out, ClothMesh mesh, glm::vec3 origin, const ClothParams& p,
-                                float wind) {
+                                float wind, JPH::ObjectLayer layer) {
     JPH::Ref<JPH::SoftBodySharedSettings> s = new JPH::SoftBodySharedSettings;
     for (std::size_t i = 0; i < mesh.pos.size(); ++i) {
         const JPH::Vec3 q = presentation::toJolt(mesh.pos[i] - origin);
@@ -339,7 +476,7 @@ static std::size_t addClothBody(JPH::PhysicsSystem& sys, std::vector<PhysicsWorl
         e.mRestLength *= 1 + (p.slack - 1) * up * up;
     }
     s->Optimize();
-    JPH::SoftBodyCreationSettings cs(s, presentation::toJolt(origin), JPH::Quat::sIdentity(), layers::kMoving);
+    JPH::SoftBodyCreationSettings cs(s, presentation::toJolt(origin), JPH::Quat::sIdentity(), layer);
     cs.mUserData = std::uint64_t(p.surface);
     cs.mUpdatePosition = false; // attached to the static frame
     cs.mAllowSleeping = false;  // wind keeps it moving
@@ -354,6 +491,8 @@ static std::size_t addClothBody(JPH::PhysicsSystem& sys, std::vector<PhysicsWorl
     c.pos = c.rest.pos;
     c.normal.assign(c.pos.size(), glm::vec3(0, 1, 0));
     c.wind = wind;
+    c.edges = s, c.damping = p.damping;
+    for (const auto& e : s->mEdgeConstraints) c.compliance.push_back(e.mCompliance);
     out.push_back(std::move(c));
     return out.size() - 1;
 }
@@ -369,18 +508,42 @@ std::size_t PhysicsWorld::addGoal(const NetShape& s, const glm::mat4& xf) {
               rot * JPH::Quat::sRotation(JPH::Vec3::sAxisZ(), 0.5f * JPH::JPH_PI), Surface::Crossbar);
     ClothMesh m = goalNetMesh(s);
     for (glm::vec3& p : m.pos) p = at(p);
-    return addClothBody(system_, cloths_, std::move(m), glm::vec3(xf[3]), {0.006f, 1e-2f, 0.05f, 1.03f, 0.4f, Surface::Net}, 0.3f);
+    return addClothBody(system_, cloths_, std::move(m), glm::vec3(xf[3]), {0.006f, 1e-2f, 0.05f, 1.03f, 0.4f, Surface::Net}, 0.3f, layers::kMoving);
 }
 
 std::size_t PhysicsWorld::addCornerFlag(const FlagShape& s, glm::vec3 base) {
-    addStatic(new JPH::CylinderShape(s.poleHeight / 2 * kMetresPerUnit, s.poleRadius * kMetresPerUnit), base + glm::vec3(s.poleX, s.poleHeight / 2, 0),
-              JPH::Quat::sIdentity(), Surface::FlagPole);
+    // A plastic pole on a sprung foot: free to lean 70 degrees any way, a swing motor holding it upright at 3 Hz with
+    // damping 0.5 (set as 6 Hz / 1.0: Jolt tunes the motor to the capsule's inertia about its centre, a quarter of
+    // that about the foot), so a knock swings it over and it is back at rest within a second. Weightless in the
+    // world's gravity (the spring's rest is exactly upright) and asleep until something touches it.
+    const glm::vec3 foot = base + glm::vec3(s.poleX, 0, 0);
+    JPH::BodyCreationSettings b(new JPH::CapsuleShape((s.poleHeight / 2 - s.poleRadius) * kMetresPerUnit, s.poleRadius * kMetresPerUnit),
+                                presentation::toJolt(foot + glm::vec3(0, s.poleHeight / 2, 0)), JPH::Quat::sIdentity(), JPH::EMotionType::Dynamic, layers::kFlag);
+    b.mUserData = std::uint64_t(Surface::FlagPole);
+    b.mGravityFactor = 0;
+    b.mOverrideMassProperties = JPH::EOverrideMassProperties::CalculateInertia;
+    b.mMassPropertiesOverride.mMass = 0.3f;
+    JPH::Body* pole = system_.GetBodyInterface().CreateBody(b);
+    system_.GetBodyInterface().AddBody(pole->GetID(), JPH::EActivation::DontActivate);
+    JPH::SwingTwistConstraintSettings j;
+    j.mPosition1 = j.mPosition2 = presentation::toJolt(foot);
+    j.mTwistAxis1 = j.mTwistAxis2 = JPH::Vec3::sAxisY();
+    j.mPlaneAxis1 = j.mPlaneAxis2 = JPH::Vec3::sAxisX();
+    j.mNormalHalfConeAngle = j.mPlaneHalfConeAngle = 1.2f;
+    j.mSwingMotorSettings = JPH::MotorSettings(6.0f, 1.0f);
+    j.mNumVelocityStepsOverride = 20, j.mNumPositionStepsOverride = 10; // a limb pushing the pole must not drag its foot along
+    JPH::Ref<JPH::SwingTwistConstraint> spring = static_cast<JPH::SwingTwistConstraint*>(j.Create(JPH::Body::sFixedToWorld, *pole));
+    spring->SetSwingMotorState(JPH::EMotorState::Position);
+    spring->SetTargetOrientationCS(JPH::Quat::sIdentity());
+    system_.AddConstraint(spring);
     ClothMesh m = flagMesh(s);
     for (glm::vec3& p : m.pos) p += base;
-    return addClothBody(system_, cloths_, std::move(m), base, {0.003f, 1e-6f, 2e-3f, 1.0f, 0.2f, Surface::Flag}, 1.0f);
+    const std::size_t cloth = addClothBody(system_, cloths_, std::move(m), base, {0.003f, 1e-6f, 2e-3f, 1.0f, 0.2f, Surface::Flag}, 1.0f, layers::kFlag);
+    poles_.push_back({pole->GetID(), spring, pole->GetCenterOfMassPosition(), foot, cloth});
+    return cloth;
 }
 
-void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float dt, bool snap) {
+void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float dt, bool snap, const glm::vec3* spin) {
     JPH::BodyInterface& bi = system_.GetBodyInterface();
     const JPH::Vec3 target = presentation::toJolt(centre);
     const JPH::Quat rot = bi.GetRotation(ball_);
@@ -398,6 +561,7 @@ void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float
             bi.SetPositionAndRotation(ball_, target, want, JPH::EActivation::Activate);
             bi.SetLinearVelocity(ball_, JPH::Vec3::sZero());
             ballVel_ = JPH::Vec3::sZero();
+            carry_ = target, carryVel_ = JPH::Vec3::sZero();
             if (held) bi.SetAngularVelocity(ball_, JPH::Vec3::sZero());
         }
         return;
@@ -413,10 +577,15 @@ void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float
     const float speed = v.Length(), was = ballVel_.Length();
     const bool struck = speed >= 1 && dv.Length() > 3 && (was < 1 || v.Dot(ballVel_) < 0.94f * speed * was); // turned > 20 degrees
     ballVel_ = v;
+    constexpr float kStrikeSpin = 50; // rad/s
+    const bool grounded = centre.y <= kBallRadius + 1.5f;
+    if (spin) { // the simulation's own: roll, skid, backspin, curl, what a post left of it
+        const JPH::Vec3 w(spin->x, spin->y, spin->z);
+        return bi.SetAngularVelocity(ball_, !grounded && w.Length() > kStrikeSpin ? w.Normalized() * kStrikeSpin : w);
+    }
     // On the ground the turf grips the ball: roll without slipping (w = up x v / r). In the air it keeps its spin.
     const JPH::Vec3 roll = JPH::Vec3(v.GetZ(), 0, -v.GetX()) / (kBallRadius * kMetresPerUnit);
-    constexpr float kStrikeSpin = 50; // rad/s
-    if (centre.y <= kBallRadius + 1.5f) bi.SetAngularVelocity(ball_, roll);
+    if (grounded) bi.SetAngularVelocity(ball_, roll);
     else if (struck) bi.SetAngularVelocity(ball_, roll.Length() > kStrikeSpin ? roll.Normalized() * kStrikeSpin : roll);
 }
 
@@ -427,27 +596,43 @@ glm::vec3 PhysicsWorld::ballAngularVelocity() const {
     return {w.GetX(), w.GetY(), w.GetZ()};
 }
 
-void PhysicsWorld::trackPlayer(std::size_t slot, glm::vec3 feet, bool visible, float dt, bool snap) {
-    // Upper body only (35..95 units): a dribbled ball at the feet never touches it, chests and heads do.
-    constexpr float kRadius = 9, kHalf = 21, kCentre = 65;
+void PhysicsWorld::trackPlayer(std::size_t slot, const PlayerPose* pose, float dt, bool snap) {
     JPH::BodyInterface& bi = system_.GetBodyInterface();
-    JPH::BodyID& id = players_[slot];
-    const JPH::Vec3 target = presentation::toJolt(visible ? feet + glm::vec3(0, kCentre, 0) : glm::vec3(feet.x, kParkY, feet.z));
-    if (id.IsInvalid()) {
-        JPH::BodyCreationSettings s(new JPH::CapsuleShape(kHalf * kMetresPerUnit, kRadius * kMetresPerUnit), target, JPH::Quat::sIdentity(),
-                                    JPH::EMotionType::Kinematic, layers::kMoving);
-        s.mUserData = std::uint64_t(Surface::Player);
-        s.mAllowSleeping = false;
-        id = bi.CreateAndAddBody(s, JPH::EActivation::Activate);
-        playerShown_[slot] = visible;
+    auto& ids = players_[slot];
+    const bool shown = std::exchange(playerShown_[slot], pose != nullptr);
+    if (!pose) {
+        if (shown)
+            for (const LimbBody& l : ids) {
+                bi.SetPosition(l.id, presentation::toJolt({0, kParkY, 0}), JPH::EActivation::Activate);
+                bi.SetLinearAndAngularVelocity(l.id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+            }
         return;
     }
-    const bool jump = snap || visible != playerShown_[slot] || (bi.GetPosition(id) - target).Length() > 100 * kMetresPerUnit;
-    playerShown_[slot] = visible;
-    if (jump || !visible) {
-        bi.SetPosition(id, target, JPH::EActivation::Activate);
-        bi.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
-    } else if (dt > 0) bi.MoveKinematic(id, target, JPH::Quat::sIdentity(), dt);
+    const auto centre = [&](Limb l) { return presentation::toJolt(((*pose)[std::size_t(l)].a + (*pose)[std::size_t(l)].b) * 0.5f); };
+    const bool jump = snap || !shown || (bi.GetPosition(ids[std::size_t(Limb::Hips)].id) - centre(Limb::Hips)).Length() > 100 * kMetresPerUnit;
+    for (std::size_t l = 0; l < ids.size(); ++l) {
+        const JPH::Vec3 axis = presentation::toJolt((*pose)[l].b - (*pose)[l].a), at = centre(Limb(l));
+        const float len = axis.Length();
+        JPH::BodyID& id = ids[l].id;
+        if (!shown) { // showing up: the capsule takes this player's limb length (body scale, the referee's build)
+            ids[l].half = std::max(0.5f * len, 1e-3f);
+            const JPH::RefConst<JPH::Shape> shape = new JPH::CapsuleShape(ids[l].half, kLimbRadius[l] * kMetresPerUnit);
+            if (id.IsInvalid()) {
+                JPH::BodyCreationSettings s(shape, at, JPH::Quat::sIdentity(), JPH::EMotionType::Kinematic, Limb(l) >= Limb::LThigh ? layers::kLegs : layers::kMoving);
+                s.mUserData = std::uint64_t(Surface::Player);
+                s.mAllowSleeping = false;
+                id = bi.CreateAndAddBody(s, JPH::EActivation::Activate);
+            } else bi.SetShape(id, shape, false, JPH::EActivation::Activate);
+        }
+        // The capsule's axis turns onto the limb by the shortest arc from where it points: no spin about itself, no
+        // flip at any pose (a kinematic body's contacts drag cloth and ball along its surface velocity).
+        const JPH::Quat was = bi.GetRotation(id);
+        const JPH::Quat rot = len > 1e-6f ? (JPH::Quat::sFromTo(was.RotateAxisY(), axis / len) * was).Normalized() : was;
+        if (jump) {
+            bi.SetPositionAndRotation(id, at, rot, JPH::EActivation::Activate);
+            bi.SetLinearAndAngularVelocity(id, JPH::Vec3::sZero(), JPH::Vec3::sZero());
+        } else if (dt > 0) bi.MoveKinematic(id, at, rot, dt);
+    }
 }
 
 } // namespace f99::presentation
