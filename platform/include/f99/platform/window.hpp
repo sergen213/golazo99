@@ -25,6 +25,12 @@ public:
     Events poll();
 
     void toggleFullscreen();
+    // Windowed at w x h (<= 0: size unchanged), borderless desktop fullscreen, or exclusive fullscreen in the
+    // display mode closest to w x h (<= 0: the desktop mode). Throws std::runtime_error when SDL refuses.
+    enum class Mode { Windowed, Borderless, Fullscreen };
+    void setMode(Mode m, int w, int h);
+    // Distinct fullscreen mode sizes of the window's display, largest first (SDL order).
+    [[nodiscard]] std::vector<std::pair<int, int>> displayModes() const;
     [[nodiscard]] bool minimized() const;
     // Drawable size in physical pixels (differs from the logical size on high-DPI displays).
     [[nodiscard]] std::pair<std::uint32_t, std::uint32_t> pixelSize() const;
