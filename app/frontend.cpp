@@ -158,6 +158,7 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
 #include "f99/input/input.hpp"
 #include "f99/perf/perf.hpp"
 #include "match_play.hpp"
+#include "graphics.hpp"
 
 #include <SDL3/SDL_events.h>
 #include <SDL3/SDL_timer.h>
@@ -234,6 +235,8 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
     cfg.drawableSize = [&] { return window.pixelSize(); };
     auto renderer = render::createVulkanRenderer(cfg, settings);
     scene.showPointer(window.sdl());
+    GraphicsApply graphics(*renderer, window); // FOPTION's graphics pages (app/graphics.cpp)
+    scene.fe().graphics = &graphics;
     scene.game().seed = std::uint32_t(SDL_GetTicksNS()); // 0x43AA06: the exe seeds the input RNG from rdtsc
     std::unique_ptr<audio::Mixer> mixer;
     std::unique_ptr<FrontEndAudio> feAudio;
@@ -245,7 +248,19 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
     } catch (const std::exception& e) {
         log::warn("front-end audio disabled: {}", e.what());
     }
-    runFrontEndScript(scene, run.script, [](const std::string&) {});
+    // Windowed `shot:` steps: the screen is presented for 2 s first (live checks of what the script changed, e.g. the
+    // graphics pages), then written like an offscreen shot.
+    runFrontEndScript(scene, run.script, [&](const std::string& path) {
+        for (const std::uint64_t t0 = SDL_GetTicks(); SDL_GetTicks() - t0 < 2000;) {
+            SDL_PumpEvents();
+            const auto [w, h] = window.pixelSize();
+            scene.setOutputSize(w, h);
+            if (window.minimized() || !renderer->present(scene.frame(*renderer))) SDL_Delay(16);
+        }
+        render::Image img = renderer->renderOffscreen(scene.frame(*renderer), run.width, run.height);
+        writeFile(path, formats::encodePng(img.width, img.height, img.rgba));
+        log::info("wrote {} (screen {})", path, scene.fe().currentName());
+    });
     const auto config = config::load(config::defaultPath()).settings;
     input::Input input(config); // keyboard + gamepads (hot-plug events arrive in this loop too)
     std::uint64_t last = SDL_GetTicks();

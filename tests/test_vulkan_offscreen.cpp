@@ -259,6 +259,42 @@ int main() {
         CHECK(lum(at({-2.5f + 1.1f, 0, 1.0f})) + 30 < lum(at({-2.5f - 1.1f, 0, 1.0f})));
         CHECK(near(at({0, 2.7f, 0}), unlitPx[0], unlitPx[1], unlitPx[2], 1));
         CHECK(unlitPx[0] > unlitPx[1] && unlitPx[1] > unlitPx[2]);
+
+        // Settings changed between frames (the in-game graphics pages): MSAA samples, shadow map size, upscaler / FSR
+        // contexts, render scale, AO / GI / RT shadows and the presentation switch rebuild their resources at runtime;
+        // VkTest::finish requires the whole sequence to be validation-clean.
+        const ShadowLight light{glm::perspectiveRH_ZO(glm::radians(60.0f), 1.0f, 1.0f, 20.0f) * glm::lookAtRH(glm::vec3(0, 0, 10), glm::vec3(0), glm::vec3(0, 1, 0)),
+                                {0, 0, 0, 0.5f}};
+        sun.shadowMap = 0;
+        f.shadowLights = {&light, 1};
+        Frame u = s.frame();
+        u.shadowLights = {&light, 1};
+        struct Step {
+            std::uint32_t msaa, shadowMap;
+            Upscaler upscaler;
+            float scale;
+            AmbientOcclusion ao;
+            GlobalIllumination gi;
+            bool rtShadows;
+            PresentMode mode;
+        };
+        constexpr Step kSteps[] = {
+            {4, 2048, Upscaler::Taa, 1.0f, AmbientOcclusion::Gtao, GlobalIllumination::RayTraced, true, PresentMode::Enhanced},
+            {8, 1024, Upscaler::FsrQuality, 1.0f, AmbientOcclusion::Ssao, GlobalIllumination::Ambient, false, PresentMode::Enhanced},
+            {2, 4096, Upscaler::FsrPerformance, 0.5f, AmbientOcclusion::Off, GlobalIllumination::Off, true, PresentMode::Enhanced},
+            {1, 2048, Upscaler::Off, 2.0f, AmbientOcclusion::Gtao, GlobalIllumination::RayTraced, false, PresentMode::Enhanced},
+            {4, 1024, Upscaler::FsrNative, 1.5f, AmbientOcclusion::Ssao, GlobalIllumination::RayTraced, true, PresentMode::Original},
+            {8, 2048, Upscaler::Taa, 0.75f, AmbientOcclusion::Gtao, GlobalIllumination::Ambient, true, PresentMode::Enhanced},
+        };
+        for (const Step& st : kSteps) {
+            RenderSettings rs = t.r->settings();
+            rs.msaa = st.msaa > 1, rs.msaaSamples = st.msaa, rs.shadowMapSize = st.shadowMap, rs.upscaler = st.upscaler, rs.renderScale = st.scale;
+            rs.ao = st.ao, rs.gi = st.gi, rs.rtShadows = st.rtShadows, rs.mode = st.mode;
+            t.r->setSettings(rs);
+            for (int i = 0; i < 2; ++i) CHECK(t.r->renderOffscreen(f, 320, 240).width == 320);
+            CHECK(t.r->renderOffscreen(u, 320, 240).width == 320);
+        }
+        std::fprintf(stderr, "settings changes: %u validation messages\n", t.messages->load());
     }
 
     t.finish();

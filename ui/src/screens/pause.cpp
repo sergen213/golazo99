@@ -629,6 +629,8 @@ bool controls(FrontEnd& fe, const ScreenMsg& m) {
 bool options(FrontEnd& fe, const ScreenMsg& m) {
     static const ScreenHandler fo = feHandler("FOPTION");
     if (m.id == SM_PURGE) host(fe).optionsChanged();
+    // Port addition: on a graphics page IC02 only returns to the A/V rows (FOPTION's SM_BACKWARD does it).
+    if (m.id == SM_GOTO_SCREEN && m.from("IC02") && optionsGraphicsPage()) return true;
     if (m.id == SM_GOTO_SCREEN && (m.from("IC02") || m.from("IC03"))) {
         fo(fe, m);
         if (fe.hasScreen() && fe.currentName() == "PMOPTION") back(fe);

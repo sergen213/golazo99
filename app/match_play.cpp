@@ -1,4 +1,5 @@
 #include "match_play.hpp"
+#include "graphics.hpp"
 
 #include "f99/net/p2p.hpp"
 #include "replay_record.hpp"
@@ -1277,6 +1278,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     std::unique_ptr<MatchPlay> match;
     PauseHost pause(gameDir, *game, setup, opt.net);
     if (opt.net) pause.fe().setFrameDriven(true); // the in-match screens run on the session's frames
+    GraphicsApply graphics(r, window); // PMOPTION's graphics pages; settings are per machine, so none in network play
+    if (!opt.net) pause.fe().graphics = &graphics;
     std::uint32_t netKey = 0; // this machine's in-match key word (record +0 in input mode 2, 0x48135C)
     int pauseOwner = 0;       // 0x6605EA while an in-match screen is up
     MenuCursor cursor(gameDir, true); // the in-match screens' pointer (mouse.fsh)
@@ -1530,7 +1533,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         // The menu holds crowd, commentary and sfx; network games play on under it (the other machines keep playing).
         if (mixer && !opt.net && audioHeld != pause.open) mixer->pauseAll(audioHeld = pause.open);
         if (const auto [pw, ph] = window.pixelSize(); ph > 0) match->viewAspect = float(pw) / float(ph);
-        render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), opt.enhanced);
+        // The presentation may change in PMOPTION's graphics pages (the ball physics stays as the match started).
+        render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), r.settings().mode == render::PresentMode::Enhanced);
         if (pause.open || inReplay) {
             if (pauseTex) r.destroyTexture(pauseTex);
             const auto [ow, oh] = window.pixelSize();

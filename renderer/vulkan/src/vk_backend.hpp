@@ -153,9 +153,17 @@ public:
     void destroyMesh(MeshId id) override;
     void updateTexture(TextureId id, const Image& img) override;
     void setSettings(const RenderSettings& s) override {
+        if (s == settings_) return;
         stopPresenter(); // samplers / targets may be rebuilt with vkDeviceWaitIdle below
         settings_ = s;
+        historyReset_ = true; // the next lit frame drops TAA / FSR / AO / GI / exposure history
         updateSamplers();
+    }
+    void setPresentMode(bool vsync, double frameLimit) override {
+        stopPresenter(); // it owns the swapchain while generating
+        presentMode_ = vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
+        pacer_.setFps(frameLimit);
+        swapDirty_ = true;
     }
     const RenderSettings& settings() const override { return settings_; }
     bool present(const Frame& frame) override;
@@ -345,6 +353,7 @@ public:
     std::vector<const DrawItem*> order_; // recordFrame draw order, reused between frames
     std::unordered_map<VkImage, VkImageView> outViews_; // output-pass views of swapchain / readback images
     std::uint64_t litFrames_ = 0;
+    bool historyReset_ = false; // setSettings changed something: the next lit frame starts without temporal history
     // Frame generation (present()): recordFrame blits LitResult::generated (or the real frame) into genOut_ when set; the
     // upscale pass generates a frame only while it is set. The presenter thread owns the swapchain while it exists and
     // presents each frame's generated image, then its real one half a rendered-frame interval later.

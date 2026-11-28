@@ -5,10 +5,15 @@
 #include "f99/ui/frontend.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
 #include <fstream>
 #include <filesystem>
+#include <functional>
 #include <span>
+#include <tuple>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace f99::ui {
@@ -89,20 +94,212 @@ void paint(Screen& s, int tab, int r) {
     }
 }
 
+// ---- Graphics pages (port addition) -------------------------------------------------------------------------------
+// The launcher's [graphics] settings (launcher/src/pages.cpp, same values) on four extra states of the Audio/Visual tab,
+// drawn with tab 0's value buttons MH00..MH11, the labels TX01..TX12 and the arrows AR01..AR24 (all 12 rows exist in
+// FOPTION and PMOPTION); ADVD stays the selected tab. With a GraphicsHost the A/V tab gets four entry rows MH07..MH10
+// ("Graphics" / page name). Row 0 of a page cycles the pages. Changes apply and save at once (GraphicsHost::apply);
+// settings that cannot apply are disabled like the exe disables SLI2 (OM_DISABLE on the value button and its arrows).
+using GS = config::GraphicsSettings;
+constexpr int kOff = 0x679, kOn = 0x67E; // FCLG "Off" / "On" (Paint::OnOff)
+constexpr const char* kPages[4] = {"Display", "Quality", "Lighting", "Effects"};
+constexpr int kEntryRow = 7; // A/V rows 7..10 open the pages
+int g_page = -1;             // shown graphics page, -1 = the tab's own rows
+int g_pageRows = 0;
+
+struct GItem {
+    std::string label;
+    std::vector<std::string> values; // value text (onOff rows: FCLG Off / On instead)
+    bool onOff = false;
+    int cur = 0;
+    bool enabled = true;
+    std::function<void(GS&, int)> set; // empty: the page selector
+};
+
+template <class T> double num(T v) {
+    if constexpr (std::is_enum_v<T>) return double(std::to_underlying(v));
+    else return double(v);
+}
+// The option nearest to the current value is shown (values set outside the listed ones, e.g. by hand in settings.ini).
+template <class T> GItem choice(std::string label, T GS::*m, const GS& g, std::vector<std::pair<std::string, T>> opts, bool enabled) {
+    GItem it{std::move(label)};
+    double best = 1e300;
+    for (std::size_t i = 0; i < opts.size(); ++i) {
+        it.values.push_back(opts[i].first);
+        if (const double d = std::abs(num(opts[i].second) - num(g.*m)); d < best) best = d, it.cur = int(i);
+    }
+    it.enabled = enabled;
+    it.set = [m, opts = std::move(opts)](GS& s, int i) { s.*m = opts[std::size_t(i)].second; };
+    return it;
+}
+template <class T> GItem onOff(std::string label, T GS::*m, const GS& g, T off, T on, bool enabled) {
+    GItem it = choice(std::move(label), m, g, std::vector<std::pair<std::string, T>>{{"", off}, {"", on}}, enabled);
+    it.onOff = true;
+    return it;
+}
+GItem onOff(std::string label, bool GS::*m, const GS& g, bool enabled) { return onOff(std::move(label), m, g, false, true, enabled); }
+
+bool graphicsOn(FrontEnd& fe) { return fe.graphics && !fe.lockstep(); } // settings are per machine: not in network play
+
+std::vector<GItem> pageItems(int page, GraphicsHost& h) {
+    using namespace config;
+    const GS g = h.graphics();
+    const GraphicsHost::Caps caps = h.caps();
+    const bool enh = g.presentation == Presentation::Enhanced;
+    const bool fsr = g.upscaler >= Upscaler::FsrNative;
+    const bool hdr = enh && caps.hdrOutput;
+    std::vector<GItem> v;
+    v.push_back({"Graphics", {kPages, kPages + 4}, false, page});
+    switch (page) {
+    case 0: {
+        v.push_back(choice("Presentation", &GS::presentation, g, {{"Original", Presentation::Original}, {"Enhanced", Presentation::Enhanced}}, true));
+        auto modes = h.resolutions();
+        modes.insert(modes.begin(), {0, 0});
+        if (std::ranges::find(modes, std::pair{g.width, g.height}) == modes.end()) modes.emplace_back(g.width, g.height);
+        GItem res{"Resolution"};
+        for (std::size_t i = 0; i < modes.size(); ++i) {
+            res.values.push_back(modes[i].first ? std::format("{}x{}", modes[i].first, modes[i].second) : std::string("Desktop"));
+            if (modes[i] == std::pair{g.width, g.height}) res.cur = int(i);
+        }
+        res.set = [modes](GS& s, int i) { std::tie(s.width, s.height) = modes[std::size_t(i)]; };
+        v.push_back(std::move(res));
+        v.push_back(choice("Window", &GS::window, g,
+                           {{"Windowed", WindowMode::Windowed}, {"Borderless", WindowMode::Borderless}, {"Fullscreen", WindowMode::Fullscreen}}, true));
+        v.push_back(choice("Aspect Ratio", &GS::aspect, g,
+                           {{"Auto", Aspect::Auto}, {"4:3", Aspect::R4x3}, {"16:9", Aspect::R16x9}, {"16:10", Aspect::R16x10}, {"21:9", Aspect::R21x9}}, enh));
+        v.push_back(onOff("Vertical Sync", &GS::vsync, g, true));
+        v.push_back(choice<std::uint32_t>("Frame Limit", &GS::fpsLimit, g,
+                                          {{"Off", 0}, {"30 fps", 30}, {"60 fps", 60}, {"75 fps", 75}, {"120 fps", 120}, {"144 fps", 144}, {"165 fps", 165}, {"240 fps", 240}},
+                                          true));
+        v.push_back(choice<std::uint32_t>("HUD Scale", &GS::hudScale, g, {{"50%", 50}, {"75%", 75}, {"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}}, enh));
+        v.push_back(onOff("HUD in Corners", &GS::hudAnchor, g, enh));
+        v.push_back(onOff("Hi-Res Menus", &GS::uiUpscale, g, enh));
+        v.push_back(choice("Scaling", &GS::outputFilter, g,
+                           {{"Nearest", OutputFilter::Nearest}, {"Integer", OutputFilter::Integer}, {"Sharp", OutputFilter::Sharp}, {"CRT", OutputFilter::Crt}}, !enh));
+        break;
+    }
+    case 1:
+        v.push_back(choice<std::uint32_t>("Multisampling", &GS::msaa, g, {{"Off", 1}, {"2x", 2}, {"4x", 4}, {"8x", 8}}, enh));
+        v.push_back(choice("Texture Filter", &GS::filter, g,
+                           {{"Nearest", TextureFilter::Nearest}, {"Bilinear", TextureFilter::Bilinear}, {"Trilinear", TextureFilter::Linear},
+                            {"Anisotropic", TextureFilter::Anisotropic}},
+                           enh));
+        v.push_back(choice<std::uint32_t>("Anisotropy", &GS::anisotropy, g, {{"2x", 2}, {"4x", 4}, {"8x", 8}, {"16x", 16}},
+                                          enh && g.filter == TextureFilter::Anisotropic));
+        v.push_back(choice<float>("Render Scale", &GS::renderScale, g, {{"50%", 0.5f}, {"75%", 0.75f}, {"100%", 1.0f}, {"150%", 1.5f}, {"200%", 2.0f}}, enh));
+        v.push_back(onOff("FXAA", &GS::postAA, g, PostAA::Off, PostAA::Fxaa, enh));
+        v.push_back(onOff("Soft Shadows", &GS::shadows, g, enh));
+        v.push_back(choice<std::uint32_t>("Shadow Detail", &GS::shadowResolution, g, {{"1024", 1024}, {"2048", 2048}, {"4096", 4096}}, enh && g.shadows));
+        v.push_back(choice("Upscaling", &GS::upscaler, g,
+                           {{"Off", Upscaler::Off}, {"TAA", Upscaler::Taa}, {"FSR Native", Upscaler::FsrNative}, {"FSR Quality", Upscaler::FsrQuality},
+                            {"FSR Balanced", Upscaler::FsrBalanced}, {"FSR Speed", Upscaler::FsrPerformance}},
+                           enh));
+        { // CAS after TAA or FSR's RCAS: nothing to sharpen without an upscaler
+            std::vector<std::pair<std::string, float>> steps;
+            for (int p = 0; p <= 100; p += 10) steps.emplace_back(p ? std::format("{}%", p) : std::string("Off"), float(p) / 100.0f);
+            v.push_back(choice("Sharpening", &GS::sharpness, g, std::move(steps), enh && g.upscaler != Upscaler::Off));
+        }
+        v.push_back(onOff("Frame Generation", &GS::frameGeneration, g, enh && fsr));
+        break;
+    case 2: {
+        v.push_back(choice("Ambient Occlusion", &GS::ao, g, {{"Off", AmbientOcclusion::Off}, {"SSAO", AmbientOcclusion::Ssao}, {"GTAO", AmbientOcclusion::Gtao}}, enh));
+        v.push_back(onOff("Contact Shadows", &GS::contactShadows, g, enh));
+        v.push_back(onOff("Ray Traced Shadows", &GS::rtShadows, g, enh && caps.rayQuery));
+        std::vector<std::pair<std::string, GlobalIllumination>> gi{{"Off", GlobalIllumination::Off}, {"Sky Ambient", GlobalIllumination::Ambient}};
+        if (caps.rayQuery) gi.emplace_back("Ray Traced", GlobalIllumination::RayTraced); // launcher: the item is greyed out
+        v.push_back(choice("Global Illumination", &GS::gi, g, std::move(gi), enh));
+        v.push_back(onOff("Bloom", &GS::bloom, g, enh));
+        v.push_back(onOff("Auto Exposure", &GS::autoExposure, g, enh));
+        v.push_back(choice("Tone Mapping", &GS::tonemapper, g,
+                           {{"AgX", Tonemapper::Agx}, {"ACES", Tonemapper::Aces}, {"Reinhard", Tonemapper::Reinhard}, {"Off", Tonemapper::Off}}, enh));
+        v.push_back(onOff("HDR Output", &GS::hdrOutput, g, hdr));
+        v.push_back(choice<std::uint32_t>("HDR Brightness", &GS::hdrPeakNits, g,
+                                          {{"400 nits", 400}, {"600 nits", 600}, {"1000 nits", 1000}, {"1500 nits", 1500}, {"2000 nits", 2000}, {"4000 nits", 4000}},
+                                          hdr && g.hdrOutput));
+        v.push_back(choice<std::uint32_t>("HDR Paper White", &GS::hdrPaperWhiteNits, g,
+                                          {{"80 nits", 80}, {"100 nits", 100}, {"150 nits", 150}, {"200 nits", 200}, {"250 nits", 250}, {"300 nits", 300}},
+                                          hdr && g.hdrOutput));
+        break;
+    }
+    default:
+        v.push_back(onOff("Film Grain", &GS::filmGrain, g, enh));
+        v.push_back(onOff("Vignette", &GS::vignette, g, enh));
+        v.push_back(onOff("Chromatic Aberration", &GS::chromaticAberration, g, enh));
+        v.push_back(onOff("Depth of Field", &GS::depthOfField, g, enh));
+        v.push_back(onOff("Motion Blur", &GS::motionBlur, g, enh));
+    }
+    return v;
+}
+
+// Rows 0..11 of tab 0's objects back to their defaults (enabled, input mode 0) when a page or the entry rows change.
+void resetRowObjects(Screen& s) {
+    for (int r = 0; r < 12; ++r) {
+        s.enable(objName("MH", r), true);
+        if (const int o = s.find(objName("MH", r)); o >= 0) s.setInputMode(o, 0);
+        s.enable(objName("AR", 2 * r + 1), true), s.enable(objName("AR", 2 * r + 2), true);
+    }
+}
+
+void showPage(FrontEnd& fe, int page) {
+    Screen& s = fe.screen();
+    g_page = page, g_tab = 2;
+    for (int t = 0; t < 3; ++t) s.setShapeSet(kTabs[t], t == 2 ? 0 : 1);
+    for (int t = 0; t < 3; ++t)
+        for (int r = 0; r < 12; ++r) s.show(objName(kPrefix[t], r), false);
+    s.show("SLI1", false), s.show("SLI2", false);
+    resetRowObjects(s);
+    const std::vector<GItem> items = pageItems(page, *fe.graphics);
+    g_pageRows = int(items.size());
+    for (int r = 0; r < 12; ++r) {
+        const bool on = r < g_pageRows;
+        const std::string mh = objName("MH", r), left = objName("AR", 2 * r + 1), right = objName("AR", 2 * r + 2);
+        for (const std::string& o : {mh, objName("TX", r + 1), left, right}) s.show(o, on);
+        if (!on) continue;
+        const GItem& it = items[std::size_t(r)];
+        s.setText(objName("TX", r + 1), it.label);
+        if (it.onOff) s.setTextId(mh, it.cur ? kOn : kOff);
+        else s.setText(mh, it.values[std::size_t(it.cur)]);
+        s.enable(mh, it.enabled), s.enable(left, it.enabled), s.enable(right, it.enabled);
+    }
+}
+
+// One step of a page row (arrows; a click on the value button steps forward). Dimmed rows do not change.
+void graphicsStep(FrontEnd& fe, int r, int dir) {
+    std::vector<GItem> items = pageItems(g_page, *fe.graphics);
+    if (r < 0 || r >= int(items.size()) || !items[std::size_t(r)].enabled) return;
+    const GItem& it = items[std::size_t(r)];
+    const int n = int(it.values.size()), v = ((it.cur + dir) % n + n) % n;
+    if (!it.set) return showPage(fe, v);
+    GS g = fe.graphics->graphics();
+    it.set(g, v);
+    fe.graphics->apply(g);
+    showPage(fe, g_page); // values and dimming follow the change
+}
+
 // 0x4925F8: show the selected tab's rows, labels and arrows. 0x49285C then sends msg 0x62 (set shape set) to
 // MACH/GAME/ADVD (table 0x5866DC): set 0 (front, e.g. Matchfr.fsh) for the selected tab, set 1 (back) otherwise.
-void showTab(Screen& s, int tab) {
-    g_tab = tab;
+// Port addition: the A/V tab's graphics entry rows (rows 7..10, MH objects) with a GraphicsHost.
+void showTab(FrontEnd& fe, int tab) {
+    Screen& s = fe.screen();
+    g_tab = tab, g_page = -1;
+    resetRowObjects(s);
     for (int t = 0; t < 3; ++t) s.setShapeSet(kTabs[t], t == tab ? 0 : 1);
     for (int t = 0; t < 3; ++t)
         for (int r = 0; r < 12; ++r) s.show(objName(kPrefix[t], r), t == tab && r < int(kRows[t].size()));
     s.show("SLI1", tab == 2);
     s.show("SLI2", tab == 1);
+    const bool entries = tab == 2 && graphicsOn(fe);
     for (int r = 0; r < 12; ++r) {
         bool on = r < int(kRows[tab].size());
-        s.show(objName("TX", r + 1), on);
-        s.show(objName("AR", 2 * r + 1), on);
-        s.show(objName("AR", 2 * r + 2), on);
+        const bool entry = entries && r >= kEntryRow && r < kEntryRow + 4;
+        s.show(objName("TX", r + 1), on || entry);
+        s.show(objName("AR", 2 * r + 1), on || entry);
+        s.show(objName("AR", 2 * r + 2), on || entry);
+        if (entry) {
+            s.show(objName("MH", r));
+            s.setText(objName("TX", r + 1), "Graphics");
+            s.setText(objName("MH", r), kPages[r - kEntryRow]);
+        }
         if (on) {
             const Row& row = kRows[tab][std::size_t(r)];
             if (row.label) s.setTextId(objName("TX", r + 1), row.label);
@@ -110,6 +307,31 @@ void showTab(Screen& s, int tab) {
             paint(s, tab, r);
         }
     }
+}
+
+bool entryRow(FrontEnd& fe, int r) { return g_page < 0 && g_tab == 2 && graphicsOn(fe) && r >= kEntryRow && r < kEntryRow + 4; }
+
+// Port addition: SM_BUTTON_UP on the graphics rows. A click (or FEJ_BUTC) on an entry row opens its page, a click on a
+// page's value button steps it; FEJ_UP / FEJ_DOWN reach the entry rows from AH06 and never stop on a hidden row (the
+// layout links MH07 up to MH06, AH06 has no FEJ_DOWN line, page rows past the last link down to hidden buttons).
+void graphicsButtonUp(FrontEnd& fe, const ScreenMsg& m) {
+    Screen& s = fe.screen();
+    if (m.sender < 0 || m.sender >= int(s.layout().objects.size())) return;
+    const std::string& n = s.name(m.sender);
+    const int r = n.size() == 4 && n.starts_with("MH") ? std::atoi(n.c_str() + 2) : -1;
+    if (m.key == FEJ_UP || m.key == FEJ_DOWN) {
+        auto focus = [&](const std::string& o) { if (const int i = s.find(o); i >= 0) fe.setFocus(i); };
+        if (g_page >= 0 && r >= 0 && !s.visible(m.sender)) focus(objName("MH", g_pageRows - 1));
+        else if (g_page < 0 && g_tab == 2 && graphicsOn(fe)) {
+            if (m.key == FEJ_DOWN && n == "AH06" && s.inputMode(m.sender) == 0) focus(objName("MH", kEntryRow));
+            else if (r == kEntryRow - 1) focus("AH06");
+            else if (r > kEntryRow + 3) focus(objName("MH", kEntryRow + 3));
+        }
+        return;
+    }
+    if (r < 0 || !s.visible(m.sender)) return;
+    if (entryRow(fe, r) && (m.key == FEJ_MOUSEL || m.key == FEJ_BUTC)) showPage(fe, r - kEntryRow);
+    else if (g_page >= 0 && m.key == FEJ_MOUSEL && s.enabled(m.sender)) graphicsStep(fe, r, 1);
 }
 
 // 0x493088 (dir +1) / 0x493130 (dir -1).
@@ -149,11 +371,11 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
         g_work = fe.game().options;
         s.setValue("SLI2", g_work[o::RefereeStrictness]);
         s.setValue("SLI1", g_work[o::ScreenSize]);
-        showTab(s, 0);
+        showTab(fe, 0);
         return false;
     case SM_PROCESS_SELECTION: {
         for (int t = 0; t < 3; ++t)
-            if (m.from(kTabs[t])) { showTab(s, t); return true; }
+            if (m.from(kTabs[t])) { showTab(fe, t); return true; }
         if (m.from("IC05")) { // commit + save options (0x521344 case 3: Options_save, "Options Saved")
             commit(fe);
             gameplay::saveOptions(fe.game().options);
@@ -167,15 +389,21 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
         }
         if (m.senderName.size() == 4 && m.senderName.starts_with("AR")) {
             int n = std::atoi(m.senderName.c_str() + 2);
-            if (n >= 1) step(s, (n - 1) / 2, n % 2 ? -1 : 1);
+            const int r = (n - 1) / 2, dir = n % 2 ? -1 : 1;
+            if (n < 1) return true;
+            if (g_page >= 0) graphicsStep(fe, r, dir); // port addition: graphics page rows
+            else if (entryRow(fe, r)) showPage(fe, r - kEntryRow);
+            else step(s, r, dir);
         }
         return true;
     }
+    case SM_BUTTON_UP: graphicsButtonUp(fe, m); return false;
     case SM_FORWARD:
         commit(fe);
         fe.back();
         return true;
     case SM_BACKWARD: // 0x491F28: changes -> FCLG 0x9B1 "discard changes?"
+        if (g_page >= 0) { showTab(fe, 2); return true; } // port addition: a graphics page returns to the A/V rows
         if (changed(fe)) {
             g_dialog = 1;
             fe.messageBox(fe.game().data.string(0x9B1), 1);
@@ -183,7 +411,7 @@ bool options(FrontEnd& fe, const ScreenMsg& m) {
         return true;
     case SM_DIALOG_RETURN:
         if (m.param1 == 0 && g_dialog == 1) fe.back();                     // yes: drop the working copy
-        if (m.param1 == 0 && g_dialog == 2) { g_work = gameplay::OptionsBlock::defaults(); showTab(s, g_tab); } // 0x44E200
+        if (m.param1 == 0 && g_dialog == 2) { g_work = gameplay::OptionsBlock::defaults(); showTab(fe, g_tab); } // 0x44E200
         if (m.param1 == 0 && g_dialog == 3) fe.quit();
         g_dialog = 0;
         return true;
@@ -450,6 +678,8 @@ bool credits(FrontEnd& fe, const ScreenMsg& m) {
 }
 
 } // namespace
+
+bool optionsGraphicsPage() { return g_page >= 0; }
 
 void registerOptionsSaveScreens(Registry& r) {
     add(r, "CREDITS", 0x4FE7D8, credits);

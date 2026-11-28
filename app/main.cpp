@@ -2,6 +2,7 @@
 //   fifa99 --scene pitch                       window (F11 / Alt+Enter fullscreen, ESC quits)
 //   fifa99 --screenshot out.png --scene ui     offscreen render to PNG, no window
 #include "match_demo.hpp"
+#include "graphics.hpp"
 #include "match_play.hpp"
 #include "frontend.hpp"
 #include "scenes.hpp"
@@ -44,7 +45,8 @@ constexpr const char* kUsage =
     "  Defaults come from settings.ini (fifa99-launcher; $F99_CONFIG overrides its path); the\n"
     "  game directory from [game] data, F99_GAME_DIR or --game-dir (later wins), as do flags.\n"
     "  Validation is also enabled by F99_VK_VALIDATION=1. --smoke resizes and toggles\n"
-    "  fullscreen during the first 90 frames (swapchain recreation check).\n"
+    "  fullscreen during the first 90 frames (swapchain recreation check), then changes MSAA, shadow\n"
+    "  maps, FSR, frame generation, vsync, presentation and window mode up to frame 240.\n"
     "  --scene match: playable match (FCDB team indices --home/--away, default 110 v 69); with\n"
     "  --screenshot or --match-ticks it runs offscreen: N ticks (0 = full time), PNGs <stem>_t<tick>.png.\n"
     "  network (docs/NETWORK_PROTOCOL.md): --scene match --net-host | --net-join ADDR[:PORT]|JOINCODE|lan\n"
@@ -62,24 +64,6 @@ std::uint32_t parseUint(std::string_view s) {
     auto [p, ec] = std::from_chars(s.data(), s.data() + s.size(), v);
     if (ec != std::errc{} || p != s.data() + s.size() || v == 0) throw std::invalid_argument("expected a positive integer, got '" + std::string(s) + "'");
     return v;
-}
-
-// Lit-pipeline keys of [graphics] -> RenderSettings (the enums share their order).
-void applyLit(const config::GraphicsSettings& g, render::RenderSettings& s) {
-    s.upscaler = render::Upscaler(int(g.upscaler));
-    s.sharpness = g.sharpness;
-    s.frameGeneration = g.frameGeneration;
-    s.ao = render::AmbientOcclusion(int(g.ao));
-    s.contactShadows = g.contactShadows;
-    s.rtShadows = g.rtShadows;
-    s.gi = render::GlobalIllumination(int(g.gi));
-    s.bloom = g.bloom;
-    s.autoExposure = g.autoExposure;
-    s.tonemapper = render::Tonemapper(int(g.tonemapper));
-    s.hdrOutput = g.hdrOutput;
-    s.hdrPeakNits = float(g.hdrPeakNits), s.hdrPaperWhiteNits = float(g.hdrPaperWhiteNits);
-    s.filmGrain = g.filmGrain, s.vignette = g.vignette, s.chromaticAberration = g.chromaticAberration;
-    s.depthOfField = g.depthOfField, s.motionBlur = g.motionBlur;
 }
 
 int run(int argc, char** argv) {
@@ -104,23 +88,7 @@ int run(int argc, char** argv) {
         if (std::filesystem::is_directory(d)) { gameDir = d.string(); break; }
     if (gs.width) width = gs.width, height = gs.height;
     fullscreen = gs.window != config::WindowMode::Windowed;
-    settings.mode = gs.presentation == config::Presentation::Enhanced ? render::PresentMode::Enhanced : render::PresentMode::Original;
-    settings.aspect = gs.aspect == config::Aspect::R4x3 ? render::Aspect::Pillarbox4x3 : render::Aspect::Widescreen;
-    settings.msaa = gs.msaa > 1;
-    settings.msaaSamples = gs.msaa;
-    settings.filter = gs.filter == config::TextureFilter::Nearest    ? render::TextureFilter::Nearest
-                      : gs.filter == config::TextureFilter::Bilinear ? render::TextureFilter::Bilinear
-                                                                     : render::TextureFilter::Trilinear;
-    settings.anisotropy = gs.filter == config::TextureFilter::Anisotropic ? gs.anisotropy : 1;
-    settings.renderScale = gs.renderScale;
-    settings.postAA = gs.postAA == config::PostAA::Fxaa ? render::PostAA::Fxaa : render::PostAA::None;
-    settings.shadows = gs.shadows;
-    settings.shadowMapSize = gs.shadowResolution;
-    settings.hudScale = float(gs.hudScale) / 100.0f;
-    settings.hudAnchor = gs.hudAnchor;
-    settings.uiUpscale = gs.uiUpscale;
-    settings.outputFilter = render::OutputFilter(int(gs.outputFilter));
-    applyLit(gs, settings);
+    app::applyGraphics(gs, settings); // app/graphics.cpp: shared with the in-game graphics pages
     std::string gfxOverrides; // --gfx lines, applied over settings.ini
     cfg.presentMode = gs.vsync ? VK_PRESENT_MODE_FIFO_KHR : VK_PRESENT_MODE_MAILBOX_KHR;
     cfg.frameLimit = gs.fpsLimit;
@@ -220,7 +188,7 @@ int run(int argc, char** argv) {
             gfxOverrides += std::string(kv) + "\n";
             auto r = config::parse(config::serialize(loaded.settings) + "\n[graphics]\n" + gfxOverrides);
             if (!r.warnings.empty()) throw std::invalid_argument("--gfx " + std::string(kv) + ": " + r.warnings.front());
-            applyLit(r.settings.graphics, settings);
+            app::applyLit(r.settings.graphics, settings);
         } else if (a == "--aa") {
             auto v = next();
             if (v == "off") settings.postAA = render::PostAA::None;
@@ -331,6 +299,18 @@ int run(int argc, char** argv) {
         if (smoke) { // exercises swapchain recreation: resize, fullscreen on, fullscreen off
             if (presented == 30) SDL_SetWindowSize(window.sdl(), 800, 450);
             if (presented == 60 || presented == 90) window.toggleFullscreen();
+            // then runtime graphics changes as the in-game graphics pages make them (frames 120..240)
+            render::RenderSettings s = renderer->settings();
+            using U = render::Upscaler;
+            if (presented == 120) s.msaaSamples = 8, s.shadowMapSize = 4096, s.upscaler = U::FsrQuality;
+            if (presented == 150) s.msaaSamples = 2, s.shadowMapSize = 1024, s.upscaler = U::FsrPerformance, s.hdrOutput = true, renderer->setPresentMode(false, 0);
+            if (presented == 180) s.upscaler = U::FsrNative, s.frameGeneration = true, s.renderScale = 0.5f, s.ao = render::AmbientOcclusion::Ssao;
+            if (presented == 210) s.mode = render::PresentMode::Original, renderer->setPresentMode(true, 30), window.setMode(platform::Window::Mode::Borderless, 0, 0);
+            if (presented == 240) {
+                s.mode = render::PresentMode::Enhanced, s.upscaler = U::Taa, s.frameGeneration = false, s.renderScale = 1.0f;
+                renderer->setPresentMode(true, 0), window.setMode(platform::Window::Mode::Windowed, 1024, 768);
+            }
+            renderer->setSettings(s);
         }
     }
     auto [pw, ph] = window.pixelSize();

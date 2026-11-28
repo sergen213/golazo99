@@ -80,6 +80,17 @@ byte-identical with the enhanced code in place (checked against a pre-change bui
 team select, match ticks 0/150/300 day 640x480 and night 1280x960).
 
 ### Options
+
+Every key below except `device` / `validation` can also be changed in the game: Options → Audio/Visual → the four
+"Graphics" rows (docs/FRONTEND.md FOPTION; the in-match pause options too, except in network play). Changes apply
+at once: `app::applyGraphics` (app/graphics.cpp, also the start-up mapping) feeds `Renderer::setSettings`, which
+rebuilds what the change needs on the next frame (MSAA targets, shadow map, FSR / TAA images, HDR10 swapchain) and
+drops the temporal history (TAA / FSR / AO / GI / exposure) so the old look does not blend into the new one; vsync
+and `fps_limit` go through `Renderer::setPresentMode` (swapchain recreated), window mode / resolution through
+`platform::Window::setMode` (fullscreen = exclusive mode closest to the resolution, borderless = desktop; a game
+started fullscreen still opens desktop fullscreen). The game writes settings.ini the way the launcher does (fresh
+load, `[graphics]` replaced, atomic save).
+
 | settings.ini `[graphics]` | CLI | launcher (Graphics page) | values |
 |---|---|---|---|
 | `msaa` | `--msaa N`, `--no-msaa` | MSAA | 1, 2, 4, 8 |

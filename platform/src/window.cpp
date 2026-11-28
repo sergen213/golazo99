@@ -3,6 +3,7 @@
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
 
+#include <algorithm>
 #include <stdexcept>
 #include <string>
 
@@ -50,6 +51,30 @@ void Window::toggleFullscreen() {
     // Borderless desktop fullscreen (no mode change); SDL reports the new pixel size by event.
     bool full = (SDL_GetWindowFlags(window_) & SDL_WINDOW_FULLSCREEN) != 0;
     if (!SDL_SetWindowFullscreen(window_, !full)) sdlFail("SDL_SetWindowFullscreen");
+}
+
+void Window::setMode(Mode m, int w, int h) {
+    if (m == Mode::Windowed) {
+        if (!SDL_SetWindowFullscreen(window_, false)) sdlFail("SDL_SetWindowFullscreen");
+        SDL_SyncWindow(window_); // leaving fullscreen restores the old windowed size asynchronously; resize after it
+        if (w > 0 && h > 0 && !SDL_SetWindowSize(window_, w, h)) sdlFail("SDL_SetWindowSize");
+        return;
+    }
+    SDL_DisplayMode mode{};
+    const bool exclusive = m == Mode::Fullscreen && w > 0 && h > 0 &&
+                           SDL_GetClosestFullscreenDisplayMode(SDL_GetDisplayForWindow(window_), w, h, 0.0f, false, &mode);
+    if (!SDL_SetWindowFullscreenMode(window_, exclusive ? &mode : nullptr)) sdlFail("SDL_SetWindowFullscreenMode");
+    if (!SDL_SetWindowFullscreen(window_, true)) sdlFail("SDL_SetWindowFullscreen");
+}
+
+std::vector<std::pair<int, int>> Window::displayModes() const {
+    std::vector<std::pair<int, int>> out;
+    int n = 0;
+    SDL_DisplayMode** modes = SDL_GetFullscreenDisplayModes(SDL_GetDisplayForWindow(window_), &n);
+    for (int i = 0; i < n; ++i)
+        if (std::pair p{modes[i]->w, modes[i]->h}; std::ranges::find(out, p) == out.end()) out.push_back(p);
+    SDL_free(modes);
+    return out;
 }
 
 bool Window::minimized() const { return (SDL_GetWindowFlags(window_) & SDL_WINDOW_MINIMIZED) != 0; }
