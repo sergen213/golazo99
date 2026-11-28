@@ -2,6 +2,28 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.6.0 — 2026-11-27
+
+### Added
+- Graphics settings in the game: the Options screen's Audio/Visual tab (and the pause menu's Options) has four
+  Graphics pages (Display, Quality, Lighting, Effects) with every launcher graphics setting, drawn with the game's
+  own menu objects. Changes apply at once, also mid-match (presentation, resolution, window mode, vsync, MSAA,
+  shadows, upscaling, lighting, effects) and are saved to settings.ini; settings that cannot apply are greyed out.
+- Multiplayer lobby: opens on Network instead of the unsupported Modem, and a fourth connection type, Internet,
+  joins a host by join code, address or host name. Hosting asks the router for a UDP port mapping (UPnP) and a
+  STUN server for the public address, then shows a join code; when the router refuses, the lobby says which
+  port to forward instead. Port, address, machine and game names are kept in settings.ini `[network]`, shared
+  with the launcher, and `--net-join` accepts join codes.
+- The original mouse pointer: the front end's red arrow and the in-match screens' pointer replace the system
+  cursor.
+- Weather changed in the pause menu's options changes the running match at once (ball surface, rain or snow,
+  lighting) and stays after Restart.
+
+### Fixed
+- Training: the drill buttons ran the wrong drills (Penalty Shootout started corners, Corners started penalties);
+  they now follow the original: Penalty Shootout, Free Kicks, Corners, Training Match.
+- Pausing a match pauses its crowd, commentary and effects; they resume where they stopped.
+
 ## 0.5.3 — 2026-11-27
 
 ### Fixed

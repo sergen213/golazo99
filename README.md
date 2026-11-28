@@ -12,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.5.3)
+## Features (0.6.0)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -21,10 +21,13 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   an emulator oracle (15000+ ticks, with human input and training drills); stadiums, kitted skinned
   players on the original animation clips, ball, referee, eight cameras, HUD, cut-scenes, auto and
   instant replay, highlight saving; commentary, crowd and effects mixed by a port of the audio director.
-* **Multiplayer**: several keyboards/gamepads per side on one PC; UDP lockstep network play on a LAN
-  or to a direct address from the original Multiplayer lobby (browse, host/join, chat) or the launcher
-  (replaces the original IPX play; serial/modem links are not supported).
+* **Multiplayer**: several keyboards/gamepads per side on one PC; UDP lockstep network play on a LAN,
+  to a direct address, or over the Internet by join code (automatic UPnP port mapping, STUN public
+  address) from the original Multiplayer lobby (browse, host/join, chat; settings kept in settings.ini) or
+  the launcher (replaces the original IPX play; serial/modem links are not supported).
 * **Saves**: native save slots, options, user tables and highlights; original `USER` saves import.
+* **In-game settings**: every graphics setting is on the original Options screen (also in the pause
+  menu) and applies at once; weather changed from the pause menu changes the running match.
 * **Presentation**: *original* (640×480, pixel-exact 4:3, optional integer/sharp/CRT scaling) or
   *enhanced* (native resolution, widescreen, high-resolution menus, HUD scale, frame limiter, and a lit
   HDR match renderer: editable per-weather lighting rigs with smooth normals, GTAO/SSAO and contact
