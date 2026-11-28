@@ -131,5 +131,7 @@ Built-in material sections: `adboards` (glossier advertising boards), `floodligh
   `MatchPlay` on camera resets and replay jumps), on jumps of more than 400 units or 30° between frames, and
   when the previous frame was not lit.
 * Mesh normals: angle-weighted smooth normals with a 60° crease angle, welded across UV seams
-  (`presentation/normals.hpp`); player skins get them in the bind pose, stored per influence in joint space
-  (`SkinVertex::normal`), so the GPU skinning rotates them with the limbs.
+  (`presentation/normals.hpp`); player skins get them without a crease, stored per influence in joint space
+  (`SkinVertex::normal`), so the GPU skinning rotates them with the limbs. The rounded bodies of lit frames
+  (`refineSkinnedParts`, docs/MATCH_RENDERING.md) take them in the standing pose over all nodes welded and
+  interpolate them inside each triangle; the per-node meshes take them in the PCMD bind pose.

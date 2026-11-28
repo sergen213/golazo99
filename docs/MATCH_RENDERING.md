@@ -59,6 +59,33 @@ first light, colour rparms +0x40.
   (0,50)(40,80)(70,150)(140,1000) and budgets ≤ 4 shi, ≤ 8 med. Scale 0.25, head joint × 1.03.
 * GPU skinning: `render::SkinVertex` carries every influence's position in its joint frame (PCMD layout) — exact
   against `formats::skinMesh` (test). Parts: torso, hair group mesh per style, closed hands (GK open/gk hands).
+* Enhanced lit frames draw every player with `shi` (no LOD levels), rounded: `MatchScene::Impl::roundBody` builds
+  the nodes of one (skin tone, hair group, goalkeeper) body as one surface and `refineSkinnedParts`
+  (`model.hpp`) splits every triangle into 16 (`kRoundLevels` 2: 8700..9800 triangles per player, about 2 ms
+  per body, made by `prewarm` in Enhanced mode) on its PN triangle (Vlachos et al. 2001): cubic edges through
+  the corners, tangent to the corner normals, so heads, limbs and shoulders get round silhouettes. Original mode
+  and LODs 0..2 keep the per-node flat meshes (`lodNode`).
+  * Stance: the PCMD node transforms stack all limbs along x (a vertex's influences lie up to 177 units apart
+    there), so corner positions and smooth normals are taken in `FSTNDA1` key 0 (`roundPose`), where the body
+    stands.
+  * Welding: corners within 0.01 units in the stance are one corner whatever their UVs, material or node. The
+    arm and head nodes meet the torso in rings of vertices that skin to the same place (4e-4 units apart at most
+    over all clips) from different influence lists; the first one seen (the torso's) stands for the ring. Corner
+    normals come from the welded triangles, so shading does not break at those rings either.
+  * No cracks: an edge's points depend on its two corners only and are made once for every triangle on it.
+    Interior points use the three corners. Texture coordinates, vertex colours and the four `.lm` colours are the
+    barycentric blend of the triangle's own corners, so seams in them stay where they were.
+  * Skin of a new vertex: per joint, weight and joint-space position are the barycentric blends of the corners'
+    (the flat skinned triangle's point in every pose); the three heaviest joints are kept and renormalised (one
+    torso triangle has four), then the vector from that point to the PN point in the stance is added in every
+    kept joint's frame, so it rides the blended limb. Source vertices keep their skin data; their normals are the
+    stance's. A mesh keeps byte joint indices 0..14 and fewer than 65536 vertices.
+  * Size of the change: a point leaves its flat triangle by at most 0.125 of the longest edge (8 units on the
+    94-unit back and seat edges; a player is 490 tall). Open borders (neck, sleeves, hems) keep their vertices
+    and stay open; nothing is clamped.
+  * Shadow maps and the ray-tracing BLAS take the same draw items. Cost at 3840x2160 with ray-traced shadows and
+    GI, 400 intro ticks offscreen: GPU frame p50 7.84 -> 8.02 ms; 795 -> 657 draw calls (one mesh per material
+    and body instead of per node).
 * Colour: `.lm` files are corner-major (4 light directions per corner, `docs/formats/CMAP.md` corrected), bytes
   B,G,R,A (D3DCOLOR; `Lm_convertColours` 0x40DF60 feeds byte 2 to the hue math as red); 4 skin
   tone variants through the SKIN.SHD HSV curves (gamma 235 day / 205 night); per frame two directions blended by
@@ -168,7 +195,10 @@ build-matchrender/app/fifa99 --scene match-demo --camera tele --mode original --
 build-matchrender/app/fifa99 --scene match-demo --camera ball --mode enhanced --aspect wide --screenshot ball.png --width 1920 --height 1080
 build-matchrender/app/fifa99 --scene match-demo --stadium GEN1 --night --weather r   # window: F1..F8 cameras, F9 replay orbit
 ```
-Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips), `test_matchrender_math` (interpolation, angle
+Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips; the rounded bodies of all 8 hair / hand sets: source
+vertices kept, every vertex within 1e-3 units of the PN point of its corners in the stance, open edges = source
+open edges x subdivision, bulge < 0.15 of the longest edge, welded vertices within 2e-3 units and no further apart
+than the source's in one pose of each of the 636 clips), `test_matchrender_math` (interpolation, angle
 helpers, camera conventions/state machine), `test_matchrender_demo` (all cameras, original + wide, zero
 validation messages, scoreboard pixel).
 

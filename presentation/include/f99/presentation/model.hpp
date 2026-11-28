@@ -31,6 +31,13 @@ std::vector<ModelPart> buildStaticParts(const formats::PcmdModel& m, const NodeF
 // indices (0..14), i.e. palette slots of exePalette().
 std::vector<ModelPart> buildSkinnedParts(const formats::PcmdModel& m, const formats::PlayerRig& rig, const NodeFilter& filter = {},
                                          CornerColors colors = {}, CornerLights lights = {});
+// Rounds a skinned body (all the nodes drawn together) for the lit close-ups: every triangle becomes 4^levels on
+// its PN triangle, taken from the corners and their smooth normals in `pose` (a natural stance; the PCMD node
+// transforms stack the limbs). Corners at one place in `pose` are one corner across UV seams, materials and nodes, so the
+// surface has no cracks in any pose. The source vertices stay first, with their skin, colours and texture
+// coordinates; the new ones follow, and source triangle t becomes triangles t * 4^levels .. of its part. Every
+// normal is the stance's (docs/MATCH_RENDERING.md).
+void refineSkinnedParts(std::vector<ModelPart>& parts, std::span<const glm::mat4, formats::PlayerRig::kJoints> pose, int levels);
 
 // Render poses come from the exe skeleton code (f99::sim, skeleton.hpp): the 16-slot pose 0x6757FC.
 [[nodiscard]] ExePose toExePose(const sim::AnimPose& p);
