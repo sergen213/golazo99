@@ -153,6 +153,22 @@ int main() {
     unsetenv("F99_CONFIG");
     setenv("XDG_CONFIG_HOME", "/cfg", 1);
     CHECK(defaultPath() == "/cfg/fifa99-native/settings.ini");
+
+    // [network] (launcher Network page + the game's MLTIPLYR lobby): an unknown section kept through parse/serialize,
+    // empty values read as the fallback, set adds the section and entries or replaces a value.
+    {
+        Settings n = parse("[graphics]\nvsync = false\n[network]\nmode = join\naddress =\n").settings;
+        CHECK(networkSetting(n, "mode") == "join" && networkSetting(n, "address", "lan") == "lan" && networkSetting(n, "port", "1106") == "1106");
+        setNetworkSetting(n, "address", "3Z000-0212J");
+        setNetworkSetting(n, "port", "47123");
+        setNetworkSetting(n, "mode", "host");
+        const Settings back = parse(serialize(n)).settings;
+        CHECK(networkSetting(back, "address") == "3Z000-0212J" && networkSetting(back, "port") == "47123" && networkSetting(back, "mode") == "host");
+        CHECK(!back.graphics.vsync);
+        Settings fresh;
+        setNetworkSetting(fresh, "name", "Desk");
+        CHECK(networkSetting(parse(serialize(fresh)).settings, "name") == "Desk");
+    }
     fs::remove_all(dir);
     return 0;
 }

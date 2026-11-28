@@ -655,4 +655,22 @@ void save(const fs::path& file, const Settings& s) {
     }
 }
 
+std::string networkSetting(const Settings& s, std::string_view key, std::string_view fallback) {
+    for (auto& sec : s.unknown)
+        if (sec.name == "network")
+            for (auto& e : sec.entries)
+                if (e.key == key && !e.value.empty()) return e.value;
+    return std::string(fallback);
+}
+
+void setNetworkSetting(Settings& s, std::string_view key, std::string value) {
+    auto sec = std::ranges::find(s.unknown, std::string_view("network"), &Section::name);
+    if (sec == s.unknown.end()) sec = s.unknown.insert(s.unknown.end(), {"network", {}});
+    auto e = std::ranges::find(sec->entries, key, &Entry::key);
+    if (e == sec->entries.end())
+        sec->entries.push_back({std::string(key), std::move(value)});
+    else
+        e->value = std::move(value);
+}
+
 } // namespace f99::config

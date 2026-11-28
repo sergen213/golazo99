@@ -206,25 +206,8 @@ std::string diagnostics() {
     return o;
 }
 
-std::string networkSetting(const config::Settings& s, std::string_view key, std::string_view fallback) {
-    for (auto& sec : s.unknown)
-        if (sec.name == "network")
-            for (auto& e : sec.entries)
-                if (e.key == key && !e.value.empty()) return e.value;
-    return std::string(fallback);
-}
-
-void setNetworkSetting(config::Settings& s, std::string_view key, std::string value) {
-    auto sec = std::ranges::find(s.unknown, std::string_view("network"), &config::Section::name);
-    if (sec == s.unknown.end()) sec = s.unknown.insert(s.unknown.end(), {"network", {}});
-    auto e = std::ranges::find(sec->entries, key, &config::Entry::key);
-    if (e == sec->entries.end())
-        sec->entries.push_back({std::string(key), std::move(value)});
-    else
-        e->value = std::move(value);
-}
-
 std::vector<std::string> gameArguments(const config::Settings& s, bool network) {
+    using config::networkSetting;
     if (!network) return {"--scene", "frontend"};
     auto mode = networkSetting(s, "mode", "host");
     std::vector<std::string> a{"--scene", "match", "--net-port", networkSetting(s, "port", "1106")};

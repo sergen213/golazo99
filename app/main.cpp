@@ -47,11 +47,12 @@ constexpr const char* kUsage =
     "  fullscreen during the first 90 frames (swapchain recreation check).\n"
     "  --scene match: playable match (FCDB team indices --home/--away, default 110 v 69); with\n"
     "  --screenshot or --match-ticks it runs offscreen: N ticks (0 = full time), PNGs <stem>_t<tick>.png.\n"
-    "  network (docs/NETWORK_PROTOCOL.md): --scene match --net-host | --net-join ADDR[:PORT]|lan\n"
+    "  network (docs/NETWORK_PROTOCOL.md): --scene match --net-host | --net-join ADDR[:PORT]|JOINCODE|lan\n"
     "              [--net-port 1106 (0: any free port, logged)] [--net-machines 2..8] [--net-sides h,a] [--net-name NAME];\n"
     "  with --match-ticks N the lockstep match runs headless and logs the final state hash.\n"
-    "  --scene frontend: the MLTIPLYR lobby uses --net-port and asks each --net-join ADDR[:PORT] directly;\n"
-    "  fe-script steps sleep:MS / waitmatch:MS tick in real time (waitmatch stops at a kick-off request).\n"
+    "  --scene frontend: the MLTIPLYR lobby uses --net-port (else settings.ini [network] port) and asks each\n"
+    "  --net-join ADDR[:PORT] directly; fe-script steps sleep:MS / waitmatch:MS tick in real time (waitmatch stops\n"
+    "  at a kick-off request), type:TEXT types into the focused edit box.\n"
     "  profiling (docs/PERFORMANCE.md): --scene match --perf-report out.md [--present fifo|mailbox|immediate]\n"
     "  (windowed with --smoke --match-ticks N; offscreen renders + reads back every tick; also with --net-host/--net-join);\n"
     "  --scene frontend --perf-report out.md --frames N profiles N windowed front-end frames (--fe-start SCREEN).\n";
@@ -84,6 +85,7 @@ void applyLit(const config::GraphicsSettings& g, render::RenderSettings& s) {
 int run(int argc, char** argv) {
     std::string scene = "frontend", screenshot, pitch = "NM", gameDir, feScript, feStart = "LEGALSCR";
     std::vector<std::string> feJoin; // --net-join addresses for the MLTIPLYR browser (direct connect)
+    bool netPortGiven = false;
     app::MatchSceneRun matchRun;
     bool matchOffscreen = false;
     presentation::MatchSetup match;
@@ -176,6 +178,7 @@ int run(int argc, char** argv) {
             const std::uint32_t v = s == "0" ? 0 : parseUint(s); // 0: the system picks a free port
             if (v > 0xFFFF) throw std::invalid_argument("--net-port out of range: " + std::string(s));
             matchRun.netPort = std::uint16_t(v);
+            netPortGiven = true;
         }
         else if (a == "--net-machines") matchRun.netMachines = int(parseUint(next()));
         else if (a == "--net-sides") matchRun.netSides = next();
@@ -257,7 +260,7 @@ int run(int argc, char** argv) {
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
     if (scene == "frontend")
         return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen, matchOffscreen ? matchRun.offscreen.maxTicks : -1,
-                                 matchRun.netPort, feJoin, matchRun.perfReport, frames, matchRun.joltBall},
+                                 matchRun.netPort, feJoin, matchRun.perfReport, frames, matchRun.joltBall, netPortGiven},
                                 cfg, settings);
     if (scene == "match") {
         matchRun.gameDir = gameDir;

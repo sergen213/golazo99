@@ -1,5 +1,7 @@
 #include "f99/net/transport.hpp"
 
+#include "f99/net/p2p.hpp"
+
 #include <arpa/inet.h>
 #include <fcntl.h>
 #include <net/if.h>
@@ -115,9 +117,20 @@ std::optional<std::pair<Addr, std::vector<std::uint8_t>>> UdpTransport::recv() {
         const ssize_t n = recvfrom(fd, buf.data(), buf.size(), 0, reinterpret_cast<sockaddr*>(&from.ss), &from.len);
         if (n < 0) continue;
         buf.resize(std::size_t(n));
+        if (isStun(buf)) { // never a game packet ("F99N")
+            if (stun_.size() < 16) stun_.emplace_back(from, std::move(buf));
+            return recv();
+        }
         return std::pair{from, std::move(buf)};
     }
     return std::nullopt;
+}
+
+std::optional<std::pair<Addr, std::vector<std::uint8_t>>> UdpTransport::takeStun() {
+    if (stun_.empty()) return std::nullopt;
+    auto m = std::move(stun_.front());
+    stun_.pop_front();
+    return m;
 }
 
 void UdpTransport::broadcast(std::uint16_t port, std::span<const std::uint8_t> data) {

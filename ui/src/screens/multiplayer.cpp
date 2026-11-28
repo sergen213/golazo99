@@ -4,12 +4,19 @@
 // Serial and modem connections are kept as the exe runs them on a machine where they fail: no TAPI modem is ever
 // enumerated (net command 0x22, so DIAL / WAIT / ARRL / ARRR stay disabled, 0x4FADC7) and opening a COM port
 // (net command 7 after 0x24) fails, ending in "Error Establishing Connection" (FCLG 0x333).
+// Port additions: a 4th connection type "Internet" (direct join by join code or address, hosting with a UPnP router
+// mapping and a STUN-learned public address, net/p2p.hpp), the lobby opening on Network without mltset.dat (the exe
+// opens on Modem), and the port / last address / names shared with settings.ini [network] (the launcher's page).
+#include "f99/config/settings.hpp"
 #include "f99/gameplay/save.hpp"
 #include "f99/log.hpp"
+#include "f99/net/p2p.hpp"
 #include "f99/ui/frontend.hpp"
 
 #include <algorithm>
 #include <array>
+#include <charconv>
+#include <cstdlib>
 #include <cstring>
 #include <format>
 #include <fstream>
@@ -26,13 +33,18 @@ struct ConnType {
     int text, netType;
     std::array<const char*, 20> objects;
 };
-constexpr std::array<ConnType, 3> kTypes = {{
+constexpr std::array<ConnType, 4> kTypes = {{
     {0x5A6, 2, {"DIAL", "DILT", "WAIT", "WATT", "NAME", "NAML", "NUMB", "SLST", "ARRL", "ARRR", "MODM", "MDTP", "MOBR", "ENAM", "ENUM",
                 "SAVE", "SAVT", "DELE", "DELT", "DOTS"}},                                                              // modem
     {0x629, 3, {"GAME", "GNAM", "GBAR", "INIT", "INTT", "JOIN", "JONT", "EJCT", "EJTT", "GAMS", "SLST", "CHAT", "CHT1", "CHTB", "GAML",
                 "NAM2", "SLS2", "SLS3", "DOTS"}},                                                                      // IPX -> UDP
     {0x88E, 1, {"SERL", "SERT", "AR01", "AR02", "COMP", "CMPT", "CMBR"}},                                              // serial
+    // Port addition: the network type's objects plus the modem directory's edit boxes and their labels as the address
+    // and port entries (setupEntry); no FCLG string names it (text -1: "Internet").
+    {-1, 3, {"GAME", "GNAM", "GBAR", "INIT", "INTT", "JOIN", "JONT", "EJCT", "EJTT", "GAMS", "CHAT", "CHT1", "CHTB", "NAM2", "SLS2",
+             "DOTS", "NAME", "NUMB", "ENAM", "ENUM"}},                                                                 // Internet (UDP)
 }};
+constexpr int kNetwork = 1, kInternet = 3;
 
 struct Lobby {
     std::array<std::uint8_t, kSetSize> set{}; // +0 type, +1 machine name [0x33], +0x47 game name [0x20], +0x67 COM port
@@ -47,6 +59,11 @@ struct Lobby {
     bool serviceOpen = false;                 // net command 4 / 0x4E615C
     std::vector<net::GameInfo> games;         // +0x14 / +0x18 / +0x418
     int dialog = -1;                          // the code pushed with the 0x487710 call
+    // Port additions (Internet type): the address entry's text, the hosting helper (router mapping / public address,
+    // destroyed before the transport it sends on) and how far its progress was reported in the chat box.
+    std::string address;
+    std::unique_ptr<net::P2pHost> p2p;
+    bool upnpShown = false, codeShown = false;
 };
 Lobby g;
 
@@ -59,6 +76,67 @@ std::string machineName() { return cstr(&g.set[1], 0x33); }
 std::string gameName() { return cstr(&g.set[0x47], 0x20); }
 int type() { return std::int8_t(g.set[0]); }
 std::string str(FrontEnd& fe, int i) { return fe.game().data.string(std::size_t(i)); }
+
+// ---- settings.ini [network] (port addition: shared with the launcher's Network page) --------------------------
+config::Settings loadSettings() {
+    try {
+        return config::load(config::defaultPath()).settings;
+    } catch (const std::exception& e) {
+        log::warn("mltiplyr: {}", e.what());
+        return {};
+    }
+}
+// Load the file fresh (the launcher or the user may have changed it), change one key, save atomically.
+void saveSetting(std::string_view key, std::string value) {
+    try {
+        auto s = config::load(config::defaultPath()).settings;
+        if (config::networkSetting(s, key) == value) return;
+        config::setNetworkSetting(s, key, std::move(value));
+        config::save(config::defaultPath(), s);
+    } catch (const std::exception& e) {
+        log::warn("mltiplyr: cannot save settings: {}", e.what());
+    }
+}
+std::optional<std::uint16_t> parsePort(std::string_view t) {
+    unsigned v = 0;
+    const auto [p, ec] = std::from_chars(t.data(), t.data() + t.size(), v);
+    if (ec != std::errc() || p != t.data() + t.size() || v < 1 || v > 0xFFFF) return std::nullopt;
+    return std::uint16_t(v);
+}
+
+// Port addition: ENAM / ENUM are the modem directory's in-place edit boxes (no INC messages, text offset onto the list
+// row). The Internet type makes them the address / port entries set up like MNAM: its VIS font / colours and its INC
+// messages (CR / Esc -> SM_PROCESS_SELECTION and OM_SWITCHMODE, click -> OM_SWITCHMODE, cursor keys).
+void setupEntry(Screen& s, std::string_view name, int length, int align) {
+    if (s.find(name) < 0 || s.find("MNAM") < 0) return;
+    const auto like = s.object("MNAM");
+    auto& o = s.object(name);
+    for (const char* k : {"FONTID", "NORMALTEXTCOLOURID", "HILITEDTEXTCOLOURID", "DEPRESSEDTEXTCOLOURID", "DISABLEDTEXTCOLOURID", "ALPHABLEND"})
+        if (const std::string* v = like.prop(k)) o.props[k] = *v;
+    o.props["TEXTOFFSET"] = "1, 2";
+    o.props["TEXTWIDTH"] = std::to_string(o.width - 1);
+    o.props["TEXTLENGTH"] = std::to_string(length);
+    o.props["ALIGN"] = std::to_string(align);
+    o.messages.clear();
+    for (auto m : like.messages) {
+        if (m.target == "MNAM") m.target = std::string(name);
+        o.messages.push_back(std::move(m));
+    }
+}
+
+// Port addition: progress of an Internet host, one line each in the chat history (drawn by CHT1 like chat lines).
+void addLine(FrontEnd& fe, std::string text) {
+    Screen& s = fe.screen();
+    if (s.find("CHT1") < 0) return;
+    auto& c = s.chat("CHT1");
+    c.lines.push_back(std::move(text));
+    if (c.lines.size() > 100) c.lines.erase(c.lines.begin());
+}
+// P2P host test switch (two-process ctest on loopback): F99_NET_P2P=0 skips the router and STUN.
+bool p2pEnabled() {
+    const char* e = std::getenv("F99_NET_P2P");
+    return !e || std::strcmp(e, "0") != 0;
+}
 std::filesystem::path userFile(const char* n) { return gameplay::dataDir() / "user" / n; }
 
 bool loadFile(const char* name, std::uint8_t* p, std::size_t n) { // FCDB_loadFile (0x4FA88C)
@@ -94,6 +172,7 @@ FrontEnd::NetGame& netGame(FrontEnd& fe) {
 
 // Net command 6: close the service (the session hangs up, the transport goes).
 void closeService(FrontEnd& fe) {
+    g.p2p.reset(); // deletes the router mapping; sends on the transport, so goes first
     if (fe.netGame && fe.netGame->session && fe.netGame->session->state() != net::State::Ended) fe.netGame->session->hangUp(FrontEnd::NetGame::now());
     fe.netGame.reset();
     g.serviceOpen = false;
@@ -118,7 +197,7 @@ void openService(FrontEnd& fe) {
     if (fe.netConfig.port == 0) fe.netConfig.port = ng.transport->port(); // --net-port 0: the picked port from now on
     std::vector<net::Addr> direct;
     for (const auto& a : fe.netConfig.direct)
-        if (auto ad = net::Addr::parse(a, fe.netConfig.port)) direct.push_back(*ad);
+        if (auto ad = net::parseJoinTarget(a, fe.netConfig.port)) direct.push_back(*ad);
         else log::warn("mltiplyr: cannot resolve {}", a);
     ng.browser = std::make_unique<net::Browser>(*ng.transport, fe.netConfig.port, std::move(direct));
     g.serviceOpen = true;
@@ -139,6 +218,15 @@ void networkWidgets(FrontEnd& fe) {
     for (const char* n : {"NAM2", "CHAT", "CHT1"}) s.show(n, c);
     for (const char* n : {"JOIN", "JONT", "EJCT", "EJTT"}) s.enable(n, false);
     s.setTextId("GAMS", c ? 0x531 : 0x530); // "List of Machines" / "List of Games"
+    if (type() == kInternet) { // port addition: the address / port entries until connected, then the machine list
+        s.show("GAML", false);
+        s.show("GAMS", c);
+        for (const char* n : {"NAME", "NUMB", "ENAM", "ENUM"}) s.show(n, !c);
+        s.enable("ENAM", !c), s.enable("ENUM", !c);
+        const bool join = !c && up && !g.address.empty();
+        s.enable("JOIN", join), s.enable("JONT", join);
+        if (!c) s.setTextId("CHAT", 0x1FC); // "Chat" (the join code replaces it while hosting)
+    }
     fe.net.lobbyBusy = c;
 }
 
@@ -153,7 +241,7 @@ void ejectEnable(FrontEnd& fe) {
 // 0x4FABF8: show the current type's objects, reset the connection state, (re)open the service for the type.
 void refresh(FrontEnd& fe) {
     Screen& s = fe.screen();
-    for (int t = 0; t < 3; ++t)
+    for (int t = 0; t < int(kTypes.size()); ++t)
         if (t != type())
             for (const char* n : kTypes[std::size_t(t)].objects) if (n) s.show(n, false);
     g.connected = false;
@@ -168,7 +256,8 @@ void refresh(FrontEnd& fe) {
         if (g.modems < 1)
             for (const char* n : {"DIAL", "WAIT", "ARRR", "ARRL"}) s.enable(n, false);
         break;
-    case 1: // network: 0x4FAEC8, names to the service (0x4E59E4 / 0x4E59FC), command 5
+    case kNetwork: // network: 0x4FAEC8, names to the service (0x4E59E4 / 0x4E59FC), command 5
+    case kInternet: // port addition: the same UDP service; its port from the ENUM entry
         openService(fe);
         networkWidgets(fe);
         break;
@@ -293,9 +382,37 @@ void events(FrontEnd& fe) {
     }
 }
 
+// Port addition: an Internet host's progress into the chat box, the join code into the CHAT label once known.
+void p2pTick(FrontEnd& fe) {
+    if (!g.p2p) return;
+    g.p2p->poll(FrontEnd::NetGame::now());
+    const auto i = g.p2p->info();
+    const std::uint16_t port = fe.netGame && fe.netGame->transport ? fe.netGame->transport->port() : fe.netConfig.port;
+    if (!g.upnpShown && i.upnp != net::P2pHost::Upnp::Searching) {
+        g.upnpShown = true;
+        addLine(fe, i.upnp == net::P2pHost::Upnp::Mapped
+                        ? std::format("Router port mapping done (UDP {})", port)
+                        : std::format("Router port mapping failed ({}): friends behind other networks may not reach you unless UDP port {} "
+                                      "is forwarded to this machine",
+                                      i.upnpError, port));
+    }
+    if (g.codeShown || !g.upnpShown || !i.stunDone) return;
+    g.codeShown = true;
+    const auto r4 = g.p2p->reachable4();
+    if (auto code = r4 ? net::joinCode(*r4) : std::nullopt) { // without the mapping the code is only the router's address
+        addLine(fe, i.upnp == net::P2pHost::Upnp::Mapped ? std::format("Join code {} (address {})", *code, r4->str())
+                                                         : std::format("Join code {} (address {}): it works only once UDP port {} is forwarded",
+                                                                       *code, r4->str(), port));
+        fe.screen().setText("CHAT", "Join code " + *code);
+    }
+    if (i.public6) addLine(fe, std::format("IPv6 address {}", i.public6->str()));
+    if (!r4 && !i.public6) addLine(fe, "No public address found: only machines on this network can join");
+}
+
 // 0x4FB670: players every tick when connected; every 2 s (0xC8) the type-1 refresh.
 void lobbyTick(FrontEnd& fe) {
     if (fe.netGame && fe.netGame->browser && !fe.netGame->session) fe.netGame->browser->poll();
+    p2pTick(fe);
     if (auto* ss = session(fe)) {
         ss->poll(FrontEnd::NetGame::now());
         for (const auto& c : ss->takeChat()) addChat(fe, c.machine, c.text);
@@ -309,8 +426,9 @@ void lobbyTick(FrontEnd& fe) {
     if (g.connected) refreshPlayers(fe);
     if (fe.clock() <= g.refreshAt) return;
     g.refreshAt = fe.clock() + 0xC8;
-    if (type() != 1) return;
+    if (type() != kNetwork && type() != kInternet) return;
     if (!g.serviceOpen) { refresh(fe); return; } // 0x477F88(0x10) == 0
+    if (type() == kInternet && !g.connected) return; // no game list: nothing to discover
     if (g.connected) {
         refreshPlayers(fe);
         if (auto* ss = session(fe); ss && ss->roster().size() > 1) fe.screen().show("CHT1");
@@ -324,9 +442,18 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
         fe.net.lobby = true; // 0x679908
         g = Lobby{};
         if (!loadFile("mltset.dat", g.set.data(), kSetSize)) {
-            g.set[0] = 0;
+            g.set[0] = kNetwork; // the exe opens on Modem (0), useless here: port deviation
             putStr(&g.set[0x47], 0x20, str(fe, 0x40E)); // "Game Name"
             putStr(&g.set[1], 0x33, str(fe, 0x562));    // "Machine Name"
+        }
+        { // port addition: settings.ini [network] names, last address and port (--net-port wins)
+            const auto cfg = loadSettings();
+            if (auto v = config::networkSetting(cfg, "name"); !v.empty()) putStr(&g.set[1], 0x33, v);
+            if (auto v = config::networkSetting(cfg, "game"); !v.empty()) putStr(&g.set[0x47], 0x20, v);
+            g.address = config::networkSetting(cfg, "address");
+            if (g.address == "lan") g.address.clear(); // the launcher's broadcast default, no address
+            if (!fe.netConfig.portGiven)
+                fe.netConfig.port = parsePort(config::networkSetting(cfg, "port")).value_or(net::kDefaultPort);
         }
         g.dir.assign(kDirSize, 0);
         if (!loadFile("mltdir.dat", g.dir.data(), kDirSize))
@@ -337,8 +464,12 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
         s.setText("GNAM", gameName()), s.setText("MNAM", machineName());
         auto& modt = s.list("MODT");
         modt.reset();
-        for (const auto& t : kTypes) modt.add({str(fe, t.text)});
-        if (type() < 0 || type() > 2) g.set[0] = 0;
+        for (const auto& t : kTypes) modt.add({t.text < 0 ? std::string("Internet") : str(fe, t.text)});
+        if (type() < 0 || type() >= int(kTypes.size())) g.set[0] = kNetwork;
+        setupEntry(s, "ENAM", 63, 0);
+        setupEntry(s, "ENUM", 5, 1);
+        s.setText("NAME", "Join code or address"), s.setText("NUMB", "Port");
+        s.setText("ENAM", g.address), s.setText("ENUM", std::to_string(fe.netConfig.port));
         modt.selected = modt.top = type(); // 0x4FA8F0: OMLIST_CURRIGHT type times (one-line list: it scrolls)
         s.list("MODM").reset();
         g.modems = 0; // net command 0x22 enumerates TAPI modems: none here
@@ -388,9 +519,9 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
         else if (m.from("AR02")) stepByte(g.set[0x67], 1, 8);
         else if (m.from("ARRL")) step(g.modemCursor, -1, g.modems);
         else if (m.from("ARRR")) step(g.modemCursor, 1, g.modems);
-        else if (m.from("BTL1") || m.from("BTR1")) { // type -1 / +1 (wrapping at 3), MODT cursor, 0x4FABF8
+        else if (m.from("BTL1") || m.from("BTR1")) { // type -1 / +1 (wrapping at 3; 4 with Internet), MODT cursor, 0x4FABF8
             const bool left = m.from("BTL1");
-            stepByte(g.set[0], left ? -1 : 1, 3);
+            stepByte(g.set[0], left ? -1 : 1, int(kTypes.size()));
             s.list("MODT").selected = s.list("MODT").top = type();
             refresh(fe);
         } else if (m.from("DIAL")) {
@@ -417,9 +548,29 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
             const std::size_t n = mach ? 0x33 : 0x20;
             if (m.param2 == 0x0D || m.param2 == int(FEJ_MOUSEL)) {
                 const std::string t = s.text(m.senderName);
-                if (std::ranges::any_of(t, [](unsigned char c) { return std::isalnum(c) != 0; })) { putStr(p, n, t); return true; } // class bits 0xE0
+                if (std::ranges::any_of(t, [](unsigned char c) { return std::isalnum(c) != 0; })) { // class bits 0xE0
+                    putStr(p, n, t);
+                    saveSetting(mach ? "name" : "game", cstr(p, n)); // port addition
+                    return true;
+                }
             } else if (m.param2 != 0x1B) return true;
             if (p[0]) s.setText(m.senderName, cstr(p, n));
+        } else if (m.from("ENAM")) { // port addition: the address entry (CR / mouse keeps it, Esc restores it)
+            if (m.param2 == 0x0D || m.param2 == int(FEJ_MOUSEL)) {
+                std::string t = s.text("ENAM");
+                t.erase(0, t.find_first_not_of(' '));
+                g.address = t;
+                saveSetting("address", t);
+                networkWidgets(fe);
+            } else if (m.param2 == 0x1B) s.setText("ENAM", g.address);
+        } else if (m.from("ENUM")) { // port addition: the UDP port entry, the service reopened on it
+            const auto port = parsePort(s.text("ENUM"));
+            if ((m.param2 == 0x0D || m.param2 == int(FEJ_MOUSEL)) && port && *port != fe.netConfig.port) {
+                fe.netConfig.port = *port;
+                saveSetting("port", std::to_string(*port));
+                refresh(fe);
+            }
+            s.setText("ENUM", std::to_string(fe.netConfig.port));
         } else if (m.from("INIT")) { // 0x4FC395: NET_newgame -> hosting (machine 0)
             reopen(fe);
             if (!fe.netGame) return true;
@@ -427,13 +578,24 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
             g.connected = true;
             networkWidgets(fe);
             refreshPlayers(fe);
+            if (type() == kInternet && p2pEnabled()) { // port addition: router mapping + public address (p2pTick)
+                g.p2p = std::make_unique<net::P2pHost>(*fe.netGame->transport);
+                g.upnpShown = g.codeShown = false;
+                addLine(fe, std::format("Hosting on UDP port {}...", fe.netGame->transport->port()));
+            }
         } else if (m.from("JOIN")) { // 0x4FC0C4: NET_opengame on the chosen game, else the error box
             const int chosen = g.game;
-            const auto games = g.games;
+            auto games = g.games;
+            if (type() == kInternet) { // port addition: the typed join code / address, asked directly
+                games.clear();
+                if (auto a = net::parseJoinTarget(g.address, fe.netConfig.port)) games.push_back({*a, 0, {}});
+                else log::info("mltiplyr: cannot resolve {}", g.address);
+            }
+            const int pick = type() == kInternet ? 0 : chosen;
             reopen(fe);
-            if (fe.netGame && chosen >= 0 && chosen < int(games.size())) {
+            if (fe.netGame && pick >= 0 && pick < int(games.size())) {
                 fe.netGame->session = std::make_unique<net::Session>(*fe.netGame->transport, sessionConfig(fe), net::Sides{1},
-                                                                     &games[std::size_t(chosen)].addr, sessionId(fe));
+                                                                     &games[std::size_t(pick)].addr, sessionId(fe));
                 const std::uint64_t until = FrontEnd::NetGame::now() + 3000; // the join answer (NET_opengame is synchronous)
                 while (fe.netGame->session->state() == net::State::Joining && FrontEnd::NetGame::now() < until) fe.netGame->session->poll(FrontEnd::NetGame::now());
                 g.connected = fe.netGame->session->state() == net::State::Lobby;

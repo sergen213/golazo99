@@ -593,6 +593,11 @@ Screen::ObjState* Screen::st(std::string_view name) {
 
 void Screen::show(std::string_view name, bool on) { if (auto* s = st(name)) s->shown = on; }
 void Screen::enable(std::string_view name, bool on) { if (auto* s = st(name)) s->disabled = !on; }
+formats::LayoutObject& Screen::object(std::string_view name) {
+    const int i = find(name);
+    if (i < 0) throw std::out_of_range("no object " + std::string(name));
+    return layout_.objects[std::size_t(i)];
+}
 void Screen::setText(std::string_view name, std::string text) { if (auto* s = st(name)) s->text = std::move(text); }
 void Screen::setTextId(std::string_view name, int textId) {
     if (auto* s = st(name)) s->text.reset(), s->textId = textId;

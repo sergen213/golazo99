@@ -2,7 +2,16 @@
 // sessions over UDP loopback running a deterministic toy state, packet loss / duplication / reordering,
 // the lockstep stall (FUN_0042E618 semantics), desync detection, discovery, chat and hang-up.
 #include "check.hpp"
+#include "f99/net/p2p.hpp"
 #include "f99/net/session.hpp"
+
+#include <arpa/inet.h>
+#include <netinet/in.h>
+#include <poll.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+#include <mutex>
 
 #include <atomic>
 #include <chrono>
@@ -301,7 +310,202 @@ void lobby() {
 
 } // namespace
 
+// Internet play helpers (net/p2p.hpp): join codes, STUN, UPnP text parsing, STUN set aside by the transport.
+void p2p() {
+    // Join codes: round trip, the documented form, lenient reading, rejection.
+    for (auto [ip, port] : {std::pair{0x7F000001u, std::uint16_t(1106)}, {0xC0A80201u, 65535}, {0xFFFFFFFFu, 1}, {0x01020304u, 5000}}) {
+        const std::string c = encodeJoinCode(ip, port);
+        CHECK(c.size() == 11 && c[5] == '-');
+        const auto d = decodeJoinCode(c);
+        CHECK(d && d->first == ip && d->second == port);
+    }
+    CHECK(encodeJoinCode(0x7F000001u, 1106) == "3Z000-0212J"); // 0x7F0000010452
+    std::string lower = encodeJoinCode(0x01020304u, 5000);
+    for (auto& ch : lower) ch = char(std::tolower(ch));
+    CHECK(decodeJoinCode(lower) && decodeJoinCode(lower)->second == 5000);
+    CHECK(decodeJoinCode("3zOOO o2l2j") && decodeJoinCode("3zOOO o2l2j")->first == 0x7F000001u); // O read as 0, L as 1, space as dash
+    CHECK(!decodeJoinCode("3Z000-0212"));    // short
+    CHECK(!decodeJoinCode("3Z0000212J"));    // no dash
+    CHECK(!decodeJoinCode("3Z000-0212U"));   // U is not a Crockford symbol
+    CHECK(!decodeJoinCode("ZZZZZ-ZZZZZ"));   // top two bits set
+    CHECK(!decodeJoinCode("00000-0012J"));   // address 0
+    CHECK(!decodeJoinCode("3Z000-02000"));   // port 0
+    auto t = parseJoinTarget(" 3Z000-0212J ", 1);
+    CHECK(t && t->str() == "127.0.0.1:1106" && joinCode(*t) == "3Z000-0212J");
+    t = parseJoinTarget("127.0.0.1:2000", 1106);
+    CHECK(t && t->port() == 2000);
+    t = parseJoinTarget("[::1]", 1106);
+    CHECK(t && t->port() == 1106 && !joinCode(*t));
+    CHECK(!parseJoinTarget("", 1106));
+
+    // STUN: request bytes, constructed Binding success responses (RFC 5389 section 15.2 / RFC 5769 style).
+    const StunTxn txn = {0xB7, 0xE7, 0xA7, 0x01, 0xBC, 0x34, 0xD6, 0x86, 0xFA, 0x87, 0xDF, 0xAE};
+    const auto req = stunRequest(txn);
+    CHECK(req.size() == 20 && req[0] == 0 && req[1] == 1 && req[4] == 0x21 && req[7] == 0x42 && isStun(req));
+    CHECK(!isStun(encode(Packet{})) && !isStun(std::vector<std::uint8_t>(20, 0)));
+    auto response = [&](std::vector<std::uint8_t> attrs) {
+        std::vector<std::uint8_t> m = {0x01, 0x01, std::uint8_t(attrs.size() >> 8), std::uint8_t(attrs.size()), 0x21, 0x12, 0xA4, 0x42};
+        m.insert(m.end(), txn.begin(), txn.end());
+        m.insert(m.end(), attrs.begin(), attrs.end());
+        return m;
+    };
+    // 192.0.2.1:32853 (RFC 5769 2.2): XOR port 0xA147, XOR address 0xE112A643; preceded by a SOFTWARE attribute (padded).
+    auto r4 = response({0x80, 0x22, 0x00, 0x03, 'a', 'b', 'c', 0x00, 0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0xA1, 0x47, 0xE1, 0x12, 0xA6, 0x43});
+    auto a4 = stunMappedAddress(r4, txn);
+    CHECK(a4 && a4->str() == "192.0.2.1:32853");
+    StunTxn other = txn;
+    other[0] ^= 1;
+    CHECK(!stunMappedAddress(r4, other)); // another transaction
+    r4[2] ^= 4;
+    CHECK(!isStun(r4) && !stunMappedAddress(r4, txn)); // length mismatch
+    // 2001:db8:1234:5678:11:2233:4455:6677 port 32853 (RFC 5769 2.3).
+    const std::vector<std::uint8_t> x6 = {0x01, 0x13, 0xA9, 0xFA, 0xA5, 0xD3, 0xF1, 0x79, 0xBC, 0x25, 0xF4, 0xB5, 0xBE, 0xD2, 0xB9, 0xD9};
+    std::vector<std::uint8_t> attr6 = {0x00, 0x20, 0x00, 0x14, 0x00, 0x02, 0xA1, 0x47};
+    attr6.insert(attr6.end(), x6.begin(), x6.end());
+    auto a6 = stunMappedAddress(response(attr6), txn);
+    CHECK(a6 && a6->str() == "[2001:db8:1234:5678:11:2233:4455:6677]:32853");
+    CHECK(!stunMappedAddress(response({0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0xA1}), txn)); // truncated attribute
+    // The transport sets STUN aside: the game never sees it, takeStun() does.
+    {
+        UdpTransport a(0), b(0);
+        auto to = Addr::parse("127.0.0.1", b.port());
+        a.send(*to, response({0x00, 0x20, 0x00, 0x08, 0x00, 0x01, 0xA1, 0x47, 0xE1, 0x12, 0xA6, 0x43}));
+        a.send(*to, encode(Packet{}));
+        std::optional<std::pair<Addr, std::vector<std::uint8_t>>> game;
+        for (int i = 0; i < 200 && !game; ++i) game = b.recv(), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        CHECK(game && !isStun(game->second));
+        auto st = b.takeStun();
+        CHECK(st && stunMappedAddress(st->second, txn) && !b.takeStun());
+    }
+
+    // UPnP: SSDP answer, device description (relative and absolute controlURL, URLBase), SOAP answers.
+    CHECK(ssdpSearch("ssdp:all").starts_with("M-SEARCH * HTTP/1.1\r\n") && ssdpSearch("x").find("ST: x\r\n") != std::string::npos);
+    CHECK(ssdpLocation("HTTP/1.1 200 OK\r\nCACHE-CONTROL: max-age=120\r\nST: urn:schemas-upnp-org:device:InternetGatewayDevice:1\r\n"
+                       "location:  http://192.168.1.1:5000/rootDesc.xml \r\n\r\n") == "http://192.168.1.1:5000/rootDesc.xml");
+    CHECK(!ssdpLocation("NOTIFY * HTTP/1.1\r\nLOCATION: http://x/\r\n\r\n"));
+    const std::string desc = R"(<?xml version="1.0"?><root xmlns="urn:schemas-upnp-org:device-1-0"><device><serviceList>
+<service><serviceType>urn:schemas-upnp-org:service:Layer3Forwarding:1</serviceType><controlURL>/ctl/L3F</controlURL></service>
+</serviceList><deviceList><device><deviceList><device><serviceList>
+<service><serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1</serviceType><controlURL>/ctl/PPP</controlURL></service>
+<service>
+  <serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>
+  <serviceId>urn:upnp-org:serviceId:WANIPConn1</serviceId>
+  <controlURL>ctl/IPConn?a=1&amp;b=2</controlURL>
+</service></serviceList></device></deviceList></device></deviceList></device></root>)";
+    auto svc = igdService(desc, "http://192.168.1.1:5000/desc/rootDesc.xml");
+    CHECK(svc && svc->serviceType == "urn:schemas-upnp-org:service:WANIPConnection:1" && svc->controlUrl == "http://192.168.1.1:5000/desc/ctl/IPConn?a=1&b=2");
+    auto ppp = igdService("<root><URLBase>http://10.0.0.1:49000</URLBase><service><serviceType>urn:schemas-upnp-org:service:WANPPPConnection:1"
+                          "</serviceType><controlURL>/upnp/control/wanpppconn1</controlURL></service></root>",
+                          "http://10.0.0.1:49000/igddesc.xml");
+    CHECK(ppp && ppp->controlUrl == "http://10.0.0.1:49000/upnp/control/wanpppconn1");
+    CHECK(!igdService("<root><service><serviceType>urn:x:service:Other:1</serviceType><controlURL>/a</controlURL></service></root>", "http://1.2.3.4/"));
+    auto u = parseHttpUrl("http://[fe80::1]:8080/x/y.xml");
+    CHECK(u && u->host == "fe80::1" && u->port == "8080" && u->path == "/x/y.xml");
+    CHECK(parseHttpUrl("http://router")->port == "80" && !parseHttpUrl("https://router/") && !parseHttpUrl("http://h:p/"));
+    const std::string body = soapBody("urn:schemas-upnp-org:service:WANIPConnection:1", "AddPortMapping", {{"NewExternalPort", "1106"}, {"NewProtocol", "UDP"}});
+    CHECK(body.find("<u:AddPortMapping xmlns:u=\"urn:schemas-upnp-org:service:WANIPConnection:1\"><NewExternalPort>1106</NewExternalPort>"
+                    "<NewProtocol>UDP</NewProtocol></u:AddPortMapping>") != std::string::npos);
+    const std::string ok = "HTTP/1.1 200 OK\r\nContent-Type: text/xml\r\n\r\n<?xml version=\"1.0\"?><s:Envelope xmlns:s=\"x\"><s:Body>"
+                           "<u:GetExternalIPAddressResponse xmlns:u=\"y\"><NewExternalIPAddress>203.0.113.7</NewExternalIPAddress>"
+                           "</u:GetExternalIPAddressResponse></s:Body></s:Envelope>";
+    CHECK(httpStatus(ok) == 200 && xmlText(httpBody(ok), "NewExternalIPAddress") == "203.0.113.7");
+    const std::string fault = "HTTP/1.1 500 Internal Server Error\r\n\r\n<s:Envelope><s:Body><s:Fault><detail><UPnPError xmlns=\"urn:schemas-upnp-org:control-1-0\">"
+                              "<errorCode>718</errorCode><errorDescription>ConflictInMappingEntry</errorDescription></UPnPError></detail></s:Fault></s:Body></s:Envelope>";
+    CHECK(httpStatus(fault) == 500 && xmlText(httpBody(fault), "errorCode") == "718" && xmlText(fault, "Fault") == "");
+    CHECK(xmlText("<a:Body><b:Val>1</b:Val></a:Body>", "Val") == "1" && !xmlText("<ValX>1</ValX>", "Val") && httpStatus("garbage") == 0);
+}
+
+// P2pHost end to end on loopback: a fake IGD (HTTP description + SOAP control) and a fake STUN server answering on a
+// second UdpTransport. The real request / response code runs: AddPortMapping with a finite lease, GetExternalIPAddress,
+// the Binding exchange over the game's socket, DeletePortMapping when the host goes.
+void p2pHostLoopback() {
+    const int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    sockaddr_in la{};
+    la.sin_family = AF_INET, la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    CHECK(bind(ls, reinterpret_cast<sockaddr*>(&la), sizeof la) == 0 && listen(ls, 8) == 0);
+    socklen_t ll = sizeof la;
+    getsockname(ls, reinterpret_cast<sockaddr*>(&la), &ll);
+    const int igdPort = ntohs(la.sin_port);
+    std::mutex m;
+    std::vector<std::string> requests;
+    std::atomic<bool> stop{false};
+    std::thread igd([&] {
+        while (!stop) {
+            pollfd p{ls, POLLIN, 0};
+            if (poll(&p, 1, 50) <= 0) continue;
+            const int c = accept(ls, nullptr, nullptr);
+            std::string req;
+            char buf[4096];
+            for (;;) { // headers, then Content-Length bytes of body
+                const ssize_t n = recv(c, buf, sizeof buf, 0);
+                if (n <= 0) break;
+                req.append(buf, std::size_t(n));
+                const auto h = req.find("\r\n\r\n");
+                if (h == std::string::npos) continue;
+                const auto cl = req.find("Content-Length: ");
+                if (cl == std::string::npos || req.size() >= h + 4 + std::stoul(req.substr(cl + 16))) break;
+            }
+            std::string body;
+            if (req.starts_with("GET /desc.xml"))
+                body = "<root><device><serviceList><service><serviceType>urn:schemas-upnp-org:service:WANIPConnection:1</serviceType>"
+                       "<controlURL>/ctl</controlURL></service></serviceList></device></root>";
+            else if (req.find("#GetExternalIPAddress") != std::string::npos)
+                body = "<s:Envelope><s:Body><u:GetExternalIPAddressResponse><NewExternalIPAddress>203.0.113.9</NewExternalIPAddress>"
+                       "</u:GetExternalIPAddressResponse></s:Body></s:Envelope>";
+            else body = "<s:Envelope><s:Body/></s:Envelope>";
+            const std::string resp = std::format("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n{}", body.size(), body);
+            send(c, resp.data(), resp.size(), MSG_NOSIGNAL);
+            close(c);
+            std::lock_guard l(m);
+            requests.push_back(req);
+        }
+    });
+    UdpTransport game(0), stun(0);
+    {
+        P2pConfig cfg;
+        cfg.stunServers = {std::format("127.0.0.1:{}", stun.port())};
+        cfg.igdDescription = std::format("http://127.0.0.1:{}/desc.xml", igdPort);
+        P2pHost host(game, cfg);
+        const std::uint64_t until = ms() + 8000;
+        for (;;) {
+            while (game.recv() || stun.recv()) {} // STUN is set aside by recv() (the lobby's session / browser poll it)
+            host.poll(ms());
+            while (auto q = stun.takeStun()) { // Binding success: XOR-MAPPED-ADDRESS 198.51.100.4:4242
+                CHECK(q->second.size() == 20 && q->second[1] == 1);
+                std::vector<std::uint8_t> r = {0x01, 0x01, 0x00, 0x0C, 0x21, 0x12, 0xA4, 0x42};
+                r.insert(r.end(), q->second.begin() + 8, q->second.end());
+                const std::uint16_t xp = 4242 ^ 0x2112;
+                const std::uint8_t ip[4] = {198, 51, 100, 4};
+                r.insert(r.end(), {0x00, 0x20, 0x00, 0x08, 0x00, 0x01, std::uint8_t(xp >> 8), std::uint8_t(xp)});
+                for (int i = 0; i < 4; ++i) r.push_back(std::uint8_t(ip[i] ^ std::array<std::uint8_t, 4>{0x21, 0x12, 0xA4, 0x42}[std::size_t(i)]));
+                stun.send(q->first, r);
+            }
+            const auto i = host.info();
+            if (i.upnp != P2pHost::Upnp::Searching && i.stunDone) break;
+            CHECK(ms() < until);
+            std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        }
+        const auto i = host.info();
+        CHECK(i.upnp == P2pHost::Upnp::Mapped && i.routerIp == "203.0.113.9");
+        CHECK(i.public4 && i.public4->str() == "198.51.100.4:4242");
+        const auto r4 = host.reachable4(); // the mapped port replaces the STUN one
+        CHECK(r4 && r4->str() == std::format("198.51.100.4:{}", game.port()) && joinCode(*r4) == encodeJoinCode(0xC6336404u, game.port()));
+        std::lock_guard l(m);
+        CHECK(requests.size() == 3 && requests[1].find("#AddPortMapping") != std::string::npos);
+        CHECK(requests[1].find(std::format("<NewExternalPort>{0}</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>{0}</NewInternalPort>"
+                                           "<NewInternalClient>127.0.0.1</NewInternalClient>", game.port())) != std::string::npos);
+        CHECK(requests[1].find("<NewLeaseDuration>7200</NewLeaseDuration>") != std::string::npos);
+    }
+    stop = true;
+    igd.join();
+    close(ls);
+    CHECK(requests.size() == 4 && requests[3].find("#DeletePortMapping") != std::string::npos &&
+          requests[3].find(std::format("<NewExternalPort>{}</NewExternalPort>", game.port())) != std::string::npos);
+}
+
 int main() {
+    p2p();
+    p2pHostLoopback();
     protocol();
     twoPeers(0, 0, 0);
     twoPeers(0.3, 0.1, 0.2);

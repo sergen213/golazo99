@@ -11,11 +11,12 @@
 
 namespace f99::app {
 
-FrontEndScene::FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen)
+FrontEndScene::FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen, ui::FrontEnd::NetConfig net)
     : gameDir_(gameDir), game_(gameplay::Game::load(gameDir)), res_(std::make_unique<ui::Resources>(gameDir, ui::Language::English)) {
     if (auto o = gameplay::loadOptions()) game_.options = *o, gameplay::loadDefaultTeams(game_); // 0x43B0D0: after Options_load
     gameplay::loadUserTables(game_);
     fe_ = std::make_unique<ui::FrontEnd>(*res_, game_);
+    fe_->netConfig = std::move(net);
     fe_->gotoScreen(startScreen);
     fe_->tick(0);
 }
@@ -100,8 +101,12 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
             frame();
             fe.pointerUp(v[2], v[3]);
             frame();
+        } else if (cmd == "type") { // type:TEXT: one key word per character (the focused Edit types it in input mode)
+            for (char ch : arg) fe.key(std::uint8_t(ch));
+            frame();
         } else if (cmd == "key") {
-            std::uint32_t bit = ui::fejBit(arg);
+            // FEJ_* bits, or the key words an Edit box reads: FEJ_CR (Enter), FEJ_ESC, FEJ_BACKSPACE
+            std::uint32_t bit = arg == "FEJ_CR" ? 0x0D : arg == "FEJ_ESC" ? 0x1B : arg == "FEJ_BACKSPACE" ? 8 : ui::fejBit(arg);
             if (!bit) throw std::invalid_argument("fe-script: unknown key '" + std::string(arg) + "'");
             fe.key(bit);
             frame();
@@ -173,9 +178,7 @@ void logMatch(const gameplay::MatchSetup& m, const gameplay::Game& g) {
 } // namespace
 
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings) {
-    FrontEndScene scene(run.gameDir, run.start);
-    scene.fe().netConfig.port = run.netPort;
-    scene.fe().netConfig.direct = run.netJoin;
+    FrontEndScene scene(run.gameDir, run.start, {run.netPort, run.netJoin, run.netPortGiven});
     scene.setOutputSize(run.width, run.height);
     if (!run.screenshot.empty()) {
         auto renderer = render::createVulkanRenderer(cfg, settings);
