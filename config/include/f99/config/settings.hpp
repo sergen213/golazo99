@@ -187,4 +187,10 @@ LoadResult load(const std::filesystem::path& file);
 // Atomic: writes "<file>.tmp-<pid>", fsyncs, renames over `file`, fsyncs the directory.
 void save(const std::filesystem::path& file, const Settings& s);
 
+// [network] (an unknown section to the typed settings, written by the launcher's Network page and the game's MLTIPLYR
+// lobby): mode, address, port, machines, home, away, sides, name (machine name), game (game name). An absent or empty
+// value reads as `fallback`; setting a key adds the section / entry when missing.
+std::string networkSetting(const Settings& s, std::string_view key, std::string_view fallback = {});
+void setNetworkSetting(Settings& s, std::string_view key, std::string value);
+
 } // namespace f99::config

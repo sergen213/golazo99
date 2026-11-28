@@ -271,6 +271,9 @@ public:
     [[nodiscard]] std::pair<int, int> shapeSize(std::string_view object, const std::string& tag);
     [[nodiscard]] int find(std::string_view name) const;   // 0x488D60 (object by OBJECTNAME), -1 when absent
     [[nodiscard]] const std::string& name(int object) const { return layout_.objects.at(std::size_t(object)).name; }
+    // Port addition: screen code giving an original object other layout keys / messages (MLTIPLYR's Internet type
+    // reuses the modem directory's edit boxes). Throws std::out_of_range when absent.
+    formats::LayoutObject& object(std::string_view name);
     void show(std::string_view name, bool on = true);      // OM_SHOW / OM_HIDE (no-op for unknown names)
     void enable(std::string_view name, bool on = true);    // OM_ENABLE / OM_DISABLE (disabled shape, no hit)
     void setText(std::string_view name, std::string text); // OMTEXT_SETTEXT / OMBUT_SETTEXT (cp1252)

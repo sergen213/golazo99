@@ -45,6 +45,9 @@
 #include <regex>
 
 namespace f99::launcher {
+
+using config::networkSetting;
+using config::setNetworkSetting;
 namespace fs = std::filesystem;
 
 namespace {
@@ -647,8 +650,11 @@ QWidget* makeNetworkPage(Context& c) {
     auto* v = new QVBoxLayout(page);
     v->addWidget(heading("Network play"));
     auto* intro = new QLabel("Play always opens the game's menus, where Multiplayer hosts, browses or joins network "
-                             "games. The button below is a shortcut that skips the menus and starts a direct "
-                             "network friendly with these settings.");
+                             "games: Network finds games on the local network; Internet hosts with a join code (the "
+                             "game opens the router port by UPnP and asks a STUN server for the public address) or "
+                             "joins a friend's join code or address. The lobby shares the host address, UDP port and "
+                             "machine name below. The button below is a shortcut that skips the menus and starts a "
+                             "direct network friendly with these settings.");
     intro->setWordWrap(true);
     v->addWidget(intro);
     auto* form = new QFormLayout;
@@ -678,9 +684,9 @@ QWidget* makeNetworkPage(Context& c) {
         form->addRow(label, s);
         return s;
     };
-    auto* address =
-        line("Host address:", "address", "lan",
-             "lan (find a host on the local network by broadcast), an IPv4/IPv6 address or name, optionally :port");
+    auto* address = line("Host address:", "address", "lan",
+                         "lan (find a host on the local network by broadcast), a join code (XXXXX-XXXXX), or an "
+                         "IPv4/IPv6 address or name, optionally :port");
     spin("UDP port:", "port", 1, 65535, 1106);
     auto* machines = spin("Machines:", "machines", 2, 8, 2);
     // Teams by FCDB index (the friendly the host sends to every machine); names when the game files load.

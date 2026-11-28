@@ -1,12 +1,13 @@
 # Network play protocol (`net/`, library `f99_net`)
 
 UDP replacement for the original IPX / serial / modem play, keeping the game layer's semantics
-(reverse engineering: [reverse/NETWORK.md](reverse/NETWORK.md)). No online services, no NAT
-traversal: LAN discovery by broadcast, or direct connection to a host address (IPv4 or IPv6).
+(reverse engineering: [reverse/NETWORK.md](reverse/NETWORK.md)). No online services of ours: LAN
+discovery by broadcast, or direct connection to a host address (IPv4 or IPv6) or join code; an Internet
+host maps its port on the router by UPnP and learns its public address by STUN ("Internet play" below).
 
 ```
 fifa99 --scene match --net-host [--net-machines 2..8] [--net-sides h,a] [--net-name NAME] [--net-port 1106]
-fifa99 --scene match --net-join 192.168.1.20 | [fe80::1%eth0]:1106 | lan   [--net-sides a]
+fifa99 --scene match --net-join 192.168.1.20 | [fe80::1%eth0]:1106 | 3Z000-0212J | lan   [--net-sides a]
        ... --match-ticks N [--match-input pads.txt]     headless lockstep run, logs the final state hash
 ```
 
@@ -110,7 +111,11 @@ lockstepped front end.
 
 ## Front end (MLTIPLYR, `ui/src/screens/multiplayer.cpp`)
 
-Network type: INIT opens a hosted `Session` on `--net-port` (default 1106; when another local
+A fresh user dir (no mltset.dat) opens on the Network type (the exe opens on Modem, which cannot work here).
+The lobby port is `--net-port`, else settings.ini `[network] port` (default 1106); the machine name (`name`),
+game name (`game`), Internet address (`address`) and port are read from `[network]` at SM_INIT and written back
+(fresh load, one key, atomic save: `config::networkSetting` / `setNetworkSetting`, shared with the launcher's
+Network page) when edited. Network type: INIT opens a hosted `Session` on that port (when another local
 instance holds it the screen falls back to an ephemeral port: it can browse and join but is not found
 by broadcast), JOIN joins the selected GAML row. Host IC03 sends event 0x20000: every machine goes to
 MATCHSEL and the host starts the session with its 0x477D00 sync data (`netStartRecipe`). From the Start
@@ -132,6 +137,35 @@ handover; windowed `playMatch` puts this machine's devices into their table slot
 `fifa99 --scene frontend` plays it windowed or, scripted with `--match-ticks`, headless (`net: machine
 M ran N ticks, state hash H`); afterwards the session is closed and the table emptied.
 
+## Internet play (port addition)
+
+MLTIPLYR's 4th connection type "Internet" (BTL1 / BTR1 cycle: Modem, Network, Serial, Internet) has no game list:
+the modem directory's edit boxes ENAM / ENUM (labels NAME / NUMB) become the address and UDP port entries, set up
+like MNAM. JOIN (enabled with an address) joins `net::parseJoinTarget(address)` directly: a join code, an IPv4 /
+IPv6 address or a host name, with an optional `:port` (else the lobby port). INIT hosts as on the Network type and
+starts `net::P2pHost` on the game's socket; its progress and the join code go into the chat box CHT1, the code also
+into the CHAT label:
+
+- **UPnP IGD** (worker thread): SSDP M-SEARCH to 239.255.255.250:1900, also unicast to the default gateway (a
+  stateful host firewall such as ufw drops the unicast answers to a multicast search, but lets the gateway's answer
+  to a unicast search in); the device description over HTTP/1.0; the first WANIPConnection (else WANPPPConnection)
+  service; `AddPortMapping` UDP port → this machine (the address of the HTTP connection to the router) with a
+  2-hour lease renewed every hour (lease 0 only when the router answers 725 OnlyPermanentLeasesSupported);
+  `GetExternalIPAddress`. `DeletePortMapping` when the service closes (lobby left without a game, a new INIT,
+  back to the lobby after a game, process exit). Every exchange has a timeout; nothing blocks a frame.
+- **STUN** (RFC 5389): Binding requests from the game's own UDP socket (so the answer is the NAT mapping friends
+  will use) to stun.l.google.com:19302 and stun.cloudflare.com:3478, both families, 5 tries 0.5 s apart.
+  `UdpTransport::recv` sets STUN messages aside (`takeStun`): a STUN header has its top two bits 0 and the magic
+  cookie, game packets start with "F99N".
+- **Join code**: Crockford base32 of public IPv4 << 16 | port (48 bits, 10 symbols, "XXXXX-XXXXX"; I / L read
+  as 1, O as 0). The address is the STUN IPv4 answer (with the mapped port when UPnP worked), else the router's
+  external address. IPv6 hosts are shown by their address. When the mapping failed the screen says so and that the
+  code works only once UDP port N is forwarded to this machine.
+
+Limits: no relay and no hole punching. A host behind NAT without UPnP (or with it switched off) and without a
+public address cannot be reached from other networks unless the user forwards the UDP port; a carrier-grade NAT
+(router external address private) cannot be mapped at all. `F99_NET_P2P=0` skips UPnP and STUN (tests).
+
 ## Desync detection
 
 After running tick t with t % 30 == 0 every machine reports `sim::stateHash`. Clients repeat their
@@ -148,6 +182,9 @@ an error naming the tick and the machine, the headless run returns no hash.
   hang-up), `Browser`, `discover`, `controllerMap`, `nowMs` (the one session clock of a process).
 - `gameplay/include/f99/gameplay/match_setup.hpp`: `NetRecipe`, `encodeNetRecipe`/`decodeNetRecipe`,
   `netRecipeSetup`, `netRecipeFrom`.
+- `net/include/f99/net/p2p.hpp`: join codes, STUN encode / parse, UPnP SSDP / description / SOAP text,
+  `P2pHost` (worker thread + STUN over the game's socket; `P2pConfig` injects the STUN servers and an IGD
+  description URL).
 - `ui/src/screens/multiplayer.cpp`: the MLTIPLYR lobby; `app/frontend.cpp` plays the started match.
 - `app/match_play.*`: `netBindings`, `rosterControllers`, `netAdvance` (submit, poll, run complete
   frames), headless `runNetMatchHeadless`, windowed `playMatch` with `MatchPlayOptions::net`, `--net-*`.
@@ -187,14 +224,19 @@ Tests pick their ports: the in-process tests bind port 0, the two-process script
   20 % reordering; the stall (host stops after 5 records without the client); desync detection at
   tick 60; three machines (one with two devices) with LAN discovery and a late joiner rejected; the
   lobby: `Browser` finds a game by unicast, an event word reaches all three machines, a machine that
-  hangs up in the lobby is dropped and the last one renumbered, the game still starts.
+  hangs up in the lobby is dropped and the last one renumbered, the game still starts. Internet play: join
+  code round trip and rejection, STUN request / IPv4 / IPv6 response parsing and the transport setting STUN
+  aside, SSDP / description / SOAP parsing from canned text, and `P2pHost` end to end against a loopback fake
+  IGD (AddPortMapping with the lease, GetExternalIPAddress, DeletePortMapping on destruction) and fake STUN.
 - `test_net_match` (F99_GAME_DIR): local multiplayer with two virtual SDL gamepads (2v0 and 1v1);
   two in-process lockstep peers running 300 ticks of a real match with hashes equal to each other
   and to a local run.
 - `net_two_process`: two `fifa99` processes on 127.0.0.1 play 600 headless ticks with scripted
   pads; their final state hashes must match.
-- `net_frontend_two_process`: two scripted `fifa99 --scene frontend --fe-start MLTIPLYR` processes:
-  host picks Network and INIT, client (`--net-join 127.0.0.1:PORT`) clicks the game row and JOIN,
+- `net_frontend_two_process_{direct,lan,internet,code}`: two scripted `fifa99 --scene frontend --fe-start MLTIPLYR`
+  processes: host INIT on Network (opened by default), client (`--net-join 127.0.0.1:PORT` or broadcast) clicks
+  the game row and JOIN; or both on Internet, the client typing 127.0.0.1:PORT or its join code into the address
+  box (saved to its settings.ini) and JOIN;
   host IC03; lockstep from MATCHSEL: host Friendly → FTEAM → FSTADIUM → FCONTROL; there the host's
   keyboard picks home and the client's away (`waitpicks:2`), host IC03 → FLOAD; both log the same
   controllers (`m0s0hk0t1 m1s0ak0t1`) and seed, 300 match ticks and equal hashes.

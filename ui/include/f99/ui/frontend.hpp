@@ -145,6 +145,7 @@ public:
     struct NetConfig {
         std::uint16_t port = net::kDefaultPort;   // the IPX socket 0x452 of Net_ipxBind 0x548330
         std::vector<std::string> direct;          // host addresses also asked by unicast (direct connect)
+        bool portGiven = false;                   // --net-port: wins over settings.ini [network] port in the lobby
     };
     NetConfig netConfig;
     std::unique_ptr<NetGame> netGame;

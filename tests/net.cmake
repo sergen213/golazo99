@@ -15,8 +15,9 @@ if(TARGET f99_match_play AND F99_SIM_LINKS)
   set_tests_properties(net_two_process PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600)
 
   # The MLTIPLYR lobby end to end: two scripted front ends (host INIT / client JOIN, start, Friendly), the client
-  # finding the host by unicast (--net-join) and by LAN broadcast discovery alone.
-  foreach(mode direct lan)
+  # finding the host by unicast (--net-join), by LAN broadcast discovery alone, and on the Internet type by the
+  # address or the join code typed into the address box.
+  foreach(mode direct lan internet code)
     add_test(NAME net_frontend_two_process_${mode} COMMAND sh ${CMAKE_CURRENT_SOURCE_DIR}/net_frontend_two_process.sh $<TARGET_FILE:fifa99> "${F99_GAME_DIR}" ${mode})
     set_tests_properties(net_frontend_two_process_${mode} PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 600 RUN_SERIAL TRUE)
   endforeach()

@@ -1,4 +1,6 @@
 #include "match_play.hpp"
+
+#include "f99/net/p2p.hpp"
 #include "replay_record.hpp"
 #include "input_map.hpp"
 
@@ -1683,7 +1685,7 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
             for (const auto& gi : games) log::info("net: found '{}' on {} ({}/{} machines)", gi.offer.gameName, gi.addr.str(), gi.offer.machines, gi.offer.maxMachines);
             if (games.empty()) throw std::runtime_error("net: no game found on the LAN");
             hostAddr = games.front().addr;
-        } else if (!(hostAddr = net::Addr::parse(run.netJoin, run.netPort))) throw std::runtime_error("net: cannot resolve " + run.netJoin);
+        } else if (!(hostAddr = net::parseJoinTarget(run.netJoin, run.netPort))) throw std::runtime_error("net: cannot resolve " + run.netJoin);
     }
     net::SessionConfig sc;
     sc.machineName = run.machineName;

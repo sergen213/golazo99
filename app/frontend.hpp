@@ -17,7 +17,8 @@ namespace f99::app {
 
 class FrontEndScene {
 public:
-    FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen = "LEGALSCR");
+    // `net` is in place before the start screen's SM_INIT (a lobby start screen opens its UDP service there).
+    FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen = "LEGALSCR", ui::FrontEnd::NetConfig net = {});
     ui::FrontEnd& fe() { return *fe_; }
     gameplay::Game& game() { return game_; }
     // Software composite of the current draw list (original fonts/art, 640x480) as one UI texture.
@@ -70,6 +71,7 @@ struct FrontEndRun {
     std::string perfReport;
     std::uint32_t frames = 0;
     bool joltBall = false; // [game] ball_physics = jolt / --ball-physics: Jolt ball contacts in enhanced, non-network matches
+    bool netPortGiven = false; // --net-port given (else the lobby uses settings.ini [network] port)
 };
 // `fifa99 --scene frontend`: windowed interactive front end, or scripted offscreen screenshots.
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings);
