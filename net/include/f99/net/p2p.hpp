@@ -131,6 +131,10 @@ private:
     std::uint16_t upnpPort_ = 0;           // its external port (AddAnyPortMapping may reserve another than port_)
     int pcpFd_ = -1;                       // socket connected to the PCP / NAT-PMP server, with the mapping to delete
     std::vector<std::uint8_t> pcpDelete_;  // the request that deletes it
+    // SSDP from the game's socket too: routers answer M-SEARCH from another source port, so a stateful host firewall
+    // drops the reply as unrelated traffic unless it reaches a port it lets in, which the game's must be to host.
+    bool ssdpWanted_ = false;            // the worker asks poll() to send the searches
+    std::vector<std::string> ssdpFound_; // LOCATIONs poll() read from the answers, for the worker
     std::thread thread_;
 };
 

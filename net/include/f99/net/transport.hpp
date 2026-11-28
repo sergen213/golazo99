@@ -45,8 +45,8 @@ public:
     // LAN discovery: IPv4 limited broadcast 255.255.255.255 and IPv6 all-nodes ff02::1 on `port`.
     void broadcast(std::uint16_t port, std::span<const std::uint8_t> data);
     [[nodiscard]] std::uint16_t port() const { return port_; }
-    // STUN messages (net/p2p.hpp isStun) that recv() reads off the game's socket are set aside here instead of being
-    // returned (port addition: the public address of an Internet host, P2pHost); at most 16 are kept.
+    // STUN messages (net/p2p.hpp isStun) and SSDP answers ("HTTP/...") that recv() reads off the game's socket are set
+    // aside here instead of being returned (port addition: an Internet host's public address and router, P2pHost); at most 16 are kept.
     std::optional<std::pair<Addr, std::vector<std::uint8_t>>> takeStun();
 
 private:

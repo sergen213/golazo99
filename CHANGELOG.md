@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.7.2 — 2026-11-28
+
+### Fixed
+- Hosting still could not map the port on some PCs ("UPnP: no router answered"). Routers answer the UPnP search
+  from a different port than it went to, so a firewall on this computer (ufw's default, for one) drops the answer.
+  The search now also goes out from the game's own UDP port, which has to be open to host anyway, and the message
+  says when a local firewall is the likely cause.
+- Menus reacted late: a hover highlight or a key showed up 4 screen refreshes (67 ms at 60 Hz) after the input,
+  behind the instant mouse pointer. With vsync the front end queued frames ahead of the screen; it now reads input
+  once the last frame is shown (VK_KHR_present_wait), so the change appears on the next refresh (17 ms).
+
 ## 0.7.1 — 2026-11-28
 
 ### Fixed

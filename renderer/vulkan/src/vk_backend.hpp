@@ -167,6 +167,7 @@ public:
     }
     const RenderSettings& settings() const override { return settings_; }
     bool present(const Frame& frame) override;
+    void waitPresented() override;
     Image renderOffscreen(const Frame& frame, std::uint32_t width, std::uint32_t height) override;
     std::uint32_t validationMessageCount() const override { return validationCount_->load(); }
     std::string deviceName() const override { return props_.deviceName; }
@@ -300,6 +301,8 @@ public:
     bool hdrSwap_ = false;       // the swapchain is A2B10G10R10 + HDR10 ST.2084 (present() output is PQ, UI at paper white)
     bool hdrWanted_ = false;     // wantsHdr() when the swapchain was created (present() recreates it on a change)
     PFN_vkSetHdrMetadataEXT setHdrMetadata_ = nullptr; // VK_EXT_hdr_metadata (null: unsupported)
+    PFN_vkWaitForPresentKHR waitForPresent_ = nullptr; // VK_KHR_present_id + present_wait (null: unsupported)
+    std::uint64_t presentId_ = 0, waitId_ = 0;         // last VkPresentIdKHR given / the one waitPresented() waits for (0: none)
     // Optional device features enabled at creation (all supported ones are, minus robustness / capture-replay).
     bool bufferDeviceAddress_ = false; // mesh buffers then carry SHADER_DEVICE_ADDRESS (+ AS build input with rayQuery)
     VkPhysicalDeviceAccelerationStructurePropertiesKHR asProps_{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_ACCELERATION_STRUCTURE_PROPERTIES_KHR};

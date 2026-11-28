@@ -117,7 +117,7 @@ std::optional<std::pair<Addr, std::vector<std::uint8_t>>> UdpTransport::recv() {
         const ssize_t n = recvfrom(fd, buf.data(), buf.size(), 0, reinterpret_cast<sockaddr*>(&from.ss), &from.len);
         if (n < 0) continue;
         buf.resize(std::size_t(n));
-        if (isStun(buf)) { // never a game packet ("F99N")
+        if (isStun(buf) || (n > 5 && std::memcmp(buf.data(), "HTTP/", 5) == 0)) { // STUN or an SSDP answer: never a game packet ("F99N")
             if (stun_.size() < 16) stun_.emplace_back(from, std::move(buf));
             return recv();
         }

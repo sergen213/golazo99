@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.7.2" date="2026-11-28">
+      <description><p>Menus react on the next screen refresh instead of four refreshes late, and hosting finds the router even when a firewall on this computer drops its UPnP answers.</p></description>
+    </release>
     <release version="0.7.1" date="2026-11-28">
       <description><p>Calmer rain: only as many drops as the ripples on the ground, and water on players drawn as round beads instead of squares. Hosting Internet games now opens the port on routers that only speak UPnP IGD version 2.</p></description>
     </release>

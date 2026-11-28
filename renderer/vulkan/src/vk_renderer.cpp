@@ -237,8 +237,16 @@ void VulkanRenderer::createDevice() {
     VkPhysicalDeviceVulkan13Features f13{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_3_FEATURES, rtExts ? &as : nullptr};
     VkPhysicalDeviceVulkan12Features f12{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES, &f13};
     VkPhysicalDeviceVulkan11Features f11{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_1_FEATURES, &f12};
-    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, &f11};
+    // Present wait (waitPresented): both extensions and both features, else off.
+    const bool presentWaitExts = surface_ && hasExtension(available, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+                                 hasExtension(available, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    VkPhysicalDevicePresentWaitFeaturesKHR pw{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR, &f11};
+    VkPhysicalDevicePresentIdFeaturesKHR pid{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR, &pw};
+    VkPhysicalDeviceFeatures2 f2{VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2, presentWaitExts ? static_cast<void*>(&pid) : &f11};
     vkGetPhysicalDeviceFeatures2(phys_, &f2);
+    const bool presentWait = presentWaitExts && pid.presentId && pw.presentWait;
+    if (presentWait) exts.insert(exts.end(), {VK_KHR_PRESENT_ID_EXTENSION_NAME, VK_KHR_PRESENT_WAIT_EXTENSION_NAME});
+    else f2.pNext = &f11;
     f2.features.robustBufferAccess = VK_FALSE;
     f13.robustImageAccess = VK_FALSE;
     f12.bufferDeviceAddressCaptureReplay = f12.bufferDeviceAddressMultiDevice = VK_FALSE;
@@ -264,6 +272,7 @@ void VulkanRenderer::createDevice() {
     VK(vkCreateDevice(phys_, &ci, nullptr, &device_));
     vkGetDeviceQueue(device_, queueFamily_, 0, &queue_);
     if (hdrMetadata) setHdrMetadata_ = reinterpret_cast<PFN_vkSetHdrMetadataEXT>(vkGetDeviceProcAddr(device_, "vkSetHdrMetadataEXT"));
+    if (presentWait) waitForPresent_ = reinterpret_cast<PFN_vkWaitForPresentKHR>(vkGetDeviceProcAddr(device_, "vkWaitForPresentKHR"));
     log::info("vulkan: ray query {}, ray tracing pipeline {}", caps_.rayQuery ? "on" : "unavailable", caps_.rayTracingPipeline ? "on" : "unavailable");
     if (surface_ && hdrColorspace_) {
         vkGetPhysicalDeviceSurfaceFormatsKHR(phys_, surface_, &n, nullptr);
@@ -542,6 +551,7 @@ bool VulkanRenderer::recreateSwapchain() {
     ci.clipped = VK_TRUE;
     ci.oldSwapchain = old;
     VK(vkCreateSwapchainKHR(device_, &ci, nullptr, &swapchain_));
+    waitId_ = 0; // ids presented to the old swapchain cannot be waited for on this one
     destroySwapchain(old);
 
     std::uint32_t n = 0;
@@ -1829,6 +1839,7 @@ bool VulkanRenderer::present(const Frame& f) {
             VK(vkQueueSubmit2(queue_, 1, &si, pf.fence));
         }
         presenter_->push({frameIndex_, pf.fence});
+        waitId_ = 0; // the presenter thread presents (waitPresented returns at once)
         stats_.presented = 2;
         frameIndex_ = (frameIndex_ + 1) % kFramesInFlight;
         pacer_.wait();
@@ -1870,7 +1881,11 @@ bool VulkanRenderer::present(const Frame& f) {
     pi.swapchainCount = 1;
     pi.pSwapchains = &swapchain_;
     pi.pImageIndices = &image;
+    const std::uint64_t id = ++presentId_;
+    VkPresentIdKHR pid{VK_STRUCTURE_TYPE_PRESENT_ID_KHR, nullptr, 1, &id};
+    if (waitForPresent_) pi.pNext = &pid;
     r = vkQueuePresentKHR(queue_, &pi);
+    waitId_ = waitForPresent_ && (r == VK_SUCCESS || r == VK_SUBOPTIMAL_KHR) ? id : 0;
     queueLock.unlock();
     stats_.presented = 1;
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) swapDirty_ = true;
@@ -1879,6 +1894,13 @@ bool VulkanRenderer::present(const Frame& f) {
     // Frame limiter after the present: the caller builds the next frame (input, interpolation) right after the deadline.
     pacer_.wait();
     return true;
+}
+
+void VulkanRenderer::waitPresented() {
+    if (!waitId_) return;
+    // 50 ms: a hidden or occluded window may never be presented; the result is only a timing hint.
+    const VkResult r = waitForPresent_(device_, swapchain_, std::exchange(waitId_, 0), 50'000'000);
+    if (r == VK_ERROR_OUT_OF_DATE_KHR) swapDirty_ = true;
 }
 
 Image VulkanRenderer::renderOffscreen(const Frame& f, std::uint32_t width, std::uint32_t height) {

@@ -278,6 +278,9 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             if (prevFrameStart > 0) rep->set(perf::M::FrameInterval, t0 - prevFrameStart);
             prevFrameStart = t0, cpu0 = perf::threadCpuMs(), allocs0 = perf::threadAllocations();
         }
+        // Read input once the last frame is on screen, not right after queueing it: vsync otherwise shows a hover or
+        // key 4 refreshes later (measured 67 ms at 60 Hz) while the hardware cursor moves at once.
+        renderer->waitPresented();
         SDL_Event e;
         bool quit = false;
         auto [w, h] = window.pixelSize();

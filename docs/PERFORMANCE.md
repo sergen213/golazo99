@@ -210,6 +210,9 @@ MSAA 4, anisotropic 16, shadows 2048, render scale 1), seed 1234, 600 ticks, no 
 - Hi-res front end: the composite (640·s × 480·s, s = 3 at 1080p, 4 at 2160p) is rebuilt only when the
   draw list or a bitmap changes (content hash), and the texture is kept otherwise; upscaled art and glyphs
   are cached by content.
+- Front-end input latency (2026-11-28, 3840x2160 enhanced, vsync, nested KWin, input read to frame on screen via
+  `vkWaitForPresentKHR`): 66.8 ms (4 refreshes, the Mesa Wayland FIFO queue) → 16.6 ms, or 33.3 ms when a 4K
+  re-composite misses the refresh. `runFrontEnd` calls `Renderer::waitPresented()` before reading events.
 
 ## Full matches, network, replays, audio and front end
 

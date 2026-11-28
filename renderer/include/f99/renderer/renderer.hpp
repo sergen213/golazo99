@@ -367,6 +367,10 @@ public:
     // Renders and presents to the window surface. Returns false when no frame was presented
     // (zero-sized/minimised window); swapchain recreation is handled internally.
     virtual bool present(const Frame& frame) = 0;
+    // Blocks until the last present()ed frame is on screen (VK_KHR_present_wait), at most 50 ms; returns at once when
+    // the device cannot tell or frame generation presents. Reading input right after this instead of right after
+    // present() puts that input on screen one refresh sooner (vsync queues a frame ahead otherwise): front-end menus.
+    virtual void waitPresented() {}
     // Renders into an offscreen width x height image and reads it back (no surface needed).
     virtual Image renderOffscreen(const Frame& frame, std::uint32_t width, std::uint32_t height) = 0;
     // Validation-layer warnings + errors reported so far (0 when validation is disabled).

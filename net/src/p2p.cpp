@@ -142,6 +142,12 @@ std::string ssdpSearch(std::string_view st) {
     return std::format("M-SEARCH * HTTP/1.1\r\nHOST: 239.255.255.250:1900\r\nMAN: \"ssdp:discover\"\r\nMX: 2\r\nST: {}\r\n\r\n", st);
 }
 
+namespace {
+constexpr const char* kSsdpTargets[] = {"urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
+                                        "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANIPConnection:2",
+                                        "urn:schemas-upnp-org:service:WANPPPConnection:1"};
+} // namespace
+
 int httpStatus(std::string_view r) {
     if (!istarts(r, "HTTP/")) return 0;
     const auto sp = r.find(' ');
@@ -507,6 +513,10 @@ bool P2pHost::mapUpnp(std::string& why) {
     std::vector<std::string> locations;
     if (!cfg_.igdDescription.empty()) locations.push_back(cfg_.igdDescription);
     else {
+        {
+            std::lock_guard l(m_);
+            ssdpWanted_ = true; // poll() searches from the game's own socket too (see ssdpFound_)
+        }
         const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
         if (fd < 0) return why = "UPnP: no UDP socket for SSDP", false;
         const int ttl = 2;
@@ -519,29 +529,35 @@ bool P2pHost::mapUpnp(std::string& why) {
         sockaddr_in gw = to;
         const auto gwIp = defaultGateway();
         if (gwIp) gw.sin_addr.s_addr = *gwIp;
-        for (const char* st : {"urn:schemas-upnp-org:device:InternetGatewayDevice:1", "urn:schemas-upnp-org:device:InternetGatewayDevice:2",
-                               "urn:schemas-upnp-org:service:WANIPConnection:1", "urn:schemas-upnp-org:service:WANIPConnection:2",
-                               "urn:schemas-upnp-org:service:WANPPPConnection:1"}) {
+        for (const char* st : kSsdpTargets) {
             const std::string q = ssdpSearch(st);
             sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&to), sizeof to);
             if (gwIp) sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&gw), sizeof gw);
         }
         auto deadline = Clock::now() + std::chrono::milliseconds(2500);
+        auto found = [&](std::string loc) {
+            if (std::ranges::find(locations, loc) != locations.end()) return;
+            if (locations.empty()) deadline = std::min(deadline, Clock::now() + std::chrono::milliseconds(300)); // others answer together
+            locations.push_back(std::move(loc));
+        };
         while (!stop_ && msLeft(deadline) > 0) {
+            {
+                std::lock_guard l(m_);
+                for (std::string& loc : ssdpFound_) found(std::move(loc));
+                ssdpFound_.clear();
+            }
             pollfd p{fd, POLLIN, 0};
             if (::poll(&p, 1, std::min(100, msLeft(deadline))) <= 0) continue;
             char buf[2048];
             const ssize_t n = recv(fd, buf, sizeof buf, 0);
             if (n <= 0) continue;
-            if (auto loc = ssdpLocation({buf, std::size_t(n)}); loc && std::ranges::find(locations, *loc) == locations.end()) {
-                if (locations.empty()) deadline = std::min(deadline, Clock::now() + std::chrono::milliseconds(300)); // others answer together
-                locations.push_back(*loc);
-            }
+            if (auto loc = ssdpLocation({buf, std::size_t(n)})) found(std::move(*loc));
         }
         close(fd);
     }
     if (stop_) return true;
-    if (locations.empty()) return why = "UPnP: no router answered", false;
+    if (locations.empty())
+        return why = std::format("UPnP: no router answered (a firewall on this computer may drop the replies unless UDP port {} is allowed)", port_), false;
     why = "UPnP: no WANIPConnection service on the router";
     for (const auto& loc : locations) {
         const auto u = parseHttpUrl(loc);
@@ -670,8 +686,21 @@ bool P2pHost::mapPcp(std::string& why) {
 }
 
 void P2pHost::poll(std::uint64_t now) {
+    {
+        std::lock_guard l(m_);
+        if (std::exchange(ssdpWanted_, false))
+            if (const auto to = Addr::parse("239.255.255.250", 1900))
+                for (const char* st : kSsdpTargets) {
+                    const std::string q = ssdpSearch(st);
+                    t_.send(*to, {reinterpret_cast<const std::uint8_t*>(q.data()), q.size()});
+                }
+    }
     while (auto m = t_.takeStun()) {
         std::lock_guard l(m_);
+        if (auto loc = ssdpLocation({reinterpret_cast<const char*>(m->second.data()), m->second.size()})) {
+            if (std::ranges::find(ssdpFound_, *loc) == ssdpFound_.end()) ssdpFound_.push_back(std::move(*loc));
+            continue;
+        }
         for (auto it = pending_.begin(); it != pending_.end(); ++it) {
             const auto a = stunMappedAddress(m->second, it->second);
             if (!a) continue;
