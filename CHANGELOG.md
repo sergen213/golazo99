@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.6.4 — 2026-11-28
+
+### Fixed
+- Rain still left the far part of the pitch dry: ripples came only from drops, which fall within about 60 m of the
+  camera. Ripples now ring on all the ground in view, about a third as many as before and fainter.
+- Rain sliding sideways while the camera zooms: drops stay put as the rain volume follows the view.
+- Goal nets looked transparent close up: the 1998 net texture magnified into faint, blurred strands. Nets now use a
+  sharp, higher-resolution copy with crisp, more opaque strands and clear holes.
+- Hosting by PCP / NAT-PMP and leaving the lobby at once could leave the router mapping in place for two hours.
+
 ## 0.6.3 — 2026-11-28
 
 ### Added

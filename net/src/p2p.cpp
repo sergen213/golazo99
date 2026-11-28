@@ -602,7 +602,12 @@ bool P2pHost::mapPcp(std::string& why) {
         mapper = "NAT-PMP", req = natPmpMapRequest(port_, lease);
         a = exchange(req, [&](const PmpAnswer& x) { return x.version == 0 && isMap(x); });
     }
-    if (stop_) return close(fd), true;
+    if (a && a->result == 0) // from here on the destructor deletes it, also when the host closes right now
+        pcpFd_ = fd, pcpDelete_ = a->version == 2 ? pcpMapRequest(nonce, clientIp, port_, 0) : natPmpMapRequest(port_, 0);
+    if (stop_) {
+        if (pcpFd_ < 0) close(fd);
+        return true;
+    }
     if (!a || a->result != 0) {
         why += a ? std::format("; {}: router error {}", mapper, a->result) : std::format("; PCP / NAT-PMP: no answer from {}", server->str());
         close(fd);
@@ -618,8 +623,6 @@ bool P2pHost::mapPcp(std::string& why) {
         if (inet_ntop(AF_INET, &ia, s, sizeof s)) ip = s;
     }
     log::info("net: {} mapped UDP {} -> external {}:{} for {} s by {}", mapper, port_, ip.value_or("?"), a->externalPort, a->lifetime, server->str());
-    pcpFd_ = fd;
-    pcpDelete_ = a->version == 2 ? pcpMapRequest(nonce, clientIp, port_, 0) : natPmpMapRequest(port_, 0);
     mapped(mapper, a->externalPort, ip);
     for (std::uint32_t life = a->lifetime; life > 0 && !stop_;) { // renew at half the granted lifetime
         for (auto until = Clock::now() + std::chrono::seconds(life / 2); !stop_ && Clock::now() < until;)

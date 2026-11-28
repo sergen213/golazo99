@@ -130,6 +130,30 @@ struct PlayerLod {
     std::map<int, std::vector<std::array<std::uint32_t, 4>>> light; // skin -> lodNode() corner colours (shared by all nodes)
 };
 
+// Enhanced cloth: the 1998 net texture (64 x 64, 8-texel cells, 2-texel strands at alpha ~80..119, holes ~0..20)
+// magnifies into wide, faint, blurred bands as the camera comes close, so a near net looked transparent. An 8x copy
+// with the strands cut out of the interpolated alpha (clear holes, crisp strands at kStrand) stays sharp up close;
+// its mips give about the old density from afar.
+Image sharpNet(const Image& src) {
+    constexpr std::uint32_t k = 8;
+    constexpr float kStrand = 0.7f;
+    const std::uint32_t w = src.width, h = src.height;
+    Image out{w * k, h * k, std::vector<std::uint8_t>(std::size_t(w) * h * k * k * 4)};
+    auto at = [&](std::uint32_t x, std::uint32_t y, int c) { return float(src.rgba[(std::size_t(y % h) * w + x % w) * 4 + std::size_t(c)]); };
+    for (std::uint32_t y = 0; y < h * k; ++y)
+        for (std::uint32_t x = 0; x < w * k; ++x) {
+            const float fx = (float(x) + 0.5f) / k - 0.5f + float(w), fy = (float(y) + 0.5f) / k - 0.5f + float(h); // texel centres, wrapped
+            const auto x0 = std::uint32_t(fx), y0 = std::uint32_t(fy);
+            const float tx = fx - float(x0), ty = fy - float(y0);
+            std::uint8_t* o = &out.rgba[(std::size_t(y) * w * k + x) * 4];
+            for (int c = 0; c < 4; ++c) {
+                const float v = glm::mix(glm::mix(at(x0, y0, c), at(x0 + 1, y0, c), tx), glm::mix(at(x0, y0 + 1, c), at(x0 + 1, y0 + 1, c), tx), ty);
+                o[c] = std::uint8_t(std::lround(c < 3 ? v : 255 * kStrand * glm::smoothstep(45.0f, 75.0f, v)));
+            }
+        }
+    return out;
+}
+
 } // namespace
 
 struct MatchScene::Impl {
@@ -815,7 +839,7 @@ void MatchScene::Impl::loadProps() {
     // The cloth samples the net texture repeated (net.pc maps it once per panel); clamped copies stay for the statics.
     for (ClothLook& c : clothLooks)
         if (const auto it = std::ranges::find_if(m16.entries, [&](const auto& e) { return e.bitmap && trimTag(e.tag) == c.tag; }); c.repeat && it != m16.entries.end())
-            c.texture = texture(toImage(*it->bitmap), render::Wrap::Repeat, "be/misc16:" + c.tag + ":repeat");
+            c.texture = texture(sharpNet(toImage(*it->bitmap)), render::Wrap::Repeat, "be/misc16:" + c.tag + ":sharp");
 }
 
 void MatchScene::Impl::loadAim() {
@@ -1814,16 +1838,18 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         // The volume covers the ground the view shows out to kReach and the air between it and the eye: the xz bounds
         // of the eye and of the frustum's corner rays where they meet the pitch.
         const glm::mat4 inv = glm::inverse(vp);
-        glm::vec2 lo = eye, hi = eye;
+        glm::vec2 lo = eye, hi = eye, rlo = eye, rhi = eye; // drop volume (out to kReach), ripples (all the ground in view)
         for (int i = 0; i < 4; ++i) {
             const glm::vec4 n = inv * glm::vec4(i & 1 ? 1 : -1, i & 2 ? 1 : -1, 0, 1);
             const glm::vec3 d = glm::vec3(n) / n.w - cam.eye;
             const glm::vec2 dxz(d.x, d.z);
             const float len = glm::length(dxz);
             if (len < 1e-3f) continue; // straight down: the eye's own point
-            const glm::vec2 g = eye + dxz * (std::min(kReach, d.y < 0 ? cam.eye.y * len / -d.y : kReach) / len);
-            lo = glm::min(lo, g), hi = glm::max(hi, g);
+            const float ground = d.y < 0 ? cam.eye.y * len / -d.y : 1e9f; // xz distance to where the ray meets the pitch
+            const glm::vec2 g = eye + dxz * (std::min(kReach, ground) / len), gr = eye + dxz * (std::min(20000.0f, ground) / len);
+            lo = glm::min(lo, g), hi = glm::max(hi, g), rlo = glm::min(rlo, gr), rhi = glm::max(rhi, gr);
         }
+        W.setRippleArea(glm::clamp(rlo, W.mapMin(), W.mapMax()), glm::clamp(rhi, W.mapMin(), W.mapMax())); // the pitch and its surround
         W.advance(t, (lo + hi) / 2.0f, std::max(std::max(hi.x - lo.x, hi.y - lo.y) / 2.0f, 500.0f), std::max(cam.eye.y, 300.0f) + 150.0f,
                   physics.get());
         for (const PlayerView& p : s.players)
@@ -1872,8 +1898,9 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         for (const WeatherPhysics::Splash& sp : W.splashes()) {
             if (!visible(sp.pos)) continue;
             const float a = sp.age / WeatherPhysics::kSplashLife;
-            const std::uint8_t alpha = std::uint8_t(std::lround(170 * (1 - a) * farFade(sp.pos)));
-            if (sp.surface == Surface::Ground) { // ripple ring spreading on the wet grass
+            const bool ripple = sp.surface == Surface::Ground; // ripples cover all the ground in view: no far fade
+            const std::uint8_t alpha = std::uint8_t(std::lround((ripple ? 110 : 170) * (1 - a) * (ripple ? 1 : farFade(sp.pos))));
+            if (ripple) { // ring spreading on the wet grass
                 const float rr = 1.5f + 7 * a;
                 const glm::vec3 c(sp.pos.x, 0.6f, sp.pos.z);
                 world.quad(rm, {c + glm::vec3(-rr, 0, -rr), c + glm::vec3(-rr, 0, rr), c + glm::vec3(rr, 0, rr), c + glm::vec3(rr, 0, -rr)}, {0, 0, 1, 1},

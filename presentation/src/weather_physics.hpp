@@ -57,6 +57,11 @@ public:
     // quarter second or backwards in time (replay jump) re-seeds the volume instead of simulating the gap.
     // `world` may be null (ground only).
     void advance(float t, glm::vec2 centre, float half, float top, const PhysicsWorld* world);
+    // Rain ripples do not come from the drops (whose volume ends where drops get too small to see): they ring at
+    // kRippleRate per square unit per second anywhere in this ground rectangle, the ground in view. Set before
+    // advance().
+    void setRippleArea(glm::vec2 lo, glm::vec2 hi) { rippleLo_ = lo, rippleHi_ = hi; }
+    static constexpr float kRippleRate = 0.0006f; // about a third of the drops' own ground hits
     // Snow tracks: clears the cover in a disc (feet, the rolling ball); call after advance() each step.
     void stamp(glm::vec2 xz, float radius);
     // Lines stay visible through the snow (groundsmen keep them brushed): cover capped along these polylines.
@@ -93,6 +98,8 @@ private:
     float rand01();
     void prefill(glm::vec2 centre, float half, float top);
     [[nodiscard]] std::size_t count(float half) const; // particles for a volume of this half-size
+    [[nodiscard]] float rippleArea() const;
+    void addRipple(float age); // a ground ripple at a random place in the ripple area
     void respawn(Particle& p, glm::vec2 centre, float half, float top);
     void step(float dt, glm::vec2 centre, float half, float top, const PhysicsWorld* world);
     // Moves p by dt; returns true when it hit something (pos then at the hit) with the hit's normal / surface / body.
@@ -106,6 +113,9 @@ private:
     std::uint32_t rng_;
     float t_ = 0, mapT_ = -1;
     float half_ = 1, top_ = 1; // the volume the particles fill
+    glm::vec2 centre_{};
+    glm::vec2 rippleLo_{}, rippleHi_{};
+    float rippleDebt_ = 0; // ripples due but not yet whole
     bool started_ = false;
     glm::vec3 wind_{};
     std::vector<Particle> p_, s_;

@@ -77,7 +77,19 @@ void WeatherPhysics::prefill(glm::vec2 c, float half, float top) {
     p_.resize(count(half));
     for (Particle& p : p_) respawn(p, c, half, top), p.pos.y = top * rand01();
     s_.clear(), splash_.clear(), drips_.clear();
-    half_ = half, top_ = top;
+    if (cfg_.kind == Kind::Rain) // ripples already ringing at every age, as if it had rained before
+        for (float n = kRippleRate * rippleArea() * kSplashLife; n >= 1 && splash_.size() < kMaxSplash; n -= 1) addRipple(kSplashLife * rand01());
+    centre_ = c, half_ = half, top_ = top;
+}
+
+float WeatherPhysics::rippleArea() const {
+    const glm::vec2 e = glm::max(rippleHi_ - rippleLo_, glm::vec2(0));
+    return e.x * e.y;
+}
+
+void WeatherPhysics::addRipple(float age) {
+    const glm::vec2 xz = glm::mix(rippleLo_, rippleHi_, glm::vec2(rand01(), rand01()));
+    splash_.push_back({{xz.x, 0, xz.y}, {0, 1, 0}, age, Surface::Ground});
 }
 
 std::size_t WeatherPhysics::count(float half) const {
@@ -93,20 +105,25 @@ void WeatherPhysics::advance(float t, glm::vec2 centre, float half, float top, c
     const float dt = t - t_;
     if (dt <= 0) return; // the same game time (pause, a still rendered again): nothing moves
     if (half != half_ || top != top_) {
-        // The view widened, narrowed or rose: stretch the drops over the new box at once. Left in the old one,
-        // the ground outside it stayed dry until new drops had fallen all the way from the top.
-        const float sx = half / half_, sy = top / top_;
-        for (Particle& p : p_) {
-            p.pos.x = centre.x + wrap(p.pos.x - centre.x, half_) * sx;
-            p.pos.z = centre.y + wrap(p.pos.z - centre.y, half_) * sx;
-            p.pos.y *= sy;
+        // The view widened, narrowed or rose (most frames of a zoom). Drops stay where they are, so nothing slides:
+        // those outside the new box go, the rest thin to the new density, and new ones fill the part of the new box
+        // the old one did not cover. Left alone, the ground outside the old box stayed dry until new drops had
+        // fallen all the way from the top.
+        auto inBox = [](glm::vec3 p, glm::vec2 c, float h, float y) { return std::abs(p.x - c.x) <= h && std::abs(p.z - c.y) <= h && p.y <= y; };
+        const std::size_t want = count(half);
+        const float keep = (float(want) / (half * half * top)) / (float(std::max<std::size_t>(p_.size(), 1)) / (half_ * half_ * top_));
+        std::erase_if(p_, [&](const Particle& p) { return !inBox(p.pos, centre, half, top) || rand01() >= keep; });
+        while (p_.size() < want) {
+            Particle& p = p_.emplace_back();
+            respawn(p, centre, half, top); // velocity and size
+            for (int i = 0; i < 16; ++i) { // somewhere the old box did not reach (when there is such a place)
+                p.pos = {centre.x + (2 * rand01() - 1) * half, top * rand01(), centre.y + (2 * rand01() - 1) * half};
+                if (!inBox(p.pos, centre_, half_, top_)) break;
+            }
         }
         half_ = half, top_ = top;
-        // Same density in the new box: new drops anywhere in it, surplus ones dropped.
-        const std::size_t want = count(half);
-        if (want < p_.size()) p_.resize(want);
-        while (p_.size() < want) respawn(p_.emplace_back(), centre, half, top), p_.back().pos.y = top * rand01();
     }
+    centre_ = centre;
     const int n = int(std::ceil(dt / kSubstep));
     for (int i = 1; i <= n; ++i) {
         t_ += dt / float(n);
@@ -138,6 +155,8 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
             shapes_.push_back({ts, ts.GetWorldSpaceBounds(), s});
             shapesTop_ = std::max(shapesTop_, shapes_.back().bounds.mMax.GetY() / kMetresPerUnit);
         }
+        // Tallest first: a drop stops looking at the first body whose top is below it.
+        std::ranges::sort(shapes_, std::greater{}, [](const Shape& sh) { return sh.bounds.mMax.GetY(); });
         // Snow on a cloth that woke up (ball in the net, a gust in the flag) is shaken off.
         for (std::size_t i = 0; i < settled_.size();) {
             if (!settled_[i].body.IsInvalid() && bi.IsActive(settled_[i].body)) {
@@ -187,6 +206,9 @@ void WeatherPhysics::step(float dt, glm::vec2 c, float half, float top, const Ph
     }
     for (Splash& sp : splash_) sp.age += dt;
     std::erase_if(splash_, [](const Splash& sp) { return sp.age > kSplashLife; });
+    if (rain) // ripples anywhere in the ground in view, not only under the drop volume
+        for (rippleDebt_ += kRippleRate * rippleArea() * dt; rippleDebt_ >= 1; rippleDebt_ -= 1)
+            if (splash_.size() < kMaxSplash) addRipple(0);
 }
 
 bool WeatherPhysics::move(Particle& p, float dt, glm::vec3& normal, Surface& surface, JPH::BodyID& body) const {
@@ -198,6 +220,7 @@ bool WeatherPhysics::move(Particle& p, float dt, glm::vec3& normal, Surface& sur
         const JPH::AABox seg(JPH::Vec3::sMin(a, b), JPH::Vec3::sMax(a, b));
         const JPH::RRayCast ray(a, b - a);
         for (const Shape& sh : shapes_) {
+            if (sh.bounds.mMax.GetY() < seg.mMin.GetY()) break; // this and every later body lie below the drop
             if (!sh.bounds.Overlaps(seg)) continue;
             JPH::RayCastResult r;
             r.mFraction = std::min(best, 1.0f + FLT_EPSILON);
@@ -219,7 +242,7 @@ bool WeatherPhysics::move(Particle& p, float dt, glm::vec3& normal, Surface& sur
 void WeatherPhysics::hit(Particle& p, bool primary, glm::vec3 n, Surface surface, JPH::BodyID body) {
     ++hits_[std::size_t(surface)];
     if (cfg_.kind == Kind::Rain) {
-        if (splash_.size() < kMaxSplash) splash_.push_back({p.pos, n, 0, surface});
+        if (surface != Surface::Ground && splash_.size() < kMaxSplash) splash_.push_back({p.pos, n, 0, surface}); // ground: ripples
         if (!primary) return;
         // Splash crown / bounce off the bar and the players: a couple of short-lived droplets.
         for (int i = 0; i < 2 && s_.size() < kMaxSecondary; ++i) {

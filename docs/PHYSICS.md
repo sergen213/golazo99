@@ -20,9 +20,9 @@ the last time something cleared it.
 **Particles.** Rain and snow fall in a square box covering the ground the view shows out to 2500 units (about
 60 m) and the air between it and the eye: the xz bounds of the eye and of the frustum's corner rays where they
 meet the pitch. Drops and splashes fade out over the last 30 % of that reach. The box wraps round as the camera
-moves; when it grows, shrinks or rises the particles are stretched over the new box at once and topped up or
-thinned to a fixed density (rain 0.006, snow 0.004 per square unit, at most 24000 / 16000), so all the ground in
-view is wet at once. Gravity, air drag towards the wind velocity (terminal fall
+moves; when it grows, shrinks or rises (most frames of a zoom) no drop moves: those outside the new box go, the
+rest thin to a fixed density (rain 0.006, snow 0.004 per square unit, at most 24000 / 16000), and new ones fill the
+part the old box did not cover, so all the ground in view is wet at once. Gravity, air drag towards the wind velocity (terminal fall
 7.5 m/s for rain, 1 m/s for snow), a slowly veering, gusting wind, and for snow a per-flake flutter. Collision:
 one broad-phase query (`CollectTransformedShapes`) per step gathers the bodies of `PhysicsWorld` overlapping the
 volume (posts, crossbars, cloth nets, flags, player capsules, ball; the ground is the plane y = 0, the ground body is
@@ -30,11 +30,14 @@ skipped); each particle below the highest of those bodies then ray-casts only th
 segment touches. Steps are at most
 1/30 s. The body's `Surface` user data decides what a hit does:
 
-- Rain: a splash (a spreading ripple ring on the ground, a small burst elsewhere) and two short-lived droplets
-  (crown on the grass, bounce off bar and players); hits on posts, crossbar and net queue a drip that falls from
+- Rain: a small burst where a drop hits a body, and two short-lived droplets (crown on the grass, bounce off bar and
+  players); hits on posts, crossbar and net queue a drip that falls from
   under the frame a moment later. The pitch darkens and its highlight sharpens with wetness
   (`1 - exp(-t / 150 s)`; roughness towards 0.3, albedo down to 72 %), and from about a quarter wet standing water
   (a fixed puddle mask, more in the goal mouths and the centre) shows as a dark, glossy layer.
+  Ground ripples are not the drops' hits (the drop volume stops where drops get too small to see): rings spread at
+  0.0006 per square unit per second anywhere on the ground in view (the frustum's footprint on the pitch and its
+  surround, `setRippleArea`), already ringing at every age on the first frame.
 - Snow: flakes landing on the ground add to the cover map; on top surfaces (normal up) of the goal frame, flag
   poles and cloth they settle and stay; snow on a cloth (net, flag) falls off again when the body wakes (ball in
   the net, gusts). Players and the ball melt what lands on them.
@@ -150,9 +153,10 @@ the feet are left out so a dribbled ball never touches them.
 **Rendering.** Cloth goes through the skinning path, one joint per vertex (translation to it, rotation of +y onto its
 normal) in chunks of up to 256 vertices (skin joint indices are bytes): shadow maps, RT shadows and motion vectors as
 for the players, no renderer change. In lit frames the static net.pc / cflag.pc cloth parts are replaced by the cloth,
-the posts and poles cast shadows, and with shadow maps the planar net and flag shadow decals are dropped. The net keeps
-the 1998 translucent texture (tiled per panel, alpha blended) with its faint holes alpha-cut, so only the strands cast;
-flags are opaque.
+the posts and poles cast shadows, and with shadow maps the planar net and flag shadow decals are dropped. The net uses
+an 8x copy of the 1998 texture (tiled per panel, alpha blended) with the strands cut out of its interpolated alpha:
+clear holes, crisp strands at 70 % alpha (the original's 2-texel strands at alpha ~0.4 magnified into faint, blurred
+bands near the camera, so a close net looked transparent). Only the strands cast; flags are opaque.
 
 **Tests.** `test_scene_physics`: pinned frames stay put, nets hang behind the goal line and sag, the flag drops, a
 rolling ball turns at v / r, a held ball has zero angular velocity and turns only with the keeper, and a reset

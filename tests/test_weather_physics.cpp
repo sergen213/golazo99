@@ -94,20 +94,44 @@ void sameTimeSameVolume() { // a replay jump / fresh scene at time t fills the v
     for (std::size_t i = 0; i < a.particles().size(); ++i) CHECK(a.particles()[i].pos == b.particles()[i].pos);
 }
 
-void rainFillsAWiderView() { // the camera pulls back: rain lands over the whole new box straight away
+void rainFillsAWiderView() { // the camera pulls back: drops fill the whole new box straight away, and none slide
     WeatherPhysics::Config c;
     c.count = 6000, c.wind = 0;
     WeatherPhysics w(c);
     float t = 0;
     w.advance(t, {0, 0}, 500, 450, nullptr);
     for (int i = 0; i < 300; ++i) w.advance(t += 1.0f / 60, {0, 0}, 500, 450, nullptr);
-    for (int i = 0; i < 30; ++i) w.advance(t += 1.0f / 60, {300, 0}, 1400, 1200, nullptr); // half a second later
-    std::size_t outside = 0, ground = 0;
-    for (const WeatherPhysics::Splash& s : w.splashes())
-        if (s.surface == Surface::Ground) ++ground, outside += std::abs(s.pos.x - 300) > 700 || std::abs(s.pos.z) > 700;
-    // Three quarters of the new box lies outside its middle half; it got no splashes while drops sat in the old box.
-    std::printf("wider view: %zu of %zu splashes outside the middle\n", outside, ground);
-    CHECK(ground > 100 && float(outside) > 0.6f * float(ground));
+    std::vector<glm::vec3> before;
+    for (const WeatherPhysics::Particle& p : w.particles()) before.push_back(p.pos + p.vel / 60.0f); // where the next step takes it
+    w.advance(t += 1.0f / 60, {300, 0}, 1400, 1200, nullptr);
+    std::size_t outside = 0, kept = 0;
+    for (const WeatherPhysics::Particle& p : w.particles()) {
+        outside += std::abs(p.pos.x - 300) > 700 || std::abs(p.pos.z) > 700;
+        kept += std::ranges::any_of(before, [&](glm::vec3 b) { return glm::length(b - p.pos) < 0.5f; }); // gravity's share of one step
+    }
+    // Three quarters of the new box lies outside its middle half; drops kept from the old box did not move.
+    std::printf("wider view: %zu of %zu drops outside the middle, %zu kept in place\n", outside, w.particles().size(), kept);
+    CHECK(float(outside) > 0.7f * float(w.particles().size()) && kept > 100);
+}
+
+void ripplesCoverTheGroundInView() { // ripples ring where the view's ground is, also far beyond the drop volume
+    WeatherPhysics::Config c;
+    c.count = 2000;
+    WeatherPhysics w(c);
+    w.setRippleArea({-2000, -1000}, {2000, 3000});
+    float t = 0;
+    w.advance(t, {0, 0}, 500, 450, nullptr); // the first frame already shows them
+    const std::size_t first = w.splashes().size();
+    for (int i = 0; i < 60; ++i) w.advance(t += 1.0f / 60, {0, 0}, 500, 450, nullptr);
+    std::size_t far = 0, outside = 0;
+    for (const WeatherPhysics::Splash& s : w.splashes()) {
+        far += s.pos.z > 1000;
+        outside += s.pos.x < -2000 || s.pos.x > 2000 || s.pos.z < -1000 || s.pos.z > 3000;
+    }
+    const float expected = WeatherPhysics::kRippleRate * 4000 * 4000 * WeatherPhysics::kSplashLife; // live at any time
+    std::printf("ripples: %zu at first, %zu now (%.0f expected), %zu far\n", first, w.splashes().size(), expected, far);
+    CHECK(std::abs(float(w.splashes().size()) - expected) < 0.2f * expected && std::abs(float(first) - expected) < 0.2f * expected);
+    CHECK(float(far) > 0.4f * float(w.splashes().size()) && outside == 0);
 }
 
 void stepCost() { // informational: the match's rain at its volume size, with the goal-sized slab in it
@@ -131,6 +155,7 @@ int main() {
     snowSettlesAndClears();
     sameTimeSameVolume();
     rainFillsAWiderView();
+    ripplesCoverTheGroundInView();
     stepCost();
     std::puts("weather physics ok");
     return 0;
