@@ -97,6 +97,23 @@ first light, colour rparms +0x40.
   (home, away), (away, home), (away, away), else the last pair with team 1's colours from table 0x5814E8;
   special team-id pairs override. The front end's kit choice is not an input to it. GK kits GK01/GK02 with
   team shorts/socks, referee RK01/02 with black shorts/socks.
+* Enhanced lit frames sample the `shi` pages magnified 4x (`upscale4x`, `upscale.hpp`; `texturesFor(..., sharp)`,
+  own cache and texture keys `player:4x:<content hash>`; Original mode and LODs 0..2 keep the composed pages). The
+  pages are whole opaque images sampled with `Wrap::Repeat` (16x24 .. 128x128; none is an atlas with keyed
+  borders), palette-dithered, with one-texel staircases on numbers, stripes, collars and crests.
+  * Two 2x passes in the manner of Super-xBR (Hyllian 2015): source texels stay, the middle of every 2x2 is the
+    4-tap filter (-0.13, 0.63, 0.63, -0.13) along the diagonal its 4x4 neighbourhood varies less along, and the two
+    remaining texels come the same way from the diamond around them. The direction counts only where the two
+    variations differ by more than 100..400 weighted levels and 10..40 % of their sum; elsewhere (cloth and skin
+    gradients, dither) the mean of both diagonals is taken, which is a smooth interpolation. Every result is
+    clamped to the four texels around it (no ringing). A last Catmull-Rom half-texel shift, clamped the same way,
+    puts source texel x back on 4x+1.5.
+  * The neighbourhood wraps around both axes. Values are the stored gamma-space bytes. Colour is filtered
+    premultiplied, and every output alpha is the nearer extreme of the four source alphas around it: a cut-out
+    stays 0 / 255 with a straight border, and a transparent texel's colour reaches nothing drawn.
+  * Team-mates share most pages (skin, shorts, socks, boots), so a page is magnified and uploaded once per content:
+    in the seed-7 match 23 players ask for 322 pages and 86 are made (23.7 MB of texels before mips), in 370 ms
+    altogether (16 ms per player; 3.3 ms per 64x64 page), by `prewarm` in Enhanced mode.
 * Animation: poses are the exe's own. `PlayerView::pose` carries the 16-slot pose buffer 0x6757FC as 0x468220
   leaves it: live play fills it from `sim::Anim_renderPose` (0x4609B4: newest clip, every older cross-fading
   instance at 1 − weight, normalise 0x5019F4, head yaw 0x502EDC / pitch 0x503084; or 0x460854, newest clip only,
@@ -198,7 +215,11 @@ build-matchrender/app/fifa99 --scene match-demo --stadium GEN1 --night --weather
 Tests: `test_matchrender_skin` (GPU vs CPU skinning, 3 clips; the rounded bodies of all 8 hair / hand sets: source
 vertices kept, every vertex within 1e-3 units of the PN point of its corners in the stance, open edges = source
 open edges x subdivision, bulge < 0.15 of the longest edge, welded vertices within 2e-3 units and no further apart
-than the source's in one pose of each of the 636 clips), `test_matchrender_math` (interpolation, angle
+than the source's in one pose of each of the 636 clips), `test_upscale` (4x size; flat page within 1/255; 45 degree
+and 1:2 two-colour edges: half-way crossing of every row within 0.5 output texels of one line (a 4x staircase: 1.5
+and 3), rows monotonic, 10-90 % of the step within 4 texels per texel of run; cut-out alpha stays 0 / 255 with no
+key colour in opaque texels; moving the source around the torus moves the result exactly; 4x4 block means within
+2 levels of a smooth source), `test_matchrender_math` (interpolation, angle
 helpers, camera conventions/state machine), `test_matchrender_demo` (all cameras, original + wide, zero
 validation messages, scoreboard pixel).
 
