@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.8.1 — 2026-11-28
+
+### Fixed
+- Internet play between two machines on the same home network: most routers do not loop their public address back
+  into the network (no NAT hairpin), so a join code or public address typed on a machine behind the host's own router
+  never reached the host and ended in "Error Establishing Connection". The hosting lobby now also shows the host's
+  network address ("Players on this network: join with 192.168.x.y"); type that into the address box instead.
+
 ## 0.8.0 — 2026-11-28
 
 ### Added

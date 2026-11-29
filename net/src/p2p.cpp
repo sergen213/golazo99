@@ -484,9 +484,9 @@ void P2pHost::worker() {
     info_.upnp = Upnp::Failed, info_.upnpError = std::move(why);
 }
 
-void P2pHost::mapped(const char* mapper, std::uint16_t port, std::optional<std::string> routerIp) {
+void P2pHost::mapped(const char* mapper, std::uint16_t port, std::optional<std::string> routerIp, std::string localIp) {
     std::lock_guard l(m_);
-    info_.upnp = Upnp::Mapped, info_.mapper = mapper, info_.mappedPort = port;
+    info_.upnp = Upnp::Mapped, info_.mapper = mapper, info_.mappedPort = port, info_.localIp = std::move(localIp);
     if (routerIp && !routerIp->empty()) info_.routerIp = std::move(routerIp);
 }
 
@@ -576,7 +576,7 @@ bool P2pHost::mapUpnp(std::string& why) {
         if (extIp && httpStatus(*extIp) == 200) ip = xmlText(httpBody(*extIp), "NewExternalIPAddress");
         log::info("net: UPnP mapped UDP {} -> {}:{} on {} (external {})", ext, localIp, port_, svc->controlUrl, ip.value_or("?"));
         controlUrl_ = svc->controlUrl, serviceType_ = svc->serviceType, upnpPort_ = ext;
-        mapped("UPnP", ext, ip);
+        mapped("UPnP", ext, ip, localIp);
         while (lease > 0 && !stop_) { // renew at half the lease until the service closes (AddPortMapping updates our own entry)
             for (auto until = Clock::now() + std::chrono::seconds(lease / 2); !stop_ && Clock::now() < until;)
                 std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -653,7 +653,9 @@ bool P2pHost::mapPcp(std::string& why) {
         if (inet_ntop(AF_INET, &ia, s, sizeof s)) ip = s;
     }
     log::info("net: {} mapped UDP {} -> external {}:{} for {} s by {}", mapper, port_, ip.value_or("?"), a->externalPort, a->lifetime, server->str());
-    mapped(mapper, a->externalPort, ip);
+    char self4[INET_ADDRSTRLEN] = "";
+    inet_ntop(AF_INET, &self.sin_addr, self4, sizeof self4);
+    mapped(mapper, a->externalPort, ip, self4);
     for (std::uint32_t life = a->lifetime; life > 0 && !stop_;) { // renew at half the granted lifetime
         for (auto until = Clock::now() + std::chrono::seconds(life / 2); !stop_ && Clock::now() < until;)
             std::this_thread::sleep_for(std::chrono::milliseconds(100));

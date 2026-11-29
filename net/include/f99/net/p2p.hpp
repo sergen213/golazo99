@@ -98,6 +98,7 @@ public:
         std::string mapper;                  // "UPnP", "PCP" or "NAT-PMP" once mapped
         std::uint16_t mappedPort = 0;        // the router's external UDP port once mapped
         std::optional<std::string> routerIp; // the router's external address, as the mapping protocol reported it
+        std::string localIp;                 // this machine's LAN address the mapping forwards to (once mapped)
         std::optional<Addr> public4, public6; // STUN answers
         bool stunDone = false;               // every server answered or the retries ran out
     };
@@ -115,7 +116,7 @@ private:
     void worker();
     bool mapUpnp(std::string& why); // true once mapped (it then renews until stop) or stopped
     bool mapPcp(std::string& why);  // PCP, else NAT-PMP; the same
-    void mapped(const char* mapper, std::uint16_t port, std::optional<std::string> routerIp);
+    void mapped(const char* mapper, std::uint16_t port, std::optional<std::string> routerIp, std::string localIp);
     UdpTransport& t_;
     P2pConfig cfg_;
     std::uint16_t port_;

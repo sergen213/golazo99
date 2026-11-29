@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.8.1" date="2026-11-28">
+      <description><p>The hosting lobby shows the host's network address, so players on the same home network can join even when the router does not loop the join code back.</p></description>
+    </release>
     <release version="0.8.0" date="2026-11-28">
       <description><p>Golazo99 now runs on Windows too: an installer and a zip for 64-bit Windows 10 and 11 with the same game, launcher, setup, self-updating and network play.</p></description>
     </release>

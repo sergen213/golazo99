@@ -405,6 +405,8 @@ void p2pTick(FrontEnd& fe) {
                                                                        *code, r4->str(), port));
         fe.screen().setText("CHAT", "Join code " + *code);
     }
+    if (!i.localIp.empty()) // most home routers do not loop their public address back to the LAN (no NAT hairpin)
+        addLine(fe, std::format("Players on this network: join with {}{}", i.localIp, port == net::kDefaultPort ? "" : std::format(":{}", port)));
     if (i.public6) addLine(fe, std::format("IPv6 address {}", i.public6->str()));
     if (!r4 && !i.public6) addLine(fe, "No public address found: only machines on this network can join");
 }
