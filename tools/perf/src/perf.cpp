@@ -7,9 +7,16 @@
 #include <format>
 #include <fstream>
 #include <ctime>
-#include <fcntl.h>
 #include <new>
+#ifdef _WIN32
+#include <windows.h>
+#include <psapi.h>
+#include <tlhelp32.h>
+#include <malloc.h>
+#else
+#include <fcntl.h>
 #include <unistd.h>
+#endif
 
 // ------------------------------------------------------------------ allocation counting
 // Replacement global operator new/delete (malloc/free underneath, like libstdc++'s defaults) that
@@ -31,10 +38,22 @@ void* allocateAligned(std::size_t n, std::align_val_t al) {
     ++tAllocs, tBytes += n;
     const auto a = std::max(std::size_t(al), sizeof(void*));
     for (;;) {
+#ifdef _WIN32
+        if (void* p = _aligned_malloc(std::max<std::size_t>(n, 1), a)) return p; // freed by _aligned_free only
+#else
         if (void* p = std::aligned_alloc(a, (std::max<std::size_t>(n, 1) + a - 1) / a * a)) return p;
+#endif
         if (auto h = std::get_new_handler()) h();
         else throw std::bad_alloc();
     }
+}
+
+void freeAligned(void* p) {
+#ifdef _WIN32
+    _aligned_free(p);
+#else
+    std::free(p);
+#endif
 }
 } // namespace
 
@@ -64,12 +83,12 @@ void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
 void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 void operator delete[](void* p, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
-void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { std::free(p); }
-void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { std::free(p); }
-void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { std::free(p); }
+void operator delete(void* p, std::align_val_t) noexcept { freeAligned(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { freeAligned(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept { freeAligned(p); }
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept { freeAligned(p); }
+void operator delete(void* p, std::align_val_t, const std::nothrow_t&) noexcept { freeAligned(p); }
+void operator delete[](void* p, std::align_val_t, const std::nothrow_t&) noexcept { freeAligned(p); }
 
 namespace f99::perf {
 
@@ -77,6 +96,23 @@ std::uint64_t threadAllocations() { return tAllocs; }
 std::uint64_t threadAllocatedBytes() { return tBytes; }
 
 // ------------------------------------------------------------------ report
+#ifdef _WIN32
+namespace {
+double fileTimeMs(const FILETIME& t) { return double((std::uint64_t(t.dwHighDateTime) << 32) | t.dwLowDateTime) / 1e4; }
+} // namespace
+
+double threadCpuMs() {
+    FILETIME c, e, k, u;
+    if (!GetThreadTimes(GetCurrentThread(), &c, &e, &k, &u)) return 0;
+    return fileTimeMs(k) + fileTimeMs(u);
+}
+
+double rssMB() {
+    PROCESS_MEMORY_COUNTERS m{};
+    m.cb = sizeof m;
+    return GetProcessMemoryInfo(GetCurrentProcess(), &m, sizeof m) ? double(m.WorkingSetSize) / 1048576.0 : -1;
+}
+#else
 double threadCpuMs() {
     timespec ts{};
     clock_gettime(CLOCK_THREAD_CPUTIME_ID, &ts);
@@ -95,6 +131,7 @@ double rssMB() {
     if (std::sscanf(buf, "%lu %lu", &size, &resident) != 2) return -1;
     return double(resident) * double(::sysconf(_SC_PAGESIZE)) / 1048576.0;
 }
+#endif
 
 std::string threadCpuTable() {
     struct Row {
@@ -103,6 +140,42 @@ std::string threadCpuTable() {
         int n = 0;
     };
     std::vector<Row> rows;
+    auto add = [&](std::string name, double cpuMs, double lifeMs) {
+        auto it = std::ranges::find(rows, name, &Row::name);
+        if (it == rows.end()) rows.push_back({std::move(name)}), it = rows.end() - 1;
+        it->ms += cpuMs, ++it->n, it->lifeMs += std::max(0.0, lifeMs);
+    };
+#ifdef _WIN32
+    // GetThreadDescription (Windows 10 1607) is looked up so older systems and Wine without it still list threads.
+    using GetDesc = HRESULT(WINAPI*)(HANDLE, PWSTR*);
+    const auto getDesc = reinterpret_cast<GetDesc>(reinterpret_cast<void*>(GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "GetThreadDescription")));
+    FILETIME nowFt;
+    GetSystemTimeAsFileTime(&nowFt);
+    if (HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD, 0); snap != INVALID_HANDLE_VALUE) {
+        THREADENTRY32 te{};
+        te.dwSize = sizeof te;
+        for (BOOL ok = Thread32First(snap, &te); ok; ok = Thread32Next(snap, &te)) {
+            if (te.th32OwnerProcessID != GetCurrentProcessId()) continue;
+            HANDLE t = OpenThread(THREAD_QUERY_LIMITED_INFORMATION, FALSE, te.th32ThreadID);
+            if (!t) continue;
+            FILETIME c, e, k, u;
+            std::string name = std::format("thread {}", te.th32ThreadID);
+            if (PWSTR d = nullptr; getDesc && SUCCEEDED(getDesc(t, &d)) && d) {
+                if (*d) {
+                    const int len = WideCharToMultiByte(CP_UTF8, 0, d, -1, nullptr, 0, nullptr, nullptr);
+                    std::string s(std::size_t(std::max(len, 1)), '\0');
+                    WideCharToMultiByte(CP_UTF8, 0, d, -1, s.data(), len, nullptr, nullptr);
+                    s.resize(std::size_t(std::max(len - 1, 0)));
+                    name = std::move(s);
+                }
+                LocalFree(d);
+            }
+            if (GetThreadTimes(t, &c, &e, &k, &u)) add(std::move(name), fileTimeMs(k) + fileTimeMs(u), fileTimeMs(nowFt) - fileTimeMs(c));
+            CloseHandle(t);
+        }
+        CloseHandle(snap);
+    }
+#else
     const double tick = double(::sysconf(_SC_CLK_TCK));
     double uptime = 0;
     if (std::FILE* u = std::fopen("/proc/uptime", "r")) {
@@ -119,12 +192,9 @@ std::string threadCpuTable() {
         unsigned long ut = 0, st = 0;
         unsigned long long start = 0;
         if (std::sscanf(s.c_str() + r + 2, "%*c %*d %*d %*d %*d %*d %*u %*u %*u %*u %*u %lu %lu %*d %*d %*d %*d %*d %*d %llu", &ut, &st, &start) != 3) continue;
-        std::string name = s.substr(l + 1, r - l - 1);
-        auto it = std::ranges::find(rows, name, &Row::name);
-        if (it == rows.end()) rows.push_back({name}), it = rows.end() - 1;
-        it->ms += double(ut + st) / tick * 1e3, ++it->n;
-        it->lifeMs += std::max(0.0, uptime - double(start) / tick) * 1e3;
+        add(s.substr(l + 1, r - l - 1), double(ut + st) / tick * 1e3, (uptime - double(start) / tick) * 1e3);
     }
+#endif
     std::ranges::sort(rows, std::greater{}, &Row::ms);
     std::string out = "thread CPU (live threads, since each started; resolution 1 clock tick):\n\n| thread | count | alive s | CPU s | load % |\n|---|---:|---:|---:|---:|\n";
     for (const Row& r : rows)

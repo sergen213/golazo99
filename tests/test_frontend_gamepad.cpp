@@ -43,6 +43,7 @@ void click(ui::FrontEnd& fe, std::string_view obj) {
 int main() {
     auto root = gameDirOrSkip();
     setenv("XDG_DATA_HOME", "/tmp/f99_test_frontend_gamepad", 1);
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x1234/0x5678"); // only the virtual pad, no real one
     CHECK(SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMEPAD));
     config::Settings settings;
     input::Input in(settings);

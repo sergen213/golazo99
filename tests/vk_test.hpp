@@ -16,7 +16,11 @@ struct VkTest {
 
     explicit VkTest(const f99::render::RenderSettings& s = {}) {
         f99::render::VulkanConfig cfg;
+#ifdef F99_TEST_NO_VK_VALIDATION // tests/CMakeLists.txt: cross-compiled tests running under Wine
+        cfg.validation = false;
+#else
         cfg.validation = true;
+#endif
         cfg.validationCounter = messages;
         try {
             r = f99::render::createVulkanRenderer(cfg, s);

@@ -2,14 +2,9 @@
 
 #include "f99/net/p2p.hpp"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <net/if.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <unistd.h>
+#include "sock.hpp"
 
-#include <cerrno>
+#include <cstddef>
 #include <cstring>
 #include <stdexcept>
 
@@ -31,7 +26,7 @@ std::optional<Addr> Addr::parse(const std::string& text, std::uint16_t defaultPo
     if (getaddrinfo(host.c_str(), port.c_str(), &hints, &res) != 0 || !res) return std::nullopt;
     Addr a;
     std::memcpy(&a.ss, res->ai_addr, res->ai_addrlen);
-    a.len = socklen_t(res->ai_addrlen);
+    a.len = SockLen(res->ai_addrlen);
     freeaddrinfo(res);
     return a;
 }
@@ -52,20 +47,31 @@ bool Addr::operator==(const Addr& o) const { return len == o.len && std::memcmp(
 
 namespace {
 
-int openSocket(int family, std::uint16_t port) {
-    const int fd = socket(family, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return -1;
+#ifdef _WIN32
+static_assert(sizeof(SockStorage) == sizeof(sockaddr_storage) && alignof(SockStorage) == alignof(sockaddr_storage) &&
+              offsetof(sockaddr_storage, ss_family) == 0);
+#endif
+
+struct BindError {
+    bool inUse = false;
+    std::string text;
+};
+
+std::intptr_t openSocket(int family, std::uint16_t port, BindError& err) {
+    const sock::Handle fd = sock::open(family, SOCK_DGRAM);
+    if (fd == sock::kInvalid) return err.text = sock::lastErrorText(), -1;
     const int one = 1; // no SO_REUSEADDR: a second game on the same UDP port must fail, not steal datagrams
+    const auto* on = reinterpret_cast<const char*>(&one);
     int rc;
     if (family == AF_INET) {
-        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, &one, sizeof one); // as ipxopensocket 0x547D50
+        setsockopt(fd, SOL_SOCKET, SO_BROADCAST, on, sizeof one); // as ipxopensocket 0x547D50
         sockaddr_in a{};
         a.sin_family = AF_INET;
         a.sin_port = htons(port);
         a.sin_addr.s_addr = htonl(INADDR_ANY);
         rc = bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a);
     } else {
-        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, &one, sizeof one); // IPv4 has its own socket
+        setsockopt(fd, IPPROTO_IPV6, IPV6_V6ONLY, on, sizeof one); // IPv4 has its own socket
         sockaddr_in6 a{};
         a.sin6_family = AF_INET6;
         a.sin6_port = htons(port);
@@ -73,48 +79,62 @@ int openSocket(int family, std::uint16_t port) {
         rc = bind(fd, reinterpret_cast<sockaddr*>(&a), sizeof a);
     }
     if (rc != 0) {
-        close(fd);
+        err = {sock::addressInUse(), sock::lastErrorText()}; // before close() can change the error
+        sock::close(fd);
         return -1;
     }
-    return fd;
+    return std::intptr_t(fd);
 }
 
-std::uint16_t boundPort(int fd) {
-    sockaddr_storage ss{};
-    socklen_t l = sizeof ss;
-    if (getsockname(fd, reinterpret_cast<sockaddr*>(&ss), &l) != 0) return 0;
+std::uint16_t boundPort(std::intptr_t fd) {
     Addr a;
-    a.ss = ss, a.len = l;
+    a.len = sizeof a.ss;
+    if (getsockname(sock::Handle(fd), reinterpret_cast<sockaddr*>(&a.ss), &a.len) != 0) return 0;
     return a.port();
+}
+
+void sendTo(std::intptr_t fd, std::span<const std::uint8_t> data, const void* to, SockLen len) { // loss is the protocol's job
+    sendto(sock::Handle(fd), reinterpret_cast<const char*>(data.data()), int(data.size()), sock::kNoSignal,
+           static_cast<const sockaddr*>(to), len);
 }
 
 } // namespace
 
 UdpTransport::UdpTransport(std::uint16_t port) {
-    fd4_ = openSocket(AF_INET, port);
+    const std::uint16_t asked = port;
+    BindError e4, e6;
+    fd4_ = openSocket(AF_INET, port, e4);
     if (fd4_ >= 0 && port == 0) port = boundPort(fd4_); // the IPv6 socket takes the same ephemeral port
-    fd6_ = openSocket(AF_INET6, port);
-    if (fd4_ < 0 && fd6_ < 0) throw std::runtime_error("net: cannot bind UDP port " + std::to_string(port) + ": " + std::strerror(errno));
+    fd6_ = openSocket(AF_INET6, port, e6);
+    // A port another game holds for one family is busy for both (on Windows a game's IPv6 socket may be missing,
+    // and a half-bound transport would not reach it over IPv4). An ephemeral port taken for IPv6 only drops IPv6.
+    if ((fd4_ < 0 && fd6_ < 0) || (asked != 0 && (e4.inUse || e6.inUse))) {
+        if (fd4_ >= 0) sock::close(sock::Handle(fd4_));
+        if (fd6_ >= 0) sock::close(sock::Handle(fd6_));
+        fd4_ = fd6_ = -1;
+        throw std::runtime_error("net: cannot bind UDP port " + std::to_string(port) + ": " + (e4.text.empty() ? e6.text : e4.text));
+    }
     port_ = fd4_ >= 0 ? boundPort(fd4_) : boundPort(fd6_);
 }
 
 UdpTransport::~UdpTransport() {
-    if (fd4_ >= 0) close(fd4_);
-    if (fd6_ >= 0) close(fd6_);
+    if (fd4_ >= 0) sock::close(sock::Handle(fd4_));
+    if (fd6_ >= 0) sock::close(sock::Handle(fd6_));
 }
 
 void UdpTransport::send(const Addr& to, std::span<const std::uint8_t> data) {
-    const int fd = to.ss.ss_family == AF_INET6 ? fd6_ : fd4_;
-    if (fd >= 0) sendto(fd, data.data(), data.size(), MSG_NOSIGNAL, reinterpret_cast<const sockaddr*>(&to.ss), to.len); // datagram loss is the protocol's job
+    const std::intptr_t fd = to.ss.ss_family == AF_INET6 ? fd6_ : fd4_;
+    if (fd >= 0) sendTo(fd, data, &to.ss, to.len);
 }
 
 std::optional<std::pair<Addr, std::vector<std::uint8_t>>> UdpTransport::recv() {
-    for (int fd : {fd4_, fd6_}) {
+    for (std::intptr_t fd : {fd4_, fd6_}) {
         if (fd < 0) continue;
         std::vector<std::uint8_t> buf(65536);
         Addr from;
         from.len = sizeof from.ss;
-        const ssize_t n = recvfrom(fd, buf.data(), buf.size(), 0, reinterpret_cast<sockaddr*>(&from.ss), &from.len);
+        const auto n = recvfrom(sock::Handle(fd), reinterpret_cast<char*>(buf.data()), int(buf.size()), 0,
+                                reinterpret_cast<sockaddr*>(&from.ss), &from.len);
         if (n < 0) continue;
         buf.resize(std::size_t(n));
         if (isStun(buf) || (n > 5 && std::memcmp(buf.data(), "HTTP/", 5) == 0)) { // STUN or an SSDP answer: never a game packet ("F99N")
@@ -139,23 +159,19 @@ void UdpTransport::broadcast(std::uint16_t port, std::span<const std::uint8_t> d
         a.sin_family = AF_INET;
         a.sin_port = htons(port);
         a.sin_addr.s_addr = htonl(INADDR_BROADCAST);
-        sendto(fd4_, data.data(), data.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&a), sizeof a);
+        sendTo(fd4_, data, &a, sizeof a);
         a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); // limited broadcast does not loop back on every system
-        sendto(fd4_, data.data(), data.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&a), sizeof a);
+        sendTo(fd4_, data, &a, sizeof a);
     }
-    if (fd6_ >= 0) {
-        if (struct if_nameindex* ifs = if_nameindex()) { // link-local multicast needs an interface per send
-            for (struct if_nameindex* i = ifs; i->if_index; ++i) {
-                sockaddr_in6 a{};
-                a.sin6_family = AF_INET6;
-                a.sin6_port = htons(port);
-                inet_pton(AF_INET6, "ff02::1", &a.sin6_addr);
-                a.sin6_scope_id = i->if_index;
-                sendto(fd6_, data.data(), data.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&a), sizeof a);
-            }
-            if_freenameindex(ifs);
-        }
-    }
+    if (fd6_ >= 0)
+        sock::forEachInterface([&](unsigned index) { // link-local multicast needs an interface per send
+            sockaddr_in6 a{};
+            a.sin6_family = AF_INET6;
+            a.sin6_port = htons(port);
+            inet_pton(AF_INET6, "ff02::1", &a.sin6_addr);
+            a.sin6_scope_id = index;
+            sendTo(fd6_, data, &a, sizeof a);
+        });
 }
 
 void LossyTransport::send(const Addr& to, std::span<const std::uint8_t> data) {

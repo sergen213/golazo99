@@ -113,6 +113,7 @@ LocalRun localMatch(input::Input& in, std::span<const std::int8_t> sides, std::s
 }
 
 void localMultiplayer() {
+    SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x1234/0x0001,0x1234/0x0002"); // only the virtual pads
     CHECK(SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMEPAD));
     config::Settings settings;
     input::Input in(settings);

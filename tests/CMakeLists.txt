@@ -8,6 +8,12 @@ function(f99_test name)
   add_executable(${name} ${ARGN})
   target_link_libraries(${name} PRIVATE f99_formats f99_core)
   target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
+  if(WIN32)
+    target_compile_options(${name} PRIVATE -include ${CMAKE_CURRENT_SOURCE_DIR}/win_compat.hpp)
+  endif()
+  if(CMAKE_CROSSCOMPILING) # run under Wine, whose Vulkan exposes no layers: the native test runs cover validation
+    target_compile_definitions(${name} PRIVATE F99_TEST_NO_VK_VALIDATION)
+  endif()
   add_test(NAME ${name} COMMAND ${name})
   set_tests_properties(${name} PROPERTIES SKIP_RETURN_CODE 77)
   # An empty cache value must not mask F99_GAME_DIR exported in the ctest environment.

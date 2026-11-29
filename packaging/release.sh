@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: GPL-3.0-or-later
-# Release: clean Release build, full test suite, AppImage + portable archive, SHA256SUMS.
+# Release: clean Release build, full test suite, AppImage + portable archive, the Windows zip + setup.exe
+# (packaging/windows/build-windows.sh; SKIP_WINDOWS=1 leaves them out, WINDOWS_TESTS=1 runs the Windows suite under
+# Wine), SHA256SUMS.
 #   OUT_DIR (default dist), BUILD_DIR (default build-release), F99_GAME_DIR (optional: enables
 #   the tests that need original game files), F99_ORIGINALS_DIR and F99_ORACLE_PYTHON (optional: the
 #   original-tree and unicorn oracle tests), VERSION (optional override).
@@ -20,6 +22,11 @@ QT_QPA_PLATFORM=offscreen ctest --test-dir "$BUILD_DIR" --output-on-failure -j"$
 
 SKIP_BUILD=1 "$ROOT/packaging/appimage/build-appimage.sh"
 SKIP_BUILD=1 "$ROOT/packaging/portable/build-portable.sh"
+ASSETS=("golazo99-$VER-x86_64.AppImage" "golazo99-$VER-x86_64.tar.gz")
+if [ "${SKIP_WINDOWS:-0}" != 1 ]; then
+  BUILD_DIR="$ROOT/build-win-release" TESTS="${WINDOWS_TESTS:-0}" VERSION="$VER" "$ROOT/packaging/windows/build-windows.sh"
+  ASSETS+=("golazo99-$VER-windows-x64.zip" "golazo99-$VER-windows-x64-setup.exe")
+fi
 cd "$OUT_DIR"
-sha256sum "golazo99-$VER-x86_64.AppImage" "golazo99-$VER-x86_64.tar.gz" > SHA256SUMS
+sha256sum "${ASSETS[@]}" > SHA256SUMS
 cat SHA256SUMS

@@ -18,6 +18,23 @@ using namespace f99::app;
 
 namespace {
 
+// Puts `from` at `to`: a symlink, or on Windows (symlinks need Developer Mode; hard links would share the CD files'
+// read-only attribute, so the overlay could not be deleted) a writable copy.
+void linkTree(const std::filesystem::path& from, const std::filesystem::path& to) {
+    namespace fs = std::filesystem;
+#ifdef _WIN32
+    if (fs::is_directory(from)) {
+        fs::create_directories(to);
+        for (const auto& e : fs::directory_iterator(from)) linkTree(e.path(), to / e.path().filename());
+        return;
+    }
+    fs::copy_file(from, to);
+    fs::permissions(to, fs::perms::owner_write, fs::perm_options::add);
+#else
+    fs::create_symlink(from, to);
+#endif
+}
+
 void mapping() {
     sim::World w;
     sim::MatchData data;
@@ -403,15 +420,15 @@ void audioIndependence(const std::filesystem::path& root) {
         fs::remove_all(o);
         fs::create_directories(o / "DATA");
         for (const auto& e : fs::directory_iterator(root))
-            if (e.path().filename() != "DATA") fs::create_symlink(e.path(), o / e.path().filename());
+            if (e.path().filename() != "DATA") linkTree(e.path(), o / e.path().filename());
         for (const auto& e : fs::directory_iterator(root / "DATA"))
-            if (e.path().filename() != "AUDIO") fs::create_symlink(e.path(), o / "DATA" / e.path().filename());
+            if (e.path().filename() != "AUDIO") linkTree(e.path(), o / "DATA" / e.path().filename());
         if (decisionData) {
             const fs::path a = root / "DATA" / "AUDIO", b = o / "DATA" / "AUDIO";
             fs::create_directories(b / "SPEECH"), fs::create_directories(b / "CRWD"), fs::create_directories(b / "CHANTS");
             for (const char* f : {"SPEECH.INF", "PLAYERS.OFF", "TEAMS.OFF", "STITCHED.OFF", "SPEECH.STR", "PLAYERS.STR", "TEAMS.STR", "STITCHED.STR"})
-                fs::create_symlink(a / "SPEECH" / f, b / "SPEECH" / f);
-            for (const char* f : {"CRWD.BIG", "COMO.BIG"}) fs::create_symlink(a / "CRWD" / f, b / "CRWD" / f);
+                linkTree(a / "SPEECH" / f, b / "SPEECH" / f);
+            for (const char* f : {"CRWD.BIG", "COMO.BIG"}) linkTree(a / "CRWD" / f, b / "CRWD" / f);
             for (const auto& e : fs::directory_iterator(a / "CHANTS")) std::ofstream(b / "CHANTS" / e.path().filename()); // names only
         }
         return o;

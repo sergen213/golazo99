@@ -17,6 +17,7 @@ executable, `FIFA99.ICO` or any EA logo: `packaging/linux/deploy.sh` refuses to 
 | `packaging/appimage/` | `build-appimage.sh`, custom `AppRun` (launcher by default, `AppImage fifa99 …` runs the game) |
 | `packaging/portable/` | `build-portable.sh`, `run.sh` (installed as `./fifa99-launcher`, symlinked as `./fifa99`) |
 | `packaging/arch/PKGBUILD` | `fifa99-native-git`, builds from git (`F99_SOURCE`, `F99_BRANCH` override the clone) |
+| `packaging/windows/` | Windows cross build: `sysroot.sh` (MSYS2 ucrt64 prefix + minimal FFmpeg in `build-win-deps`), `mingw-w64.cmake` (toolchain), `windows.cmake` (icon, manifest, version resource), `build-windows.sh` (zip + NSIS setup.exe), `golazo99-setup.nsi`, `README-windows.txt` |
 | `packaging/release.sh` | full release |
 | `.github/workflows/release.yml` | tag `v*` → release job (Arch container) |
 
@@ -34,6 +35,27 @@ executable, `FIFA99.ICO` or any EA logo: `packaging/linux/deploy.sh` refuses to 
 
 The AppImage is made by `linuxdeploy --output appimage` (linuxdeploy-plugin-appimage). The portable
 archive is the same tree without the AppImage-specific top-level files, plus run scripts.
+
+## Windows (`packaging/windows/build-windows.sh`)
+
+One source tree: the Windows build is the same CMake project cross-compiled with MinGW-w64 (Arch
+`mingw-w64-gcc`) against an MSYS2 ucrt64 prefix that `sysroot.sh` unpacks with a rootless pacman
+(SDL3, OpenAL Soft, libarchive, libpng, OpenSSL, Qt 6, Vulkan headers/loader import library, NSIS), plus an
+FFmpeg built with only the EA MAD decoder and swscale. Platform code sits behind `#ifdef _WIN32` in the
+shared files (`net/src/sock.cpp` for Winsock, `platform/` for `%APPDATA%`/`%LOCALAPPDATA%`, the launcher's
+installer for junctions, `.lnk` shortcuts and the Apps & features entry).
+
+1. Configure/build `build-win-release` with `-DCMAKE_TOOLCHAIN_FILE=packaging/windows/mingw-w64.cmake`
+   (`TESTS=1`: run the suite under Wine in its own prefix; Vulkan validation is off there, Wine exposes no layers).
+2. `cmake --install --strip` into `stage/golazo99-<ver>-windows-x64/usr` (the same `usr/bin` layout as Linux, so
+   install/update code is shared), the Qt plugins (`qwindows`, `qmodernwindowsstyle`, `qschannelbackend`), `qt.conf`,
+   and the DLL closure of every executable and plugin from the prefix (system DLLs and `vulkan-1.dll` excluded).
+3. `golazo99-<ver>-windows-x64.zip`, then `golazo99-<ver>-windows-x64-setup.exe`: an NSIS wrapper (built with
+   MSYS2's `makensis` under Wine) that unpacks `usr` to a temporary folder and runs `golazo99-setup.exe` from it.
+
+`release.sh` runs it after the Linux packages (`SKIP_WINDOWS=1` leaves it out, `WINDOWS_TESTS=1` adds the Wine
+test run) and lists both Windows files in `SHA256SUMS`. The launcher's updater downloads
+`golazo99-<ver>-windows-x64.zip`: that asset name is part of the update contract, like the Linux ones.
 
 ## Commands
 

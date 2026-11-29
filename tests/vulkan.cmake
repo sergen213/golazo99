@@ -15,8 +15,12 @@ target_link_libraries(test_vulkan_assets PRIVATE f99_scenes)
 # appears; resizes and toggles fullscreen to force swapchain recreation, fails on any
 # validation message (exit 3).
 if(F99_GAME_DIR)
+  set(validation 1)
+  if(CMAKE_CROSSCOMPILING) # under Wine: no layers (tests/CMakeLists.txt)
+    set(validation 0)
+  endif()
   add_test(NAME fifa99_window_smoke COMMAND fifa99 --scene pitch --frames 150 --smoke --mode enhanced --aspect wide)
   set_tests_properties(fifa99_window_smoke PROPERTIES
-    ENVIRONMENT "SDL_VIDEODRIVER=offscreen;F99_VK_VALIDATION=1;F99_GAME_DIR=${F99_GAME_DIR}"
+    ENVIRONMENT "SDL_VIDEODRIVER=offscreen;F99_VK_VALIDATION=${validation};F99_GAME_DIR=${F99_GAME_DIR}"
     SKIP_REGULAR_EXPRESSION "no Vulkan (driver|physical device)")
 endif()

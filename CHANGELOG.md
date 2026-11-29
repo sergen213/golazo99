@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.8.0 — 2026-11-28
+
+### Added
+- Windows (64-bit Windows 10 1903 and later, Windows 11): `golazo99-0.8.0-windows-x64-setup.exe` installs the game
+  and launcher for your user account without administrator rights (Start menu and optional desktop shortcut, an
+  uninstall entry in Settings → Apps), and `golazo99-0.8.0-windows-x64.zip` runs from any folder. Everything the
+  Linux version has works there: the launcher pages, game-file detection (CD drives, ISO/ZIP images, Windows
+  installations), self-updating with roll back, LAN and Internet play with router mapping and join codes, and the
+  perf tools. It is built from the same source tree, cross-compiled from Linux with MinGW-w64.
+
+### Fixed
+- A second game could end up on the same UDP port as the first for one address family only, and then never found
+  it; a port taken for either family now counts as busy and the second game uses another one.
+
 ## 0.7.2 — 2026-11-28
 
 ### Fixed

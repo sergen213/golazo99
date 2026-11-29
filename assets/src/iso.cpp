@@ -57,6 +57,15 @@ struct IsoReader::Impl {
     }
 };
 
+// libarchive takes the platform's native path string (UTF-16 on Windows).
+static int openFile(archive* a, const fs::path& p) {
+#ifdef _WIN32
+    return archive_read_open_filename_w(a, p.c_str(), 1 << 16);
+#else
+    return archive_read_open_filename(a, p.c_str(), 1 << 16);
+#endif
+}
+
 IsoReader::IsoReader(const fs::path& image) : impl_(std::make_unique<Impl>()) {
     std::array<char, 4> magic{};
     std::ifstream(image, std::ios::binary).read(magic.data(), magic.size());
@@ -65,7 +74,7 @@ IsoReader::IsoReader(const fs::path& image) : impl_(std::make_unique<Impl>()) {
     if (std::string_view(magic.data(), 4) == "PK\x03\x04") {
         impl_->outer = archive_read_new();
         archive_read_support_format_zip(impl_->outer);
-        if (archive_read_open_filename(impl_->outer, image.c_str(), 1 << 16) != ARCHIVE_OK) Impl::fail(impl_->outer, "cannot open " + image.string());
+        if (openFile(impl_->outer, image) != ARCHIVE_OK) Impl::fail(impl_->outer, "cannot open " + image.string());
         archive_entry* ae = nullptr;
         bool found = false;
         int rc;
@@ -77,7 +86,7 @@ IsoReader::IsoReader(const fs::path& image) : impl_(std::make_unique<Impl>()) {
         if (!found) throw std::runtime_error("no .iso member in " + image.string());
         if (archive_read_open(impl_->inner, impl_.get(), nullptr, &Impl::readOuter, nullptr) != ARCHIVE_OK)
             Impl::fail(impl_->inner, "cannot read ISO inside " + image.string());
-    } else if (archive_read_open_filename(impl_->inner, image.c_str(), 1 << 16) != ARCHIVE_OK) {
+    } else if (openFile(impl_->inner, image) != ARCHIVE_OK) {
         Impl::fail(impl_->inner, "cannot open " + image.string());
     }
 }

@@ -159,6 +159,15 @@ void AudioData::loadSamples() {
             }
         }
     }).detach();
+#else
+    // No fadvise: reading the banks once on a thread puts them in the file cache the same way.
+    std::thread([dir = chantDir, banks = chantBanks] {
+        std::vector<char> buf(1 << 16);
+        for (std::string n : banks) {
+            std::ranges::transform(n, n.begin(), [](unsigned char c) { return char(std::toupper(c)); });
+            for (std::ifstream f(dir / (n + ".BNK"), std::ios::binary); f.read(buf.data(), std::streamsize(buf.size()));) {}
+        }
+    }).detach();
 #endif
     cmidi = readFile(a / "CRWD" / "CMIDI.BNK");
     cmidiBnk = tryParse(cmidi, formats::Bnk::parse);

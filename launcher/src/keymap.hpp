@@ -1,6 +1,7 @@
 #pragma once
 // Maps a Qt key press to the SDL scancode name stored in settings.ini (physical key position, as
-// SDL uses). xcb and Wayland report XKB keycodes (= Linux evdev code + 8) as the native scan code.
+// SDL uses). xcb and Wayland report XKB keycodes (= Linux evdev code + 8) as the native scan code; Windows
+// reports PC set-1 scan codes (nativeToSdl).
 #include <QKeyEvent>
 #include <SDL3/SDL_keyboard.h>
 #include <SDL3/SDL_scancode.h>
@@ -198,9 +199,60 @@ inline SDL_Scancode qtKeyToSdl(int key) {
     }
 }
 
+#ifdef _WIN32
+// Windows reports the PC set-1 scan code with 0x100 marking E0-prefixed (extended) keys; codes 1..88 equal evdev's.
+inline SDL_Scancode nativeToSdl(quint32 code) {
+    if (code < 0x100) return code && code <= 88 ? evdevToSdl(code) : SDL_SCANCODE_UNKNOWN;
+    switch (code & 0xFF) {
+    case 0x1C:
+        return SDL_SCANCODE_KP_ENTER;
+    case 0x1D:
+        return SDL_SCANCODE_RCTRL;
+    case 0x35:
+        return SDL_SCANCODE_KP_DIVIDE;
+    case 0x37:
+        return SDL_SCANCODE_PRINTSCREEN;
+    case 0x38:
+        return SDL_SCANCODE_RALT;
+    case 0x45:
+        return SDL_SCANCODE_NUMLOCKCLEAR;
+    case 0x47:
+        return SDL_SCANCODE_HOME;
+    case 0x48:
+        return SDL_SCANCODE_UP;
+    case 0x49:
+        return SDL_SCANCODE_PAGEUP;
+    case 0x4B:
+        return SDL_SCANCODE_LEFT;
+    case 0x4D:
+        return SDL_SCANCODE_RIGHT;
+    case 0x4F:
+        return SDL_SCANCODE_END;
+    case 0x50:
+        return SDL_SCANCODE_DOWN;
+    case 0x51:
+        return SDL_SCANCODE_PAGEDOWN;
+    case 0x52:
+        return SDL_SCANCODE_INSERT;
+    case 0x53:
+        return SDL_SCANCODE_DELETE;
+    case 0x5B:
+        return SDL_SCANCODE_LGUI;
+    case 0x5C:
+        return SDL_SCANCODE_RGUI;
+    case 0x5D:
+        return SDL_SCANCODE_APPLICATION;
+    default:
+        return SDL_SCANCODE_UNKNOWN;
+    }
+}
+#else
+inline SDL_Scancode nativeToSdl(quint32 code) { return code > 8 ? evdevToSdl(code - 8) : SDL_SCANCODE_UNKNOWN; }
+#endif
+
 // "" when the key has no SDL equivalent.
 inline std::string sdlKeyName(const QKeyEvent& e) {
-    SDL_Scancode sc = e.nativeScanCode() > 8 ? evdevToSdl(e.nativeScanCode() - 8) : SDL_SCANCODE_UNKNOWN;
+    SDL_Scancode sc = nativeToSdl(e.nativeScanCode());
     if (sc == SDL_SCANCODE_UNKNOWN) sc = qtKeyToSdl(e.key());
     return sc == SDL_SCANCODE_UNKNOWN ? std::string() : std::string(SDL_GetScancodeName(sc));
 }

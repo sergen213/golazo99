@@ -11,6 +11,7 @@
 #include "f99/config/settings.hpp"
 #include "f99/formats/png.hpp"
 #include "f99/log.hpp"
+#include "f99/platform/process.hpp"
 #include "f99/platform/window.hpp"
 #include "f99/renderer/vulkan.hpp"
 
@@ -323,6 +324,7 @@ int run(int argc, char** argv) {
 } // namespace
 
 int main(int argc, char** argv) {
+    f99::platform::initProcess();
     try {
         return run(argc, argv);
     } catch (const std::exception& e) {

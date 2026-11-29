@@ -5,11 +5,7 @@
 #include "f99/net/p2p.hpp"
 #include "f99/net/session.hpp"
 
-#include <arpa/inet.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "sock.hpp" // net/src: the portable socket subset (POSIX / Winsock)
 
 #include <mutex>
 
@@ -420,11 +416,11 @@ void p2p() {
 // the Binding exchange over the game's socket, DeletePortMapping when the host goes. `v2`: an IGD:2-only router with a
 // chunked description that refuses lease 0 and AddPortMapping, and whose AddAnyPortMapping reserves port 50123.
 void p2pHostLoopback(bool v2) {
-    const int ls = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    const sock::Handle ls = sock::open(AF_INET, SOCK_STREAM);
     sockaddr_in la{};
     la.sin_family = AF_INET, la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     CHECK(bind(ls, reinterpret_cast<sockaddr*>(&la), sizeof la) == 0 && listen(ls, 8) == 0);
-    socklen_t ll = sizeof la;
+    SockLen ll = sizeof la;
     getsockname(ls, reinterpret_cast<sockaddr*>(&la), &ll);
     const int igdPort = ntohs(la.sin_port);
     std::mutex m;
@@ -432,13 +428,14 @@ void p2pHostLoopback(bool v2) {
     std::atomic<bool> stop{false};
     std::thread igd([&] {
         while (!stop) {
-            pollfd p{ls, POLLIN, 0};
-            if (poll(&p, 1, 50) <= 0) continue;
-            const int c = accept(ls, nullptr, nullptr);
+            if (sock::wait(ls, false, 50) <= 0) continue;
+            const sock::Handle c = accept(ls, nullptr, nullptr);
+            if (c == sock::kInvalid) continue;
             std::string req;
             char buf[4096];
             for (;;) { // headers, then Content-Length bytes of body
-                const ssize_t n = recv(c, buf, sizeof buf, 0);
+                if (sock::wait(c, false, 2000) <= 0) break; // accepted sockets are non-blocking on Windows
+                const auto n = recv(c, buf, sizeof buf, 0);
                 if (n <= 0) break;
                 req.append(buf, std::size_t(n));
                 const auto h = req.find("\r\n\r\n");
@@ -465,8 +462,8 @@ void p2pHostLoopback(bool v2) {
                 resp = std::format("HTTP/1.1 200 OK\r\nTransfer-Encoding: Chunked\r\n\r\n{:x}\r\n{}\r\n{:x}\r\n{}\r\n0\r\n\r\n", 40, body.substr(0, 40),
                                    body.size() - 40, body.substr(40));
             else resp = std::format("HTTP/1.1 {} X\r\nContent-Length: {}\r\n\r\n{}", status, body.size(), body);
-            send(c, resp.data(), resp.size(), MSG_NOSIGNAL);
-            close(c);
+            send(c, resp.data(), int(resp.size()), sock::kNoSignal);
+            sock::close(c);
             std::lock_guard l(m);
             requests.push_back(req);
         }
@@ -509,7 +506,7 @@ void p2pHostLoopback(bool v2) {
     }
     stop = true;
     igd.join();
-    close(ls);
+    sock::close(ls);
     CHECK(requests.size() == 4 && requests[3].find("#DeletePortMapping") != std::string::npos &&
           requests[3].find(std::format("<NewExternalPort>{}</NewExternalPort>", v2 ? 50123 : game.port())) != std::string::npos);
 }
@@ -546,23 +543,22 @@ void pmpCodec() {
 // P2pHost without UPnP (the IGD refuses the connection): a fake gateway on loopback answering PCP, or only NAT-PMP
 // (refusing version 2 as RFC 6886 says), maps the port, renews nothing in the test's time, and deletes it at the end.
 void pmpHostLoopback(bool pcp) {
-    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_CLOEXEC, 0);
+    const sock::Handle fd = sock::open(AF_INET, SOCK_DGRAM);
     sockaddr_in la{};
     la.sin_family = AF_INET, la.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
     CHECK(bind(fd, reinterpret_cast<sockaddr*>(&la), sizeof la) == 0);
-    socklen_t ll = sizeof la;
+    SockLen ll = sizeof la;
     getsockname(fd, reinterpret_cast<sockaddr*>(&la), &ll);
     std::mutex mu;
     std::vector<std::vector<std::uint8_t>> requests;
     std::atomic<bool> stop{false};
     std::thread gw([&] {
         while (!stop) {
-            pollfd p{fd, POLLIN, 0};
-            if (poll(&p, 1, 50) <= 0) continue;
+            if (sock::wait(fd, false, 50) <= 0) continue;
             std::uint8_t buf[1100];
             sockaddr_in from{};
-            socklen_t fl = sizeof from;
-            const ssize_t n = recvfrom(fd, buf, sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fl);
+            SockLen fl = sizeof from;
+            const auto n = recvfrom(fd, reinterpret_cast<char*>(buf), sizeof buf, 0, reinterpret_cast<sockaddr*>(&from), &fl);
             if (n <= 0) continue;
             std::vector<std::uint8_t> q(buf, buf + n), r;
             if (q[0] == 2 && pcp && q.size() == 60) { // MAP answer: port 40000 on 203.0.113.5
@@ -573,7 +569,7 @@ void pmpHostLoopback(bool pcp) {
             } else if (q[0] == 2) r = {0, 129, 0, 1, 0, 0, 0, 9};
             else if (q.size() == 2) r = {0, 128, 0, 0, 0, 0, 0, 9, 203, 0, 113, 5};
             else if (q.size() == 12) r = {0, 129, 0, 0, 0, 0, 0, 9, q[4], q[5], 0x9C, 0x40, q[8], q[9], q[10], q[11]};
-            if (!r.empty()) sendto(fd, r.data(), r.size(), 0, reinterpret_cast<sockaddr*>(&from), fl);
+            if (!r.empty()) sendto(fd, reinterpret_cast<const char*>(r.data()), int(r.size()), 0, reinterpret_cast<sockaddr*>(&from), fl);
             std::lock_guard l(mu);
             requests.push_back(q);
         }
@@ -602,7 +598,7 @@ void pmpHostLoopback(bool pcp) {
     }
     stop = true;
     gw.join();
-    close(fd);
+    sock::close(fd);
     const std::uint16_t port = game.port();
     if (pcp) {
         CHECK(requests.size() == 2 && requests[0].size() == 60 && requests[0][40] == port >> 8 && requests[0][41] == (port & 0xFF));

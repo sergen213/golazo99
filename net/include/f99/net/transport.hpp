@@ -2,7 +2,9 @@
 // Datagram transports: UDP over IPv4 and IPv6 (the original used IPX datagrams on socket 0x452,
 // ipxopensocket 0x547D50 / Net_ipxBind 0x548330, with SO_BROADCAST for game discovery), and a
 // test decorator that drops, duplicates and reorders datagrams.
+#ifndef _WIN32
 #include <sys/socket.h>
+#endif
 
 #include <cstdint>
 #include <deque>
@@ -15,9 +17,22 @@
 
 namespace f99::net {
 
+#ifdef _WIN32
+// Winsock's sockaddr_storage (ws2def.h) and socklen_t, declared here because <winsock2.h> drags <windows.h> and its
+// macros (near, far, min, max) into every includer; net/src/udp.cpp checks the layout.
+struct alignas(8) SockStorage {
+    unsigned short ss_family;
+    char ss_pad[126];
+};
+using SockLen = int;
+#else
+using SockStorage = sockaddr_storage;
+using SockLen = socklen_t;
+#endif
+
 struct Addr {
-    sockaddr_storage ss{};
-    socklen_t len = 0;
+    SockStorage ss{};
+    SockLen len = 0;
     // "host" or "host:port" / "[v6]:port"; numeric or resolvable names. nullopt if unresolvable.
     static std::optional<Addr> parse(const std::string& text, std::uint16_t defaultPort);
     [[nodiscard]] std::string str() const;
@@ -50,7 +65,7 @@ public:
     std::optional<std::pair<Addr, std::vector<std::uint8_t>>> takeStun();
 
 private:
-    int fd4_ = -1, fd6_ = -1;
+    std::intptr_t fd4_ = -1, fd6_ = -1; // sockets (net/src/sock.hpp Handle)
     std::deque<std::pair<Addr, std::vector<std::uint8_t>>> stun_;
     std::uint16_t port_ = 0;
 };

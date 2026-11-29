@@ -103,10 +103,14 @@ int main() {
     fs::create_directories(t / "empty");
     CHECK(detect(t / "empty").layout == Layout::Unknown);
 
-    // --- common locations (HOME, XDG_DATA_HOME, USER redirected into the temp dir)
+    // --- common locations (HOME / USERPROFILE, XDG_DATA_HOME, USER redirected into the temp dir)
     setenv("HOME", (t / "home").c_str(), 1);
     setenv("XDG_DATA_HOME", (t / "xdg").c_str(), 1);
     setenv("USER", "f99-gamedata-test-no-such-user", 1);
+#ifdef _WIN32
+    setenv("USERPROFILE", (t / "home").c_str(), 1);
+    for (const char* var : {"ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"}) setenv(var, (t / "nope").c_str(), 1);
+#endif
     put(t / "xdg/fifa99-native/game/DATA/BE/X.BIN", "x");
     auto locs = commonLocations();
     CHECK(std::ranges::find(locs, t / "home/Games") != locs.end());

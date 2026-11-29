@@ -12,12 +12,16 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <fcntl.h>
 #include <format>
 #include <fstream>
 #include <sstream>
 #include <stdexcept>
+#ifdef _WIN32
+#include <windows.h>
+#else
+#include <fcntl.h>
 #include <unistd.h>
+#endif
 
 namespace f99::config {
 namespace fs = std::filesystem;
@@ -621,6 +625,33 @@ LoadResult load(const fs::path& file) {
     return parse(ss.str());
 }
 
+#ifdef _WIN32
+// Same contract as below with Win32 calls: the temp file is flushed to disk, then replaces the old one.
+void save(const fs::path& file, const Settings& s) {
+    auto dir = file.parent_path().empty() ? fs::path(".") : file.parent_path();
+    fs::create_directories(dir);
+    auto tmp = file;
+    tmp += std::format(".tmp-{}", GetCurrentProcessId());
+    auto text = serialize(s);
+    auto fail = [&](std::string_view what) {
+        char buf[256] = "";
+        FormatMessageA(FORMAT_MESSAGE_FROM_SYSTEM | FORMAT_MESSAGE_IGNORE_INSERTS, nullptr, GetLastError(), 0, buf, sizeof buf, nullptr);
+        auto msg = std::format("{} {}: {}", what, tmp.string(), buf);
+        while (!msg.empty() && (msg.back() == '\n' || msg.back() == '\r')) msg.pop_back();
+        DeleteFileW(tmp.c_str());
+        throw std::runtime_error(msg);
+    };
+    HANDLE h = CreateFileW(tmp.c_str(), GENERIC_WRITE, 0, nullptr, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) fail("cannot create");
+    DWORD n = 0;
+    const bool ok = WriteFile(h, text.data(), DWORD(text.size()), &n, nullptr) && n == text.size();
+    const bool synced = ok && FlushFileBuffers(h);
+    CloseHandle(h);
+    if (!ok) fail("cannot write");
+    if (!synced) fail("cannot sync");
+    if (!MoveFileExW(tmp.c_str(), file.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) fail("cannot rename");
+}
+#else
 void save(const fs::path& file, const Settings& s) {
     auto dir = file.parent_path().empty() ? fs::path(".") : file.parent_path();
     fs::create_directories(dir);
@@ -654,6 +685,7 @@ void save(const fs::path& file, const Settings& s) {
         ::close(dfd);
     }
 }
+#endif
 
 std::string networkSetting(const Settings& s, std::string_view key, std::string_view fallback) {
     for (auto& sec : s.unknown)

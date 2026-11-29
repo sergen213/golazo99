@@ -5,6 +5,7 @@
 #include "f99/gameplay/game.hpp"
 #include "f99/gameplay/team_select.hpp"
 #include "f99/gameplay/team_management.hpp"
+#include "f99/platform/paths.hpp"
 
 #include <array>
 
@@ -79,11 +80,7 @@ std::map<std::string, std::vector<std::uint8_t>> readChunks(const fs::path& p, s
 
 } // namespace
 
-fs::path dataDir() {
-    if (const char* x = std::getenv("XDG_DATA_HOME"); x && *x) return fs::path(x) / "fifa99-native";
-    const char* home = std::getenv("HOME");
-    return fs::path(home ? home : ".") / ".local/share/fifa99-native";
-}
+fs::path dataDir() { return platform::userDirs("fifa99-native").data; }
 fs::path savesDir() { return dataDir() / "saves"; }
 fs::path slotPath(int slot) { return savesDir() / std::format("game{:04d}.f99s", slot); }
 

@@ -143,16 +143,18 @@ int main() {
     s.audio.master = 5;
     save(file, s);
     CHECK(load(file).settings.audio.master == 5);
+#ifndef _WIN32 // Windows ignores a directory's read-only attribute for the files in it
     fs::permissions(dir / "sub", fs::perms::owner_read | fs::perms::owner_exec);
     if (::geteuid() != 0) CHECK_THROWS(save(file, s)); // read-only dir: error, old file intact
     fs::permissions(dir / "sub", fs::perms::owner_all);
+#endif
     CHECK(load(file).settings.audio.master == 5);
 
-    setenv("F99_CONFIG", (dir / "env.ini").c_str(), 1);
+    setenv("F99_CONFIG", (dir / "env.ini").string().c_str(), 1);
     CHECK(defaultPath() == dir / "env.ini");
     unsetenv("F99_CONFIG");
-    setenv("XDG_CONFIG_HOME", "/cfg", 1);
-    CHECK(defaultPath() == "/cfg/fifa99-native/settings.ini");
+    setenv("XDG_CONFIG_HOME", (dir / "cfg").string().c_str(), 1);
+    CHECK(defaultPath() == dir / "cfg" / "fifa99-native" / "settings.ini");
 
     // [network] (launcher Network page + the game's MLTIPLYR lobby): an unknown section kept through parse/serialize,
     // empty values read as the fallback, set adds the section and entries or replaces a value.

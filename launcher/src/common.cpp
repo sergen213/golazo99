@@ -9,13 +9,17 @@
 #define VK_NO_PROTOTYPES
 #include <vulkan/vulkan.h>
 
+#ifdef _WIN32
+#include <windows.h>
+#else
 #include <dlfcn.h>
+#include <unistd.h>
+#endif
 
 #include <algorithm>
 #include <cstdlib>
 #include <format>
 #include <string_view>
-#include <unistd.h>
 
 namespace f99::launcher {
 namespace fs = std::filesystem;
@@ -57,12 +61,29 @@ std::string_view typeName(VkPhysicalDeviceType t) {
 // The loader is opened at run time so the launcher still starts (and can explain) without it.
 VulkanInfo queryVulkan() {
     VulkanInfo r;
+#ifdef _WIN32
+    HMODULE lib = LoadLibraryW(L"vulkan-1.dll");
+    if (!lib) {
+        r.error = "vulkan-1.dll not found: install or update your graphics driver (it ships the Vulkan loader)";
+        return r;
+    }
+    auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(
+        reinterpret_cast<void*>(GetProcAddress(lib, "vkGetInstanceProcAddr")));
+    auto unload = [lib] { FreeLibrary(lib); };
+#else
     void* lib = ::dlopen("libvulkan.so.1", RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
         r.error = "libvulkan.so.1 not found: install the Vulkan loader (vulkan-icd-loader / libvulkan1)";
         return r;
     }
     auto gipa = reinterpret_cast<PFN_vkGetInstanceProcAddr>(::dlsym(lib, "vkGetInstanceProcAddr"));
+    auto unload = [lib] { ::dlclose(lib); };
+#endif
+    if (!gipa) {
+        r.error = "the Vulkan loader has no vkGetInstanceProcAddr";
+        unload();
+        return r;
+    }
 #define F99_VK(inst, fn) auto fn = reinterpret_cast<PFN_##fn>(gipa(inst, #fn))
     F99_VK(nullptr, vkEnumerateInstanceVersion);
     F99_VK(nullptr, vkCreateInstance);
@@ -78,7 +99,7 @@ VulkanInfo queryVulkan() {
     if (VkResult res = vkCreateInstance ? vkCreateInstance(&ci, nullptr, &inst) : VK_ERROR_INITIALIZATION_FAILED;
         res != VK_SUCCESS) {
         r.error = std::format("vkCreateInstance failed ({})", int(res));
-        ::dlclose(lib);
+        unload();
         return r;
     }
     r.loader = true;
@@ -123,7 +144,7 @@ VulkanInfo queryVulkan() {
         r.gpus.push_back(std::move(g));
     }
     vkDestroyInstance(inst, nullptr);
-    ::dlclose(lib);
+    unload();
     return r;
 }
 
@@ -143,22 +164,32 @@ std::string sdlVersion() {
 }
 
 fs::path findGame() {
-    std::error_code ec;
-    auto self = fs::read_symlink("/proc/self/exe", ec);
-    if (!ec) {
-        auto p = self.parent_path() / "fifa99";
-        if (fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0) return p;
-        p = self.parent_path().parent_path() / "app" / "fifa99"; // CMake build tree
-        if (fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0) return p;
+#ifdef _WIN32
+    constexpr const char* kExe = "fifa99.exe";
+    constexpr char kPathSep = ';';
+    auto runnable = [](const fs::path& p) {
+        std::error_code ec;
+        return fs::is_regular_file(p, ec);
+    };
+#else
+    constexpr const char* kExe = "fifa99";
+    constexpr char kPathSep = ':';
+    auto runnable = [](const fs::path& p) {
+        std::error_code ec;
+        return fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0;
+    };
+#endif
+    if (auto self = platform::selfExe(); !self.empty()) {
+        if (auto p = self.parent_path() / kExe; runnable(p)) return p;
+        if (auto p = self.parent_path().parent_path() / "app" / kExe; runnable(p)) return p; // CMake build tree
     }
     const char* path = std::getenv("PATH");
     for (std::string_view rest = path ? path : ""; !rest.empty();) {
-        auto c = rest.find(':');
+        auto c = rest.find(kPathSep);
         auto dir = rest.substr(0, c);
         rest = c == std::string_view::npos ? std::string_view{} : rest.substr(c + 1);
         if (dir.empty()) continue;
-        auto p = fs::path(dir) / "fifa99";
-        if (fs::is_regular_file(p, ec) && ::access(p.c_str(), X_OK) == 0) return p;
+        if (auto p = fs::path(dir) / kExe; runnable(p)) return p;
     }
     return {};
 }
@@ -170,7 +201,11 @@ std::string diagnostics() {
     for (auto& g : vk.gpus)
         o += std::format("  GPU: {} [{}] Vulkan {} driver {} {} ({}) uuid {}\n", g.name, g.type, g.apiVersion,
                          g.driverName, g.driverVersion, g.driverInfo, g.uuid);
+#ifdef _WIN32
+    if (vk.loader && vk.gpus.empty()) o += "  no Vulkan devices: install the AMD, NVIDIA or Intel graphics driver\n";
+#else
     if (vk.loader && vk.gpus.empty()) o += "  no Vulkan devices: install the Mesa (RADV/ANV) or NVIDIA Vulkan driver\n";
+#endif
     auto al = openalDevices();
     o += std::format("OpenAL devices: {}\n", al.size());
     for (auto& d : al) o += "  " + d + "\n";

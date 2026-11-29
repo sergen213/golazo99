@@ -3,7 +3,7 @@
 Source: <https://github.com/sergen213/golazo99>
 
 Preservation project: reverse engineering of **EA Sports FIFA 99 (1998, Windows)** and a native
-Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data supplied by the user.
+Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original game data supplied by the user.
 
 * No Wine/Proton, and the original executable is never needed or read at run time.
 * **No original game content is in this repository or in the release packages.** You must supply
@@ -12,7 +12,7 @@ Linux reimplementation (C++26, SDL3, Vulkan) that plays the original game data s
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.7.2)
+## Features (0.8.0)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -51,11 +51,11 @@ What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Install and play
 
-Download the AppImage from the release, make it executable and run it: **Golazo99 Setup** asks for your
-game files (CD, ISO/ZIP or Windows installation), installs, and adds **Golazo99** to the application
-menu. Start it from there and press **Play**; it keeps itself up to date. The portable archive and
-source builds work without installing: run `fifa99-launcher`, add your game files on **Game files**,
-and press **Play**. Details, requirements and
+Linux: download the AppImage from the release, make it executable and run it. Windows: run
+`golazo99-<ver>-windows-x64-setup.exe`. **Golazo99 Setup** asks for your game files (CD, ISO/ZIP or Windows
+installation), installs, and adds **Golazo99** to the application menu / Start menu. Start it from there and
+press **Play**; it keeps itself up to date. The portable archive, the Windows zip and source builds work
+without installing: run `fifa99-launcher`, add your game files on **Game files**, and press **Play**. Details, requirements and
 the settings file: [docs/INSTALL.md](docs/INSTALL.md). Hardware, drivers and distributions:
 [docs/COMPATIBILITY.md](docs/COMPATIBILITY.md).
 
@@ -63,7 +63,8 @@ the settings file: [docs/INSTALL.md](docs/INSTALL.md). Hardware, drivers and dis
 
 The engine reads the data of the **FIFA 99 Europe CD** (other editions are reported as unknown
 variants): the CD itself or a copy of it (`DATA/` + `Fifa99.exe`), a Windows installation, or an ISO
-image (the launcher extracts its `DATA/` files once to `~/.local/share/fifa99-native/game`). The
+image (the launcher extracts its `DATA/` files once to `~/.local/share/fifa99-native/game`, on Windows
+`%LOCALAPPDATA%\fifa99-native\game`). The
 official patch 1.1 is optional. `fifa99-launcher --validate [PATH]` checks every file against the known
 hashes and lists what any missing group of files costs.
 
@@ -81,7 +82,9 @@ build/app/fifa99 --game-dir /path/to/FIFA99/cd      # the game (front end)
 build/launcher/fifa99-launcher
 ```
 
-Packages: `packaging/release.sh` (AppImage, portable tar.gz, SHA256SUMS; [docs/PACKAGING.md](docs/PACKAGING.md)),
+Windows builds are cross-compiled from Linux with MinGW-w64 from the same tree:
+`packaging/windows/build-windows.sh` (zip + setup.exe; [docs/PACKAGING.md](docs/PACKAGING.md#windows-packagingwindowsbuild-windowssh)).
+Packages: `packaging/release.sh` (AppImage, portable tar.gz, Windows zip + setup.exe, SHA256SUMS; [docs/PACKAGING.md](docs/PACKAGING.md)),
 `packaging/arch/PKGBUILD`. Tests and how to run them with the originals: [docs/TESTING.md](docs/TESTING.md);
 gameplay checklist with results: [docs/GAMEPLAY_VALIDATION.md](docs/GAMEPLAY_VALIDATION.md).
 

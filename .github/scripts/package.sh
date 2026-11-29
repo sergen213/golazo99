@@ -26,5 +26,11 @@ if ! command -v linuxdeploy >/dev/null && [ ! -x "$HOME/.local/bin/linuxdeploy" 
         "$base/linuxdeploy-plugin-appimage/releases/download/continuous/linuxdeploy-plugin-appimage-x86_64.AppImage"
     chmod +x "$HOME/.local/bin/"linuxdeploy*
 fi
+# The Windows zip + setup.exe need the MinGW-w64 cross compiler and Wine (deps.sh package set); a CI image built
+# before they were added says so and leaves them out.
+if ! command -v x86_64-w64-mingw32-g++ >/dev/null || ! command -v wine >/dev/null; then
+    echo "::warning::no MinGW-w64/Wine in this image (rebuild .github/ci-image): Windows packages skipped"
+    export SKIP_WINDOWS=1
+fi
 [ "${SKIP_RELEASE:-0}" = 1 ] || packaging/release.sh
 "$ROOT/packaging/smoke.sh" "$OUT_DIR"

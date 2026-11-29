@@ -1,6 +1,7 @@
 #include "f99/presentation/lighting.hpp"
 
 #include "f99/log.hpp"
+#include "f99/platform/paths.hpp"
 
 #include <algorithm>
 #include <array>
@@ -366,11 +367,12 @@ void applyMaterial(const LightingRig& rig, std::string_view texture, std::string
 
 std::vector<fs::path> rigSearchDirs() {
     std::vector<fs::path> d;
-    if (const char* x = std::getenv("XDG_CONFIG_HOME"); x && *x && fs::path(x).is_absolute()) d.push_back(fs::path(x) / "fifa99-native/lighting");
-    else if (const char* h = std::getenv("HOME"); h && *h) d.push_back(fs::path(h) / ".config/fifa99-native/lighting");
+    try {
+        d.push_back(platform::userDirs("fifa99-native").config / "lighting");
+    } catch (const std::runtime_error&) { // no home directory
+    }
     if (const char* e = std::getenv("F99_LIGHTING_DIR"); e && *e) d.push_back(e);
-    std::error_code ec;
-    if (fs::path exe = fs::read_symlink("/proc/self/exe", ec); !ec) d.push_back(exe.parent_path().parent_path() / "share/fifa99-native/lighting");
+    if (fs::path exe = platform::selfExe(); !exe.empty()) d.push_back(exe.parent_path().parent_path() / "share/fifa99-native/lighting");
 #ifdef F99_LIGHTING_SOURCE_DIR
     d.push_back(F99_LIGHTING_SOURCE_DIR);
 #endif

@@ -108,7 +108,7 @@ int cmdResolve(std::vector<std::string>& a) {
     if (a.size() != 1) return usage();
     if (game.empty()) {
         for (const auto& d : searchCommonLocations())
-            if (d.layout == Layout::CdTree || d.layout == Layout::InstalledTree || d.layout == Layout::DataTree) { game = d.path; break; }
+            if (d.layout == Layout::CdTree || d.layout == Layout::InstalledTree || d.layout == Layout::DataTree) { game = d.path.string(); break; }
         if (game.empty()) { std::fprintf(stderr, "no game tree found; pass --game <dir>\n"); return 1; }
     }
     Vfs v;

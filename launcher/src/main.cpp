@@ -10,6 +10,7 @@
 #include "f99/assets/install.hpp"
 #include "f99/assets/manifest.hpp"
 #include "f99/config/settings.hpp"
+#include "f99/platform/process.hpp"
 
 #include <QApplication>
 #include <QDir>
@@ -18,7 +19,6 @@
 #include <cstdlib>
 #include <format>
 #include <print>
-#include <unistd.h>
 
 using namespace f99;
 namespace fs = std::filesystem;
@@ -59,7 +59,7 @@ int selfTest() {
     auto back = config::parse(text);
     check(back.warnings.empty() && config::serialize(back.settings) == text, "settings serialize/parse round trip");
     auto tmp = p.settings;
-    tmp += std::format(".selftest-{}", ::getpid());
+    tmp += std::format(".selftest-{}", QCoreApplication::applicationPid());
     try {
         config::save(tmp, s);
         auto loaded = config::load(tmp);
@@ -132,6 +132,7 @@ int validateCli(std::string path) {
 } // namespace
 
 int main(int argc, char** argv) {
+    platform::initProcess();
     QString page, shots;
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];

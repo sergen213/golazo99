@@ -57,7 +57,7 @@ static void streams(const fs::path& root) {
                     auto payload = r.bytes(r.remaining());
                     std::size_t slack = payload.size() * 8 - dec.decodeBlock(payload, n, out);
                     if (slack < 8 || slack >= 40) {
-                        std::fprintf(stderr, "%s @%zu: MicroTalk block slack %zu bits\n", p.c_str(), b, slack);
+                        std::fprintf(stderr, "%s @%zu: MicroTalk block slack %zu bits\n", p.string().c_str(), b, slack);
                         CHECK(false);
                     }
                 }

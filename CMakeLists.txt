@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 cmake_minimum_required(VERSION 3.28)
-project(fifa99native VERSION 0.7.2 LANGUAGES CXX)
+project(fifa99native VERSION 0.8.0 LANGUAGES CXX)
 
 # C++26 (ISO DIS approved March 2026; GCC 16 / Clang 23 support it). Only C++23-era
 # library features are relied on; see docs/TOOLCHAIN.md.
@@ -21,6 +21,8 @@ endif()
 
 # Path to user-supplied original game files used by asset tests (never committed).
 set(F99_GAME_DIR "" CACHE PATH "Directory containing an original FIFA 99 install/CD (tests that need it are skipped when empty)")
+
+include(packaging/windows/windows.cmake)
 
 enable_testing()
 add_subdirectory(core)

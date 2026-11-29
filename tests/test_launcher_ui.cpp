@@ -24,8 +24,10 @@
 #include <QPlainTextEdit>
 #include <QProcess>
 #include <QPushButton>
+#include <QSettings>
 #include <QSpinBox>
 #include <QStackedWidget>
+#include <QStandardPaths>
 #include <QTableWidget>
 #include <QTcpServer>
 #include <QTcpSocket>
@@ -102,10 +104,17 @@ std::string slurp(const fs::path& p) {
     return s.str();
 }
 
+int openOut(archive* a, const fs::path& p) {
+#ifdef _WIN32
+    return archive_write_open_filename_w(a, p.c_str());
+#else
+    return archive_write_open_filename(a, p.c_str());
+#endif
+}
+
 void writeIso(const fs::path& iso) {
     auto* a = archive_write_new();
-    CHECK(archive_write_set_format_iso9660(a) == ARCHIVE_OK &&
-          archive_write_open_filename(a, iso.c_str()) == ARCHIVE_OK);
+    CHECK(archive_write_set_format_iso9660(a) == ARCHIVE_OK && openOut(a, iso) == ARCHIVE_OK);
     auto add = [&](const char* path, const std::string& data, bool dir) {
         auto* e = archive_entry_new();
         archive_entry_set_pathname(e, path);
@@ -127,12 +136,15 @@ void writeIso(const fs::path& iso) {
     archive_write_free(a);
 }
 
-// A release archive as packaging/portable/build-portable.sh makes it: one top directory holding usr/.
-// `entries`: {path, data}; data "->x" makes a symlink to x.
-void writeTarGz(const fs::path& out, const std::vector<std::pair<std::string, std::string>>& entries) {
+// A release archive as packaging/portable/build-portable.sh (tar.gz) or packaging/windows/build-windows.sh (.zip)
+// makes it: one top directory holding usr/. `entries`: {path, data}; data "->x" makes a symlink to x (tar only).
+void writeArchive(const fs::path& out, const std::vector<std::pair<std::string, std::string>>& entries) {
+    const bool zip = out.extension() == ".zip";
     auto* a = archive_write_new();
-    CHECK(archive_write_set_format_pax_restricted(a) == ARCHIVE_OK && archive_write_add_filter_gzip(a) == ARCHIVE_OK &&
-          archive_write_open_filename(a, out.c_str()) == ARCHIVE_OK);
+    CHECK((zip ? archive_write_set_format_zip(a) == ARCHIVE_OK
+               : archive_write_set_format_pax_restricted(a) == ARCHIVE_OK &&
+                     archive_write_add_filter_gzip(a) == ARCHIVE_OK) &&
+          openOut(a, out) == ARCHIVE_OK);
     for (auto& [path, data] : entries) {
         auto* e = archive_entry_new();
         archive_entry_set_pathname(e, path.c_str());
@@ -140,6 +152,10 @@ void writeTarGz(const fs::path& out, const std::vector<std::pair<std::string, st
             archive_entry_set_filetype(e, AE_IFDIR);
             archive_entry_set_perm(e, 0755);
         } else if (data.starts_with("->")) {
+            if (zip) {
+                archive_entry_free(e);
+                continue;
+            }
             archive_entry_set_filetype(e, AE_IFLNK);
             archive_entry_set_symlink(e, data.c_str() + 2);
             archive_entry_set_perm(e, 0777);
@@ -198,10 +214,9 @@ int main(int argc, char** argv) {
     {
         QCryptographicHash h(QCryptographicHash::Sha256);
         h.addData(QByteArray::fromStdString(newApp));
-        std::ofstream(rel / "SHA256SUMS")
-            << "0000000000000000000000000000000000000000000000000000000000000000  "
-               "golazo99-99.0.0-x86_64.tar.gz\n"
-            << h.result().toHex().toStdString() << "  golazo99-99.0.0-x86_64.AppImage\n";
+        std::ofstream(rel / "SHA256SUMS") << "0000000000000000000000000000000000000000000000000000000000000000  "
+                                             "golazo99-99.0.0-x86_64.tar.gz\n"
+                                          << h.result().toHex().toStdString() << "  golazo99-99.0.0-x86_64.AppImage\n";
     }
     setenv("APPIMAGE", appImage.c_str(), 1);
 
@@ -216,7 +231,8 @@ int main(int argc, char** argv) {
             QObject::connect(s, &QTcpSocket::readyRead, s, [&, s] {
                 s->readAll();
                 ++redirects;
-                s->write("HTTP/1.1 302 Found\r\nLocation: file://" + QByteArray::fromStdString((tmp / "rel/tag/v99.0.0").string()) +
+                s->write("HTTP/1.1 302 Found\r\nLocation: " +
+                         QUrl::fromLocalFile(QString::fromStdString((tmp / "rel/tag/v99.0.0").string())).toEncoded() +
                          "\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
                 s->disconnectFromHost();
             });
@@ -284,18 +300,23 @@ int main(int argc, char** argv) {
     // --- Controls: Bind (replace), Add input (append) with live key events, reset, gamepad view.
     w.showPage(3);
     auto* table = page(3)->findChild<QTableWidget*>();
-    auto pressKey = [](int qtKey, quint32 evdev, const QString& text) {
+    auto pressKey = [](int qtKey, quint32 nativeScanCode, const QString& text) {
         onModal([=](QWidget* m) {
-            QKeyEvent e(QEvent::KeyPress, qtKey, Qt::NoModifier, evdev + 8, 0, 0, text);
+            QKeyEvent e(QEvent::KeyPress, qtKey, Qt::NoModifier, nativeScanCode, 0, 0, text);
             QApplication::sendEvent(m, &e);
         });
     };
     table->selectRow(int(config::Action::Pass));
-    pressKey(Qt::Key_F, 33, "f");
+#ifdef _WIN32
+    constexpr quint32 kF = 0x21, kRightCtrl = 0x11D; // PC set-1 scan codes, 0x100 = extended (E0) key
+#else
+    constexpr quint32 kF = 33 + 8, kRightCtrl = 97 + 8; // XKB keycodes: evdev code + 8
+#endif
+    pressKey(Qt::Key_F, kF, "f");
     button(page(3), "Bind…")->click();
     CHECK(table->item(int(config::Action::Pass), 1)->text() == "F");
     table->selectRow(int(config::Action::Pass));
-    pressKey(Qt::Key_Control, 97, ""); // right Ctrl via its evdev code
+    pressKey(Qt::Key_Control, kRightCtrl, ""); // right Ctrl via its native scan code
     button(page(3), "Add input…")->click();
     CHECK(table->item(int(config::Action::Pass), 1)->text() == "F, Right Ctrl");
     table->selectRow(int(config::Action::Pause));
@@ -430,25 +451,39 @@ int main(int argc, char** argv) {
     std::fprintf(stderr, "  %s: %s\n  game log: %.300s\n", qPrintable(status->text()), newest.c_str(), log.c_str());
     CHECK(log.find("[") != std::string::npos); // the game's log lines reached the file
 
-    // --- Updates: the startup check found v99.0.0; updating swaps the AppImage and restarts into it.
+    // --- Updates: the startup check found v99.0.0; updating swaps the AppImage and restarts into it. Not installed,
+    // the Windows launcher can only link to the release.
     std::fprintf(stderr, "stage updates\n");
     w.showPage(8);
     auto* update = button(page(8), "&Update and restart");
+    auto announcedOnPage = [&] {
+        for (auto* l : page(8)->findChildren<QLabel*>())
+            if (l->text().contains("v99.0.0 is available")) return true;
+        return false;
+    };
+#ifdef _WIN32
+    CHECK(waitFor(announcedOnPage, 10000) && redirects > 0 && !update->isEnabled());
+    shot("updates");
+#else
     CHECK(waitFor([&] { return update->isEnabled(); }, 10000));
-    bool announced = false;
-    for (auto* l : page(8)->findChildren<QLabel*>())
-        announced = announced || l->text().contains("v99.0.0 is available");
-    CHECK(announced && redirects > 0);
+    CHECK(announcedOnPage() && redirects > 0);
     shot("updates");
     update->click();
     CHECK(waitFor([&] { return fs::exists(restarted); }, 10000));
     CHECK(slurp(appImage) == newApp && !fs::exists(appImage.string() + ".part"));
+#endif
 
     // --- golazo99-setup's install: program files, data extracted from the ISO, settings, menu entry.
     std::fprintf(stderr, "stage install\n");
-    auto inst = tmp / "inst", menu = tmp / "data/applications/golazo99.desktop";
+    auto inst = tmp / "inst";
     fs::create_directories(tmp / "payload/usr/bin");
-    std::ofstream(tmp / "payload/usr/bin/fifa99-launcher") << "#!/bin/sh\n";
+    std::ofstream(launcher::install::program(tmp / "payload", "fifa99-launcher")) << "#!/bin/sh\n";
+#ifdef _WIN32
+    const auto menu =
+        fs::path(QStandardPaths::writableLocation(QStandardPaths::ApplicationsLocation).toStdString()) / "Golazo99.lnk";
+#else
+    const auto menu = tmp / "data/applications/golazo99.desktop";
+#endif
     CHECK(!launcher::install::checkDestination(tmp / "tree").empty());                  // not empty and not ours
     CHECK_THROWS(launcher::install::run({tmp / "orig", inst, tmp / "payload", false})); // not game data
     auto data = launcher::install::run({iso, inst, tmp / "payload", false});
@@ -456,32 +491,45 @@ int main(int argc, char** argv) {
     CHECK(launcher::install::currentVersion(inst) == F99_VERSION && launcher::install::recordedRoot() == inst);
     CHECK(fs::exists(launcher::install::launcher(inst)));
     CHECK(config::load(paths.settings).settings.game.data == std::vector<fs::path>{inst / "game"});
+#ifdef _WIN32
+    CHECK(fs::is_regular_file(menu));
+    {
+        QSettings u(R"(HKEY_CURRENT_USER\Software\Microsoft\Windows\CurrentVersion\Uninstall\Golazo99)",
+                    QSettings::NativeFormat);
+        CHECK(u.value("InstallLocation").toString().toStdString() == inst.string() &&
+              u.value("UninstallString").toString().contains("golazo99-setup.exe"));
+    }
+#else
     CHECK(slurp(menu).find("Exec=\"" + launcher::install::launcher(inst).string() + "\"") != std::string::npos);
+#endif
 
     // Release archives may not write outside their top directory or link out of it.
-    writeTarGz(tmp / "evil.tar.gz", {{"golazo99-9.9.9-x86_64/", ""}, {"golazo99-9.9.9-x86_64/../evil", "x"}});
+    writeArchive(tmp / "evil.tar.gz", {{"golazo99-9.9.9-x86_64/", ""}, {"golazo99-9.9.9-x86_64/../evil", "x"}});
     CHECK_THROWS(launcher::install::extractRelease(tmp / "evil.tar.gz", inst, "9.9.9"));
-    writeTarGz(tmp / "evil.tar.gz", {{"golazo99-9.9.9-x86_64/usr/lib/", ""},
-                                     {"golazo99-9.9.9-x86_64/usr/lib/libx.so", "->../../../../../etc/passwd"}});
+    writeArchive(tmp / "evil.tar.gz", {{"golazo99-9.9.9-x86_64/usr/lib/", ""},
+                                       {"golazo99-9.9.9-x86_64/usr/lib/libx.so", "->../../../../../etc/passwd"}});
     CHECK_THROWS(launcher::install::extractRelease(tmp / "evil.tar.gz", inst, "9.9.9"));
     CHECK(!fs::exists(inst / "evil") && !fs::exists(inst / "versions/evil") && !fs::exists(inst / "versions/9.9.9"));
 
-    // --- Updates in the installed launcher: tar.gz → versions/99.0.0, `current` switched, restart into it.
+    // --- Updates in the installed launcher: the release archive → versions/99.0.0, `current` switched, restart into
+    // it (a native stand-in that writes F99_TEST_MARKER).
     std::fprintf(stderr, "stage installed update\n");
     auto restarted2 = tmp / "restarted2";
-    const std::string newLauncher = "#!/bin/sh\ntouch '" + restarted2.string() + "'\n";
-    writeTarGz(rel / "golazo99-99.0.0-x86_64.tar.gz",
-               {{"golazo99-99.0.0-x86_64/", ""},
-                {"golazo99-99.0.0-x86_64/usr/bin/", ""},
-                {"golazo99-99.0.0-x86_64/usr/bin/fifa99-launcher", newLauncher},
-                {"golazo99-99.0.0-x86_64/fifa99", "->usr/bin/fifa99-launcher"}});
-    std::ofstream(rel / "SHA256SUMS")
-        << std::string(64, '0') << "  golazo99-99.0.0-x86_64.AppImage\n"
-        << QCryptographicHash::hash(QByteArray::fromStdString(slurp(rel / "golazo99-99.0.0-x86_64.tar.gz")),
-                                    QCryptographicHash::Sha256)
-               .toHex()
-               .toStdString()
-        << "  golazo99-99.0.0-x86_64.tar.gz\n";
+    setenv("F99_TEST_MARKER", restarted2.c_str(), 1);
+    const std::string newLauncher = slurp(F99_TEST_MARKER_EXE),
+                      archiveName = launcher::install::releaseArchive("99.0.0");
+    writeArchive(
+        rel / archiveName,
+        {{"golazo99-99.0.0-x86_64/", ""},
+         {"golazo99-99.0.0-x86_64/usr/bin/", ""},
+         {"golazo99-99.0.0-x86_64/usr/bin/fifa99-launcher" + std::string(launcher::install::kExeSuffix), newLauncher},
+         {"golazo99-99.0.0-x86_64/fifa99", "->usr/bin/fifa99-launcher"}});
+    std::ofstream(rel / "SHA256SUMS") << std::string(64, '0') << "  golazo99-99.0.0-x86_64.AppImage\n"
+                                      << QCryptographicHash::hash(QByteArray::fromStdString(slurp(rel / archiveName)),
+                                                                  QCryptographicHash::Sha256)
+                                             .toHex()
+                                             .toStdString()
+                                      << "  " << archiveName << "\n";
     unsetenv("APPIMAGE");
     setenv("F99_INSTALL_ROOT", inst.c_str(), 1);
     {
@@ -501,7 +549,10 @@ int main(int argc, char** argv) {
     auto versions = launcher::install::versions(inst);
     std::ranges::sort(versions);
     CHECK((versions == std::vector<std::string>{F99_VERSION, "99.0.0"})); // previous kept for rollback
-    CHECK(fs::is_symlink(inst / "versions/99.0.0/fifa99") && !fs::exists(inst / "versions/.download.part"));
+#ifndef _WIN32                                                            // the Windows archive (zip) has no symlinks
+    CHECK(fs::is_symlink(inst / "versions/99.0.0/fifa99"));
+#endif
+    CHECK(!fs::exists(inst / "versions/.download.part"));
     launcher::install::activate(inst, F99_VERSION); // rollback
     CHECK(launcher::install::currentVersion(inst) == F99_VERSION && launcher::install::versions(inst).size() == 2);
 

@@ -1,6 +1,6 @@
 # Installing and running FIFA 99 Native
 
-FIFA 99 Native runs EA Sports' FIFA 99 (1998) natively on Linux. **No game content is included**:
+FIFA 99 Native runs EA Sports' FIFA 99 (1998) natively on Linux and Windows. **No game content is included**:
 you need your own FIFA 99 CD (Europe edition) or an image of it. Nothing from the game is ever
 executed.
 
@@ -11,13 +11,19 @@ executed.
 | AppImage (recommended) | download `golazo99-<ver>-x86_64.AppImage`, `chmod +x` it, run it: **Golazo99 Setup** opens. Choose your game files (CD or a copy, Windows installation, ISO or ZIP) and a folder (default `~/.local/share/golazo99`); Setup installs the game and launcher there, copies an image's DATA files into `game/` (folders are used in place), sets the game files in the settings and adds **Golazo99** to the application menu (optionally to the desktop). The installed launcher updates itself from the **Updates** page (previous version kept: **Roll back**). Run the AppImage again to repair or **Uninstall…**; **Run without installing** uses it portably instead. `./…AppImage --launcher` opens the launcher, `./…AppImage fifa99 [flags]` the game. Without FUSE: add `--appimage-extract-and-run`. Headless: `./…AppImage --install SOURCE [--dest DIR] [--no-desktop-shortcut]`, `--uninstall [DIR]`. |
 | Portable archive | `tar xzf golazo99-<ver>-x86_64.tar.gz`, then `./golazo99-<ver>-x86_64/fifa99-launcher` (or `./fifa99` for the game). The folder can be moved anywhere. |
 | Arch Linux | `cd packaging/arch && makepkg -si` (builds from git; set `F99_SOURCE` to another clone/URL). |
+| Windows installer (recommended on Windows) | download and run `golazo99-<ver>-windows-x64-setup.exe`: the same **Golazo99 Setup** opens and installs for your user account, no administrator rights (default `%LOCALAPPDATA%\Programs\Golazo99`; an image's DATA files go to its `game\`). It adds **Golazo99** to the Start menu (optionally the desktop) and to **Settings → Apps** (uninstall there or with **Uninstall…** in Setup); the launcher updates itself as on Linux (`current` is a directory junction to the active version). Headless: `golazo99-setup.exe --install SOURCE [--dest DIR] [--no-desktop-shortcut]`, `--uninstall [DIR]`. |
+| Windows zip | unzip `golazo99-<ver>-windows-x64.zip` anywhere and run `usr\bin\fifa99-launcher.exe` (or `usr\bin\fifa99.exe`); `usr\bin\golazo99-setup.exe` installs from there. |
 | From source | `cmake -S . -B build -G Ninja && cmake --build build && sudo cmake --install build` |
 
 Requirements: x86-64 Linux with a Vulkan 1.3 driver (Mesa RADV/ANV, NVIDIA) and the system Vulkan
 loader (`vulkan-icd-loader` / `libvulkan1`). The AppImage and the archive bundle SDL3, OpenAL Soft,
 libarchive, FFmpeg (front-end video) and Qt 6, but always use the host's Vulkan loader and GPU driver.
 They are built on a current distribution; very old glibc versions cannot run them (build from source
-instead). Hardware and distribution notes: [COMPATIBILITY.md](COMPATIBILITY.md).
+instead). Windows: 64-bit Windows 10 (1903) or 11 with a Vulkan 1.3 GPU driver (current AMD, NVIDIA and
+Intel drivers); the packages bundle the same libraries and use the driver's `vulkan-1.dll`. Settings live in
+`%APPDATA%\fifa99-native`, saves, logs and extracted game files in `%LOCALAPPDATA%\fifa99-native`; allow
+`fifa99.exe` through Windows Firewall to host network games. Hardware and distribution notes:
+[COMPATIBILITY.md](COMPATIBILITY.md).
 
 ## 2. Supply the game files
 

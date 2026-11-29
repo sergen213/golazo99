@@ -1,7 +1,11 @@
 #include "f99/assets/install.hpp"
 #include "f99/assets/iso.hpp"
+#include "f99/platform/paths.hpp"
 #include "sha256.hpp"
-#include <fnmatch.h>
+
+#ifdef _WIN32
+#include <windows.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <cctype>
@@ -120,9 +124,21 @@ Detection detect(const fs::path& p) {
 
 std::vector<fs::path> commonLocations() {
     std::vector<fs::path> out;
+#ifdef _WIN32
+    // CD/DVD and removable drives, the original's default install folder (EA SPORTS\FIFA 99), %USERPROFILE%\Games.
+    const DWORD drives = GetLogicalDrives();
+    for (char d = 'C'; d <= 'Z'; ++d) { // A: and B: are floppies: probing an empty one stalls
+        if (!(drives & (1u << (d - 'A')))) continue;
+        const char root[] = {d, ':', '\\', 0};
+        const UINT type = GetDriveTypeA(root);
+        if (type == DRIVE_CDROM || type == DRIVE_REMOVABLE) out.emplace_back(root);
+    }
+    for (const char* var : {"ProgramFiles(x86)", "ProgramFiles", "ProgramW6432"})
+        if (const char* v = std::getenv(var); v && *v) out.push_back(fs::path(v) / "EA SPORTS");
+    if (const char* home = std::getenv("USERPROFILE"); home && *home) out.push_back(fs::path(home) / "Games");
+#else
     const char* home = std::getenv("HOME");
     const char* user = std::getenv("USER");
-    const char* xdg = std::getenv("XDG_DATA_HOME");
     if (home && *home) out.push_back(fs::path(home) / "Games");
     if (user && *user) {
         for (const char* base : {"/run/media/", "/media/"}) {
@@ -131,8 +147,11 @@ std::vector<fs::path> commonLocations() {
                 out.push_back(it->path());
         }
     }
-    if (xdg && *xdg && fs::path(xdg).is_absolute()) out.push_back(fs::path(xdg) / "fifa99-native" / "game");
-    else if (home && *home) out.push_back(fs::path(home) / ".local/share/fifa99-native/game");
+#endif
+    try {
+        out.push_back(platform::userDirs("fifa99-native").data / "game");
+    } catch (const std::runtime_error&) { // no home directory: nothing more to look at
+    }
     return out;
 }
 
@@ -193,6 +212,20 @@ bool isExecutableName(std::string_view name) {
     return std::ranges::find(exts, e) != exts.end();
 }
 
+// DOS wildcards (patch.ini FILE= lines): * and ?, case-insensitive.
+static bool globMatch(std::string_view glob, std::string_view name) {
+    std::size_t g = 0, n = 0, star = std::string_view::npos, mark = 0;
+    auto eq = [](char a, char b) { return std::toupper(static_cast<unsigned char>(a)) == std::toupper(static_cast<unsigned char>(b)); };
+    while (n < name.size()) {
+        if (g < glob.size() && (glob[g] == '?' || (glob[g] != '*' && eq(glob[g], name[n])))) ++g, ++n;
+        else if (g < glob.size() && glob[g] == '*') star = g++, mark = n;
+        else if (star != std::string_view::npos) g = star + 1, n = ++mark;
+        else return false;
+    }
+    while (g < glob.size() && glob[g] == '*') ++g;
+    return g == glob.size();
+}
+
 std::vector<PatchFile> patchDataFiles(const fs::path& patchDir) {
     Listing l = list(patchDir);
     const auto* ini = l.find("PATCH.INI");
@@ -211,7 +244,7 @@ std::vector<PatchFile> patchDataFiles(const fs::path& patchDir) {
         for (const auto& [name, e] : l.items) {
             std::error_code ec;
             std::string real = e.path().filename().string();
-            if (!e.is_regular_file(ec) || fnmatch(glob.c_str(), real.c_str(), FNM_CASEFOLD) != 0) continue;
+            if (!e.is_regular_file(ec) || !globMatch(glob, real)) continue;
             out.push_back({ndest + "/" + name, e.path()});
         }
     }

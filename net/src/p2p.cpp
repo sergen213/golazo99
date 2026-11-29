@@ -2,13 +2,7 @@
 
 #include "f99/log.hpp"
 
-#include <arpa/inet.h>
-#include <fcntl.h>
-#include <netdb.h>
-#include <netinet/in.h>
-#include <poll.h>
-#include <sys/socket.h>
-#include <unistd.h>
+#include "sock.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -337,19 +331,6 @@ int msLeft(Clock::time_point deadline) {
     return int(std::max<long long>(0, std::chrono::duration_cast<std::chrono::milliseconds>(deadline - Clock::now()).count()));
 }
 
-// The default IPv4 gateway (network byte order), from Linux's "Iface Destination Gateway ..." table in hex.
-std::optional<std::uint32_t> defaultGateway() {
-    std::optional<std::uint32_t> gw;
-    if (std::FILE* f = std::fopen("/proc/net/route", "r")) {
-        char line[256], ifn[64];
-        unsigned dst = 1, via = 0;
-        while (!gw && std::fgets(line, sizeof line, f))
-            if (std::sscanf(line, "%63s %x %x", ifn, &dst, &via) == 3 && dst == 0 && via != 0) gw = via;
-        std::fclose(f);
-    }
-    return gw;
-}
-
 // One HTTP/1.0 exchange (a chunked answer is joined), the whole of it within `timeoutMs`. `localIp` = this end's address.
 std::optional<std::string> http(const HttpUrl& u, const std::string& request, int timeoutMs, const std::atomic<bool>& stop, std::string* localIp = nullptr) {
     const auto deadline = Clock::now() + std::chrono::milliseconds(timeoutMs);
@@ -357,48 +338,49 @@ std::optional<std::string> http(const HttpUrl& u, const std::string& request, in
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = AI_NUMERICSERV;
     if (getaddrinfo(u.host.c_str(), u.port.c_str(), &hints, &res) != 0 || !res) return std::nullopt;
-    const int fd = socket(res->ai_family, SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-    if (fd < 0) return freeaddrinfo(res), std::nullopt;
+    const sock::Handle fd = sock::open(res->ai_family, SOCK_STREAM);
+    if (fd == sock::kInvalid) return freeaddrinfo(res), std::nullopt;
     struct Closer {
-        int fd;
-        ~Closer() { close(fd); }
+        sock::Handle fd;
+        ~Closer() { sock::close(fd); }
     } closer{fd};
-    const int rc = connect(fd, res->ai_addr, res->ai_addrlen);
+    const int rc = connect(fd, res->ai_addr, SockLen(res->ai_addrlen));
     freeaddrinfo(res);
-    if (rc != 0 && errno != EINPROGRESS) return std::nullopt;
-    auto wait = [&](short ev) {
+    if (rc != 0 && !sock::inProgress()) return std::nullopt;
+    auto wait = [&](bool write) {
         while (!stop) {
-            pollfd p{fd, ev, 0};
-            const int n = poll(&p, 1, std::min(100, msLeft(deadline)));
+            const int n = sock::wait(fd, write, std::min(100, msLeft(deadline)));
             if (n > 0) return true;
-            if (n < 0 && errno != EINTR) return false;
+            if (n < 0 && !sock::interrupted()) return false;
             if (msLeft(deadline) == 0) return false;
         }
         return false;
     };
-    if (!wait(POLLOUT)) return std::nullopt;
+    if (!wait(true)) return std::nullopt;
     int err = 0;
-    socklen_t el = sizeof err;
-    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &el) != 0 || err != 0) return std::nullopt;
+    SockLen el = sizeof err;
+    if (getsockopt(fd, SOL_SOCKET, SO_ERROR, reinterpret_cast<char*>(&err), &el) != 0 || err != 0) return std::nullopt;
     if (localIp) {
-        sockaddr_storage ss{};
-        socklen_t l = sizeof ss;
+        Addr self;
+        self.len = sizeof self.ss;
         char h[NI_MAXHOST] = "";
-        if (getsockname(fd, reinterpret_cast<sockaddr*>(&ss), &l) == 0 && getnameinfo(reinterpret_cast<sockaddr*>(&ss), l, h, sizeof h, nullptr, 0, NI_NUMERICHOST) == 0) *localIp = h;
+        if (getsockname(fd, reinterpret_cast<sockaddr*>(&self.ss), &self.len) == 0 &&
+            getnameinfo(reinterpret_cast<sockaddr*>(&self.ss), self.len, h, sizeof h, nullptr, 0, NI_NUMERICHOST) == 0)
+            *localIp = h;
     }
     for (std::size_t sent = 0; sent < request.size();) {
-        if (!wait(POLLOUT)) return std::nullopt;
-        const ssize_t n = send(fd, request.data() + sent, request.size() - sent, MSG_NOSIGNAL);
-        if (n < 0 && errno != EAGAIN) return std::nullopt;
+        if (!wait(true)) return std::nullopt;
+        const auto n = send(fd, request.data() + sent, int(request.size() - sent), sock::kNoSignal);
+        if (n < 0 && !sock::wouldBlock()) return std::nullopt;
         if (n > 0) sent += std::size_t(n);
     }
     std::string out;
     char buf[4096];
     while (out.size() < (1u << 20)) {
-        if (!wait(POLLIN)) return out.empty() ? std::nullopt : std::optional(out); // some routers never close
-        const ssize_t n = recv(fd, buf, sizeof buf, 0);
+        if (!wait(false)) return out.empty() ? std::nullopt : std::optional(out); // some routers never close
+        const auto n = recv(fd, buf, sizeof buf, 0);
         if (n == 0) break;
-        if (n < 0 && errno != EAGAIN) return std::nullopt;
+        if (n < 0 && !sock::wouldBlock()) return std::nullopt;
         if (n > 0) out.append(buf, std::size_t(n));
     }
     // Transfer-Encoding: chunked (HTTP/1.1 servers do it even to HTTP/1.0): chunk-size lines would split XML tags.
@@ -460,9 +442,9 @@ P2pHost::~P2pHost() {
         log::info("net: UPnP DeletePortMapping UDP {}: {}", upnpPort_, r && httpStatus(*r) == 200 ? "done" : soapError(r));
     }
     if (pcpFd_ >= 0) { // lifetime 0; not waited for: if the datagram is lost the lease still runs out
-        send(pcpFd_, pcpDelete_.data(), pcpDelete_.size(), MSG_NOSIGNAL);
+        send(sock::Handle(pcpFd_), reinterpret_cast<const char*>(pcpDelete_.data()), int(pcpDelete_.size()), sock::kNoSignal);
         log::info("net: PCP / NAT-PMP mapping of UDP {} deleted", port_);
-        close(pcpFd_);
+        sock::close(sock::Handle(pcpFd_));
     }
 }
 
@@ -485,7 +467,7 @@ void P2pHost::worker() {
             have = true;
             Addr a;
             std::memcpy(&a.ss, r->ai_addr, r->ai_addrlen);
-            a.len = socklen_t(r->ai_addrlen);
+            a.len = SockLen(r->ai_addrlen);
             servers.push_back(a);
         }
         freeaddrinfo(res);
@@ -517,22 +499,22 @@ bool P2pHost::mapUpnp(std::string& why) {
             std::lock_guard l(m_);
             ssdpWanted_ = true; // poll() searches from the game's own socket too (see ssdpFound_)
         }
-        const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
-        if (fd < 0) return why = "UPnP: no UDP socket for SSDP", false;
+        const sock::Handle fd = sock::open(AF_INET, SOCK_DGRAM);
+        if (fd == sock::kInvalid) return why = "UPnP: no UDP socket for SSDP", false;
         const int ttl = 2;
-        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, &ttl, sizeof ttl);
+        setsockopt(fd, IPPROTO_IP, IP_MULTICAST_TTL, reinterpret_cast<const char*>(&ttl), sizeof ttl);
         sockaddr_in to{};
         to.sin_family = AF_INET, to.sin_port = htons(1900);
         inet_pton(AF_INET, "239.255.255.250", &to.sin_addr);
         // Also unicast to the default gateway: a host firewall lets its reply in as related traffic, while answers to
         // the multicast search are unrelated unicast datagrams that stateful firewalls (ufw's default) drop.
         sockaddr_in gw = to;
-        const auto gwIp = defaultGateway();
+        const auto gwIp = sock::defaultGateway();
         if (gwIp) gw.sin_addr.s_addr = *gwIp;
         for (const char* st : kSsdpTargets) {
             const std::string q = ssdpSearch(st);
-            sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&to), sizeof to);
-            if (gwIp) sendto(fd, q.data(), q.size(), MSG_NOSIGNAL, reinterpret_cast<sockaddr*>(&gw), sizeof gw);
+            sendto(fd, q.data(), int(q.size()), sock::kNoSignal, reinterpret_cast<sockaddr*>(&to), sizeof to);
+            if (gwIp) sendto(fd, q.data(), int(q.size()), sock::kNoSignal, reinterpret_cast<sockaddr*>(&gw), sizeof gw);
         }
         auto deadline = Clock::now() + std::chrono::milliseconds(2500);
         auto found = [&](std::string loc) {
@@ -546,14 +528,13 @@ bool P2pHost::mapUpnp(std::string& why) {
                 for (std::string& loc : ssdpFound_) found(std::move(loc));
                 ssdpFound_.clear();
             }
-            pollfd p{fd, POLLIN, 0};
-            if (::poll(&p, 1, std::min(100, msLeft(deadline))) <= 0) continue;
+            if (sock::wait(fd, false, std::min(100, msLeft(deadline))) <= 0) continue;
             char buf[2048];
-            const ssize_t n = recv(fd, buf, sizeof buf, 0);
+            const auto n = recv(fd, buf, sizeof buf, 0);
             if (n <= 0) continue;
             if (auto loc = ssdpLocation({buf, std::size_t(n)})) found(std::move(*loc));
         }
-        close(fd);
+        sock::close(fd);
     }
     if (stop_) return true;
     if (locations.empty())
@@ -612,14 +593,14 @@ bool P2pHost::mapUpnp(std::string& why) {
 bool P2pHost::mapPcp(std::string& why) {
     std::optional<Addr> server;
     if (!cfg_.pcpServer.empty()) server = Addr::parse(cfg_.pcpServer, kPcpPort);
-    else if (const auto gw = defaultGateway()) server = addr4(ntohl(*gw), kPcpPort);
+    else if (const auto gw = sock::defaultGateway()) server = addr4(ntohl(*gw), kPcpPort);
     if (!server || server->ss.ss_family != AF_INET) return why += "; PCP / NAT-PMP: no IPv4 gateway", false;
-    const int fd = socket(AF_INET, SOCK_DGRAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0);
+    const sock::Handle fd = sock::open(AF_INET, SOCK_DGRAM);
     sockaddr_in self{};
-    socklen_t sl = sizeof self;
-    if (fd < 0 || connect(fd, reinterpret_cast<const sockaddr*>(&server->ss), server->len) != 0 ||
+    SockLen sl = sizeof self;
+    if (fd == sock::kInvalid || connect(fd, reinterpret_cast<const sockaddr*>(&server->ss), server->len) != 0 ||
         getsockname(fd, reinterpret_cast<sockaddr*>(&self), &sl) != 0) {
-        if (fd >= 0) close(fd);
+        if (fd != sock::kInvalid) sock::close(fd);
         return why += "; PCP / NAT-PMP: no socket to " + server->str(), false;
     }
     PcpNonce nonce;
@@ -629,13 +610,12 @@ bool P2pHost::mapPcp(std::string& why) {
     // A gateway without the service mostly says so with an ICMP port unreachable (ECONNREFUSED).
     auto exchange = [&](const std::vector<std::uint8_t>& req, auto accept) -> std::optional<PmpAnswer> {
         for (int i = 0, wait = 250; i < 3 && !stop_; ++i, wait *= 2) {
-            send(fd, req.data(), req.size(), MSG_NOSIGNAL);
+            send(fd, reinterpret_cast<const char*>(req.data()), int(req.size()), sock::kNoSignal);
             for (const auto until = Clock::now() + std::chrono::milliseconds(wait); !stop_ && msLeft(until) > 0;) {
-                pollfd p{fd, POLLIN, 0};
-                if (::poll(&p, 1, std::min(100, msLeft(until))) <= 0) continue;
+                if (sock::wait(fd, false, std::min(100, msLeft(until))) <= 0) continue;
                 std::uint8_t buf[1100];
-                const ssize_t n = recv(fd, buf, sizeof buf, 0);
-                if (n < 0 && errno == ECONNREFUSED) return std::nullopt;
+                const auto n = recv(fd, reinterpret_cast<char*>(buf), sizeof buf, 0);
+                if (n < 0 && sock::refused()) return std::nullopt;
                 if (n > 0)
                     if (auto a = pmpAnswer({buf, std::size_t(n)}, nonce, port_); a && accept(*a)) return a;
             }
@@ -653,14 +633,14 @@ bool P2pHost::mapPcp(std::string& why) {
         a = exchange(req, [&](const PmpAnswer& x) { return x.version == 0 && isMap(x); });
     }
     if (a && a->result == 0) // from here on the destructor deletes it, also when the host closes right now
-        pcpFd_ = fd, pcpDelete_ = a->version == 2 ? pcpMapRequest(nonce, clientIp, port_, 0) : natPmpMapRequest(port_, 0);
+        pcpFd_ = std::intptr_t(fd), pcpDelete_ = a->version == 2 ? pcpMapRequest(nonce, clientIp, port_, 0) : natPmpMapRequest(port_, 0);
     if (stop_) {
-        if (pcpFd_ < 0) close(fd);
+        if (pcpFd_ < 0) sock::close(fd);
         return true;
     }
     if (!a || a->result != 0) {
         why += a ? std::format("; {}: router error {}", mapper, a->result) : std::format("; PCP / NAT-PMP: no answer from {}", server->str());
-        close(fd);
+        sock::close(fd);
         return false;
     }
     if (!a->externalIp)

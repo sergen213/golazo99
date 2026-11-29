@@ -2,9 +2,10 @@
 // Per-user installation made by golazo99-setup (docs/INSTALL.md "Installer"):
 //   <root>/.golazo99-install   marker; nothing is installed into or removed from a root without it
 //   <root>/versions/<x.y.z>/   self-contained payload (usr/bin, usr/lib, usr/plugins, ...)
-//   <root>/current             symlink to versions/<x.y.z>, switched atomically by updates
+//   <root>/current             symlink (Windows: directory junction) to versions/<x.y.z>, switched by updates
 //   <root>/game/               DATA files extracted from an ISO/ZIP (folders are referenced in place)
-// plus $XDG_DATA_HOME/applications/golazo99.desktop (and optionally one on the desktop).
+// plus shortcuts: $XDG_DATA_HOME/applications/golazo99.desktop (and optionally one on the desktop); on Windows
+// Start menu and desktop Golazo99.lnk and an "Apps & features" uninstall entry (HKCU).
 #include <filesystem>
 #include <functional>
 #include <string>
@@ -12,7 +13,17 @@
 
 namespace f99::launcher::install {
 
-std::filesystem::path defaultRoot();  // $XDG_DATA_HOME/golazo99
+#ifdef _WIN32
+inline constexpr const char* kExeSuffix = ".exe";
+#else
+inline constexpr const char* kExeSuffix = "";
+#endif
+// usr/bin/<name><kExeSuffix> below a payload or version directory.
+std::filesystem::path program(const std::filesystem::path& dir, const std::string& name);
+// The release archive the launcher updates from: golazo99-<v>-x86_64.tar.gz, golazo99-<v>-windows-x64.zip on Windows.
+std::string releaseArchive(const std::string& version);
+
+std::filesystem::path defaultRoot();  // $XDG_DATA_HOME/golazo99; Windows %LOCALAPPDATA%\Programs\Golazo99
 std::filesystem::path recordedRoot(); // the root of the last install, empty when none is left
 bool isInstall(const std::filesystem::path& root);
 // The installation this process runs from (<root>/versions/<v>/usr/bin/<exe>), else empty.
@@ -36,11 +47,11 @@ using Progress = std::function<void(const std::string& stage, int percent)>; // 
 // Returns the game data folder written into settings.ini. Throws std::runtime_error.
 std::filesystem::path run(const Options& o, const Progress& progress = {});
 
-// Unpacks a release archive (golazo99-<v>-x86_64.tar.gz) into versions/<version>. Entries outside
+// Unpacks a release archive (releaseArchive(): tar.gz or zip) into versions/<version>. Entries outside
 // its top directory, unsafe names and symlinks leaving the tree are rejected. Throws.
-void extractRelease(const std::filesystem::path& tarGz, const std::filesystem::path& root, const std::string& version);
-// Points `current` at versions/<version> (atomic rename) and removes every other version except
-// the one it replaced, which stays for rollback.
+void extractRelease(const std::filesystem::path& archive, const std::filesystem::path& root, const std::string& version);
+// Points `current` at versions/<version> and removes every other version except the one it replaced, which
+// stays for rollback. Atomic (rename) on Linux; on Windows the junction is replaced in two steps.
 void activate(const std::filesystem::path& root, const std::string& version);
 void writeShortcuts(const std::filesystem::path& root, bool desktop);
 // Starts `program` detached without the AppImage runtime's variables (APPIMAGE, APPDIR, ...).

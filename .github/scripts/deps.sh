@@ -8,7 +8,8 @@ build=(base-devel git cmake ninja clang sdl3 vulkan-headers vulkan-icd-loader vu
        shaderc glslang openal libpng zlib ffmpeg mesa python python-numpy python-pillow glm openssl libarchive
        qt6-base qt6-svg)
 lint=(git clang)
-package=("${build[@]}" qt6-wayland wget file desktop-file-utils appstream namcap)
+# package also cross-builds the Windows zip + setup.exe (MinGW-w64; Wine runs makensis and the Windows tests).
+package=("${build[@]}" qt6-wayland wget file desktop-file-utils appstream namcap mingw-w64-gcc wine zip unzip)
 pkgs=()
 for set in "${@:-build}"; do
     case $set in

@@ -30,4 +30,6 @@ jobs:
           files: |
             dist/*.AppImage
             dist/*.tar.gz
+            dist/*-windows-x64.zip
+            dist/*-windows-x64-setup.exe
             dist/SHA256SUMS

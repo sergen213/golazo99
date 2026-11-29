@@ -1,10 +1,11 @@
 // Updates page: checks the latest GitHub release at startup and on request. Installed by golazo99-setup,
-// it downloads the release tar.gz (sha256-checked against SHA256SUMS), unpacks it into versions/<v>,
-// switches `current` and restarts; the previous version stays for rollback. Run from the AppImage, it
+// it downloads the release archive (tar.gz; zip on Windows; sha256-checked against SHA256SUMS), unpacks it into
+// versions/<v>, switches `current` and restarts; the previous version stays for rollback. Run from the AppImage, it
 // replaces the AppImage file and restarts it. Other builds get a link.
 // The latest tag comes from where github.com/.../releases/latest redirects (…/releases/tag/vX), not from the
 // REST API: unauthenticated API calls are limited to 60 an hour per IP and then fail with 403. Assets are found
-// by their fixed names next to it (…/releases/download/vX/golazo99-X-x86_64.{AppImage,tar.gz}, SHA256SUMS).
+// by their fixed names next to it (…/releases/download/vX/golazo99-X-x86_64.{AppImage,tar.gz},
+// golazo99-X-windows-x64.zip, SHA256SUMS).
 #include "install.hpp"
 #include "mainwindow.hpp"
 
@@ -34,7 +35,11 @@ namespace fs = std::filesystem;
 constexpr auto kReleases = "https://github.com/sergen213/golazo99/releases/latest";
 
 // The AppImage runtime exports APPIMAGE (the .AppImage file itself); only that file can be replaced in place.
+#ifdef _WIN32
+QString appImage() { return {}; }
+#else
 QString appImage() { return qEnvironmentVariable("APPIMAGE"); }
+#endif
 QString q(const fs::path& p) { return QString::fromStdString(p.string()); }
 
 class UpdatesPage : public QWidget {
@@ -124,7 +129,8 @@ class UpdatesPage : public QWidget {
                 return;
             }
             const QUrl dir = page.resolved(QUrl("../download/" + tag + "/")); // …/releases/download/vX/
-            assetName_ = "golazo99-" + version_ + (root_.empty() ? "-x86_64.AppImage" : "-x86_64.tar.gz");
+            assetName_ = QString::fromStdString(root_.empty() ? "golazo99-" + version_.toStdString() + "-x86_64.AppImage"
+                                                              : install::releaseArchive(version_.toStdString()));
             assetUrl_ = dir.resolved(QUrl(assetName_));
             const QUrl sums = dir.resolved(QUrl("SHA256SUMS"));
             setStatus(QString("%1 is available (<a href=\"%2\">release notes</a>). Press “Update and restart”.")

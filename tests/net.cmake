@@ -3,6 +3,7 @@
 if(TARGET f99_net)
   f99_test(test_net test_net.cpp)
   target_link_libraries(test_net PRIVATE f99_net)
+  target_include_directories(test_net PRIVATE ${PROJECT_SOURCE_DIR}/net/src) # sock.hpp for the fake routers
   set_tests_properties(test_net PROPERTIES TIMEOUT 120)
 endif()
 # Real matches: local multi-controller play with virtual SDL gamepads, two in-process lockstep peers

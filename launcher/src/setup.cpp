@@ -3,8 +3,11 @@
 // desktop shortcuts. The installed launcher then updates itself (launcher/src/updates.cpp).
 //   golazo99-setup                                  wizard (also: uninstall, run without installing)
 //   golazo99-setup --install SOURCE [--dest DIR] [--no-desktop-shortcut] [--payload DIR]
-//   golazo99-setup --uninstall [DIR]
+//   golazo99-setup --uninstall [DIR] [--confirm]    (--confirm: ask and report in dialogs; Windows "Apps & features")
 #include "install.hpp"
+
+#include "f99/platform/paths.hpp"
+#include "f99/platform/process.hpp"
 
 #include "f99/assets/install.hpp"
 
@@ -25,7 +28,14 @@
 #include <cstdio>
 #include <print>
 #include <string_view>
+#include <memory>
+#ifdef _WIN32
+#include <windows.h>
+
+#include <QProcess>
+#else
 #include <unistd.h>
+#endif
 
 namespace fs = std::filesystem;
 using namespace f99::launcher;
@@ -36,10 +46,7 @@ QString q(const fs::path& p) { return QString::fromStdString(p.string()); }
 fs::path p(const QString& s) { return fs::path(s.trimmed().toStdString()); }
 
 // The tree holding usr/ that this program runs from: the AppImage mount or a portable/installed copy.
-fs::path selfPayload() {
-    std::error_code ec;
-    return fs::read_symlink("/proc/self/exe", ec).parent_path().parent_path().parent_path();
-}
+fs::path selfPayload() { return f99::platform::selfExe().parent_path().parent_path().parent_path(); }
 
 QLabel* wrapped(const QString& text) {
     auto* l = new QLabel(text);
@@ -67,7 +74,7 @@ class WelcomePage : public QWizardPage {
         auto* row = new QHBoxLayout;
         uninstall_ = new QPushButton("Uninstall…");
         auto* portable = new QPushButton("Run without installing");
-        portable->setEnabled(fs::is_regular_file(s_.payload / "usr/bin/fifa99-launcher"));
+        portable->setEnabled(fs::is_regular_file(install::program(s_.payload, "fifa99-launcher")));
         row->addWidget(uninstall_);
         row->addStretch();
         row->addWidget(portable);
@@ -285,10 +292,13 @@ class FinishPage : public QWizardPage {
         v->addStretch();
     }
     void initializePage() override {
-        text_->setText(QString("Golazo99 %1 is installed in %2. Start it from the application menu (Games ▸ "
-                               "Golazo99); it checks for updates and installs them itself. You can delete the "
-                               "AppImage.")
-                           .arg(F99_VERSION, q(s_.root)));
+        text_->setText(QString("Golazo99 %1 is installed in %2. Start it from the %3; it checks for updates and "
+                               "installs them itself. You can delete the %4.")
+#ifdef _WIN32
+                           .arg(F99_VERSION, q(s_.root), "Start menu (Golazo99)", "setup file"));
+#else
+                           .arg(F99_VERSION, q(s_.root), "application menu (Games ▸ Golazo99)", "AppImage"));
+#endif
     }
     bool validatePage() override {
         if (start_->isChecked() && !install::startDetached(install::launcher(s_.root)))
@@ -323,12 +333,50 @@ int gui(int argc, char** argv, State& s) {
     return app.exec();
 }
 
+#ifdef _WIN32
+// Windows keeps a running program's files open: an uninstall started from inside the installation (the "Apps &
+// features" entry points there) re-runs from a copy of usr/bin in %TEMP%, which deletes itself afterwards.
+bool runsFrom(const fs::path& root) {
+    std::error_code ec;
+    for (auto p = f99::platform::selfExe().parent_path(); p.has_relative_path(); p = p.parent_path())
+        if (fs::equivalent(p, root, ec)) return true;
+    return false;
+}
+
+bool relaunchFromTemp(int argc, char** argv) {
+    const auto bin = f99::platform::selfExe().parent_path();
+    const auto tmp = fs::temp_directory_path() / ("golazo99-uninstall-" + std::to_string(QCoreApplication::applicationPid()));
+    std::error_code ec;
+    fs::remove_all(tmp, ec);
+    fs::copy(bin, tmp, fs::copy_options::recursive, ec);
+    if (ec) return false;
+    QStringList args;
+    for (int i = 1; i < argc; ++i) args << QString::fromUtf8(argv[i]);
+    return QProcess::startDetached(q(tmp / f99::platform::selfExe().filename()), args << "--remove-self");
+}
+
+// rmdir of this program's own folder once it has exited (a running .exe cannot delete itself).
+void removeSelfLater() {
+    const auto dir = f99::platform::selfExe().parent_path();
+    std::wstring cmd = L"cmd.exe /d /c ping -n 3 127.0.0.1 >nul & rmdir /s /q \"" + dir.wstring() + L"\"";
+    STARTUPINFOW si{};
+    si.cb = sizeof si;
+    PROCESS_INFORMATION pi{};
+    if (CreateProcessW(nullptr, cmd.data(), nullptr, nullptr, FALSE, CREATE_NO_WINDOW | DETACHED_PROCESS, nullptr,
+                       fs::temp_directory_path().c_str(), &si, &pi))
+        CloseHandle(pi.hThread), CloseHandle(pi.hProcess);
+}
+#endif
+
 } // namespace
 
 int main(int argc, char** argv) {
+    f99::platform::initProcess();
     State s;
     s.payload = selfPayload();
     enum { Gui, Install, Uninstall } mode = Gui;
+    bool confirm = false;
+    [[maybe_unused]] bool removeSelf = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
         auto value = [&] { return i + 1 < argc ? fs::path(argv[++i]) : fs::path{}; };
@@ -343,31 +391,65 @@ int main(int argc, char** argv) {
             s.payload = value();
         else if (a == "--no-desktop-shortcut")
             s.desktop = false;
+        else if (a == "--confirm")
+            confirm = true;
+        else if (a == "--remove-self")
+            removeSelf = true;
         else if (a == "--version")
             return std::println("golazo99-setup {}", F99_VERSION), 0;
         else if (a == "-h" || a == "--help") {
             std::println("usage: golazo99-setup [--install SOURCE [--dest DIR] [--no-desktop-shortcut] "
-                         "[--payload DIR]] [--uninstall [DIR]] [--version]");
+                         "[--payload DIR]] [--uninstall [DIR] [--confirm]] [--version]");
             return 0;
         }
     }
     if (mode == Gui) {
         int rc = gui(argc, argv, s);
         if (!s.runPortable) return rc;
+        auto exe = install::program(s.payload, "fifa99-launcher");
+#ifdef _WIN32
+        // Waited for, as exec() does on Linux: Setup.exe removes its unpacked files when this process ends.
+        return QProcess::execute(q(exe), {});
+#else
         // exec, not spawn: the AppImage stays mounted only while this process lives.
-        auto exe = (s.payload / "usr/bin/fifa99-launcher").string();
         ::execl(exe.c_str(), exe.c_str(), static_cast<char*>(nullptr));
         std::perror(exe.c_str());
         return 1;
+#endif
     }
-    QCoreApplication app(argc, argv);
+    std::unique_ptr<QCoreApplication> app(confirm ? new QApplication(argc, argv) : new QCoreApplication(argc, argv));
+    auto report = [&](bool ok, const QString& text) {
+        if (confirm) ok ? QMessageBox::information(nullptr, "Golazo99", text) : QMessageBox::critical(nullptr, "Golazo99", text);
+        else if (ok) std::println("{}", text.toStdString());
+        else std::println(stderr, "golazo99-setup: {}", text.toStdString());
+    };
+#ifdef _WIN32
+    struct Later { // after the last dialog closed: main has returned when the guard runs
+        bool on;
+        ~Later() {
+            if (on) removeSelfLater();
+        }
+    } later{removeSelf && mode == Uninstall};
+#endif
     try {
         if (s.root.empty())
             s.root =
                 mode == Install || install::recordedRoot().empty() ? install::defaultRoot() : install::recordedRoot();
         if (mode == Uninstall) {
+#ifdef _WIN32
+            if (!removeSelf && runsFrom(s.root)) {
+                if (relaunchFromTemp(argc, argv)) return 0;
+                report(false, "Cannot copy the uninstaller to the temporary folder.");
+                return 1;
+            }
+#endif
+            if (confirm && QMessageBox::question(nullptr, "Uninstall Golazo99",
+                                                 QString("Remove Golazo99 from %1?\n\nYour saves, settings and original "
+                                                         "game files are kept.")
+                                                     .arg(q(s.root))) != QMessageBox::Yes)
+                return 1;
             install::uninstall(s.root);
-            std::println("Removed Golazo99 from {}", s.root.string());
+            report(true, QString("Removed Golazo99 from %1").arg(q(s.root)));
             return 0;
         }
         auto data = install::run({fs::absolute(s.source), fs::absolute(s.root), s.payload, s.desktop},
@@ -379,7 +461,7 @@ int main(int argc, char** argv) {
         std::println("Installed Golazo99 {} in {} (game data: {})", F99_VERSION, s.root.string(), data.string());
         return 0;
     } catch (const std::exception& e) {
-        std::println(stderr, "golazo99-setup: {}", e.what());
+        report(false, QString::fromUtf8(e.what()));
         return 1;
     }
 }

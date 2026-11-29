@@ -20,7 +20,7 @@ namespace {
 int count(const Report& r, FileStatus s) { return int(std::ranges::count(r.files, s, &FileCheck::status)); }
 
 void print(const Report& r) {
-    std::fprintf(stderr, "%s [%s]: %s, ok %d missing %d mismatch %d unknown-variant %d\n", r.source.path.c_str(),
+    std::fprintf(stderr, "%s [%s]: %s, ok %d missing %d mismatch %d unknown-variant %d\n", r.source.path.string().c_str(),
                  std::string(layoutName(r.source.layout)).c_str(), r.variant().c_str(), count(r, FileStatus::Ok), count(r, FileStatus::Missing),
                  count(r, FileStatus::Mismatch), count(r, FileStatus::UnknownVariant));
 }

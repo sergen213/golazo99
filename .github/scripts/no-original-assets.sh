@@ -5,7 +5,8 @@
 # images/audio/video outside packaging/icons, and any blob above 1 MiB.
 set -euo pipefail
 types='\.(big|fsh|viv|mad|asf|str|bnk|dbi|exe|dll|iso|ico|ffn|crd|mus|lay|vis|sch|wve|bin|sav|db|png|jpe?g|bmp|tga|wav|mp3|ogg|avi|zip|7z|rar)$'
-allowed='^packaging/icons/hicolor/[0-9x]+/apps/io\.github\.fifa99native\.Launcher\.png$'
+# The project's own icon: hicolor PNG renders, and the same renders packed as the Windows executables' icon.
+allowed='^packaging/(icons/hicolor/[0-9x]+/apps/io\.github\.fifa99native\.Launcher\.png|windows/golazo99\.ico)$'
 bad=0
 report() { echo "$1"; bad=1; }
 
