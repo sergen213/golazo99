@@ -254,13 +254,19 @@ fs::path recordedRoot() {
 
 bool isInstall(const fs::path& root) { return !root.empty() && fs::is_regular_file(root / kMarker); }
 
-fs::path rootOfSelf() {
-    if (const char* r = std::getenv("F99_INSTALL_ROOT"); r && *r) return isInstall(r) ? fs::path(r) : fs::path{};
-    auto exe = platform::selfExe(); // <root>/versions/<v>/usr/bin/<exe>
-    if (exe.empty()) return {};
-    auto versionsDir = exe.parent_path().parent_path().parent_path().parent_path();
+fs::path rootOf(const fs::path& exe) {
+    // Windows reports the path as launched (shortcuts go through the `current` junction); Linux resolves symlinks.
+    const auto base = exe.parent_path().parent_path().parent_path(); // versions/<v> or current
+    if (base.filename() == "current" && isInstall(base.parent_path())) return base.parent_path();
+    const auto versionsDir = base.parent_path();
     return versionsDir.filename() == "versions" && isInstall(versionsDir.parent_path()) ? versionsDir.parent_path()
                                                                                         : fs::path{};
+}
+
+fs::path rootOfSelf() {
+    if (const char* r = std::getenv("F99_INSTALL_ROOT"); r && *r) return isInstall(r) ? fs::path(r) : fs::path{};
+    const auto exe = platform::selfExe();
+    return exe.empty() ? fs::path{} : rootOf(exe);
 }
 
 std::string currentVersion(const fs::path& root) {

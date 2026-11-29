@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.9.1 — 2026-11-28
+
+### Fixed
+- Windows: “Update and restart” stayed greyed out. Windows reports the launcher's path the way it was started (the
+  shortcuts go through the `current` folder link), so the launcher did not recognise its own installation and
+  treated itself like the zip build, which can't update itself. It now finds the installation either way.
+  Installs of 0.8.x/0.9.0 need this version installed once by hand with the setup program; updates work from then on.
+
 ## 0.9.0 — 2026-11-28
 
 ### Fixed

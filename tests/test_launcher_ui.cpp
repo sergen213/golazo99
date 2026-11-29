@@ -490,6 +490,12 @@ int main(int argc, char** argv) {
     CHECK(data == inst / "game" && slurp(inst / "game/DATA/BE/TEST.BIN") == "match data");
     CHECK(launcher::install::currentVersion(inst) == F99_VERSION && launcher::install::recordedRoot() == inst);
     CHECK(fs::exists(launcher::install::launcher(inst)));
+    // The Updates page finds the install whether the launcher runs as versions/<v>/… or (Windows shortcuts, which
+    // report the junction path) as current/…; anything else can't update itself.
+    CHECK(launcher::install::rootOf(launcher::install::launcher(inst)) == inst);
+    CHECK(launcher::install::rootOf(launcher::install::program(inst / "versions" / F99_VERSION, "fifa99-launcher")) ==
+          inst);
+    CHECK(launcher::install::rootOf(launcher::install::program(tmp / "payload", "fifa99-launcher")).empty());
     CHECK(config::load(paths.settings).settings.game.data == std::vector<fs::path>{inst / "game"});
 #ifdef _WIN32
     CHECK(fs::is_regular_file(menu));

@@ -26,8 +26,9 @@ std::string releaseArchive(const std::string& version);
 std::filesystem::path defaultRoot();  // $XDG_DATA_HOME/golazo99; Windows %LOCALAPPDATA%\Programs\Golazo99
 std::filesystem::path recordedRoot(); // the root of the last install, empty when none is left
 bool isInstall(const std::filesystem::path& root);
-// The installation this process runs from (<root>/versions/<v>/usr/bin/<exe>), else empty.
-// F99_INSTALL_ROOT overrides it (tests).
+// The installation an installed program runs from (<root>/versions/<v>/usr/bin/<exe> or <root>/current/usr/bin/<exe>),
+// else empty. rootOfSelf() applies it to this process; F99_INSTALL_ROOT overrides that (tests).
+std::filesystem::path rootOf(const std::filesystem::path& exe);
 std::filesystem::path rootOfSelf();
 std::string currentVersion(const std::filesystem::path& root);
 std::vector<std::string> versions(const std::filesystem::path& root);

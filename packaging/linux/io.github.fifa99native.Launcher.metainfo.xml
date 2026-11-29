@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.9.1" date="2026-11-28">
+      <description><p>On Windows the launcher's “Update and restart” button now works for installed copies.</p></description>
+    </release>
     <release version="0.9.0" date="2026-11-28">
       <description><p>Gamepads (DualSense, Xbox and others) work in the game, every hosted network game has its own secret join code, network matches run smoothly instead of jittering, and goal nets stay visible in snow.</p></description>
     </release>
