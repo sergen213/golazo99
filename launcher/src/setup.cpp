@@ -1,7 +1,8 @@
 // golazo99-setup: installs Golazo99 for the current user from the AppImage (or a portable tree):
 // program files into <root>/versions/<v>, game data from your ISO/ZIP/folder, settings, app-menu and
 // desktop shortcuts. The installed launcher then updates itself (launcher/src/updates.cpp).
-//   golazo99-setup                                  wizard (also: uninstall, run without installing)
+//   golazo99-setup                                  opens the installed launcher; the wizard when nothing is installed
+//   golazo99-setup --setup                          the wizard even when installed (repair, run without installing)
 //   golazo99-setup --install SOURCE [--dest DIR] [--no-desktop-shortcut] [--payload DIR]
 //   golazo99-setup --uninstall [DIR] [--confirm]    (--confirm: ask and report in dialogs; Windows "Apps & features")
 #include "install.hpp"
@@ -312,11 +313,16 @@ class FinishPage : public QWizardPage {
     QCheckBox* start_;
 };
 
-int gui(int argc, char** argv, State& s) {
+int gui(int argc, char** argv, State& s, bool forceWizard) {
     QApplication app(argc, argv);
     QApplication::setApplicationName("golazo99-setup");
     QApplication::setApplicationVersion(F99_VERSION);
     QApplication::setDesktopFileName("io.github.fifa99native.Launcher");
+    // Already installed: running Setup again (AppImage, setup.exe) just opens the game; the launcher updates itself.
+    if (const auto root = install::recordedRoot(); !forceWizard && !root.empty()) {
+        const auto launcher = install::launcher(root);
+        if (fs::is_regular_file(launcher) && install::startDetached(launcher)) return 0;
+    }
     QWizard w;
     w.setWindowTitle("Golazo99 Setup");
     w.setWindowIcon(QIcon(":/icon.png"));
@@ -375,7 +381,7 @@ int main(int argc, char** argv) {
     State s;
     s.payload = selfPayload();
     enum { Gui, Install, Uninstall } mode = Gui;
-    bool confirm = false;
+    bool confirm = false, forceWizard = false;
     [[maybe_unused]] bool removeSelf = false;
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
@@ -395,16 +401,18 @@ int main(int argc, char** argv) {
             confirm = true;
         else if (a == "--remove-self")
             removeSelf = true;
+        else if (a == "--setup")
+            forceWizard = true;
         else if (a == "--version")
             return std::println("golazo99-setup {}", F99_VERSION), 0;
         else if (a == "-h" || a == "--help") {
-            std::println("usage: golazo99-setup [--install SOURCE [--dest DIR] [--no-desktop-shortcut] "
+            std::println("usage: golazo99-setup [--setup] [--install SOURCE [--dest DIR] [--no-desktop-shortcut] "
                          "[--payload DIR]] [--uninstall [DIR] [--confirm]] [--version]");
             return 0;
         }
     }
     if (mode == Gui) {
-        int rc = gui(argc, argv, s);
+        int rc = gui(argc, argv, s, forceWizard);
         if (!s.runPortable) return rc;
         auto exe = install::program(s.payload, "fifa99-launcher");
 #ifdef _WIN32

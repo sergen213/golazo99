@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: GPL-3.0-or-later
-# AppImage entry point: Setup by default (install/upgrade/repair/uninstall, or run without installing);
+# AppImage entry point: Setup by default (the installed launcher once installed; "--setup" forces the wizard);
 # "--launcher" runs the launcher (used when an AppImage restarts itself after an update), "fifa99" or
 # "--game" the game.
 HERE="$(dirname "$(readlink -f "$0")")"

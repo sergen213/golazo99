@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.9.2" date="2026-11-28">
+      <description><p>Running Setup again once Golazo99 is installed opens the launcher instead of the install wizard; Uninstall is on the launcher's Updates page.</p></description>
+    </release>
     <release version="0.9.1" date="2026-11-28">
       <description><p>On Windows the launcher's “Update and restart” button now works for installed copies.</p></description>
     </release>

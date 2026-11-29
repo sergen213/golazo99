@@ -71,6 +71,19 @@ class UpdatesPage : public QWidget {
                 row->addWidget(back);
                 connect(back, &QPushButton::clicked, this, [this, other] { switchTo(other); });
             }
+        // Setup only opens this launcher once installed, so removing it lives here (Windows: also Apps & features).
+        if (const auto setup = install::program(root_ / "current", "golazo99-setup");
+            !root_.empty() && fs::is_regular_file(setup)) {
+            auto* remove = new QPushButton("Uninstall…");
+            row->addWidget(remove);
+            connect(remove, &QPushButton::clicked, this, [this, setup] {
+                if (ctx_.gameRunning && ctx_.gameRunning()) return setStatus("Quit the game first.");
+                if (install::startDetached(setup, {"--uninstall", root_.string(), "--confirm"}))
+                    QApplication::quit();
+                else
+                    setStatus("Could not start " + q(setup) + ".");
+            });
+        }
         row->addStretch();
         v->addLayout(row);
         v->addStretch();

@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.9.2 — 2026-11-28
+
+### Changed
+- Running Setup again (the AppImage on Linux, the setup file on Windows) once Golazo99 is installed now just opens
+  the installed launcher instead of the install wizard; it only shows the wizard when nothing is installed.
+  `--setup` still opens the wizard (repair, run without installing). **Uninstall…** moved to the launcher's
+  **Updates** page (on Windows also Settings → Apps).
+
 ## 0.9.1 — 2026-11-28
 
 ### Fixed
