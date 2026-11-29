@@ -126,6 +126,7 @@ void setupEntry(Screen& s, std::string_view name, int length, int align) {
 
 // Port addition: progress of an Internet host, one line each in the chat history (drawn by CHT1 like chat lines).
 void addLine(FrontEnd& fe, std::string text) {
+    log::info("mltiplyr: {}", text); // the log is what a player sends when Internet play fails
     Screen& s = fe.screen();
     if (s.find("CHT1") < 0) return;
     auto& c = s.chat("CHT1");
@@ -197,8 +198,10 @@ void openService(FrontEnd& fe) {
     if (fe.netConfig.port == 0) fe.netConfig.port = ng.transport->port(); // --net-port 0: the picked port from now on
     std::vector<net::Addr> direct;
     for (const auto& a : fe.netConfig.direct)
-        if (auto ad = net::parseJoinTarget(a, fe.netConfig.port)) direct.push_back(*ad);
-        else log::warn("mltiplyr: cannot resolve {}", a);
+        if (auto ad = net::parseJoinTarget(a, fe.netConfig.port))
+            direct.push_back(ad->addr);
+        else
+            log::warn("mltiplyr: cannot resolve {}", a);
     ng.browser = std::make_unique<net::Browser>(*ng.transport, fe.netConfig.port, std::move(direct));
     g.serviceOpen = true;
     log::info("mltiplyr: UDP port {} open", ng.transport->port());
@@ -328,10 +331,11 @@ net::SessionConfig sessionConfig(FrontEnd& fe) {
 }
 std::uint32_t sessionId(FrontEnd& fe) { return std::uint32_t(FrontEnd::NetGame::now() * 2654435761u) ^ fe.netGame->transport->port(); }
 
-void connectFailed(FrontEnd& fe, int text = 0x333) { // 0x4FAAFC + 0x4FABF8 + "Error Establishing Connection" (dialog 0xA)
+void connectFailed(FrontEnd& fe,
+                   std::string text = {}) { // 0x4FAAFC + 0x4FABF8 + "Error Establishing Connection" (dialog 0xA)
     refresh(fe);
     g.dialog = 0xA;
-    fe.messageBox(str(fe, text), 0);
+    fe.messageBox(text.empty() ? str(fe, 0x333) : text, 0);
 }
 // SERL / DIAL / WAIT: net command 0x24 (COM port) or 0x23 (number), then the set-6 box whose callback 0x4FAB48
 // starts the connection (command 7). There is no serial / TAPI transport, so it fails like an unanswered port.
@@ -398,16 +402,22 @@ void p2pTick(FrontEnd& fe) {
     }
     if (g.codeShown || !g.upnpShown || !i.stunDone) return;
     g.codeShown = true;
+    const std::uint64_t key = session(fe) ? session(fe)->key() : 0;
     const auto r4 = g.p2p->reachable4();
-    if (auto code = r4 ? net::joinCode(*r4) : std::nullopt) { // without the mapping the code is only the router's address
-        addLine(fe, i.upnp == net::P2pHost::Upnp::Mapped ? std::format("Join code {} (address {})", *code, r4->str())
-                                                         : std::format("Join code {} (address {}): it works only once UDP port {} is forwarded",
-                                                                       *code, r4->str(), port));
-        fe.screen().setText("CHAT", "Join code " + *code);
+    if (r4 && key) { // without the mapping the code is only the router's address
+        const std::string code = net::joinText(*r4, key);
+        addLine(fe, i.upnp == net::P2pHost::Upnp::Mapped
+                        ? std::format("Join code {} (address {}, new for every game)", code, r4->str())
+                        : std::format("Join code {} (address {}): it works only once UDP port {} is forwarded", code,
+                                      r4->str(), port));
+        fe.screen().setText("CHAT", "Join code " + code);
     }
-    if (!i.localIp.empty()) // most home routers do not loop their public address back to the LAN (no NAT hairpin)
-        addLine(fe, std::format("Players on this network: join with {}{}", i.localIp, port == net::kDefaultPort ? "" : std::format(":{}", port)));
-    if (i.public6) addLine(fe, std::format("IPv6 address {}", i.public6->str()));
+    if (auto w = net::firewallWarning(port)) addLine(fe, *w);
+    if (!i.localIp.empty()) // most home routers do not loop their public address back to the LAN (no NAT hairpin): the
+                            // code also asks the LAN
+        addLine(fe, std::format("Players on this network: the same code works, or join {}{}", i.localIp,
+                                port == net::kDefaultPort ? "" : std::format(":{}", port)));
+    if (i.public6 && key) addLine(fe, std::format("IPv6: join with {}", net::joinText(*i.public6, key)));
     if (!r4 && !i.public6) addLine(fe, "No public address found: only machines on this network can join");
 }
 
@@ -584,28 +594,51 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
                 g.p2p = std::make_unique<net::P2pHost>(*fe.netGame->transport);
                 g.upnpShown = g.codeShown = false;
                 addLine(fe, std::format("Hosting on UDP port {}...", fe.netGame->transport->port()));
+            } else if (type() ==
+                       kInternet) { // tests (F99_NET_P2P=0): a code for this machine, so the code path still runs
+                if (auto self = net::Addr::parse("127.0.0.1", fe.netGame->transport->port()))
+                    addLine(fe, std::format("Join code {} (this machine only: router mapping and STUN are off)",
+                                            net::joinText(*self, fe.netGame->session->key())));
             }
         } else if (m.from("JOIN")) { // 0x4FC0C4: NET_opengame on the chosen game, else the error box
             const int chosen = g.game;
             auto games = g.games;
             if (type() == kInternet) { // port addition: the typed join code / address, asked directly
                 games.clear();
-                if (auto a = net::parseJoinTarget(g.address, fe.netConfig.port)) games.push_back({*a, 0, {}});
-                else log::info("mltiplyr: cannot resolve {}", g.address);
+                if (auto a = net::parseJoinTarget(g.address, fe.netConfig.port)) {
+                    net::Offer o;
+                    o.key = a->key;
+                    games.push_back({a->addr, 0, o});
+                } else
+                    log::info("mltiplyr: cannot resolve {}", g.address);
             }
             const int pick = type() == kInternet ? 0 : chosen;
             reopen(fe);
             if (fe.netGame && pick >= 0 && pick < int(games.size())) {
-                fe.netGame->session = std::make_unique<net::Session>(*fe.netGame->transport, sessionConfig(fe), net::Sides{1},
+                auto cfg = sessionConfig(fe);
+                cfg.key = games[std::size_t(pick)].offer.key; // a LAN Offer's or the code's (0: the host is asked)
+                fe.netGame->session = std::make_unique<net::Session>(*fe.netGame->transport, cfg, net::Sides{1},
                                                                      &games[std::size_t(pick)].addr, sessionId(fe));
-                const std::uint64_t until = FrontEnd::NetGame::now() + 3000; // the join answer (NET_opengame is synchronous)
-                while (fe.netGame->session->state() == net::State::Joining && FrontEnd::NetGame::now() < until) fe.netGame->session->poll(FrontEnd::NetGame::now());
+                const std::uint64_t until =
+                    FrontEnd::NetGame::now() + 3000; // the join answer (NET_opengame is synchronous)
+                while (fe.netGame->session->state() == net::State::Joining && FrontEnd::NetGame::now() < until)
+                    fe.netGame->session->poll(FrontEnd::NetGame::now());
                 g.connected = fe.netGame->session->state() == net::State::Lobby;
             }
             if (!g.connected) {
-                if (fe.netGame && fe.netGame->session) log::info("mltiplyr: join failed: {}", fe.netGame->session->endReason());
-                // Refused for different data: FCLG 0x42 "You are playing different versions of the game..." (event 6, 0x4784A0).
-                connectFailed(fe, fe.netGame && fe.netGame->session && fe.netGame->session->endReason() == "different game data" ? 0x42 : 0x333);
+                if (fe.netGame && fe.netGame->session)
+                    log::info("mltiplyr: join failed: {}", fe.netGame->session->endReason());
+                const std::string why =
+                    fe.netGame && fe.netGame->session ? fe.netGame->session->endReason() : std::string();
+                // Refused for different data: FCLG 0x42 "You are playing different versions of the game..." (event 6,
+                // 0x4784A0).
+                connectFailed(
+                    fe, why == "different game data"          ? str(fe, 0x42)
+                        : why == "wrong or expired join code" ? "Wrong or expired join code. Every hosted game has a "
+                                                                "new code: ask the host for the current one."
+                        : why.empty() && type() == kInternet ? "No answer from the host. Check the join code; the "
+                                                               "host's lobby says whether its router port is open."
+                                                             : std::string());
             }
             networkWidgets(fe);
             if (g.connected) refreshPlayers(fe);

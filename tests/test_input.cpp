@@ -38,7 +38,7 @@ static SDL_JoystickID attachPad() {
 
 int main() {
     SDL_SetHint(SDL_HINT_GAMECONTROLLER_IGNORE_DEVICES_EXCEPT, "0x1234/0x5678"); // only the virtual pad, no real one
-    CHECK(SDL_Init(SDL_INIT_EVENTS | SDL_INIT_GAMEPAD));
+    CHECK(SDL_Init(SDL_INIT_EVENTS)); // like the game (video only): Input itself must start gamepad support
     f99::config::Settings settings;
     Input in(settings);
     CHECK(in.devices().size() == 1 && in.devices()[0].id == 1);

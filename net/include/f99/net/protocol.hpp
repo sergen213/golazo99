@@ -14,9 +14,10 @@
 namespace f99::net {
 
 inline constexpr std::uint16_t kDefaultPort = 0x452; // the original IPX socket number (Net_ipxBind 0x548330)
-inline constexpr std::uint8_t kVersion = 4; // 2: Hello carries the data identity, control Part; 3: control File; 4: Barrier
-inline constexpr int kMaxMachines = 8;     // 8 machine slots (FUN_00459814; frame = 8 records, 0x460D58)
-inline constexpr int kMaxPads = 4;         // devices per machine (machine block 0x6648CC + 0x38: 4 x 0xC)
+inline constexpr std::uint8_t kVersion =
+    5; // 2: Hello carries the data identity, control Part; 3: control File; 4: Barrier; 5: game keys
+inline constexpr int kMaxMachines = 8;          // 8 machine slots (FUN_00459814; frame = 8 records, 0x460D58)
+inline constexpr int kMaxPads = 4;              // devices per machine (machine block 0x6648CC + 0x38: 4 x 0xC)
 inline constexpr std::size_t kMaxPacket = 1200; // stays below common path MTUs
 inline constexpr std::uint8_t kNoMachine = 0xFF;
 
@@ -52,15 +53,23 @@ struct Offer {
     std::uint8_t machines = 0, maxMachines = 0;
     bool running = false;
     std::string gameName, machineName;
+    std::uint64_t key = 0; // the game's key (Session::key) for an asker on the local network (net::isLocal), else 0
 };
 struct Hello {
     std::uint32_t nonce = 0;
     std::string machineName;
     std::vector<std::int8_t> sides; // per local device: 0 home, 1 away (devices without a side are not listed)
     std::uint64_t dataHash = 0;     // SessionConfig::dataHash of the joining machine
+    std::uint64_t key = 0;          // the game's key from the join code or a local Offer; the host refuses any other
 };
-struct Welcome { std::uint32_t nonce = 0; std::uint8_t machine = 0; };
-struct Reject { std::uint32_t nonce = 0; std::uint8_t reason = 0; }; // 1 full, 2 running, 3 different game data
+struct Welcome {
+    std::uint32_t nonce = 0;
+    std::uint8_t machine = 0;
+};
+struct Reject {
+    std::uint32_t nonce = 0;
+    std::uint8_t reason = 0;
+}; // 1 full, 2 running, 3 different game data, 4 wrong key
 struct Sync {
     std::uint32_t ctlAck = 0;            // next control seq the sender expects from the receiver
     std::vector<CtlMsg> ctl;             // unacknowledged control messages

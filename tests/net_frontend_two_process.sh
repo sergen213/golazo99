@@ -36,9 +36,15 @@ join=
 [ "$mode" = direct ] && join="--net-join 127.0.0.1:$port"
 if [ "$mode" = internet ] || [ "$mode" = code ]; then
   target=127.0.0.1:$port
-  # join code: Crockford base32 of 127.0.0.1 << 16 | port (48 bits, 10 symbols)
-  [ "$mode" = code ] && target=$(awk -v p="$port" 'BEGIN { a = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"; v = (127 * 16777216 + 1) * 65536 + p
-    for (i = 9; i >= 0; i--) { d[i] = v % 32; v = int(v / 32) } for (i = 0; i < 10; i++) printf "%s%s", (i == 5 ? "-" : ""), substr(a, d[i] + 1, 1) }')
+  # join code: the host logs one for 127.0.0.1 with its game's key once it hosts (F99_NET_P2P=0)
+  if [ "$mode" = code ]; then
+    i=0
+    until target=$(grep -o 'mltiplyr: Join code [0-9A-Z-]*' "$dir/host.log" 2>/dev/null | head -1 | cut -d' ' -f4); [ -n "$target" ]; do
+      i=$((i + 1))
+      if [ $i -gt 600 ] || ! kill -0 $hpid 2>/dev/null; then echo "host logged no join code"; cat "$dir/host.log"; exit 1; fi
+      sleep 0.1
+    done
+  fi
   client="click:BTR1;wait:2;click:BTR1;wait:2;click:ENAM;type:$target;key:FEJ_CR;wait:2;click:JOIN;${client#*click:JOIN;}"
 fi
 XDG_DATA_HOME="$dir/c" F99_CONFIG="$dir/c.ini" F99_NET_P2P=0 "$exe" $common --net-port "$port" $join --fe-script "$client" --screenshot "$dir/client.png" > "$dir/client.log" 2>&1

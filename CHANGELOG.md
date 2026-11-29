@@ -2,6 +2,33 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.9.0 — 2026-11-28
+
+### Fixed
+- Gamepads did nothing in the game, whatever the make (DualSense, Xbox, others): the game never started SDL's gamepad
+  support, so no controller was ever seen, while the launcher's Controls page (which starts it itself) listed them
+  fine. The game now starts it, and controllers already plugged in show up at once.
+- Enhanced lit matches: goal nets no longer vanish in snow. The snow cover (and in rain the puddles and ripples) was
+  blended after the nets and painted over them wherever the pitch showed through; ground layers and pitch lines now
+  draw before the nets, so pitch lines no longer show through the net strands either.
+- Network matches no longer jitter. Each tick ran the moment its frame arrived from the network, out of step with the
+  picture's interpolation, so on every tick the players stepped back and then jumped ahead, even on a LAN. Now every
+  machine runs ticks on its own 30 Hz clock with a small input delay that adapts to the link (2 ticks to start,
+  more on a slow or lossy link). When a frame is late, the picture holds on the last tick instead of jumping. In a
+  simulated test at 1 ms ± 2 ms, the frames that stepped back or jumped fell from 100 % to 0 %. At 60 ms ± 20 ms with
+  2 % loss they fell from 53 % to 0.1 %.
+- Internet play is now private per game. Every hosted game gets a new random secret, and the join code carries it
+  (it is longer now: `XXXXXX-XXXXXX-XXXXXX-XXXXXX`, with a check symbol that catches typos). The host refuses anyone
+  without the current code ("Wrong or expired join code"), so an old or guessed code never opens someone's game.
+  Players on the same local network still find and join games without typing anything. Once joined, the game ignores
+  packets from any other address. Old 10-symbol codes no longer work.
+- A join code now also works from a machine on the host's own network. Most home routers can't send traffic to
+  their own public address from inside (no NAT hairpin), so a friend in the same house always got "Error Establishing
+  Connection". The joining game now also looks for the code's host on its local network at the same time.
+- The Internet host lobby now writes its progress to the log too, and warns when the computer's firewall
+  blocks the game port: on Linux it checks ufw and firewalld and names the command to run (for example
+  `sudo ufw allow 1106/udp`); on Windows it reminds you to allow the game through Windows Firewall.
+
 ## 0.8.1 — 2026-11-28
 
 ### Fixed

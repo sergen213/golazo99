@@ -142,7 +142,8 @@ hidden while the match plays.
 Local: every input device with a side (Controller Select: `MatchSetup::controllerSides`) becomes a
 human controller, any number per side up to the sim's 20 slots (0x664C5C); controller c is the c-th such device
 (0x466600 order, docs/reverse/NETWORK.md §7). Network: `--net-host` / `--net-join` run the same match
-in lockstep over UDP (`MatchPlayOptions::net`, `netAdvance`); see docs/NETWORK_PROTOCOL.md.
+in lockstep over UDP (`MatchPlayOptions::net`; the windowed loop paces it with `net::Pacer`, the headless run with
+`netAdvance`); see docs/NETWORK_PROTOCOL.md.
 `test_net_match` / `net_two_process` (tests/net.cmake) cover 2v0 and 1v1 with virtual SDL gamepads,
 in-process lockstep vs local equality, and two processes on loopback.
 

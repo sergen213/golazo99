@@ -1667,7 +1667,11 @@ void MatchScene::Impl::drawLinesEnhanced(const render::Camera& cam) {
     Material m{white, render::Blend::Alpha};
     m.doubleSided = true;
     m.receiveShadow = true;
-    if (litFrame) m.roughness = linesLook.roughness, m.specular = linesLook.specular, m.emissive = linesLook.emissive, m.lit = linesLook.lit;
+    m.depthWrite =
+        false; // ground layer: under the nets, and under the snow cover drawn after it (Material::depthWrite)
+    if (litFrame)
+        m.roughness = linesLook.roughness, m.specular = linesLook.specular, m.emissive = linesLook.emissive,
+        m.lit = linesLook.lit;
     const render::RenderSettings& rs = r.settings();
     const float aspect = rs.aspect == render::Aspect::Widescreen ? std::max(viewAspect, 4.0f / 3.0f) : 4.0f / 3.0f;
     const glm::mat4 vp = cam.projection(aspect) * cam.view();
@@ -2022,10 +2026,12 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         if (pool > 0) {
             Material pm{puddleTex, render::Blend::Alpha};
             pm.doubleSided = true, pm.receiveShadow = true, pm.roughness = 0.1f, pm.specular = 0.02f; // water's F0
-            world.quad(pm, ground(0.3f), {0, 0, 1, 1}, render::packRgba(255, 255, 255, std::uint8_t(std::lround(150 * pool))));
+            pm.depthWrite = false; // ground layer: under the nets (Material::depthWrite)
+            world.quad(pm, ground(0.3f), {0, 0, 1, 1},
+                       render::packRgba(255, 255, 255, std::uint8_t(std::lround(150 * pool))));
         }
         Material rm{rippleTex, render::Blend::Alpha};
-        rm.doubleSided = true, rm.roughness = 0.1f, rm.specular = 0.3f;
+        rm.doubleSided = true, rm.roughness = 0.1f, rm.specular = 0.3f, rm.depthWrite = false;
         Material bm{beadTex, render::Blend::Alpha};
         bm.roughness = 0.1f, bm.specular = 0.3f, bm.emissive = 0.05f;
         Material dm = bm;
@@ -2066,6 +2072,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
     if (snowMap) {
         Material sm{snowMap, render::Blend::Alpha};
         sm.doubleSided = true, sm.receiveShadow = true, sm.roughness = 0.8f, sm.specular = 0.03f;
+        sm.depthWrite = false; // ground layer: drawn before the nets, which it would otherwise paint over
         world.quad(sm, ground(0.4f), {0, 0, 1, 1});
     }
     Material fm{flake3d, render::Blend::Alpha};

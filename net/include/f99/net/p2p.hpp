@@ -19,15 +19,37 @@
 
 namespace f99::net {
 
-// ---- Join codes: Crockford base32 of (IPv4 << 16 | port), 48 bits in 10 symbols (the top 2 bits zero), "XXXXX-XXXXX".
-std::string encodeJoinCode(std::uint32_t ipv4, std::uint16_t port); // ipv4 in host byte order
-// Case-insensitive, I/L read as 1 and O as 0, the dash may be a space; nullopt for anything else (wrong length,
-// bad symbol, non-zero top bits, address 0 or port 0).
-std::optional<std::pair<std::uint32_t, std::uint16_t>> decodeJoinCode(std::string_view code);
-// The lobby's address entry / --net-join: a join code "XXXXX-XXXXX", else Addr::parse (host, host:port, [v6]:port).
-std::optional<Addr> parseJoinTarget(const std::string& text, std::uint16_t defaultPort);
-// Join code of an IPv4 address; nullopt for IPv6.
-std::optional<std::string> joinCode(const Addr& a);
+// ---- Join codes: the host's public IPv4 endpoint plus the hosted game's secret key (Session::key), so a code works
+// only for that one game. 15 bytes (IPv4, port, key, all big-endian, then a CRC-8 of the 14) in 24 Crockford base32
+// symbols, "XXXXXX-XXXXXX-XXXXXX-XXXXXX".
+struct JoinCode {
+    std::uint32_t ipv4 = 0; // host byte order
+    std::uint16_t port = 0;
+    std::uint64_t key = 0;
+};
+std::string encodeJoinCode(const JoinCode& c);
+// Case-insensitive, I/L read as 1 and O as 0, dashes and spaces anywhere ignored; nullopt for anything else (wrong
+// length, bad symbol, CRC mismatch: a mistyped code, address / port / key 0).
+std::optional<JoinCode> decodeJoinCode(std::string_view code);
+// A key alone, 13 symbols (64 bits, the top symbol 0..15), for the "address/KEY" join form.
+std::string encodeJoinKey(std::uint64_t key);
+struct JoinTarget {
+    Addr addr;
+    std::uint64_t key = 0; // 0: none given (a host on the local network tells it, Session)
+};
+// The lobby's address entry / --net-join: a join code, else Addr::parse (host, host:port, [v6]:port) with an optional
+// "/KEY" suffix.
+std::optional<JoinTarget> parseJoinTarget(const std::string& text, std::uint16_t defaultPort);
+// What a friend types to join `a` with `key`: the join code for IPv4, "[v6]:port/KEY" for IPv6.
+std::string joinText(const Addr& a, std::uint64_t key);
+// A fresh secret from the OS CSPRNG (std::random_device: getrandom on Linux, RtlGenRandom via rand_s on MinGW), never
+// 0.
+std::uint64_t randomKey();
+// RFC 1918 / loopback / link-local IPv4, loopback / link-local / unique-local IPv6: a sender on this network.
+bool isLocal(const Addr& a);
+// Linux: a warning when ufw is active with a dropping input policy and no rule lets UDP `port` in (cheap file reads),
+// or firewalld runs; Windows: a reminder about Windows Firewall. nullopt when nothing suggests a block.
+std::optional<std::string> firewallWarning(std::uint16_t port);
 
 // ---- STUN (RFC 5389): Binding request / success response.
 using StunTxn = std::array<std::uint8_t, 12>;

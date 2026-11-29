@@ -355,11 +355,14 @@ struct LitPipeline::Impl {
             vkCmdDrawIndexed(cmd, m.indexCount, 1, 0, 0, 0);
             ++stats.draws, ++stats.descriptorBinds;
         };
-        auto drawRuns = [&](const WorldBatch& wb, const Buffer& vb, bool opaque, Pipe p) {
+        // Alpha runs: layer 0 = depthWrite false (ground layers under every transparent: snow cover, puddles),
+        // drawn before the alpha items; layer 1 = the rest, after them.
+        auto drawRuns = [&](const WorldBatch& wb, const Buffer& vb, bool opaque, Pipe p, int layer = -1) {
             VkDeviceSize off = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &vb.buf, &off);
             for (const WorldBatch::Run& r : wb.runs()) {
                 if ((r.material.blend == Blend::Opaque) != opaque) continue;
+                if (layer >= 0 && int(r.material.depthWrite) != layer) continue;
                 bind(opaque && !r.material.depthWrite ? Pipe::GbufBiased : p);
                 vkCmdSetCullMode(cmd, r.material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
                 vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &b.textures_[r.material.texture].sets[1], 0, nullptr);
@@ -478,8 +481,10 @@ struct LitPipeline::Impl {
         vkCmdDraw(cmd, 3, 1, 0, 0);
         ++stats.draws;
         vkCmdSetFrontFace(cmd, f.camera.leftHanded ? VK_FRONT_FACE_CLOCKWISE : VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        const bool hasWorld = f.world && !f.world->vertices().empty();
+        if (hasWorld) drawRuns(*f.world, pf.world, false, Pipe::Fwd, 0);
         for (auto it = firstAlpha; it != order.end(); ++it) drawItem(**it, Pipe::Fwd, Pipe::FwdSkin);
-        if (f.world && !f.world->vertices().empty()) drawRuns(*f.world, pf.world, false, Pipe::Fwd);
+        if (hasWorld) drawRuns(*f.world, pf.world, false, Pipe::Fwd, 1);
         vkCmdEndRendering(cmd);
         transition(cmd, lf.hdr, RO, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);
         b.endLabel(cmd);

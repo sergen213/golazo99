@@ -2,7 +2,7 @@
 # Builds the engine and launcher from git. Game data is not included: supply your own FIFA 99 CD
 # (see /usr/share/licenses/fifa99-native-git/INSTALL.md or run fifa99-launcher).
 pkgname=fifa99-native-git
-pkgver=0.8.1
+pkgver=0.9.0
 pkgrel=1
 pkgdesc="Native Linux engine and launcher for your own copy of EA Sports FIFA 99 (game data not included)"
 arch=('x86_64')

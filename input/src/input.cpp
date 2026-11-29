@@ -43,11 +43,15 @@ Input::Input(const config::Settings& settings) : settings_(settings) {
     states_.resize(2);
     auto* b = settings.bindings("keyboard");
     states_[1].bindings = b ? *b : config::defaultKeyboard();
+    // Without this SDL sends no gamepad events at all; pads already plugged in arrive as GAMEPAD_ADDED.
+    padSystem_ = SDL_InitSubSystem(SDL_INIT_GAMEPAD);
+    if (!padSystem_) SDL_Log("input: no gamepad support: %s", SDL_GetError());
 }
 
 Input::~Input() {
     for (auto& s : states_)
         if (s.pad) SDL_CloseGamepad(s.pad);
+    if (padSystem_) SDL_QuitSubSystem(SDL_INIT_GAMEPAD);
 }
 
 Device* Input::find(std::uint32_t id) {

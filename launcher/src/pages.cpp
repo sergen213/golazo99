@@ -685,8 +685,9 @@ QWidget* makeNetworkPage(Context& c) {
         return s;
     };
     auto* address = line("Host address:", "address", "lan",
-                         "lan (find a host on the local network by broadcast), a join code (XXXXX-XXXXX), or an "
-                         "IPv4/IPv6 address or name, optionally :port");
+                         "lan (find a host on the local network by broadcast), the host's join code "
+                         "(XXXXXX-XXXXXX-XXXXXX-XXXXXX, new for every game), or a local-network IPv4/IPv6 address or name, "
+                         "optionally :port");
     spin("UDP port:", "port", 1, 65535, 1106);
     auto* machines = spin("Machines:", "machines", 2, 8, 2);
     // Teams by FCDB index (the friendly the host sends to every machine); names when the game files load.

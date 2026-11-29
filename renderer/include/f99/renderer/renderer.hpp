@@ -74,6 +74,8 @@ struct Material {
     bool receiveShadow = false; // darkened by Frame::shadowLights (enhanced shadow maps)
     // false: opaque draws leave the depth buffer untouched (the 1998 pitch is drawn with the z buffer
     // off, FUN_004039B0, so later ground decals below y = 0 still show). Rigid meshes and world runs.
+    // Alpha world runs in the lit pipeline: false marks a ground layer, blended before every alpha draw item
+    // (transparents never write depth, so a layer drawn after them would paint over a net in front of it).
     bool depthWrite = true;
     // Enhanced lit pipeline (Frame::lighting.enabled) only; ignored otherwise.
     float roughness = 0.9f;  // GGX roughness of the specular lobe (grass/cloth ~0.9, wet pitch / glass lower)

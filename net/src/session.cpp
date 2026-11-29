@@ -1,5 +1,7 @@
 #include "f99/net/session.hpp"
 
+#include "f99/net/p2p.hpp"
+
 #include <algorithm>
 #include <chrono>
 #include <thread>
@@ -13,6 +15,10 @@ std::size_t frameSize(const Frame& f) {
     for (const Record& r : f) n += 1 + 4 * r.size();
     return n;
 }
+
+// Constant time (one xor, no early exit on the first differing byte): a wrong guess learns nothing from the timing.
+bool sameKey(std::uint64_t a, std::uint64_t b) { return (a ^ b) == 0; }
+constexpr const char* kWrongKey = "wrong or expired join code";
 
 } // namespace
 std::uint64_t nowMs() {
@@ -28,6 +34,7 @@ Session::Session(Transport& t, const SessionConfig& cfg, Sides localSides, const
     localSides.resize(std::min<std::size_t>(localSides.size(), kMaxPads));
     if (host_) {
         session_ = id;
+        cfg_.key = randomKey(); // fresh per hosted game: last game's code never opens this one
         roster_.push_back({cfg_.machineName, std::move(localSides)});
         peers_.resize(1); // slot 0 = ourselves
     } else {
@@ -109,6 +116,46 @@ std::optional<Frame> Session::nextFrame() {
         frames_.erase(frames_.begin(), frames_.lower_bound(low));
     }
     return f;
+}
+
+std::uint32_t Session::ready() const {
+    std::uint32_t n = 0;
+    while (frames_.count(nextExec_ + n)) ++n;
+    return n;
+}
+
+int Pacer::step(Session& s, int due, std::uint64_t nowMs, const std::function<Record()>& sample,
+                const std::function<void(const Frame&)>& run) {
+    auto fill = [&] { // submitted == executed + delay (submitting on execution keeps every machine's slack constant)
+        bool sent = false;
+        while (s.submitted() < s.executed() + std::uint32_t(delay_) && s.canSubmit()) s.submit(sample()), sent = true;
+        if (sent) s.poll(nowMs); // goes out now
+    };
+    s.poll(nowMs);
+    resync_ = false;
+    owed_ = late_ ? 1 : owed_ + due; // while late the clock slips: only the waited-for tick stays owed
+    fill();
+    int n = 0;
+    while (owed_ > 0) {
+        const auto f = s.nextFrame();
+        if (!f) break;
+        if (late_) late_ = false, resync_ = true;
+        --owed_, ++n;
+        ahead_ = std::min(ahead_, s.ready());
+        run(*f);
+        fill();
+        if (++quiet_ >= kQuietTicks) { // frames were a tick early all along: one tick less input delay
+            if (ahead_ >= 1 && delay_ > 1) --delay_;
+            quiet_ = 0, ahead_ = ~0u;
+        }
+    }
+    if (owed_ > 0 && !late_) {
+        late_ = true, owed_ = 1, ++lateEvents;
+        delay_ = std::min(delay_ + 1, s.lead()), quiet_ = 0, ahead_ = ~0u;
+        fill();
+    }
+    if (late_) ++lateFrames;
+    return n;
 }
 
 void Session::reportHash(std::uint32_t tick, std::uint64_t hash) {
@@ -326,7 +373,10 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
         if (!host_) return;
         Packet o;
         o.machine = 0, o.session = session_;
-        o.body = Offer{d->nonce, std::uint8_t(roster_.size()), std::uint8_t(cfg_.maxMachines), started_, cfg_.gameName, cfg_.machineName};
+        o.body = Offer{
+            d->nonce,         std::uint8_t(roster_.size()), std::uint8_t(cfg_.maxMachines), started_, cfg_.gameName,
+            cfg_.machineName, isLocal(from) ? cfg_.key : 0}; // the key only to this network: from the Internet only the
+                                                             // join code has it
         t_.send(from, encode(o));
         return;
     }
@@ -334,10 +384,19 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
         if (!host_) return;
         int m = 0;
         for (std::size_t i = 1; i < peers_.size(); ++i)
-            if (peers_[i].used && peers_[i].addr == from && peers_[i].nonce == h->nonce) m = int(i);
+            if (peers_[i].used && peers_[i].nonce == h->nonce) {
+                if (!(peers_[i].addr == from))
+                    return; // the same joiner by a second path (LAN and public): one address only
+                m = int(i);
+            }
         Packet r;
         r.machine = 0, r.session = session_;
         if (m == 0) {
+            if (!sameKey(h->key, cfg_.key)) {
+                r.body = Reject{h->nonce, 4};
+                t_.send(from, encode(r));
+                return;
+            }
             if (state_ == State::Lobby && h->dataHash != cfg_.dataHash) {
                 r.body = Reject{h->nonce, 3};
                 t_.send(from, encode(r));
@@ -359,17 +418,37 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
         t_.send(from, encode(r));
         return;
     }
+    // client, joining: the host as addressed or a LAN address that offered the same key
+    const bool fromHost = from == peers_[0].addr || std::ranges::find(lanHosts_, from) != lanHosts_.end();
+    if (const auto* o = std::get_if<Offer>(&p.body)) {
+        if (host_ || state_ != State::Joining || o->nonce != id_) return;
+        if (cfg_.key == 0 && from == peers_[0].addr) {
+            if (o->key == 0) return end(State::Ended, kWrongKey); // not on this network: only its join code gets in
+            cfg_.key = o->key;
+        } else if (o->key == 0 || !sameKey(o->key, cfg_.key) || fromHost)
+            return;
+        else
+            lanHosts_.push_back(
+                from);  // the code's host on this network (a router without NAT hairpin drops the public path)
+        lastHello_ = 0; // Hello at once
+        return;
+    }
     if (const auto* w = std::get_if<Welcome>(&p.body)) {
-        if (host_ || state_ != State::Joining || w->nonce != id_ || !(from == peers_[0].addr)) return;
+        if (host_ || state_ != State::Joining || w->nonce != id_ || !fromHost) return;
         machine_ = w->machine;
         session_ = p.session;
+        peers_[0].addr = from; // the path that answered; the session takes packets from this address only
         peers_[0].lastRecv = now;
         state_ = State::Lobby;
         return;
     }
     if (const auto* rj = std::get_if<Reject>(&p.body)) {
-        if (!host_ && state_ == State::Joining && rj->nonce == id_ && from == peers_[0].addr)
-            end(State::Ended, rj->reason == 1 ? "game full" : rj->reason == 2 ? "game already started" : rj->reason == 3 ? "different game data" : "rejected");
+        if (!host_ && state_ == State::Joining && rj->nonce == id_ && fromHost)
+            end(State::Ended, rj->reason == 1   ? "game full"
+                              : rj->reason == 2 ? "game already started"
+                              : rj->reason == 3 ? "different game data"
+                              : rj->reason == 4 ? kWrongKey
+                                                : "rejected");
         return;
     }
     const auto* s = std::get_if<Sync>(&p.body);
@@ -438,9 +517,23 @@ void Session::poll(std::uint64_t nowMs) {
     drops_.clear();
     if (state_ == State::Joining) {
         if (lastHello_ == 0 || nowMs - lastHello_ >= cfg_.helloMs) {
-            Packet h;
-            h.body = Hello{id_, cfg_.machineName, roster_[0].sides, cfg_.dataHash};
-            t_.send(peers_[0].addr, encode(h));
+            Packet d;
+            d.body = Discover{id_};
+            const auto discover = encode(d);
+            if (cfg_.key == 0)
+                t_.send(peers_[0].addr, discover); // no code: ask for the key, which only a local host gives
+            else {
+                Packet h;
+                h.body = Hello{id_, cfg_.machineName, roster_[0].sides, cfg_.dataHash, cfg_.key};
+                const auto hello = encode(h);
+                t_.send(peers_[0].addr, hello);
+                for (const Addr& a : lanHosts_) t_.send(a, hello);
+                if (!isLocal(peers_[0].addr)) { // a public code: the host may be on this network too (LAN and public in
+                                                // parallel)
+                    t_.broadcast(peers_[0].addr.port(), discover);
+                    if (peers_[0].addr.port() != kDefaultPort) t_.broadcast(kDefaultPort, discover);
+                }
+            }
             lastHello_ = nowMs;
             if (peers_[0].lastRecv == 0) peers_[0].lastRecv = nowMs;
         }

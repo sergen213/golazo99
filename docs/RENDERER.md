@@ -155,8 +155,9 @@ the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
    zenith falling to `horizonColor` with (1 − y)², `groundColor` below) or the traced GI, × multi-bounce AO, plus for
    roughness < 0.8 the environment mirrored through the split-sum BRDF under specular occlusion; the key light ×
    contact shadow; emissive; linear fog; pixels without geometry show the sky with the first directional light's
-   disc and aureole, so `Frame::background` is not drawn in lit frames), then alpha draws / alpha world runs
-   forward-lit (shadow maps, no screen-space terms);
+   disc and aureole, so `Frame::background` is not drawn in lit frames), then forward-lit (shadow maps, no
+   screen-space terms) the alpha world runs with `depthWrite = false` (ground layers: pitch lines, snow cover,
+   puddles), the alpha draws back to front, and the other alpha world runs;
 4. hooks **upscale** then **post** (below) into the RGBA8 output;
 5. the UI into that output, then the usual output pass (blit or `post.frag`) and present / readback.
 

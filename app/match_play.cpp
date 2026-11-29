@@ -925,6 +925,28 @@ SessionService::~SessionService() = default; // jthread: stop + join
 namespace {
 // --perf-report: wall time each local record was submitted (by tick, ring deeper than the lead).
 std::array<std::pair<std::uint32_t, double>, 64> gSubmitAt{};
+
+// Runs the frame of tick s.executed() - 1: `before` (in-match screens) may hold the sim; the hash is reported either
+// way.
+void runNetFrame(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers,
+                 const net::Frame& f, const std::function<bool(const net::Frame&)>& before,
+                 const std::function<void()>& after) {
+    const std::uint32_t tick = s.executed() - 1;
+    if (m.perf)
+        if (const auto& [t, at] = gSubmitAt[tick % gSubmitAt.size()]; t == tick && at > 0)
+            m.perf->max(perf::M::NetLatency, perf::nowMs() - at);
+    if ((!before || before(f)) && !m.finished()) {
+        for (std::size_t c = 0; c < controllers.size() && c < std::size_t(sim::kMaxControllers); ++c) {
+            const std::size_t mi = std::size_t(controllers[c].machine),
+                              si = std::size_t(net::kPadWord + controllers[c].slot);
+            m.setPad(int(c), mi < f.size() && si < f[mi].size() ? f[mi][si] : 0);
+        }
+        m.tick();
+        if (after) after();
+    }
+    s.reportHash(tick, sim::stateHash(m.world()));
+    if (m.perf) m.perf->set(perf::M::NetQueue, double(s.submitted() - s.executed()));
+}
 } // namespace
 
 int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::ControllerRef> controllers, const net::Record* local, std::uint64_t nowMs,
@@ -939,21 +961,9 @@ int netAdvance(MatchPlay& m, net::Session& s, std::span<const gameplay::Controll
     while (before || !m.finished()) { // with `before`, frames keep feeding the in-match screens after full time
         const auto f = s.nextFrame();
         if (!f) break; // FUN_0042E618: no frame -> the pending ticks wait
-        const std::uint32_t tick = s.executed() - 1;
-        if (m.perf)
-            if (const auto& [t, at] = gSubmitAt[tick % gSubmitAt.size()]; t == tick && at > 0) m.perf->max(perf::M::NetLatency, perf::nowMs() - at);
         ++n;
-        if ((!before || before(*f)) && !m.finished()) {
-            for (std::size_t c = 0; c < controllers.size() && c < std::size_t(sim::kMaxControllers); ++c) {
-                const std::size_t mi = std::size_t(controllers[c].machine), si = std::size_t(net::kPadWord + controllers[c].slot);
-                m.setPad(int(c), mi < f->size() && si < (*f)[mi].size() ? (*f)[mi][si] : 0);
-            }
-            m.tick();
-            if (after) after();
-        }
-        s.reportHash(tick, sim::stateHash(m.world()));
+        runNetFrame(m, s, controllers, *f, before, after);
     }
-    if (m.perf) m.perf->set(perf::M::NetQueue, double(s.submitted() - s.executed()));
     return n;
 }
 
@@ -1358,8 +1368,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     bool audioHeld = false;       // the match's voices paused while an in-match menu is up
     log::info("match: kick-off, {} human controller(s)", humans.size());
     double prevFrameStart = 0;
-    long netDue = 0; // --perf-report: ticks the 30 Hz clock asked for since kick-off (network lag)
-    const std::uint32_t netBase = opt.net ? opt.net->executed() : 0;
+    net::Pacer pacer; // network game: ticks on this clock, a few records of input delay, the picture held while late
     auto toVirtualXY = [&](float x, float y) {
         const auto [w, h] = window.pixelSize();
         const float scale = SDL_GetWindowPixelDensity(window.sdl());
@@ -1497,18 +1506,22 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 if ((st & 0x20) && (st & 0x18) && !periodMenuShown) periodMenuShown = true, pause.openMenu((st & 0x10) ? 3 : 2), pauseOwner = 0;
                 if (!(st & 0x18)) periodMenuShown = false;
             };
-            const int n = clock.advance(dt);
-            for (int k = 0; k < n; ++k) {
+            auto sample = [&] {
                 net::Record rec = pause.open ? pause.fe().frameRecord() : net::Record(net::kRecordWords);
                 for (std::size_t c = 0; c < devices.size(); ++c) {
                     const std::uint32_t bits = in.sample(devices[c]);
                     rec[std::size_t(net::kPadWord + netSlots[c])] = pause.open ? 0 : bits | match->padOrientation();
                 }
                 if (!pause.open) rec[3] = std::exchange(netKey, 0u);
-                netAdvance(*match, *opt.net, setup.controllers, &rec, now, before, after);
-            }
-            if (n == 0) netAdvance(*match, *opt.net, setup.controllers, nullptr, now, before, after);
-            if (opt.perf) netDue += n, opt.perf->set(perf::M::NetStall, double(std::max(0L, netDue - long(opt.net->executed() - netBase))));
+                if (opt.perf)
+                    gSubmitAt[opt.net->submitted() % gSubmitAt.size()] = {opt.net->submitted(), perf::nowMs()};
+                return rec;
+            };
+            pacer.step(*opt.net, clock.advance(dt), now, sample, [&](const net::Frame& fr) {
+                runNetFrame(*match, *opt.net, setup.controllers, fr, before, after);
+            });
+            if (pacer.resync()) clock = TickClock{}; // the waited-for tick ran: its interpolation starts now
+            if (opt.perf) opt.perf->set(perf::M::NetStall, pacer.late() ? 1 : 0);
             for (const net::ChatLine& l : opt.net->takeChat())
                 log::info("chat [{}]: {}", std::size_t(l.machine) < opt.net->roster().size() ? opt.net->roster()[std::size_t(l.machine)].name : "?", l.text);
             if (opt.net->state() == net::State::Ended || opt.net->state() == net::State::Desynced) {
@@ -1557,7 +1570,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         if (mixer && !opt.net && audioHeld != pause.open) mixer->pauseAll(audioHeld = pause.open);
         if (const auto [pw, ph] = window.pixelSize(); ph > 0) match->viewAspect = float(pw) / float(ph);
         // The presentation may change in PMOPTION's graphics pages (the ball physics stays as the match started).
-        render::Frame f = match->frame(pause.open ? 1.0f : clock.alpha(), r.settings().mode == render::PresentMode::Enhanced);
+        render::Frame f = match->frame(pause.open || (opt.net && pacer.late()) ? 1.0f : clock.alpha(),
+                                       r.settings().mode == render::PresentMode::Enhanced);
         cursor.update(window.sdl(), pause.open || inReplay); // the pointer only over the in-match screens
         if (pause.open || inReplay) {
             if (pauseTex) r.destroyTexture(pauseTex);
@@ -1740,18 +1754,23 @@ bool netLobby(net::Session& s, const MatchSceneRun& run, const std::function<boo
 int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config) {
     net::UdpTransport transport(run.netHost ? run.netPort : 0);
     std::optional<net::Addr> hostAddr;
+    std::uint64_t key = 0; // the join code's game key (0: a LAN host tells it)
     if (!run.netHost) {
         if (run.netJoin == "lan") {
             const auto games = net::discover(transport, run.netPort, 2000);
             for (const auto& gi : games) log::info("net: found '{}' on {} ({}/{} machines)", gi.offer.gameName, gi.addr.str(), gi.offer.machines, gi.offer.maxMachines);
             if (games.empty()) throw std::runtime_error("net: no game found on the LAN");
             hostAddr = games.front().addr;
-        } else if (!(hostAddr = net::parseJoinTarget(run.netJoin, run.netPort))) throw std::runtime_error("net: cannot resolve " + run.netJoin);
+        } else if (auto t = net::parseJoinTarget(run.netJoin, run.netPort))
+            hostAddr = t->addr, key = t->key;
+        else
+            throw std::runtime_error("net: cannot resolve " + run.netJoin);
     }
     net::SessionConfig sc;
     sc.machineName = run.machineName;
     sc.maxMachines = run.netMachines;
     sc.dataHash = gameplay::dataIdentity(run.gameDir);
+    sc.key = key;
     const auto id = std::uint32_t(SDL_GetTicksNS() ^ (std::uint64_t(transport.port()) << 16));
     if (run.netHost) log::info("net: hosting on UDP port {}, waiting for {} machine(s)", transport.port(), run.netMachines - 1);
     else log::info("net: joining {}", hostAddr->str());

@@ -11,6 +11,9 @@
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <map>
+#include <random>
 #include <thread>
 
 using namespace f99::net;
@@ -39,12 +42,15 @@ void protocol() {
     CHECK(ds.ctlAck == 7 && ds.ctl.size() == 1 && ds.ctl[0].kind == Ctl::Chat && ds.ctl[0].data.size() == 3);
     CHECK(ds.ack == 10 && ds.first == 12 && ds.ticks.size() == 2 && ds.ticks[0][0][1] == 0x101 && ds.hashes[0].second == 0x0123456789ABCDEFull);
 
-    p.body = Hello{42, "Machine Name", {0, 1}};
+    p.body = Hello{42, "Machine Name", {0, 1}, 7, 0xFEDCBA9876543210ull};
     auto h = decode(encode(p));
-    CHECK(h && std::get<Hello>(h->body).machineName == "Machine Name" && std::get<Hello>(h->body).sides == Sides({0, 1}));
-    p.body = Offer{5, 1, 2, true, "Game Name", "Host"};
+    CHECK(h && std::get<Hello>(h->body).machineName == "Machine Name" &&
+          std::get<Hello>(h->body).sides == Sides({0, 1}));
+    CHECK(std::get<Hello>(h->body).dataHash == 7 && std::get<Hello>(h->body).key == 0xFEDCBA9876543210ull);
+    p.body = Offer{5, 1, 2, true, "Game Name", "Host", 0x1122334455667788ull};
     auto o = decode(encode(p));
-    CHECK(o && std::get<Offer>(o->body).running && std::get<Offer>(o->body).gameName == "Game Name");
+    CHECK(o && std::get<Offer>(o->body).running && std::get<Offer>(o->body).gameName == "Game Name" &&
+          std::get<Offer>(o->body).key == 0x1122334455667788ull);
     for (auto b : {Packet{0, 0, Discover{9}}, Packet{0, 3, Welcome{9, 3}}, Packet{0, 3, Reject{9, 2}}}) {
         auto r = decode(encode(b));
         CHECK(r && r->body.index() == b.body.index());
@@ -63,7 +69,7 @@ void protocol() {
     CHECK(!decode(withTrailing));
     p.body = Hello{1, "x", {0, 1}};
     auto hb = encode(p);
-    hb[hb.size() - 9] = 5; // last side = 5 (the u64 data hash follows)
+    hb[hb.size() - 17] = 5; // last side = 5 (the u64 data hash and u64 key follow)
     CHECK(!decode(hb));
     p.body = Sync{0, {}, 0, 0, {Frame{Record(kRecordWords + 1, 1)}}, {}}; // longer than a record
     CHECK(!decode(encode(p)));
@@ -224,7 +230,8 @@ void stallAndDesync() {
             host.s.submit(r);
         }
     }
-    CHECK(host.s.submitted() == 5 && !host.s.canSubmit() && !host.s.nextFrame() && host.s.executed() == 0);
+    CHECK(host.s.submitted() == std::uint32_t(cfg.lead) && !host.s.canSubmit() && !host.s.nextFrame() &&
+          host.s.executed() == 0);
     run({&host, &client}, 120);
     CHECK(host.s.state() == State::Desynced && host.s.desync() && host.s.desync()->tick == 60 && host.s.desync()->machine == 1);
     CHECK(client.s.state() == State::Desynced && client.s.desync() && client.s.desync()->tick == 60);
@@ -304,35 +311,210 @@ void lobby() {
     CHECK(b.state() == State::Running && b.roster().size() == 2);
 }
 
+// Latency / jitter / loss on a virtual clock: outgoing datagrams wait base ± jitter ms (uniform), `loss` are dropped.
+struct DelayLink final : Transport {
+    DelayLink(Transport& inner, const std::uint64_t& now, double base, double jitter, double loss, std::uint32_t seed)
+        : inner_(inner), now_(now), base_(base), jitter_(jitter), loss_(loss), rng_(seed) {}
+    void send(const Addr& to, std::span<const std::uint8_t> data) override {
+        std::uniform_real_distribution<double> u(0, 1);
+        if (u(rng_) < loss_) return;
+        const double d = std::max(0.0, base_ + (u(rng_) * 2 - 1) * jitter_);
+        q_.emplace(now_ + std::uint64_t(std::lround(d)),
+                   std::pair{to, std::vector<std::uint8_t>(data.begin(), data.end())});
+    }
+    std::optional<std::pair<Addr, std::vector<std::uint8_t>>> recv() override { return inner_.recv(); }
+    void pump() {
+        for (; !q_.empty() && q_.begin()->first <= now_; q_.erase(q_.begin()))
+            inner_.send(q_.begin()->second.first, q_.begin()->second.second);
+    }
+
+  private:
+    Transport& inner_;
+    const std::uint64_t& now_;
+    double base_, jitter_, loss_;
+    std::mt19937 rng_;
+    std::multimap<std::uint64_t, std::pair<Addr, std::vector<std::uint8_t>>> q_;
+};
+
+struct Smoothness {
+    std::size_t frames = 0, hitches = 0, backwards = 0, late = 0;
+    int delay = 0;
+};
+
+// Two machines rendering at 60 Hz (virtual clock, 1 ms steps) play `ticks` ticks over UDP loopback through DelayLink.
+// Per render frame the shown sim time is executed + alpha; a frame whose step differs from the wall time step by more
+// than a quarter tick is a hitch, one that goes back is a backwards step. paced = net::Pacer, else the 0.8.1 match loop
+// (one record per clock tick, every arrived frame runs at once, alpha from the local clock).
+Smoothness smoothness(double base, double jitter, double loss, bool paced, std::uint32_t ticks, std::uint32_t seed) {
+    std::uint64_t now = ms();
+    UdpTransport ht(0), ct(0);
+    DelayLink hl(ht, now, base, jitter, loss, seed), cl(ct, now, base, jitter, loss, seed + 1);
+    SessionConfig cfg;
+    Session host(hl, cfg, {0}, nullptr, 0x5151);
+    const Addr ha = loopback(ht);
+    Session client(cl, cfg, {1}, &ha, 0x5252);
+    const std::uint64_t limit = now + 120'000;
+    auto tick = [&] { ++now, hl.pump(), cl.pump(); };
+    while (host.roster().size() < 2 && now < limit) host.poll(now), client.poll(now), tick();
+    host.start({1});
+    while (client.state() != State::Running && now < limit) host.poll(now), client.poll(now), tick();
+    struct M {
+        Session& s;
+        std::uint64_t phase;
+        Toy toy{};
+        Pacer pacer{};
+        std::uint64_t acc = 0, last = 0, next = 0; // 30 Hz clock: ms * 30
+        int frame = 0;
+        bool started = false;
+        double shown = -1;
+        std::uint64_t hashAt = 0;
+    } ms_[2] = {{host, 0}, {client, 7}};
+    host.enterBarrier(), client.enterBarrier();
+    Smoothness out;
+    for (; (host.executed() < ticks || client.executed() < ticks) && now < limit; tick()) {
+        for (M& m : ms_) {
+            if (!m.started) { // netBarrier: polled every ms until released, then the clock starts
+                m.s.poll(now);
+                if (m.s.barrierPassed()) m.started = true, m.last = now, m.next = now + m.phase;
+                continue;
+            }
+            if (now < m.next) continue;
+            m.next += ++m.frame % 3 ? 17 : 16; // 60 Hz vsync
+            const std::uint64_t dt = now - m.last;
+            m.last = now, m.acc += dt * 30;
+            const int due = int(m.acc / 1000);
+            m.acc %= 1000;
+            auto sample = [&] {
+                Record r(kRecordWords);
+                r[kPadWord] = padOf(m.s.machine(), m.s.submitted(), 0);
+                return r;
+            };
+            auto run = [&](const Frame& f) {
+                m.toy.step(f);
+                const std::uint32_t t = m.s.executed() - 1;
+                m.s.reportHash(t, m.toy.state);
+                if (t + 1 == ticks) m.hashAt = m.toy.state;
+            };
+            double alpha = double(m.acc) / 1000;
+            if (paced) {
+                m.pacer.step(m.s, due, now, sample, run);
+                if (m.pacer.resync()) m.acc = 0, alpha = 0;
+                if (m.pacer.late()) alpha = 1, ++out.late;
+            } else {
+                m.s.poll(now);
+                for (int k = 0; k < std::max(due, 1); ++k) {
+                    if (due && m.s.canSubmit()) m.s.submit(sample()), m.s.poll(now);
+                    while (auto f = m.s.nextFrame()) run(*f);
+                }
+            }
+            const double shown = double(m.s.executed()) + alpha;
+            if (m.s.executed() > 60 && m.shown >= 0) {
+                const double d = shown - m.shown;
+                ++out.frames;
+                out.backwards += d < -1e-6;
+                out.hitches += std::abs(d - double(dt) * 0.03) > 0.25;
+            }
+            m.shown = shown;
+        }
+    }
+    CHECK(host.executed() >= ticks && client.executed() >= ticks && host.state() == State::Running &&
+          client.state() == State::Running);
+    CHECK(ms_[0].hashAt == ms_[1].hashAt && ms_[0].hashAt != 0); // the timing never changes what runs
+    out.delay = std::max(ms_[0].pacer.delay(), ms_[1].pacer.delay());
+    std::fprintf(
+        stderr,
+        "%-6s %4.0f ms ± %2.0f ms, %.0f%% loss: %zu frames, %zu hitches (%.1f%%), %zu backwards, %zu late, delay %d\n",
+        paced ? "paced" : "0.8.1", base, jitter, loss * 100, out.frames, out.hitches,
+        100.0 * double(out.hitches) / double(out.frames), out.backwards, out.late, paced ? out.delay : 0);
+    return out;
+}
+
+void pacing() {
+    for (const auto& [base, jitter, loss] : {std::tuple{1.0, 2.0, 0.0}, std::tuple{60.0, 20.0, 0.02}}) {
+        const Smoothness before = smoothness(base, jitter, loss, false, 900, 5);
+        const Smoothness after = smoothness(base, jitter, loss, true, 900, 5);
+        CHECK(after.backwards == 0);
+        CHECK(after.hitches * 4 < before.hitches + 4);
+        CHECK(after.hitches * 100 <
+              after.frames * (base < 10 ? 1 : 5)); // LAN: under 1 % of frames, internet: under 5 %
+    }
+}
+
+// Every hosted game draws its own random key: a joiner presenting another game's key is refused, the right key gets
+// in, and a joiner without a key learns it only from a host on this network (loopback here); a local Discover gets it.
+void keys() {
+    UdpTransport ht(0), ot(0), wt(0), rt(0), nt(0), dt(0);
+    SessionConfig cfg;
+    cfg.maxMachines = 3;
+    Session host(ht, cfg, {0}, nullptr, 80), other(ot, cfg, {0}, nullptr, 81);
+    CHECK(host.key() != 0 && other.key() != 0 && host.key() != other.key());
+    const Addr ha = loopback(ht);
+    SessionConfig wrong = cfg, right = cfg;
+    wrong.key = other.key(), right.key = host.key();
+    Session w(wt, wrong, {1}, &ha, 82), r(rt, right, {1}, &ha, 83), n(nt, cfg, {1}, &ha, 84);
+    dt.send(ha, encode(Packet{kNoMachine, 0, Discover{5}}));
+    std::optional<Packet> offer;
+    for (int i = 0; i < 3000 && (w.state() == State::Joining || r.state() == State::Joining ||
+                                 n.state() == State::Joining || !offer);
+         ++i) {
+        host.poll(ms()), w.poll(ms()), r.poll(ms()), n.poll(ms());
+        if (auto d = dt.recv()) offer = decode(d->second);
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK(offer && std::holds_alternative<Offer>(offer->body) && std::get<Offer>(offer->body).key == host.key());
+    CHECK(w.state() == State::Ended && w.endReason() == "wrong or expired join code");
+    CHECK(r.state() == State::Lobby && n.state() == State::Lobby && n.key() == host.key() && host.roster().size() == 3);
+}
+
 } // namespace
 
 // Internet play helpers (net/p2p.hpp): join codes, STUN, UPnP text parsing, STUN set aside by the transport.
 void p2p() {
-    // Join codes: round trip, the documented form, lenient reading, rejection.
-    for (auto [ip, port] : {std::pair{0x7F000001u, std::uint16_t(1106)}, {0xC0A80201u, 65535}, {0xFFFFFFFFu, 1}, {0x01020304u, 5000}}) {
-        const std::string c = encodeJoinCode(ip, port);
-        CHECK(c.size() == 11 && c[5] == '-');
+    // Join codes: round trip, the documented form, lenient reading, typo and old-code rejection, fresh keys.
+    const std::uint64_t k = 0x0123456789ABCDEFull;
+    for (auto [ip, port] :
+         {std::pair{0x7F000001u, std::uint16_t(1106)}, {0xC0A80201u, 65535}, {0xFFFFFFFFu, 1}, {0x01020304u, 5000}}) {
+        const std::string c = encodeJoinCode({ip, port, k});
+        CHECK(c.size() == 27 && c[6] == '-' && c[13] == '-' && c[20] == '-');
         const auto d = decodeJoinCode(c);
-        CHECK(d && d->first == ip && d->second == port);
+        CHECK(d && d->ipv4 == ip && d->port == port && d->key == k);
     }
-    CHECK(encodeJoinCode(0x7F000001u, 1106) == "3Z000-0212J"); // 0x7F0000010452
-    std::string lower = encodeJoinCode(0x01020304u, 5000);
-    for (auto& ch : lower) ch = char(std::tolower(ch));
-    CHECK(decodeJoinCode(lower) && decodeJoinCode(lower)->second == 5000);
-    CHECK(decodeJoinCode("3zOOO o2l2j") && decodeJoinCode("3zOOO o2l2j")->first == 0x7F000001u); // O read as 0, L as 1, space as dash
-    CHECK(!decodeJoinCode("3Z000-0212"));    // short
-    CHECK(!decodeJoinCode("3Z0000212J"));    // no dash
-    CHECK(!decodeJoinCode("3Z000-0212U"));   // U is not a Crockford symbol
-    CHECK(!decodeJoinCode("ZZZZZ-ZZZZZ"));   // top two bits set
-    CHECK(!decodeJoinCode("00000-0012J"));   // address 0
-    CHECK(!decodeJoinCode("3Z000-02000"));   // port 0
-    auto t = parseJoinTarget(" 3Z000-0212J ", 1);
-    CHECK(t && t->str() == "127.0.0.1:1106" && joinCode(*t) == "3Z000-0212J");
+    const std::string code = encodeJoinCode({0x7F000001u, 1106, k});
+    std::string sloppy = code; // lower case, spaces for dashes, O for 0 and L for 1
+    for (auto& ch : sloppy) ch = ch == '-' ? ' ' : ch == '0' ? 'o' : ch == '1' ? 'l' : char(std::tolower(ch));
+    CHECK(decodeJoinCode(sloppy) && decodeJoinCode(sloppy)->key == k);
+    int typos = 0;
+    for (std::size_t i = 0; i < code.size(); ++i) // the CRC-8 catches every one-symbol mistake
+        for (char s : std::string_view("0123456789ABCDEFGHJKMNPQRSTVWXYZ"))
+            if (code[i] != '-' && s != code[i]) {
+                std::string m = code;
+                m[i] = s;
+                typos += !decodeJoinCode(m);
+            }
+    CHECK(typos == 24 * 31);
+    CHECK(!decodeJoinCode(code.substr(0, 26)) && !decodeJoinCode(code + "0")); // short, long
+    CHECK(!decodeJoinCode(code.substr(0, 26) + "U"));                          // U is not a Crockford symbol
+    CHECK(!decodeJoinCode("3Z000-0212J"));                                     // an old address-only code
+    CHECK(!decodeJoinCode(encodeJoinCode({0x7F000001u, 1106, 0})) && !decodeJoinCode(encodeJoinCode({0, 1106, k})) &&
+          !decodeJoinCode(encodeJoinCode({0x7F000001u, 0, k})));
+    const std::uint64_t k1 = randomKey(), k2 = randomKey();
+    CHECK(k1 && k2 && k1 != k2);
+    auto t = parseJoinTarget(" " + code + " ", 1);
+    CHECK(t && t->addr.str() == "127.0.0.1:1106" && t->key == k && joinText(t->addr, k) == code);
     t = parseJoinTarget("127.0.0.1:2000", 1106);
-    CHECK(t && t->port() == 2000);
+    CHECK(t && t->addr.port() == 2000 && t->key == 0);
     t = parseJoinTarget("[::1]", 1106);
-    CHECK(t && t->port() == 1106 && !joinCode(*t));
-    CHECK(!parseJoinTarget("", 1106));
+    CHECK(t && t->addr.port() == 1106 && t->key == 0);
+    const std::string v6 = joinText(t->addr, k);
+    CHECK(v6 == "[::1]:1106/" + encodeJoinKey(k) && encodeJoinKey(k).size() == 13);
+    t = parseJoinTarget(v6, 1);
+    CHECK(t && t->addr.port() == 1106 && t->key == k);
+    CHECK(!parseJoinTarget("127.0.0.1/ABC", 1106) && !parseJoinTarget("", 1106));
+    for (const char* a : {"192.168.2.2", "10.1.2.3", "172.16.0.1", "127.0.0.1", "169.254.1.1", "[::1]", "[fe80::1]",
+                          "[fd00::1]", "[::ffff:192.168.1.1]"})
+        CHECK(isLocal(*Addr::parse(a, 1)));
+    for (const char* a : {"74.171.0.190", "172.32.0.1", "100.64.0.1", "[2001:db8::1]", "[::ffff:8.8.8.8]"})
+        CHECK(!isLocal(*Addr::parse(a, 1)));
 
     // STUN: request bytes, constructed Binding success responses (RFC 5389 section 15.2 / RFC 5769 style).
     const StunTxn txn = {0xB7, 0xE7, 0xA7, 0x01, 0xBC, 0x34, 0xD6, 0x86, 0xFA, 0x87, 0xDF, 0xAE};
@@ -497,7 +679,8 @@ void p2pHostLoopback(bool v2) {
         CHECK(i.upnp == P2pHost::Upnp::Mapped && i.routerIp == "203.0.113.9" && i.mappedPort == (v2 ? 50123 : game.port()));
         CHECK(i.public4 && i.public4->str() == "198.51.100.4:4242");
         const auto r4 = host.reachable4(); // the mapped port replaces the STUN one
-        CHECK(r4 && r4->str() == std::format("198.51.100.4:{}", i.mappedPort) && joinCode(*r4) == encodeJoinCode(0xC6336404u, i.mappedPort));
+        CHECK(r4 && r4->str() == std::format("198.51.100.4:{}", i.mappedPort) &&
+              joinText(*r4, 7) == encodeJoinCode({0xC6336404u, i.mappedPort, 7}));
         std::lock_guard l(m);
         CHECK(requests.size() == 3 && requests[1].find(v2 ? "WANIPConnection:2#AddAnyPortMapping" : "WANIPConnection:1#AddPortMapping") != std::string::npos);
         CHECK(requests[1].find(std::format("<NewExternalPort>{0}</NewExternalPort><NewProtocol>UDP</NewProtocol><NewInternalPort>{0}</NewInternalPort>"
@@ -622,6 +805,8 @@ int main() {
     stallAndDesync();
     threeMachinesAndDiscovery();
     lobby();
+    keys();
+    pacing();
     std::puts("test_net: ok");
     return 0;
 }

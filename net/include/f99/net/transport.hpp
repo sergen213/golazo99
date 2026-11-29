@@ -46,6 +46,8 @@ public:
     virtual void send(const Addr& to, std::span<const std::uint8_t> data) = 0;
     // One received datagram, nullopt when none is pending (never blocks).
     virtual std::optional<std::pair<Addr, std::vector<std::uint8_t>>> recv() = 0;
+    // LAN discovery to every machine on `port` of this network; nothing where there is no such network.
+    virtual void broadcast(std::uint16_t /*port*/, std::span<const std::uint8_t> /*data*/) {}
 };
 
 // Non-blocking UDP: an IPv4 and an IPv6 socket on the same port (either may be unavailable).
@@ -58,7 +60,7 @@ public:
     void send(const Addr& to, std::span<const std::uint8_t> data) override;
     std::optional<std::pair<Addr, std::vector<std::uint8_t>>> recv() override;
     // LAN discovery: IPv4 limited broadcast 255.255.255.255 and IPv6 all-nodes ff02::1 on `port`.
-    void broadcast(std::uint16_t port, std::span<const std::uint8_t> data);
+    void broadcast(std::uint16_t port, std::span<const std::uint8_t> data) override;
     [[nodiscard]] std::uint16_t port() const { return port_; }
     // STUN messages (net/p2p.hpp isStun) and SSDP answers ("HTTP/...") that recv() reads off the game's socket are set
     // aside here instead of being returned (port addition: an Internet host's public address and router, P2pHost); at most 16 are kept.
@@ -77,6 +79,7 @@ public:
         : inner_(inner), drop_(drop), dup_(duplicate), reorder_(reorder), rng_(seed) {}
     void send(const Addr& to, std::span<const std::uint8_t> data) override;
     std::optional<std::pair<Addr, std::vector<std::uint8_t>>> recv() override { return inner_.recv(); }
+    void broadcast(std::uint16_t port, std::span<const std::uint8_t> data) override { inner_.broadcast(port, data); }
     std::size_t dropped = 0, duplicated = 0, reordered = 0;
 
 private:

@@ -16,6 +16,7 @@
 
 #include <array>
 #include <deque>
+#include <functional>
 #include <map>
 #include <optional>
 #include <string>
@@ -26,14 +27,19 @@ namespace f99::net {
 struct SessionConfig {
     std::string gameName = "Game Name", machineName = "Machine Name"; // mltset.dat defaults (text 0x40E / 0x562)
     int maxMachines = 2;
-    int lead = 5;                   // records submitted ahead of the executed tick (command 0x10 threshold)
-    int hashInterval = 30;          // ticks between state-hash comparisons (1 s)
+    int lead = 8;          // records submitted ahead of the executed tick (command 0x10 threshold 5; the port
+                           // allows more so Pacer can hold a larger input delay on a slow link)
+    int hashInterval = 30; // ticks between state-hash comparisons (1 s)
     std::uint64_t timeoutMs = 10'000;
     std::uint64_t resendMs = 30;    // idle repeat interval of a Sync to one peer
     std::uint64_t helloMs = 250;
     // Identity of the game data the lockstep depends on (gameplay::dataIdentity); the host refuses a joining machine
     // whose hash differs (Reject 3).
     std::uint64_t dataHash = 0;
+    // Client: the game's secret key from its join code (JoinTarget::key); 0 = unknown, then the host is asked by
+    // Discover and only a host on the local network (net::isLocal) answers with it. A host draws its own
+    // (Session::key).
+    std::uint64_t key = 0;
 };
 
 enum class State { Joining, Lobby, Running, Ended, Desynced };
@@ -59,6 +65,8 @@ public:
     [[nodiscard]] int machine() const { return machine_; }
     [[nodiscard]] const std::vector<RosterEntry>& roster() const { return roster_; }
     [[nodiscard]] const std::string& endReason() const { return endReason_; }
+    // Host: the fresh random key a joining machine must present (in the join code); client: the one it presents.
+    [[nodiscard]] std::uint64_t key() const { return cfg_.key; }
     // Running game ended by a machine leaving (its Bye or silence; the exe's machine-left callback code 2, 0x477E0C):
     // that machine, else -1.
     [[nodiscard]] int lostMachine() const { return lostMachine_; }
@@ -74,6 +82,9 @@ public:
     std::optional<Frame> nextFrame();   // frame of tick executed(), then executed() advances
     [[nodiscard]] std::uint32_t executed() const { return nextExec_; }
     [[nodiscard]] std::uint32_t submitted() const { return local_; }
+    [[nodiscard]] int lead() const { return cfg_.lead; }
+    // Frames ready beyond executed() (consecutive ticks that could run now).
+    [[nodiscard]] std::uint32_t ready() const;
     // State hash after running tick `tick` (only ticks % hashInterval == 0 are compared).
     void reportHash(std::uint32_t tick, std::uint64_t hash);
 
@@ -132,7 +143,8 @@ private:
     std::uint32_t id_;                  // host: session id; client: hello nonce
     std::uint32_t session_ = 0;
     std::vector<RosterEntry> roster_;
-    std::vector<Peer> peers_;           // host: by machine id (0 unused); client: [0] = host
+    std::vector<Peer> peers_;    // host: by machine id (0 unused); client: [0] = host
+    std::vector<Addr> lanHosts_; // client joining by code: LAN addresses whose Offer carried the code's key
     std::vector<std::uint8_t> setup_;
     std::uint64_t now_ = 0, lastHello_ = 0;
     bool started_ = false;
@@ -151,6 +163,32 @@ private:
     std::optional<DesyncInfo> desync_;
     std::string endReason_;
     int lostMachine_ = -1;
+};
+
+// Paces a running session by the local 30 Hz clock (port addition: the exe ran each frame the moment it arrived, so
+// on any link the ticks ran out of step with the render interpolation and the picture stuttered). Every machine keeps
+// delay() records submitted ahead of execution (input delay), runs only the ticks its own clock made due and, when a
+// due tick's frame is late, holds the picture and slips its clock by the wait (the machines settle on a common phase).
+// The delay grows by one per late frame and shrinks after 30 s in which frames were always a tick early. Only timing
+// changes: every machine still runs the same frames in the same order.
+class Pacer {
+  public:
+    // One render frame in which the local clock made `due` ticks due. `sample` builds this machine's next record, `run`
+    // executes one frame (the frame of tick s.executed() - 1). Returns the ticks run.
+    int step(Session& s, int due, std::uint64_t nowMs, const std::function<Record()>& sample,
+             const std::function<void(const Frame&)>& run);
+    // A due tick's frame is missing: show the last tick (render alpha 1).
+    [[nodiscard]] bool late() const { return late_; }
+    // The late tick ran in this step: restart the tick clock's phase now (the picture continues from the held tick).
+    [[nodiscard]] bool resync() const { return resync_; }
+    [[nodiscard]] int delay() const { return delay_; }
+    std::size_t lateFrames = 0, lateEvents = 0;
+
+  private:
+    static constexpr int kQuietTicks = 900;
+    int delay_ = 2, owed_ = 0, quiet_ = 0;
+    std::uint32_t ahead_ = ~0u; // fewest frames ready beyond the one run, this quiet period
+    bool late_ = false, resync_ = false;
 };
 
 struct GameInfo {

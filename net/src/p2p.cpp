@@ -10,6 +10,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstring>
+#include <filesystem>
 #include <format>
 #include <random>
 
@@ -42,45 +43,194 @@ Addr addr4(std::uint32_t ip, std::uint16_t port) { // host byte order
 
 // ---- Join codes ------------------------------------------------------------------------------------------------
 
-std::string encodeJoinCode(std::uint32_t ipv4, std::uint16_t port) {
-    const std::uint64_t v = std::uint64_t(ipv4) << 16 | port;
+namespace {
+
+std::uint8_t crc8(const std::uint8_t* p, std::size_t n) { // polynomial 0x07: catches every 1-symbol typo
+    std::uint8_t c = 0;
+    while (n--) {
+        c ^= *p++;
+        for (int i = 0; i < 8; ++i) c = std::uint8_t(c & 0x80 ? c << 1 ^ 0x07 : c << 1);
+    }
+    return c;
+}
+
+// Big-endian bit string of `bytes` in Crockford symbols, the top symbol first (the leading bits up to a multiple of 5
+// are zero); `group` > 0 puts a dash after every `group` symbols.
+std::string toBase32(const std::uint8_t* b, std::size_t n, std::size_t symbols, std::size_t group) {
     std::string s;
-    for (int i = 0; i < 10; ++i) {
-        if (i == 5) s += '-';
-        s += kCrockford[(v >> (45 - 5 * i)) & 31];
+    const std::size_t bits = 8 * n;
+    for (std::size_t i = 0; i < symbols; ++i) {
+        if (group && i && i % group == 0) s += '-';
+        int v = 0;
+        for (std::size_t k = 0; k < 5; ++k) {
+            const std::ptrdiff_t bit =
+                std::ptrdiff_t(bits) - std::ptrdiff_t(5 * (symbols - i)) + std::ptrdiff_t(k); // index from the top
+            v = v << 1 | (bit >= 0 && (b[std::size_t(bit) / 8] >> (7 - std::size_t(bit) % 8) & 1));
+        }
+        s += kCrockford[v];
     }
     return s;
 }
 
-std::optional<std::pair<std::uint32_t, std::uint16_t>> decodeJoinCode(std::string_view code) {
-    code = trim(code);
-    if (code.size() != 11 || (code[5] != '-' && code[5] != ' ')) return std::nullopt;
-    std::uint64_t v = 0;
-    for (std::size_t i = 0; i < code.size(); ++i) {
-        if (i == 5) continue;
-        char c = char(std::toupper(std::uint8_t(code[i])));
-        if (c == 'I' || c == 'L') c = '1';
-        else if (c == 'O') c = '0';
-        const char* p = std::strchr(kCrockford, c);
-        if (!c || !p) return std::nullopt;
-        v = v << 5 | std::uint64_t(p - kCrockford);
+// The inverse: exactly `symbols` symbols after dropping dashes / spaces, the bits above 8 * n zero.
+bool fromBase32(std::string_view text, std::uint8_t* b, std::size_t n, std::size_t symbols) {
+    std::string v;
+    for (char c : text) {
+        if (c == '-' || c == ' ') continue;
+        c = char(std::toupper(std::uint8_t(c)));
+        if (c == 'I' || c == 'L')
+            c = '1';
+        else if (c == 'O')
+            c = '0';
+        const char* p = c ? std::strchr(kCrockford, c) : nullptr;
+        if (!p) return false;
+        v += char(p - kCrockford);
     }
-    const auto ip = std::uint32_t(v >> 16);
-    const auto port = std::uint16_t(v & 0xFFFF);
-    if (v >> 48 || ip == 0 || port == 0) return std::nullopt;
-    return std::pair{ip, port};
+    if (v.size() != symbols) return false;
+    std::fill(b, b + n, std::uint8_t(0));
+    const std::size_t pad = 5 * symbols - 8 * n;
+    for (std::size_t i = 0; i < 5 * symbols; ++i) {
+        const bool bit = v[i / 5] >> (4 - i % 5) & 1;
+        if (i < pad) {
+            if (bit) return false;
+        } else if (bit)
+            b[(i - pad) / 8] |= std::uint8_t(0x80 >> (i - pad) % 8);
+    }
+    return true;
 }
 
-std::optional<Addr> parseJoinTarget(const std::string& text, std::uint16_t defaultPort) {
-    const std::string t(trim(text));
+} // namespace
+
+std::string encodeJoinCode(const JoinCode& c) {
+    std::uint8_t b[15];
+    for (int i = 0; i < 4; ++i) b[i] = std::uint8_t(c.ipv4 >> (24 - 8 * i));
+    b[4] = std::uint8_t(c.port >> 8), b[5] = std::uint8_t(c.port);
+    for (int i = 0; i < 8; ++i) b[6 + i] = std::uint8_t(c.key >> (56 - 8 * i));
+    b[14] = crc8(b, 14);
+    return toBase32(b, 15, 24, 6);
+}
+
+std::optional<JoinCode> decodeJoinCode(std::string_view code) {
+    std::uint8_t b[15];
+    if (!fromBase32(trim(code), b, 15, 24) || crc8(b, 14) != b[14]) return std::nullopt;
+    JoinCode c;
+    for (int i = 0; i < 4; ++i) c.ipv4 = c.ipv4 << 8 | b[i];
+    c.port = std::uint16_t(b[4] << 8 | b[5]);
+    for (int i = 0; i < 8; ++i) c.key = c.key << 8 | b[6 + i];
+    if (c.ipv4 == 0 || c.port == 0 || c.key == 0) return std::nullopt;
+    return c;
+}
+
+std::string encodeJoinKey(std::uint64_t key) {
+    std::uint8_t b[8];
+    for (int i = 0; i < 8; ++i) b[i] = std::uint8_t(key >> (56 - 8 * i));
+    return toBase32(b, 8, 13, 0);
+}
+
+std::optional<JoinTarget> parseJoinTarget(const std::string& text, std::uint16_t defaultPort) {
+    std::string t(trim(text));
     if (t.empty()) return std::nullopt;
-    if (auto c = decodeJoinCode(t)) return addr4(c->first, c->second);
-    return Addr::parse(t, defaultPort);
+    if (auto c = decodeJoinCode(t)) return JoinTarget{addr4(c->ipv4, c->port), c->key};
+    std::uint64_t key = 0;
+    if (const auto slash = t.rfind('/'); slash != std::string::npos) {
+        std::uint8_t b[8];
+        if (!fromBase32(trim(std::string_view(t).substr(slash + 1)), b, 8, 13)) return std::nullopt;
+        for (auto x : b) key = key << 8 | x;
+        if (key == 0) return std::nullopt;
+        t.resize(slash);
+    }
+    auto a = Addr::parse(std::string(trim(t)), defaultPort);
+    if (!a) return std::nullopt;
+    return JoinTarget{*a, key};
 }
 
-std::optional<std::string> joinCode(const Addr& a) {
-    if (a.ss.ss_family != AF_INET) return std::nullopt;
-    return encodeJoinCode(ntohl(reinterpret_cast<const sockaddr_in&>(a.ss).sin_addr.s_addr), a.port());
+std::string joinText(const Addr& a, std::uint64_t key) {
+    if (a.ss.ss_family == AF_INET)
+        return encodeJoinCode({ntohl(reinterpret_cast<const sockaddr_in&>(a.ss).sin_addr.s_addr), a.port(), key});
+    return a.str() + "/" + encodeJoinKey(key);
+}
+
+std::uint64_t randomKey() {
+    std::random_device rd;
+    std::uint64_t k = 0;
+    while (k == 0) k = std::uint64_t(rd()) << 32 ^ rd();
+    return k;
+}
+
+bool isLocal(const Addr& a) {
+    if (a.ss.ss_family == AF_INET) {
+        const std::uint32_t ip = ntohl(reinterpret_cast<const sockaddr_in&>(a.ss).sin_addr.s_addr);
+        return ip >> 24 == 10 || ip >> 24 == 127 || ip >> 20 == 0xAC1 || ip >> 16 == 0xC0A8 || ip >> 16 == 0xA9FE;
+    }
+    if (a.ss.ss_family != AF_INET6) return false;
+    const auto* b = reinterpret_cast<const std::uint8_t*>(&reinterpret_cast<const sockaddr_in6&>(a.ss).sin6_addr);
+    static constexpr std::uint8_t kLoop[16] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1};
+    static constexpr std::uint8_t kMapped[12] = {0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0xFF, 0xFF};
+    if (std::memcmp(b, kMapped, 12) == 0)
+        return isLocal(addr4(std::uint32_t(b[12]) << 24 | b[13] << 16 | b[14] << 8 | b[15], 0));
+    return std::memcmp(b, kLoop, 16) == 0 || (b[0] == 0xFE && (b[1] & 0xC0) == 0x80) || (b[0] & 0xFE) == 0xFC;
+}
+
+std::optional<std::string> firewallWarning(std::uint16_t port) {
+#ifdef _WIN32
+    return std::format(
+        "If friends cannot connect, allow Golazo99 through Windows Firewall (UDP port {}) for public networks too",
+        port);
+#else
+    auto slurp = [](const char* path) {
+        std::string s;
+        if (FILE* f = std::fopen(path, "rb")) {
+            char buf[4096];
+            for (std::size_t n; (n = std::fread(buf, 1, sizeof buf, f)) > 0;) s.append(buf, n);
+            std::fclose(f);
+        }
+        return s;
+    };
+    const std::string conf = slurp("/etc/ufw/ufw.conf"), def = slurp("/etc/default/ufw");
+    if (conf.find("\nENABLED=yes") != std::string::npos || conf.starts_with("ENABLED=yes")) {
+        if (def.find("DEFAULT_INPUT_POLICY=\"ACCEPT\"") != std::string::npos) return std::nullopt;
+        // user.rules lines as ufw writes them: "-A ufw-user-input [-p udp] (--dport N[:M] | -m multiport --dports
+        // a,b:c) -j ACCEPT"
+        auto covers = [port](std::string_view list) {
+            for (std::size_t p = 0; p <= list.size();) {
+                const std::size_t e = std::min(list.find(',', p), list.size());
+                const std::string_view r = list.substr(p, e - p);
+                const std::size_t colon = r.find(':');
+                unsigned lo = 0, hi = 0;
+                std::from_chars(r.data(), r.data() + (colon == r.npos ? r.size() : colon), lo);
+                hi = lo;
+                if (colon != r.npos) std::from_chars(r.data() + colon + 1, r.data() + r.size(), hi);
+                if (port >= lo && port <= hi) return true;
+                p = e + 1;
+            }
+            return false;
+        };
+        const std::string rules = slurp("/etc/ufw/user.rules");
+        for (std::size_t p = 0; p < rules.size();) {
+            const std::size_t e = std::min(rules.find('\n', p), rules.size());
+            const std::string_view l = std::string_view(rules).substr(p, e - p);
+            p = e + 1;
+            if (!l.starts_with("-A ufw-user-input ") || !l.ends_with("-j ACCEPT") || l.find("-p tcp") != l.npos ||
+                l.find(" -s ") != l.npos || l.find(" -i ") != l.npos)
+                continue;
+            for (std::string_view opt : {"--dport ", "--dports "})
+                if (const std::size_t o = l.find(opt); o != l.npos) {
+                    const std::string_view v = l.substr(o + opt.size());
+                    if (covers(v.substr(0, v.find(' ')))) return std::nullopt;
+                }
+        }
+        return std::format("The ufw firewall on this computer drops incoming UDP port {}: run  sudo ufw allow {}/udp",
+                           port, port);
+    }
+    std::error_code ec;
+    for (const auto& d : std::filesystem::directory_iterator("/proc", ec))
+        if (std::isdigit(std::uint8_t(d.path().filename().string()[0])) &&
+            slurp((d.path() / "comm").c_str()) == "firewalld\n")
+            return std::format(
+                "firewalld runs on this computer: let UDP port {} in (sudo firewall-cmd --add-port={}/udp)", port,
+                port);
+    return std::nullopt;
+#endif
 }
 
 // ---- STUN --------------------------------------------------------------------------------------------------------

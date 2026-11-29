@@ -7,7 +7,7 @@ host maps its port on the router by UPnP, PCP or NAT-PMP and learns its public a
 
 ```
 fifa99 --scene match --net-host [--net-machines 2..8] [--net-sides h,a] [--net-name NAME] [--net-port 1106]
-fifa99 --scene match --net-join 192.168.1.20 | [fe80::1%eth0]:1106 | 3Z000-0212J | lan   [--net-sides a]
+fifa99 --scene match --net-join 192.168.1.20 | [fe80::1%eth0]:1106 | FW0000-DHN2SM-ECFJ83-GB7JY5 | [2001:db8::1]:1106/KEY | lan   [--net-sides a]
        ... --match-ticks N [--match-input pads.txt]     headless lockstep run, logs the final state hash
 ```
 
@@ -23,8 +23,8 @@ Default port **1106 = 0x452**, the original IPX socket number.
 | machines 0..7, server = machine 0 assigns ids (type-4 sub-code 1, 0x457EC7) | host = machine 0, assigns ids in the Welcome |
 | one 0x12-byte record per machine per 30 Hz tick (cmd 0x18, 0x4583C4; built per input mode by 0x48110C / 0x481264 / 0x48135C) | one `Record` of `kRecordWords` = 8 u32 per machine per tick: [0] FE button word, [1] pointer (x \| y<<10 \| button<<20 \| valid<<21), [2] character word, [3] hotkey index, [4+s] the word of device slot s (Controller Select slot words, match pad words) |
 | the server merges records into a frame and sends it to all (type 3, 0x458AE0) | host builds `Frame` = records of all machines, sends it to every client |
-| sampling stops when 5 frames are queued (cmd 0x10) | `lead` = 5: a machine submits at most 5 ticks ahead of the last executed tick |
-| missing frame → `FUN_0042E618` returns 0, pending ticks wait | `Session::nextFrame()` returns nullopt; the caller runs nothing |
+| sampling stops when 5 frames are queued (cmd 0x10) | `lead` = 8: a machine submits at most 8 ticks ahead of the last executed tick (room for `Pacer`'s input delay on slow links) |
+| missing frame → `FUN_0042E618` returns 0, pending ticks wait; every frame runs the moment it arrives | `Session::nextFrame()` returns nullopt; the caller runs nothing. The windowed match paces the session with `net::Pacer` (below) instead of running frames as they arrive |
 | controller c = c-th table entry with a side, machine-major (0x466600); pad word from `record[machine] + 4 + 2·slot` (0x4664F8) | `MatchSetup::controllers` (`gameplay::ControllerTable::bindings`; `--scene match` uses the roster, `app::rosterControllers`); `app::netAdvance` sets controller c from `frame[machine][kPadWord + slot]` |
 | the whole front end runs on the session after the lobby start (0x460E44(4)): buttons, pointer and key word come from the record of the input owner 0x6605EA (machine 0 = the host; the machine whose F11 / F12 box is up, 0x487283 / 0x4872C0, until it is answered, 0x477DC8 / 0x48730C); only the hotkey word is merged (first non-zero, its machine 0x6605EB, 0x460D58) and F1..F10 act only for the server's key (0x487105); Controller Select reads every machine's slot words (0x465EDA) | `FrontEnd` lockstep: one 1/30 s front-end frame per session frame, `applyFrame` exactly so (`inputOwner_`, `hotkeyMachine_`) |
 | at the start (MLTIPLYR SM_PURGE → 0x477F88(7) = 0x477D00): input seed from the server (0x477988), build version strings compared (0x477AAC: FE / AI / FCDB / tournament; a mismatch shows FCLG 0x42 "You are playing different versions of the game, synchronization may fail."), selection block 0x66C640 (0x98 bytes, 0x477F88(0x13)), options (0x477C20: the client copies +0A..+14, +21..+26, +2C/+2D, +2F/+30), all user tables (0x439FB0(0xFFFF) → 0x439D18) | Start payload = `gameplay::netStartRecipe` (seed, options, selection block, the 0x439B88 user-table container), applied on clients by `gameplay::applyNetStart`; instead of version strings the Hello carries `gameplay::dataIdentity` (FCDB.DBI, speech .OFF / SPEECH.INF / AUDSFX.W / CRWD.BIG / COMO.BIG contents, the speech .STR sizes, chant bank names) and the host refuses a different one (Reject 3; the joiner shows FCLG 0x42): different data cannot stay in lockstep, where the exe only warned |
@@ -46,7 +46,7 @@ Little-endian. Every datagram starts with a 12-byte header:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | magic `F99N` |
-| 4 | 1 | version = 2 |
+| 4 | 1 | version = `kVersion` (5) |
 | 5 | 1 | type: 1 Discover, 2 Offer, 3 Hello, 4 Welcome, 5 Reject, 6 Sync |
 | 6 | 1 | sender machine id (0xFF = not yet assigned) |
 | 7 | 1 | 0 |
@@ -56,11 +56,11 @@ Strings are u8 length + bytes (≤ 255). `sides` = u8 count (≤ 4) + one byte p
 
 | Type | Body |
 |---|---|
-| Discover | u32 nonce — broadcast to 255.255.255.255:port and ff02::1:port (every interface) |
-| Offer | u32 nonce, u8 machines, u8 max machines, u8 running, str game name, str host machine name |
-| Hello | u32 nonce, str machine name, sides, u64 data identity (`gameplay::dataIdentity`) — repeated every 250 ms until answered |
+| Discover | u32 nonce — broadcast to 255.255.255.255:port and ff02::1:port (every interface), or unicast |
+| Offer | u32 nonce, u8 machines, u8 max machines, u8 running, str game name, str host machine name, u64 game key (0 unless the asker is on this network) |
+| Hello | u32 nonce, str machine name, sides, u64 data identity (`gameplay::dataIdentity`), u64 game key — repeated every 250 ms until answered |
 | Welcome | u32 nonce, u8 assigned machine id |
-| Reject | u32 nonce, u8 reason (1 full, 2 already running, 3 different game data) |
+| Reject | u32 nonce, u8 reason (1 full, 2 already running, 3 different game data, 4 wrong or expired game key) |
 | Sync | see below |
 
 Sync (the only in-game packet, sent whenever there is new data and at least every 30 ms):
@@ -91,8 +91,30 @@ when its seq equals the receiver's expected seq, and it is dropped from the send
 
 Malformed datagrams (bad magic/version, truncation, trailing bytes, counts above 8 machines / 8
 record words, sides other than 0/1) are dropped; Sync packets are accepted only from the address that
-joined as that machine id, with the right session id. Records that are not `kRecordWords` long are
-dropped.
+joined as that machine id, with the right session id: once joined, datagrams from any other address are ignored. Records
+that are not `kRecordWords` long are dropped.
+
+## Game keys (port addition)
+
+Every hosted `Session` draws a fresh 64-bit key from the OS CSPRNG (`net::randomKey`, std::random_device: getrandom /
+RtlGenRandom), so no two games and no two sessions of one host share it. The host admits a Hello only with that key
+(compared in constant time; else Reject 4, the joiner shows "Wrong or expired join code"). The key reaches a joiner
+two ways:
+
+- **Join code** (Internet): it carries the key with the public address (below).
+- **Offer to this network**: the host puts its key in an Offer only when the Discover came from a local address
+  (`net::isLocal`: 10/8, 172.16/12, 192.168/16, 127/8, 169.254/16, ::1, fe80::/10, fc00::/7). LAN play therefore needs
+  no typing, as in the original: a machine on the host's network browses (GAML) or joins its address, its `Session`
+  sends Discover first when it has no key (`SessionConfig::key` 0) and takes the key from the Offer. From the Internet
+  (a router's port mapping keeps the real public source address) the Offer carries 0 and the joiner ends with the same
+  wrong-key reason: only the code gets in. Anyone on the same LAN (a café, a campus network) can join an open game, as
+  in the original; a carrier-grade NAT's 100.64/10 is not local.
+
+A joiner with a code for a public address also broadcasts Discover (code port and 1106) while it sends Hello to the
+public address: an Offer from this network carrying the same key adds that LAN address as a second Hello target, so a
+friend in the same house joins although most home routers do not loop their public address back (no NAT hairpin).
+The first Welcome decides the host's address; the host keeps the first address a nonce arrived from and ignores the
+same Hello from another path.
 
 ## Match setup (Start payload, `gameplay::encodeNetRecipe`)
 
@@ -142,9 +164,10 @@ M ran N ticks, state hash H`); afterwards the session is closed and the table em
 MLTIPLYR's 4th connection type "Internet" (BTL1 / BTR1 cycle: Modem, Network, Serial, Internet) has no game list:
 the modem directory's edit boxes ENAM / ENUM (labels NAME / NUMB) become the address and UDP port entries, set up
 like MNAM. JOIN (enabled with an address) joins `net::parseJoinTarget(address)` directly: a join code, an IPv4 /
-IPv6 address or a host name, with an optional `:port` (else the lobby port). INIT hosts as on the Network type and
-starts `net::P2pHost` on the game's socket; its progress and the join code go into the chat box CHT1, the code also
-into the CHAT label:
+IPv6 address or a host name, with an optional `:port` (else the lobby port) and an optional `/KEY` (13 symbols, the
+game key; a local host gives it without). INIT hosts as on the Network type and starts `net::P2pHost` on the game's
+socket; its progress, the join code and the diagnostics go into the chat box CHT1 and the log (`mltiplyr: ...`), the
+code also into the CHAT label:
 
 - **UPnP IGD** (worker thread): SSDP M-SEARCH to 239.255.255.250:1900, also unicast to the default gateway (a
   stateful host firewall such as ufw drops the unicast answers to a multicast search, but lets the gateway's answer
@@ -165,15 +188,23 @@ into the CHAT label:
   will use) to stun.l.google.com:19302 and stun.cloudflare.com:3478, both families, 5 tries 0.5 s apart.
   `UdpTransport::recv` sets STUN messages aside (`takeStun`): a STUN header has its top two bits 0 and the magic
   cookie, game packets start with "F99N".
-- **Join code**: Crockford base32 of public IPv4 << 16 | port (48 bits, 10 symbols, "XXXXX-XXXXX"; I / L read
-  as 1, O as 0). The address is the STUN IPv4 answer (with the router's mapped port when a mapping worked), else
-  the router's external address. IPv6 hosts are shown by their address. When the mapping failed the screen says so and that the
-  code works only once UDP port N is forwarded to this machine.
+- **Join code**: 15 bytes, IPv4, port, game key (big-endian) and a CRC-8 (polynomial 7) of the 14, in 24 Crockford
+  base32 symbols "XXXXXX-XXXXXX-XXXXXX-XXXXXX" (I / L read as 1, O as 0, dashes and spaces ignored; the CRC catches
+  every one-symbol typo). The address is the STUN IPv4 answer (with the router's mapped port when a mapping worked),
+  else the router's external address. IPv6 hosts are shown as `[address]:port/KEY`. When the mapping failed the screen
+  says so and that the code works only once UDP port N is forwarded to this machine. Old 10-symbol codes (address
+  only) are refused.
+- **Diagnostics**: the mapping result (protocol, external port) or each protocol's failure; the code and public
+  address; `net::firewallWarning`: on Linux, ufw enabled with a non-ACCEPT input policy and no `ufw-user-input` ACCEPT
+  rule for the UDP port in /etc/ufw/user.rules ("sudo ufw allow N/udp"), or a running firewalld; on Windows a reminder
+  to allow the game through Windows Firewall for public networks; the LAN address for players on this network.
+  `F99_NET_P2P=0` (tests) logs a code for 127.0.0.1 instead.
 
-Limits: no relay and no hole punching. A host behind NAT whose router maps by none of UPnP, PCP and NAT-PMP (or has
-them switched off) and without a public address cannot be reached from other networks unless the user forwards the
-UDP port; a carrier-grade NAT (router external address private) cannot be mapped at all. `F99_NET_P2P=0` skips the
-mapping and STUN (tests).
+Limits: no relay, no rendezvous server and so no hole punching (the host cannot learn a joiner's address before its
+first packet arrives). A host behind NAT whose router maps by none of UPnP, PCP and NAT-PMP (or has them switched off)
+and without a public address cannot be reached from other networks unless the user forwards the UDP port; a
+carrier-grade NAT (router external address private) cannot be mapped at all. `F99_NET_P2P=0` skips the mapping and
+STUN (tests).
 
 ## Desync detection
 
@@ -222,6 +253,15 @@ acknowledgements, keep-alive repeats, time-outs), then passes the net barrier 0x
 protocol version 4; Match_run 0x40A75F) and only then starts its 30 Hz tick clock (0x41AED0), so a slow load
 neither drops a peer nor leaves the faster machine a backlog of due ticks.
 
+Pacing (port addition, `net::Pacer`, windowed match): the exe ran each frame the moment it arrived, so ticks ran out of
+step with the render interpolation (alpha from the local clock) and the picture stepped back and forth every tick even
+on a LAN. Now each machine runs only the ticks its own 30 Hz clock made due, and submits its record for tick
+`executed + delay` as it runs a tick (input delay `delay`, starting at 2 ticks). When a due tick's frame has not
+arrived the picture holds on the last tick and the clock slips by the wait (the machines settle on a common phase); the
+delay grows by one per late frame (up to `lead`) and shrinks by one after 30 s in which a further frame was always
+ready. Every machine runs the same frames in the same order: only timing changes, not the packets (protocol version
+unchanged). Loss costs no resend wait: every Sync repeats all unacknowledged records and frames.
+
 Tests pick their ports: the in-process tests bind port 0, the two-process scripts start the host with
 `--net-port 0` and give the client the port the host logs, so parallel runs and build directories never collide.
 
@@ -230,13 +270,19 @@ Tests pick their ports: the in-process tests bind port 0, the two-process script
 - `test_net` (no game data): encode/decode of every packet and malformed-input rejection; two peers
   over UDP loopback for 600 ticks with a deterministic toy state (identical hashes, every machine
   sees every machine's pads), chat both ways and hang-up; the same with 30 % loss, 10 % duplication,
-  20 % reordering; the stall (host stops after 5 records without the client); desync detection at
+  20 % reordering; the stall (host stops after `lead` records without the client); desync detection at
   tick 60; three machines (one with two devices) with LAN discovery and a late joiner rejected; the
   lobby: `Browser` finds a game by unicast, an event word reaches all three machines, a machine that
-  hangs up in the lobby is dropped and the last one renumbered, the game still starts. Internet play: join
-  code round trip and rejection, STUN request / IPv4 / IPv6 response parsing and the transport setting STUN
+  hangs up in the lobby is dropped and the last one renumbered, the game still starts. Game keys: two hosts draw
+  different keys, a joiner with another game's key gets Reject 4, the right key and a keyless loopback joiner (taught
+  by the local Offer) get in. Internet play: join code round trip, lenient reading, every one-symbol typo and old
+  codes refused, `/KEY` targets, `isLocal`, STUN request / IPv4 / IPv6 response parsing and the transport setting STUN
   aside, SSDP / description / SOAP parsing from canned text, and `P2pHost` end to end against a loopback fake
   IGD (AddPortMapping with the lease, GetExternalIPAddress, DeletePortMapping on destruction) and fake STUN.
+  Pacing: two machines rendering at 60 Hz on a virtual clock play 900 ticks through a delaying / dropping link
+  (1 ms ± 2 ms; 60 ms ± 20 ms with 2 % loss), once with the 0.8.1 loop and once with `Pacer`; it prints frames whose
+  shown sim time stepped back or off the wall clock by over a quarter tick and requires none backwards with `Pacer`
+  (and hitches under 1 % / 5 %, equal state).
 - `test_net_match` (F99_GAME_DIR): local multiplayer with two virtual SDL gamepads (2v0 and 1v1);
   two in-process lockstep peers running 300 ticks of a real match with hashes equal to each other
   and to a local run.
@@ -244,7 +290,7 @@ Tests pick their ports: the in-process tests bind port 0, the two-process script
   pads; their final state hashes must match.
 - `net_frontend_two_process_{direct,lan,internet,code}`: two scripted `fifa99 --scene frontend --fe-start MLTIPLYR`
   processes: host INIT on Network (opened by default), client (`--net-join 127.0.0.1:PORT` or broadcast) clicks
-  the game row and JOIN; or both on Internet, the client typing 127.0.0.1:PORT or its join code into the address
+  the game row and JOIN; or both on Internet, the client typing 127.0.0.1:PORT or the join code the host logs into the address
   box (saved to its settings.ini) and JOIN;
   host IC03; lockstep from MATCHSEL: host Friendly → FTEAM → FSTADIUM → FCONTROL; there the host's
   keyboard picks home and the client's away (`waitpicks:2`), host IC03 → FLOAD; both log the same

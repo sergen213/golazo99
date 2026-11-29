@@ -82,6 +82,7 @@ private:
     std::vector<State> states_;     // indexed by device id
     std::uint32_t nextId_ = 2;
     Mouse mouse_;
+    bool padSystem_ = false; // SDL_INIT_GAMEPAD reference held by this object
 };
 
 } // namespace f99::input
