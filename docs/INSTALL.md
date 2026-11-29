@@ -54,6 +54,7 @@ The first folder in the list that exists is the one the game uses (**Move up** t
 | Page | What it does |
 |---|---|
 | Graphics | presentation (*original*: 640×480 3D, pixel-exact 4:3; *enhanced*: native resolution, widescreen), resolution, aspect (auto, 4:3, 16:9, 16:10, 21:9), windowed/borderless/fullscreen, vsync, frame limit (off, 30–240 fps); original only: scaling filter (nearest, integer, sharp bilinear, CRT); enhanced only: MSAA (off/2×/4×/8×), render scale 50–200 % (> 100 % = supersampling), FXAA, texture filtering (nearest/bilinear/trilinear/anisotropic 2–16×), soft player and ball shadows with shadow-map resolution, HUD scale 50–200 %, HUD in the widescreen corners, high-resolution menus and text; Vulkan device (by name; listed with driver), validation layers |
+| Models | the model of the referee and linesmen: FIFA 99's or a model pack, with a 3D viewer (drag to turn, wheel to zoom) and kit variants; **Import model…** turns any rigged glTF model (`.glb`/`.gltf`) into a pack, **Remove** deletes an imported one. See [MODELS.md](MODELS.md) |
 | Audio | master, music, sound effects, commentary and crowd volumes; OpenAL output device |
 | Controls | per device: keyboard, "Gamepad (any)" and each connected pad (by SDL GUID; hot-plug is detected live). Select an action, **Bind…** (replace) or **Add input…**, then press the key / button / stick direction. **Clear** unbinds, **Reset** restores the defaults below. Several devices may play on the same side (local multiplayer: choose the sides on the game's controller screen) |
 | Network | what **Play** starts: *Off* (the game's menus), *Host a network match* (UDP port, number of machines 2–8, home and away team) or *Join a network match* (`lan` = find a host by broadcast, or an address/name with optional `:port`); sides of this machine's controllers (`h`/`a`, comma-separated, keyboard first) and machine name. See [NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md) |
@@ -68,7 +69,7 @@ output goes to a new log file and the exit status appears in the status bar. All
 chosen in the game's menus.
 
 Headless: `fifa99-launcher --validate [GAME-DIR|ISO]` (exit 0 = playable), `--self-test`,
-`--screenshot-pages DIR`, `--page NAME`.
+`--import-model FILE` (prints the pack id), `--screenshot-pages DIR`, `--page NAME`.
 
 Default controls (original manual):
 
@@ -115,6 +116,7 @@ shadow_resolution = 2048    ; 1024 | 2048 | 4096
 hud_scale = 100             ; 50..200 %
 hud_anchor = true           ; widescreen HUD in the corners
 ui_upscale = true           ; high-resolution menus and text
+referee_model = fifa99      ; fifa99 | a model pack id, e.g. fifa2001-referee (launcher Models page, MODELS.md)
 output_filter = nearest     ; original presentation: nearest | integer | sharp | crt
 device =                    ; Vulkan device name or pipelineCacheUUID, empty = automatic
 validation = false

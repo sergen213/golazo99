@@ -80,7 +80,7 @@ mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR/$NAME.zip" "$OUT_DIR/$NAME-setup.exe"
 (cd "$BUILD_DIR/stage" && zip -qr9 "$OUT_DIR/$NAME.zip" "$NAME")
 # Original data by extension (any case); the original's FIFA99.EXE is upper case (ours: usr/bin/fifa99.exe).
-if unzip -Z1 "$OUT_DIR/$NAME.zip" | grep -iE '\.(big|fsh|bnk|asf|mad|viv)$|/data/' ||
+if unzip -Z1 "$OUT_DIR/$NAME.zip" | grep -v '/share/fifa99-native/models/' | grep -iE '\.(big|fsh|bnk|asf|mad|viv)$|/data/' ||
    unzip -Z1 "$OUT_DIR/$NAME.zip" | grep -E '/FIFA99\.EXE$'; then
   echo "original game file in the zip" >&2; exit 1
 fi

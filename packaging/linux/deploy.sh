@@ -87,8 +87,8 @@ f99_deploy() {
         --exclude-library 'libvulkan.so*' "${args[@]}" "${@:3}"
     f99_licenses "$appdir"
 
-    # Never ship game content.
-    if find "$appdir" -iname '*.big' -o -iname '*.fsh' -o -iname '*.dbi' -o -iname 'fifa99.exe' -o -iname 'fifa99.ico' | grep -q .; then
+    # Never ship FIFA 99 content. The one exception is the model packs (docs/MODELS.md).
+    if find "$appdir" -path '*/share/fifa99-native/models' -prune -o \( -iname '*.big' -o -iname '*.fsh' -o -iname '*.dbi' -o -iname 'fifa99.exe' -o -iname 'fifa99.ico' \) -print | grep -q .; then
         echo "refusing to package: original game files found in $appdir" >&2
         return 1
     fi

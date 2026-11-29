@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.10.0 — 2026-11-28
+
+### Added
+- **Replaceable models**: the referee and linesmen can be any rigged humanoid model. Import a glTF 2.0 model
+  (`.glb`/`.gltf`, from Blender, Mixamo, VRoid, Unreal or any 3D tool; any rest pose and size) on the launcher's new
+  **Models** page or with `fifa99-launcher --import-model FILE`: it becomes a model pack with its textures, and its
+  bones are matched to FIFA 99's joints by name (Mixamo, Rigify, Unreal, Biped, VRM naming; editable in the pack's
+  `model.ini`). The model is fitted onto FIFA 99's skeleton and the FIFA 99 animations drive it, in both presentations.
+  Choose it on the Models page (3D viewer, drag to turn, wheel to zoom), in `settings.ini`
+  (`[graphics] referee_model = <pack id>`) or with `fifa99 --referee <pack id>` (docs/MODELS.md).
+- The release packages bring one pack: **FIFA 2001's referee** (body, arms, head, its four kits; in a match the kit
+  that differs most from both teams' shirts). `tools/models/fifa2001-referee.py` builds it from a FIFA 2001 disc
+  image; its `.rav` model format is in docs/formats/RAV.md.
+
 ## 0.9.2 — 2026-11-28
 
 ### Changed

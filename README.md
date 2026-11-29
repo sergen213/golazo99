@@ -12,7 +12,7 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.9.2)
+## Features (0.10.0)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -43,6 +43,9 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   Windows installation, with an application-menu shortcut; the installed launcher updates itself
   (and can roll back). The launcher finds, validates and extracts game files, and has
   graphics/audio/controls/network settings, saves import and backup, logs and diagnostics.
+* **Replaceable models**: the referee and linesmen can be any rigged humanoid model: import a glTF (`.glb`/`.gltf`)
+  made in Blender, Mixamo, VRoid or any 3D tool on the launcher's **Models** page (3D viewer, kit variants), or pick
+  the bundled FIFA 2001 referee. The FIFA 99 animations drive it ([docs/MODELS.md](docs/MODELS.md)).
 * **Tools**: extraction, an asset explorer (texture/font preview, version compare of installs and the
   patch) and an animation inspector (stick-figure GIF/PNG previews, clip compare); see
   [docs/TOOLS.md](docs/TOOLS.md).

@@ -5,6 +5,7 @@
 
 #include <QMainWindow>
 
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -54,6 +55,10 @@ class MainWindow : public QMainWindow {
 // Pages (pages.cpp / controls.cpp).
 QWidget* makeGameFilesPage(Context& c);
 QWidget* makeGraphicsPage(Context& c);
+QWidget* makeModelsPage(Context& c);   // models.cpp
+// Imports a rigged .glb/.gltf (or a pack's model.ini) as a model pack in the user's models folder (docs/MODELS.md); returns
+// its id. `note` gets what the user must still fix. Throws std::exception on failure. models.cpp
+std::string importModel(const std::filesystem::path& src, QString& note);
 QWidget* makeAudioPage(Context& c);
 QWidget* makeControlsPage(Context& c);
 QWidget* makeNetworkPage(Context& c);

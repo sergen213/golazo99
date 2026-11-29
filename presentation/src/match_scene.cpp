@@ -8,6 +8,7 @@
 #include "f99/log.hpp"
 #include "f99/presentation/kits.hpp"
 #include "f99/presentation/model.hpp"
+#include "f99/presentation/model_pack.hpp"
 #include "f99/presentation/upscale.hpp"
 #include "f99/sim/ball.hpp"
 #include "f99/sim/fixed.hpp"
@@ -194,6 +195,11 @@ struct MatchScene::Impl {
     std::array<Kit, 2> teamKits{};
     std::array<Kit, 2> gkKits{};
     Kit refKit;
+    // Replacement referee model (setup.refereeModel, docs/MODELS.md): parts, texture and lit look per material.
+    // Empty = the FIFA 99 referee.
+    std::vector<std::pair<std::uint32_t, MeshId>> refModelParts;
+    std::vector<TextureId> refModelTex;
+    std::vector<Material> refModelLook;
     std::array<std::map<std::string, std::map<std::string, TextureId>>, 2> playerTex; // [sharp] key -> tag -> texture
     std::unordered_map<std::uint64_t, TextureId> sharpTex; // texturesFor(sharp): page content (FNV-1a) -> its 4x texture
     // texturesFor() result per draw slot with the key inputs it was looked up with (no per-frame key string).
@@ -376,6 +382,7 @@ struct MatchScene::Impl {
     void loadProps();
     void buildLines();
     void loadPlayers();
+    void loadRefereeModel();
     void loadHud();
     std::uint32_t brightnessColour(glm::vec2 xz) const;
     int brightness(glm::vec2 xz) const;
@@ -1113,6 +1120,76 @@ void MatchScene::Impl::loadPlayers() {
     const auto stand = std::ranges::find_if(simClips, [](const sim::AnimClip& c) { return lower(c.name) == "fstnda1"; });
     if (stand == simClips.end()) throw std::runtime_error("MOAI.VIV has no clip FSTNDA1");
     roundPose = exePalette(toExePose(clipPose(basePoseScratch, *stand, 0, false, 0, 0x10000)));
+    if (!setup.refereeModel.empty()) loadRefereeModel();
+}
+
+// Replacement referee model (docs/MODELS.md): skipped with a warning when the pack is missing or does not load.
+void MatchScene::Impl::loadRefereeModel() {
+    const auto info = findModelPack(setup.refereeModel);
+    if (!info) {
+        log::warn("referee model {}: no such model pack, using the FIFA 99 referee", setup.refereeModel);
+        return;
+    }
+    ModelPack ref;
+    try {
+        ref = ModelPack::load(info->dir, roundPose);
+    } catch (const std::exception& e) {
+        log::error("referee model {}: {}; using the FIFA 99 referee", info->id, e.what());
+        return;
+    }
+    // Variant (kit): the one furthest in colour from both jerseys; without colours the first.
+    std::size_t kit = 0;
+    float best = -1;
+    for (std::size_t k = 0; k < ref.variants.size(); ++k) {
+        if (!ref.variants[k].colour) continue;
+        float d = 1e9f;
+        for (const Kit& t : teamKits) {
+            const auto c = kits->rampColour(t.col[2], 8);
+            d = std::min(d, glm::length(glm::vec3(c[0], c[1], c[2]) - *ref.variants[k].colour));
+        }
+        if (d > best) best = d, kit = k;
+    }
+    for (const std::string& tag : ref.model.textures) {
+        const render::Image* img = ref.image(tag, kit);
+        refModelTex.push_back(img ? texture(*img, render::Wrap::Repeat, std::format("model:{}:{}:{}", info->id, kit, tag)) : white);
+        Material look; // as the FIFA 99 players: skin with its sheen, boot leather, satin polyester kit
+        if (ref.skin.contains(tag)) look.roughness = 0.55f, look.specular = 0.028f;
+        else if (ref.leather.contains(tag)) look.roughness = 0.45f, look.specular = 0.05f;
+        else look.roughness = 0.65f;
+        refModelLook.push_back(look);
+    }
+    // Original presentation: each vertex takes the 1998 .lm prelight (4 headings) of the nearest top-LOD player vertex
+    // facing the same way, both in the stance.
+    struct Lit {
+        glm::vec3 p, n;
+        std::array<std::uint32_t, 4> light;
+    };
+    std::vector<Lit> donors;
+    auto stanceOf = [&](const render::SkinVertex& s) {
+        Lit l{};
+        for (int i = 0; i < 3; ++i) {
+            const glm::mat4& m = roundPose[(s.joints >> (8 * i)) & 0xFF];
+            l.p += s.weight[i] * glm::vec3(m * glm::vec4(s.pos[std::size_t(i)], 1));
+            l.n += s.weight[i] * (glm::mat3(m) * s.normal[std::size_t(i)]);
+        }
+        l.n = glm::normalize(l.n);
+        l.light = s.light;
+        return l;
+    };
+    const std::vector<std::size_t>& shiNodes = partsFor(3, 2, false); // torso, hair, closed hands
+    for (const ModelPart& part : buildSkinnedParts(lods[3].model, lods[3].rig, [&](std::size_t n) { return std::ranges::find(shiNodes, n) != shiNodes.end(); }, {}, lodLight(3, 0)))
+        for (const render::SkinVertex& s : part.mesh.skin) donors.push_back(stanceOf(s));
+    for (ModelPart& part : ref.model.parts) {
+        for (render::SkinVertex& s : part.mesh.skin) {
+            const Lit me = stanceOf(s);
+            float bestCost = 1e30f;
+            for (const Lit& d : donors)
+                if (const float cost = glm::dot(d.p - me.p, d.p - me.p) * (glm::dot(d.n, me.n) > 0.3f ? 1.0f : 16.0f); cost < bestCost)
+                    bestCost = cost, s.light = d.light;
+        }
+        refModelParts.emplace_back(part.material, r.createMesh(part.mesh, std::format("model:{}:{}", info->id, refModelParts.size())));
+    }
+    log::info("referee model {}: {} meshes{}", info->id, refModelParts.size(), ref.variants.empty() ? "" : ", variant " + ref.variants[kit].name);
 }
 
 void MatchScene::Impl::loadHud() {
@@ -1312,12 +1389,8 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
     const Dress dress = dressOf(p, slot);
     const bool gk = dress.kind == KitKind::Goalkeeper;
     const Look& look = dress.look;
-    const std::array<int, 10> texKey{int(dress.kind), dress.team,     dress.kit->file, dress.kit->col[2],  dress.kit->col[5],
-                                     look.skin,       look.hairColour, look.hairStyle,  look.facialHair * 16 + look.face, look.number};
     const bool round = litFrame && lod == 3; // the close-up body and its magnified pages
-    auto& cached = slotTex[round][std::size_t(slot)];
-    if (!cached.second || cached.first != texKey) cached = {texKey, &texturesFor(dress.kind, dress.team, *dress.kit, look, round)};
-    const auto& tex = *cached.second;
+    const bool replaced = !refModelParts.empty() && dress.kind == KitKind::Referee; // docs/MODELS.md
 
     PlayerLod& L3 = lods[std::size_t(lod)];
     // .lm blend by heading (0x411918): two of the four light directions weighted by the sine table
@@ -1332,27 +1405,35 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
     blend[3 - ((q + 1) & 3)] += wSin;
     // Model_setTint 0x40E04C (0x411940..0x411983): RPARMS colour lerp at +0 by the pitch brightness under the player.
     const std::uint32_t tint = argbToRgba(rp.lerp(0x00, brightness(glm::vec2(p.pos.x, p.pos.z))));
-    auto draw = [&](std::uint32_t mat, MeshId mesh) {
-        const PcmdMaterial& pm = L3.model.materials[mat];
-        auto it = tex.find(trimTag(pm.texture));
-        TextureId t = pm.type == 0 ? dark : it != tex.end() ? it->second : white;
+    auto draw = [&](TextureId t, const Material& look, MeshId mesh) {
         Material m{t};
         m.alphaCutoff = kAlphaTest;
-        if (litFrame) {
-            const Material& look = playerLook[std::size_t(lod)][mat];
-            m.roughness = look.roughness, m.specular = look.specular, m.emissive = look.emissive, m.lit = look.lit;
-        }
+        if (litFrame) m.roughness = look.roughness, m.specular = look.specular, m.emissive = look.emissive, m.lit = look.lit;
         render::DrawItem d{.mesh = mesh, .material = m, .model = model, .prevModel = prevModel, .jointOffset = jointBase};
         // The .lm prelight is the 1998 lighting, baked for four headings: lit frames light the bare texture.
         if (!litFrame) d.lightBlend = blend, d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
         d.shadow = shadowCount ? render::DrawItem::kCastShadow : 0;
         draws.push_back(d);
     };
-    if (round)
-        for (auto [mat, mesh] : roundBody(look.skin, hairGroup(look.hairStyle), gk)) draw(mat, mesh);
-    else
-        for (std::size_t n : partsFor(lod, hairGroup(look.hairStyle), gk))
-            for (auto [mat, mesh] : lodNode(lod, look.skin, n)) draw(mat, mesh);
+    if (replaced)
+        for (auto [mat, mesh] : refModelParts) draw(refModelTex[mat], refModelLook[mat], mesh);
+    else {
+        const std::array<int, 10> texKey{int(dress.kind), dress.team,     dress.kit->file, dress.kit->col[2],  dress.kit->col[5],
+                                         look.skin,       look.hairColour, look.hairStyle,  look.facialHair * 16 + look.face, look.number};
+        auto& cached = slotTex[round][std::size_t(slot)];
+        if (!cached.second || cached.first != texKey) cached = {texKey, &texturesFor(dress.kind, dress.team, *dress.kit, look, round)};
+        const auto& tex = *cached.second;
+        auto pcmd = [&](std::uint32_t mat, MeshId mesh) {
+            const PcmdMaterial& pm = L3.model.materials[mat];
+            auto it = tex.find(trimTag(pm.texture));
+            draw(pm.type == 0 ? dark : it != tex.end() ? it->second : white, playerLook[std::size_t(lod)][mat], mesh);
+        };
+        if (round)
+            for (auto [mat, mesh] : roundBody(look.skin, hairGroup(look.hairStyle), gk)) pcmd(mat, mesh);
+        else
+            for (std::size_t n : partsFor(lod, hairGroup(look.hairStyle), gk))
+                for (auto [mat, mesh] : lodNode(lod, look.skin, n)) pcmd(mat, mesh);
+    }
     // Referee card (0x411824 -> 0x417C14 -> 0x41858C): when the clip's hand shape is 4 (render +0x304 bits
     // 3..5, else bits 6..8) a flat quad x 0..30, y 10..50 moved by (98, 0, 8) (left) or (98, 0, -8) (right,
     // models 0x57C46C / 0x57C4B0 built by 0x417A40) rides the LLowArm / RLowArm matrix; colour 0xFFC80000

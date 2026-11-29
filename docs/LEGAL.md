@@ -18,8 +18,12 @@
 * The CD executable is protected (Petite-packed + CD check). This project does **not** unpack or
   circumvent that protection. Static analysis uses an already-unpacked installed executable supplied
   by the user; the native engine never needs or reads any executable at run time.
-* Releases ship the engine, the launcher and their libraries only (`packaging/linux/deploy.sh` refuses
-  to package original files); users point them at their own game files.
+* Releases ship the engine, the launcher and their libraries; users point them at their own FIFA 99 game
+  files (`packaging/linux/deploy.sh` refuses to package FIFA 99 files). One exception, by the maintainer's
+  decision: the release packages carry eleven unchanged files of **FIFA 2001** (© 2000 Electronic Arts) for the
+  FIFA 2001 referee model pack (`share/fifa99-native/models/fifa2001-referee/`, docs/MODELS.md). They are built
+  locally with `tools/models/fifa2001-referee.py` and are never committed to this repository. Models users import
+  stay on their machine.
 
 ## Licences of the release packages
 
@@ -27,7 +31,7 @@
   **GNU General Public License, version 3 or later** (`SPDX-License-Identifier: GPL-3.0-or-later`; full
   text in `LICENSE`, installed to `usr/share/licenses/fifa99-native/LICENSE`). The original FIFA 99
   game assets and executable are © Electronic Arts, are not covered by this licence and are never
-  distributed by the project.
+  distributed by the project; neither are the bundled FIFA 2001 referee files (see above).
 * The AppImage and the portable archive bundle third-party libraries, listed with their licence texts
   in `usr/share/licenses/fifa99-native/third-party/` (SDL3 zlib, OpenAL Soft LGPL-2.1+, libarchive
   BSD-2, OpenSSL Apache-2.0, Qt 6 LGPL-3.0, FFmpeg). All are compatible with GPL-3.0-or-later; the

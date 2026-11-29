@@ -12,7 +12,7 @@ find_package(Vulkan REQUIRED) # headers only: the loader is dlopen()ed at run ti
 
 # Pages live in a library so tests/test_launcher_ui.cpp can drive them offscreen.
 add_library(f99_launcher_ui STATIC src/common.cpp src/mainwindow.cpp src/pages.cpp src/controls.cpp src/updates.cpp
-  src/install.cpp)
+  src/install.cpp src/models.cpp)
 target_include_directories(f99_launcher_ui PUBLIC src)
 add_executable(fifa99-launcher src/main.cpp)
 add_executable(golazo99-setup src/setup.cpp)
@@ -34,6 +34,6 @@ target_compile_definitions(f99_launcher_ui PUBLIC F99_VERSION="${PROJECT_VERSION
 find_package(PkgConfig REQUIRED)
 pkg_check_modules(F99_SETUP_LIBARCHIVE REQUIRED IMPORTED_TARGET libarchive) # release archives (install.cpp)
 target_link_libraries(f99_launcher_ui PRIVATE PkgConfig::F99_SETUP_LIBARCHIVE)
-target_link_libraries(f99_launcher_ui PUBLIC f99_config f99_assets f99_platform f99_gameplay Qt6::Widgets Qt6::Concurrent
+target_link_libraries(f99_launcher_ui PUBLIC f99_config f99_assets f99_platform f99_gameplay f99_presentation Qt6::Widgets Qt6::Concurrent
   Qt6::Network
   OpenAL::OpenAL Vulkan::Headers ${CMAKE_DL_LIBS})

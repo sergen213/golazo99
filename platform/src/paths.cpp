@@ -60,4 +60,14 @@ std::filesystem::path selfExe() {
 #endif
 }
 
+std::filesystem::path bundledDir(std::string_view name) {
+    std::error_code ec;
+    if (auto exe = selfExe(); !exe.empty())
+        if (auto d = exe.parent_path().parent_path() / "share/fifa99-native" / name; std::filesystem::is_directory(d, ec)) return d;
+#ifdef F99_SOURCE_DIR
+    if (auto d = std::filesystem::path(F99_SOURCE_DIR) / "assets" / name; std::filesystem::is_directory(d, ec)) return d;
+#endif
+    return {};
+}
+
 } // namespace f99::platform

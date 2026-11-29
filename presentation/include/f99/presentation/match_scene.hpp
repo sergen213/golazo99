@@ -22,6 +22,7 @@ struct MatchSetup {
     Pitch pitch = Pitch::C;
     std::uint8_t pitchSize = 2;
     std::array<int, 2> teamIndex{110, 69}; // FCDB team table indices: Manchester Utd v AC Milan
+    std::string refereeModel; // model pack id for the referee and linesmen ([graphics] referee_model, docs/MODELS.md); empty = FIFA 99
 };
 
 class MatchScene {

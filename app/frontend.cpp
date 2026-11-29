@@ -215,6 +215,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 o.indicators = ob[gameplay::opt::Indicators] != 0;
                 o.enhanced = renderer->settings().mode == render::PresentMode::Enhanced;
                 o.joltBall = run.joltBall;
+                o.refereeModel = run.refereeModel;
                 const gameplay::MatchResult r = runMatchOffscreen(*renderer, *m, o);
                 gameplay::ingestResult(scene.game(), *m, r);
                 scene.fe().matchFinished(true);
@@ -330,6 +331,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             mo.indicators = ob[gameplay::opt::Indicators] != 0;
             mo.enhanced = renderer->settings().mode == render::PresentMode::Enhanced;
             mo.joltBall = run.joltBall; // playMatch keeps the exe's physics in network games
+            mo.refereeModel = run.refereeModel;
             if (feAudio) feAudio->attach(nullptr), mixer.reset(); // the match opens its own Mixer
             net::Session* ns = scene.fe().netGame && scene.fe().netGame->session && scene.fe().netGame->session->state() == net::State::Running
                                    ? scene.fe().netGame->session.get() : nullptr;

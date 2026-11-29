@@ -21,4 +21,17 @@ std::vector<std::uint8_t> encodePng(std::uint32_t w, std::uint32_t h, std::span<
     return out;
 }
 
+PngImage decodePng(std::span<const std::uint8_t> png) {
+    png_image img{};
+    img.version = PNG_IMAGE_VERSION;
+    if (!png_image_begin_read_from_memory(&img, png.data(), png.size())) throw std::runtime_error(std::string("decodePng: ") + img.message);
+    img.format = PNG_FORMAT_RGBA;
+    PngImage out{img.width, img.height, std::vector<std::uint8_t>(PNG_IMAGE_SIZE(img))};
+    if (!png_image_finish_read(&img, nullptr, out.rgba.data(), 0, nullptr)) {
+        png_image_free(&img);
+        throw std::runtime_error(std::string("decodePng: ") + img.message);
+    }
+    return out;
+}
+
 } // namespace f99::formats

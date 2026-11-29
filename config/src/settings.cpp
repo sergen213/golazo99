@@ -370,6 +370,8 @@ struct Parser {
                 setBool(sec, k, v, g.hudAnchor);
             else if (k == "ui_upscale")
                 setBool(sec, k, v, g.uiUpscale);
+            else if (k == "referee_model")
+                g.refereeModel = v.empty() ? "fifa99" : v;
             else if (k == "upscaler")
                 setEnum(sec, k, v, kUpscaler, g.upscaler);
             else if (k == "ao")
@@ -564,6 +566,7 @@ std::string serialize(const Settings& s) {
     kv("hud_scale", g.hudScale);
     kv("hud_anchor", g.hudAnchor);
     kv("ui_upscale", g.uiUpscale);
+    kv("referee_model", g.refereeModel);
     kv("upscaler", name(g.upscaler));
     kv("sharpness", g.sharpness);
     kv("ao", name(g.ao));

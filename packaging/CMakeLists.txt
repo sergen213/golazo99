@@ -16,6 +16,10 @@ if(NOT WIN32) # freedesktop integration; Windows shortcuts come from golazo99-se
 endif()
 # Default lighting rigs (docs/LIGHTING.md), found next to bin/ as ../share/fifa99-native/lighting.
 install(DIRECTORY ${PROJECT_SOURCE_DIR}/assets/lighting/ DESTINATION ${CMAKE_INSTALL_DATADIR}/fifa99-native/lighting FILES_MATCHING PATTERN "*.ini")
+# Model packs (docs/MODELS.md), e.g. the FIFA 2001 referee built locally by tools/models/fifa2001-referee.py; never committed.
+if(EXISTS ${PROJECT_SOURCE_DIR}/assets/models)
+  install(DIRECTORY ${PROJECT_SOURCE_DIR}/assets/models/ DESTINATION ${CMAKE_INSTALL_DATADIR}/fifa99-native/models)
+endif()
 install(FILES ${PROJECT_SOURCE_DIR}/docs/LEGAL.md ${PROJECT_SOURCE_DIR}/docs/INSTALL.md
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native)
 if(EXISTS ${PROJECT_SOURCE_DIR}/LICENSE)

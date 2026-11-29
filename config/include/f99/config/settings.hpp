@@ -72,6 +72,7 @@ struct GraphicsSettings {
     std::string device;     // Vulkan device name or pipelineCacheUUID hex; empty = automatic
     bool validation = false;
     std::uint32_t fpsLimit = 0; // frame limiter, 0 = off
+    std::string refereeModel = "fifa99"; // [graphics] referee_model: "fifa99" or a model pack id (docs/MODELS.md; both presentations)
     // enhanced presentation
     std::uint32_t anisotropy = 16;         // 2..16 (filter = anisotropic)
     float renderScale = 1.0f;              // 0.5..2.0; > 1 = supersampling (SSAA)

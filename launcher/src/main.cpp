@@ -4,6 +4,7 @@
 //   fifa99-launcher --self-test          headless check of settings round trip + game detection (CI)
 //   fifa99-launcher --screenshot-pages DIR   renders every page to DIR/NN-name.png (use QT_QPA_PLATFORM=offscreen)
 //   fifa99-launcher --validate [PATH]    headless Validate of the game files (exit 0 = playable)
+//   fifa99-launcher --import-model FILE  imports a rigged .glb/.gltf as a model pack (docs/MODELS.md), prints its id
 #include "common.hpp"
 #include "mainwindow.hpp"
 
@@ -139,13 +140,25 @@ int main(int argc, char** argv) {
         if (a == "--self-test") return selfTest();
         if (a == "--validate") return validateCli(i + 1 < argc && argv[i + 1][0] != '-' ? argv[i + 1] : "");
         if (a == "--version") return std::println("fifa99-launcher {}", F99_VERSION), 0;
+        if (a == "--import-model" && i + 1 < argc) {
+            QCoreApplication core(argc, argv); // image format plugins
+            QString note;
+            try {
+                std::println("{}", launcher::importModel(argv[i + 1], note));
+            } catch (const std::exception& e) {
+                std::println(stderr, "import failed: {}", e.what());
+                return 1;
+            }
+            if (!note.isEmpty()) std::println(stderr, "{}", note.toStdString());
+            return note.isEmpty() ? 0 : 2;
+        }
         if (a == "--page" && i + 1 < argc)
             page = argv[++i];
         else if (a == "--screenshot-pages" && i + 1 < argc)
             shots = argv[++i];
         else if (a == "-h" || a == "--help") {
             std::println("usage: fifa99-launcher [--page NAME] [--self-test] [--validate [GAME-DIR|ISO]] "
-                         "[--screenshot-pages DIR] [--version]");
+                         "[--import-model FILE] [--screenshot-pages DIR] [--version]");
             return 0;
         }
     }

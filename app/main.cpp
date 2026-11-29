@@ -34,6 +34,7 @@ constexpr const char* kUsage =
     "usage: fifa99 [--scene frontend|match|match-demo|pitch|ui (default frontend: the game)] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
     "              [--home N --away N --seed N --half 0..6 --tie-break N --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
     "              [--ball-physics jolt|original (enhanced presentation only; network games always original)]\n"
+    "              [--referee fifa99|PACK (referee model: FIFA 99's or a model pack id, docs/MODELS.md)]\n"
     "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
     "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa] [--msaa 1|2|4|8] [--render-scale F] [--aa off|fxaa]\n"
     "              [--filter nearest|bilinear|trilinear|aniso] [--anisotropy N] [--shadows on|off] [--shadow-res N]\n"
@@ -96,6 +97,7 @@ int run(int argc, char** argv) {
     cfg.validation = cfg.validation || gs.validation;
     if (const char* g = std::getenv("F99_GAME_DIR"); g && *g) gameDir = g;
     matchRun.joltBall = loaded.settings.game.ballPhysics == config::BallPhysics::Jolt;
+    matchRun.refereeModel = match.refereeModel = gs.refereeModel == "fifa99" ? std::string() : gs.refereeModel;
 
     for (int i = 1; i < argc; ++i) {
         std::string_view a = argv[i];
@@ -139,6 +141,9 @@ int run(int argc, char** argv) {
             const auto v = next();
             if (v != "jolt" && v != "original") throw std::invalid_argument("--ball-physics jolt|original");
             matchRun.joltBall = v == "jolt";
+        } else if (a == "--referee") {
+            const auto v = next();
+            matchRun.refereeModel = match.refereeModel = v == "fifa99" ? std::string() : v;
         }
         else if (a == "--net-host") matchRun.netHost = true;
         else if (a == "--net-join") matchRun.netJoin = next(), feJoin.push_back(matchRun.netJoin);
@@ -229,7 +234,7 @@ int run(int argc, char** argv) {
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
     if (scene == "frontend")
         return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen, matchOffscreen ? matchRun.offscreen.maxTicks : -1,
-                                 matchRun.netPort, feJoin, matchRun.perfReport, frames, matchRun.joltBall, netPortGiven},
+                                 matchRun.netPort, feJoin, matchRun.perfReport, frames, matchRun.joltBall, netPortGiven, matchRun.refereeModel},
                                 cfg, settings);
     if (scene == "match") {
         matchRun.gameDir = gameDir;

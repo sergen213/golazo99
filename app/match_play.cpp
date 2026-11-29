@@ -403,7 +403,8 @@ MatchPlay::~MatchPlay() = default;
 void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers, bool indicators) {
     renderer_ = &r;
     gameData_ = std::make_unique<pr::GameData>(gameDir_);
-    const pr::MatchSetup ps = presentationSetup(setup_);
+    pr::MatchSetup ps = presentationSetup(setup_);
+    ps.refereeModel = refereeModel;
     scene_ = std::make_unique<pr::MatchScene>(r, *gameData_, ps);
     clips_ = makeClipMap(data_->anim, *scene_);
     base_ = {};
@@ -428,7 +429,8 @@ void MatchPlay::setSurface(int column) {
     setup_.options.surfaceColumn = world().opt.surfaceColumn = column;
     sim::Ball_setSurface(world(), column); // restitution, roll, flight set (as Ball_init does at kick-off)
     if (!scene_) return;
-    const pr::MatchSetup ps = presentationSetup(setup_);
+    pr::MatchSetup ps = presentationSetup(setup_);
+    ps.refereeModel = refereeModel;
     scene_.reset(); // its textures and meshes go before the replacement loads
     scene_ = std::make_unique<pr::MatchScene>(*renderer_, *gameData_, ps);
     clips_ = makeClipMap(data_->anim, *scene_);
@@ -1254,6 +1256,7 @@ static bool playHighlightReel(render::Renderer& r, platform::Window& window, con
     }
     MatchPlay match(gameDir, setup, {});
     match.setReplayEnabled(true);
+    match.refereeModel = opt.refereeModel;
     match.attachRenderer(r, opt.camera, opt.radar, opt.numbers, opt.indicators);
     if (!match.playHighlight(*f)) return false;
     TickClock clock;
@@ -1326,6 +1329,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         match = std::make_unique<MatchPlay>(gameDir, setup, humans, opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
         match->setSurface(surface); // before attachRenderer: the scene is built with it
         match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
+        match->refereeModel = opt.refereeModel;
         match->attachRenderer(r, opt.camera, opt.radar, opt.numbers, opt.indicators);
         if (opt.audio) {
             try {
@@ -1623,6 +1627,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
         if (!f) throw std::runtime_error("highlight slot " + std::to_string(setup.highlightSlot) + " not loadable");
         MatchPlay hm(o.gameDir, setup, {});
         hm.setReplayEnabled(true);
+        hm.refereeModel = o.refereeModel;
         hm.attachRenderer(r, o.camera, o.radar, o.numbers, o.indicators);
         if (!hm.playHighlight(*f)) throw std::runtime_error("highlight slot " + std::to_string(setup.highlightSlot) + " cannot be played");
         std::vector<long> hs = o.shotTicks;
@@ -1642,6 +1647,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
     }
     MatchPlay match(o.gameDir, setup, humans);
     match.setReplayEnabled(true);
+    match.refereeModel = o.refereeModel;
     match.attachRenderer(r, o.camera, o.radar, o.numbers, o.indicators);
     match.viewAspect = float(o.width) / float(std::max(1, int(o.height)));
     if (!o.audioWav.empty()) match.attachAudio(nullptr); // samples for the offline render only
@@ -1824,6 +1830,7 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     mo.audio = run.audio;
     mo.maxTicks = run.offscreen.maxTicks;
     mo.net = &s;
+    mo.refereeModel = run.refereeModel; // presentation only: each machine draws its own choice
     std::optional<perf::Report> rep;
     if (!run.perfReport.empty()) rep.emplace(std::format("network windowed machine {} {}x{}", s.machine(), run.offscreen.width, run.offscreen.height));
     mo.perf = rep ? &*rep : nullptr;
@@ -1883,6 +1890,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
         o.camera = run.camera;
         o.enhanced = settings.mode == render::PresentMode::Enhanced;
         o.joltBall = run.joltBall;
+        o.refereeModel = run.refereeModel;
         o.radar = g.options[gameplay::opt::Radar] != 0, o.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
         o.indicators = g.options[gameplay::opt::Indicators] != 0;
         o.perf = report ? &*report : nullptr;
@@ -1907,6 +1915,7 @@ int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const rend
     mo.camera = run.camera;
     mo.enhanced = settings.mode == render::PresentMode::Enhanced;
     mo.joltBall = run.joltBall;
+    mo.refereeModel = run.refereeModel;
     mo.radar = g.options[gameplay::opt::Radar] != 0, mo.numbers = g.options[gameplay::opt::PlayerNumbers] != 0;
     mo.indicators = g.options[gameplay::opt::Indicators] != 0;
     mo.audio = run.audio;

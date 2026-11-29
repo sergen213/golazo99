@@ -7,6 +7,8 @@
 #include "mainwindow.hpp"
 
 #include "f99/gameplay/options.hpp"
+#include "f99/presentation/model_pack.hpp"
+#include "rigged_fixture.hpp"
 
 #include <archive.h>
 #include <archive_entry.h>
@@ -295,11 +297,31 @@ int main(int argc, char** argv) {
         if (cb->itemText(0).startsWith("Jolt")) cb->setCurrentIndex(1); // ball physics -> original
     }
     shot("graphics");
+    // --- Models: FIFA 99's referee, the shipped packs and an imported glTF model, which becomes the choice.
+    w.showPage(2);
+    {
+        auto* models = page(2)->findChild<QListWidget*>();
+        CHECK(models && models->count() == 1 + int(f99::presentation::modelPacks("referee").size()));
+        const int before = models->count();
+        f99::test::writeRiggedFixture(tmp / "Stick Ref.gltf");
+        onModal([&](QWidget* m) {
+            auto* fd = qobject_cast<QFileDialog*>(m);
+            CHECK(fd);
+            chooseInDialog(fd, tmp / "Stick Ref.gltf");
+        });
+        button(page(2), "Import model...")->click();
+        CHECK(waitFor([&] { return models->count() == before + 1; }, 5000));
+        CHECK(models->currentItem()->text() == "Stick Ref  (imported)");
+        const fs::path pack = tmp / "data/fifa99-native/models/stick-ref";
+        CHECK(fs::exists(pack / "model.gltf") && fs::exists(pack / "mat0.png"));
+        CHECK(slurp(pack / "model.ini").find("LLowArm = mixamorig:LeftForeArm") != std::string::npos);
+    }
+    shot("models");
 
     std::fprintf(stderr, "stage 3\n");
     // --- Controls: Bind (replace), Add input (append) with live key events, reset, gamepad view.
-    w.showPage(3);
-    auto* table = page(3)->findChild<QTableWidget*>();
+    w.showPage(4);
+    auto* table = page(4)->findChild<QTableWidget*>();
     auto pressKey = [](int qtKey, quint32 nativeScanCode, const QString& text) {
         onModal([=](QWidget* m) {
             QKeyEvent e(QEvent::KeyPress, qtKey, Qt::NoModifier, nativeScanCode, 0, 0, text);
@@ -313,21 +335,21 @@ int main(int argc, char** argv) {
     constexpr quint32 kF = 33 + 8, kRightCtrl = 97 + 8; // XKB keycodes: evdev code + 8
 #endif
     pressKey(Qt::Key_F, kF, "f");
-    button(page(3), "Bind…")->click();
+    button(page(4), "Bind…")->click();
     CHECK(table->item(int(config::Action::Pass), 1)->text() == "F");
     table->selectRow(int(config::Action::Pass));
     pressKey(Qt::Key_Control, kRightCtrl, ""); // right Ctrl via its native scan code
-    button(page(3), "Add input…")->click();
+    button(page(4), "Add input…")->click();
     CHECK(table->item(int(config::Action::Pass), 1)->text() == "F, Right Ctrl");
     table->selectRow(int(config::Action::Pause));
     pressKey(Qt::Key_Escape, 0, ""); // no scan code: falls back to the key symbol
-    button(page(3), "Bind…")->click();
+    button(page(4), "Bind…")->click();
     CHECK(table->item(int(config::Action::Pause), 1)->text() == "Escape");
     table->selectRow(int(config::Action::TacticPress));
-    button(page(3), "Clear")->click();
+    button(page(4), "Clear")->click();
     CHECK(table->item(int(config::Action::TacticPress), 1)->text() == "—");
     shot("controls");
-    auto* device = page(3)->findChild<QComboBox*>();
+    auto* device = page(4)->findChild<QComboBox*>();
     device->setCurrentIndex(device->findData("gamepad"));
     CHECK(table->item(int(config::Action::Pass), 1)->text() == "a");
     CHECK(table->item(int(config::Action::Skill2), 1)->text() == "righttrigger");
@@ -335,11 +357,11 @@ int main(int argc, char** argv) {
 
     std::fprintf(stderr, "stage 4\n");
     // --- Network: Play always runs the front end; "Start network match" builds the --net-* command line.
-    w.showPage(4);
+    w.showPage(5);
     CHECK((launcher::gameArguments(config::Settings{}) == std::vector<std::string>{"--scene", "frontend"}));
-    auto* netMode = page(4)->findChild<QComboBox*>();
+    auto* netMode = page(5)->findChild<QComboBox*>();
     netMode->setCurrentIndex(netMode->findData("host"));
-    page(4)->findChildren<QSpinBox*>().at(1)->setValue(3); // port, machines, [home, away without game data]
+    page(5)->findChildren<QSpinBox*>().at(1)->setValue(3); // port, machines, [home, away without game data]
     shot("network");
 
     // --- Saves: import originals (options converted, user files copied, others ignored), back up.
@@ -363,19 +385,19 @@ int main(int argc, char** argv) {
     }
     auto before = fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV");
     auto dataDir = paths.saves.parent_path();
-    w.showPage(5);
+    w.showPage(6);
     onModal([&](QWidget* m) {
         auto* fd = qobject_cast<QFileDialog*>(m);
         CHECK(fd);
         chooseInDialog(fd, tmp / "orig");
     });
-    button(page(5), "Import original saves…")->click();
+    button(page(6), "Import original saves…")->click();
     CHECK(slurp(dataDir / "options.sav") == slurp(tmp / "orig/USER/OPTIONS.SAV"));
     CHECK(slurp(dataDir / "user/replay03.sav") == "highlight" && slurp(dataDir / "user/custom.db") == "custom");
     CHECK(slurp(dataDir / "user/mltset.dat") == "multi" && !fs::exists(dataDir / "user/notes.txt"));
     CHECK(fs::last_write_time(tmp / "orig/USER/OPTIONS.SAV") == before);
-    CHECK(page(5)->findChild<QTreeWidget*>()->topLevelItemCount() == 4);
-    button(page(5), "Back up now")->click();
+    CHECK(page(6)->findChild<QTreeWidget*>()->topLevelItemCount() == 4);
+    button(page(6), "Back up now")->click();
     auto backups = dataDir / "save-backups";
     CHECK(fs::is_directory(backups) && std::distance(fs::directory_iterator(backups), fs::directory_iterator{}) == 1);
     CHECK(slurp(fs::directory_iterator(backups)->path() / "user/replay03.sav") == "highlight");
@@ -388,6 +410,7 @@ int main(int argc, char** argv) {
     CHECK(saved.warnings.empty());
     auto& s = saved.settings;
     CHECK(s.graphics.presentation == config::Presentation::Enhanced);
+    CHECK(s.graphics.refereeModel == "stick-ref");
     CHECK(s.game.ballPhysics == config::BallPhysics::Original);
     CHECK((s.bindings("keyboard")->actions[size_t(config::Action::Pass)] == config::Binding{"F", "Right Ctrl"}));
     CHECK(s.bindings("keyboard")->actions[size_t(config::Action::TacticPress)].empty());
@@ -400,7 +423,7 @@ int main(int argc, char** argv) {
         // A saved host role never hijacks Play.
         CHECK((launcher::gameArguments(s) == std::vector<std::string>{"--scene", "frontend"}));
     }
-    CHECK(button(page(4), "Start network match"));
+    CHECK(button(page(5), "Start network match"));
 
     std::fprintf(stderr, "stage 6\n");
     // --- Logs and Troubleshooting.
@@ -408,13 +431,13 @@ int main(int argc, char** argv) {
     {
         std::ofstream(paths.logs / "fifa99-20261031-000000.log") << "log body line\n";
     }
-    w.showPage(6);
-    button(page(6), "Refresh")->click();
-    CHECK(page(6)->findChild<QPlainTextEdit*>()->toPlainText().contains("log body line"));
-    shot("logs");
     w.showPage(7);
     button(page(7), "Refresh")->click();
-    auto diag = page(7)->findChild<QPlainTextEdit*>()->toPlainText();
+    CHECK(page(7)->findChild<QPlainTextEdit*>()->toPlainText().contains("log body line"));
+    shot("logs");
+    w.showPage(8);
+    button(page(8), "Refresh")->click();
+    auto diag = page(8)->findChild<QPlainTextEdit*>()->toPlainText();
     CHECK(diag.contains("Vulkan loader") && diag.contains("SDL 3.") &&
           diag.contains("Missing features (last validation)"));
     shot("troubleshooting");
@@ -454,10 +477,10 @@ int main(int argc, char** argv) {
     // --- Updates: the startup check found v99.0.0; updating swaps the AppImage and restarts into it. Not installed,
     // the Windows launcher can only link to the release.
     std::fprintf(stderr, "stage updates\n");
-    w.showPage(8);
-    auto* update = button(page(8), "&Update and restart");
+    w.showPage(9);
+    auto* update = button(page(9), "&Update and restart");
     auto announcedOnPage = [&] {
-        for (auto* l : page(8)->findChildren<QLabel*>())
+        for (auto* l : page(9)->findChildren<QLabel*>())
             if (l->text().contains("v99.0.0 is available")) return true;
         return false;
     };
@@ -542,13 +565,13 @@ int main(int argc, char** argv) {
         launcher::MainWindow w2;
         window = &w2;
         w2.show();
-        w2.showPage(8);
-        auto* update2 = button(page(8), "&Update and restart");
+        w2.showPage(9);
+        auto* update2 = button(page(9), "&Update and restart");
         CHECK(waitFor([&] { return update2->isEnabled(); }, 10000));
         update2->click();
         bool restartedOk = waitFor([&] { return fs::exists(restarted2); }, 20000);
         if (!restartedOk)
-            for (auto* l : page(8)->findChildren<QLabel*>()) std::fprintf(stderr, "  %s\n", qPrintable(l->text()));
+            for (auto* l : page(9)->findChildren<QLabel*>()) std::fprintf(stderr, "  %s\n", qPrintable(l->text()));
         CHECK(restartedOk);
     }
     CHECK(launcher::install::currentVersion(inst) == "99.0.0");

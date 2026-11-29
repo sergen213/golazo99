@@ -99,6 +99,12 @@ The renderer is a preview of the decoded pose data. It is not the game's rendere
 textured in-game player is the match renderer's job (docs/MATCH_RENDERING.md), and
 `f99-model-export --anim` produces textured glTF.
 
+## Model packs
+
+`fifa99-launcher --import-model FILE` turns a rigged `.glb`/`.gltf` into a model pack in the user's models folder;
+`tools/models/fifa2001-referee.py <disc>` builds the FIFA 2001 referee pack that release packages ship. See
+[MODELS.md](MODELS.md).
+
 ## Tests
 
 The tests are in `tests/tools.cmake`.

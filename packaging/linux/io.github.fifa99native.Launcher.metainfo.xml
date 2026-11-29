@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.10.0" date="2026-11-28">
+      <description><p>Replaceable referee models: import any rigged glTF model, or use the bundled FIFA 2001 referee, from the launcher's new Models page with a 3D viewer.</p></description>
+    </release>
     <release version="0.9.2" date="2026-11-28">
       <description><p>Running Setup again once Golazo99 is installed opens the launcher instead of the install wizard; Uninstall is on the launcher's Updates page.</p></description>
     </release>

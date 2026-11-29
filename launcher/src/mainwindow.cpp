@@ -68,6 +68,7 @@ MainWindow::MainWindow() {
     const P pages[] = {
         {"Game files", "folder-open", makeGameFilesPage},
         {"Graphics", "video-display", makeGraphicsPage},
+        {"Models", "applications-graphics", makeModelsPage},
         {"Audio", "audio-volume-high", makeAudioPage},
         {"Controls", "input-gaming", makeControlsPage},
         {"Network", "network-wired", makeNetworkPage},

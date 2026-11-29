@@ -165,6 +165,7 @@ public:
     [[nodiscard]] bool scriptView() const { return scriptCam_.active() && !replaying(); }
     perf::Report* perf = nullptr; // per-frame profiling (--perf-report): sim / audio / snapshot / scene times
     bool menuOpen = false;        // an in-match menu is up (0x43D608): frame() hides the ground markers
+    std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     float viewAspect = 4.0f / 3.0f; // output width / height for the enhanced widescreen arrow cull (MatchScene::setViewAspect)
 
 private:
@@ -245,6 +246,7 @@ struct MatchPlayOptions {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
     bool joltBall = false; // [game] ball_physics = jolt: Jolt ball contacts (enhanced only, never in network games)
+    std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     bool audio = true;
     long maxTicks = 0; // > 0: stop after this many ticks (window smoke runs; returns the result so far)
@@ -278,6 +280,7 @@ struct MatchOffscreen {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
     bool joltBall = false; // [game] ball_physics = jolt (enhanced only)
+    std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     perf::Report* perf = nullptr; // --perf-report: render every tick (renderOffscreen) and profile it
 };
@@ -304,6 +307,7 @@ struct MatchSceneRun {
     std::string machineName = "Machine Name";
     std::string perfReport;      // non-empty: write the profile (Markdown, docs/PERFORMANCE.md) to this file
     bool joltBall = false;       // [game] ball_physics = jolt / --ball-physics (enhanced, non-network matches)
+    std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     int surface = -1;            // --weather: options surface column 0..4 ("chrsw"); -1 = options value
 };
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config);

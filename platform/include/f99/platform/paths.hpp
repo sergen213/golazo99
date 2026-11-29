@@ -21,4 +21,8 @@ UserDirs userDirs(std::string_view app = "fifa99");
 // The running executable (/proc/self/exe, GetModuleFileNameW); empty when unknown.
 std::filesystem::path selfExe();
 
+// Optional data shipped with the program: ../share/fifa99-native/<name> next to bin/, else assets/<name> in the source
+// tree (developer builds). Empty when neither exists.
+std::filesystem::path bundledDir(std::string_view name);
+
 } // namespace f99::platform

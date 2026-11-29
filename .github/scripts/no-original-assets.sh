@@ -4,7 +4,7 @@
 # history (needs a full clone: actions/checkout fetch-depth 0). Flags original file types and names,
 # images/audio/video outside packaging/icons, and any blob above 1 MiB.
 set -euo pipefail
-types='\.(big|fsh|viv|mad|asf|str|bnk|dbi|exe|dll|iso|ico|ffn|crd|mus|lay|vis|sch|wve|bin|sav|db|png|jpe?g|bmp|tga|wav|mp3|ogg|avi|zip|7z|rar)$'
+types='\.(big|fsh|rav|viv|mad|asf|str|bnk|dbi|exe|dll|iso|ico|ffn|crd|mus|lay|vis|sch|wve|bin|sav|db|png|jpe?g|bmp|tga|wav|mp3|ogg|avi|zip|7z|rar)$'
 # The project's own icon: hicolor PNG renders, and the same renders packed as the Windows executables' icon.
 allowed='^packaging/(icons/hicolor/[0-9x]+/apps/io\.github\.fifa99native\.Launcher\.png|windows/golazo99\.ico)$'
 bad=0

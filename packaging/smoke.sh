@@ -29,7 +29,7 @@ for lib in libSDL3 libopenal libarchive libavcodec; do # resolved inside the pac
     ldd "$P/usr/bin/fifa99" "$P/usr/bin/fifa99-launcher" | grep "$lib[^ ]* => $P/" >/dev/null || { echo "$lib not bundled" >&2; exit 1; }
 done
 if [ -n "$(find "$P" -name 'libvulkan.so*')" ]; then echo "Vulkan loader bundled" >&2; exit 1; fi
-if [ -n "$(find "$P" \( -iname '*.big' -o -iname '*.fsh' -o -iname '*.dbi' -o -iname 'fifa99.exe' \))" ]; then
+if [ -n "$(find "$P" -path '*/share/fifa99-native/models' -prune -o \( -iname '*.big' -o -iname '*.fsh' -o -iname '*.dbi' -o -iname 'fifa99.exe' \) -print)" ]; then
     echo "game data in the package" >&2; exit 1
 fi
 

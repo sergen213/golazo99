@@ -14,6 +14,8 @@ build*/
 *.exe
 *.DLL
 *.dll
+# Model packs from other games (tools/models/fifa2001-referee.py; shipped in release packages only, docs/MODELS.md)
+/assets/models/
 /ghidra/
 /dist/
 __pycache__/
