@@ -16,9 +16,11 @@ int pollingTrigger(const sim::World& w);
 // Highlight match block 0x5A3328 (0xAB8 bytes, 0x402FEC): per team (+t*0x530) players on the pitch +0
 // (0x65F048) and team list count +4 (0x65A618); pitch +0xA6C..+0xA84 (0x65F328, 0x65F324, 0x65F330,
 // 0x65F32C, 0x65F33C, 0x65F338, 0x65F358), score +0xA88/+0xA8C, period seconds +0xA90 (0x65F1C8), 11 at
-// +0xA94, loaded flag +0xA98 = 0. Left zero: the exe's copies of its team record (+8, 0xC4 bytes), player
-// records (+0xCC + i*0x44) and kit (+0x3B8, 0x178) and the stadium/light/weather words +0xA60..+0xA68,
-// whose exe layouts the port does not model.
+// +0xA94, loaded flag +0xA98 = 0. Player entries carry keeper, shirt and skin; the remaining player
+// fields, team record, kit and stadium/light/weather words are left zero.
 std::vector<std::uint8_t> highlightMatchBlock(const sim::World& w);
+// Overlay recorded presentation fields on the current line-up without modifying the simulation.
+void applyHighlightMatchBlock(const sim::World& w, std::span<const std::uint8_t> block,
+                              presentation::RecordIdentity& identity, presentation::HudView& hud);
 
 } // namespace f99::app

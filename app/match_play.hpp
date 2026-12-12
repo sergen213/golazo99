@@ -199,6 +199,7 @@ private:
     void scriptCamTick();
     int replayCam_ = 0; // 0x57D880
     void replayTick();
+    void replaySnapshot();
     void enterReplay(bool wipe = true);
     void leaveReplay();
     // Screen transitions 0x4040D8 (per present): state 1 fade-out 0x404588 then callback, state 3 fade-in

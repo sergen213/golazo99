@@ -143,7 +143,7 @@ MatchSnapshot snapshotOfRecord(const ReplayRecord& a, const ReplayRecord& b, int
         v.clip = 0, v.clipTime = 0, v.mirror = false;
         if (d.kind == 0) return;
         if (d.clip < clips.size() && clips[d.clip] != 0xFFFF) v.clip = clips[d.clip];
-        else v.visible = false;
+        else if (!clips.empty()) v.visible = false; // headless highlights have no renderer clip map
         v.clipTime = float(d.time) / 256.0f;
         v.mirror = d.mirror;
         v.facing = float(d.angle & 0x3FF);
@@ -301,7 +301,7 @@ bool ReplayBuffer::stop() { // 0x44DBC8 (EAX = -1)
 
 int ReplayBuffer::stepBack(std::int32_t amount) { // 0x44D744
     if (!playing_ || amount <= 0) return -1;
-    if (pos_ == 1) return 1;
+    if (pos_ <= 1) return 1;
     alpha_ -= amount & 0xFFFF;
     int n = amount >> 16;
     if (alpha_ < 0) alpha_ += 0x10000, ++n;
@@ -389,6 +389,12 @@ int ReplayBuffer::startBlock(std::span<const std::uint8_t> block) { // 0x44DAB0 
         if (o + 2 > block.size()) return 0;
         const std::size_t len = std::size_t(block[o]) << 8 | block[o + 1];
         if (len < 2 + 0x5E || o + len > block.size()) return 0;
+        // The decoder consumes bytes according to the flags, not the declared length.
+        std::size_t required = 0x60;
+        for (std::uint8_t flags : block.subspan(o + 2, 0x5E))
+            for (; flags; flags >>= 2)
+                if ((flags & 3) != 3) required += flags & 3;
+        if (required > len) return 0;
         table.push_back(o);
         o += len;
     }
@@ -519,6 +525,12 @@ ReplayDirector::Mode ReplayDirector::selectMode(bool skip) {
         --hold_;
         return mode_;
     }
+    // Native LOADHIGH has no pause screen. Keep the last record for one tick before exiting.
+    // A fractional step can return -1 without reaching the end, so use the actual buffer position.
+    if (type_ == 3 && (skip || (speed_ >= 0 && buffer.position() >= length_ - 1))) {
+        stopUser();
+        return mode_;
+    }
     if (mode_ == Mode::Play && type_ == 1) {
         // 0x41BAE0 -> transition callback 0x41B9CC: save camera 0x436D00, camera mode 0 (0x436B38(0)),
         // speed 1.0 (0x436530), start 0x4365F8.
@@ -581,13 +593,15 @@ bool ReplayDirector::startLoaded(std::vector<std::uint8_t> block) {
         return false;
     }
     mode_ = Mode::User;
-    lastFrame_ = buffer.current().frame(), lastFrac_ = 0;
+    speed_ = 0x10000;
+    lastFrame_ = std::abs(buffer.current().frame()), lastFrac_ = camFrames_ = 0;
     return true;
 }
 
 void ReplayDirector::stopUser() {
     if (mode_ != Mode::User) return;
     end();
+    type_ = 0;
     speed_ = 0;
     mode_ = Mode::Play;
 }

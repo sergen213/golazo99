@@ -534,7 +534,13 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
         // MatchLoop_selectMode 0x41BA40: an auto replay request switches to tick mode 2; the clip's end or
         // the pause event (0x460E44(0xD) == 1, 0x41BB49) returns to play.
         const bool skip = std::exchange(skipRequest_, false);
+        const bool wasHighlight = replay_.type() == 3;
         const auto mode = replay_.selectMode(skip);
+        if (mode == pr::ReplayDirector::Mode::Play && wasHighlight) {
+            // LOADHIGH ends on the last recorded picture, never a tick of the new match.
+            prev_ = cur_, prevCam_ = viewCamera();
+            return {false, false};
+        }
         if (replay_.startedAuto) {
             if (hidden) {
                 cutReplay_ = true;
@@ -741,8 +747,15 @@ std::optional<pr::highlight::File> MatchPlay::loadHighlight(int slot) { // 0x436
 bool MatchPlay::playHighlight(const pr::highlight::File& f) { // type 3, played in tick mode 1
     if (!replayEnabled_ || replaying()) return false;
     if (!replay_.startLoaded(f.block)) return false;
+    // No live tick precedes LOADHIGH. A previous reel's snapshot is not a line-up either.
+    if (!scene_ || cur_.hud.replay) cur_ = snapshotOf(world(), clips_, base_, humans_);
+    identity_ = recordIdentity(world(), cur_);
+    liveHud_ = cur_.hud;
+    applyHighlightMatchBlock(world(), f.extra, identity_, liveHud_);
     gameCamera_ = camera;
     setReplayCamera(int(camera.mode()));
+    camera.reset();
+    replaySnapshot();
     prev_ = cur_, prevCam_ = viewCamera();
     return true;
 }
@@ -750,9 +763,13 @@ bool MatchPlay::playHighlight(const pr::highlight::File& f) { // type 3, played 
 // MatchLoop_stepTick modes 1/2: 0x436578(step), then the camera with the replay frame delta.
 void MatchPlay::replayTick() {
     replay_.stepReplay();
-    if (!scene_) return;
-    const pr::ReplayBuffer& b = replay_.buffer;
+    if (!scene_ && replay_.type() != 3) return;
     prev_ = cur_, prevCam_ = viewCamera();
+    replaySnapshot();
+}
+
+void MatchPlay::replaySnapshot() {
+    const pr::ReplayBuffer& b = replay_.buffer;
     base_.camera.mode = camera.mode();
     cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_, &data_->anim);
     cur_.hud = liveHud_;
@@ -760,7 +777,7 @@ void MatchPlay::replayTick() {
     cur_.hud.markers = false, cur_.hud.replay = true, cur_.hud.keyPlayer = cur_.hud.highlight = -1; // 0x44D734: DAT_0057BA64 = 0 (0x412B1D)
     cur_.possessor = -1;  // Cam_getPossessor 0x4C2E50: 0 while replaying
     cur_.phase = 9;
-    if (replay_.holding()) return; // switch ticks: no camera update (0x41B943 with ECX = 0)
+    if (!scene_ || replay_.holding()) return; // switch ticks: no camera update (0x41B943 with ECX = 0)
     if (b.jumped()) camera.reset(); // FollowCam_update 0x4C37B2: 0x57F5E8 & 2 -> 0x400040
     camera.tick(cur_, replay_.cameraFrames() >> 16);
     cameraTicked();

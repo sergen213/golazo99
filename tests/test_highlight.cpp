@@ -69,12 +69,40 @@ int main() {
     // Playback positions run 1..n (0x44D744 stops at 1): the oldest exported frame is not shown.
     std::size_t idx = all.size() - std::size_t(n);
     CHECK(play.buffer.current() == all[idx]);
-    play.setSpeed(0x10000);
     for (int k = 1; k < n; ++k) {
+        CHECK(play.selectMode(false) == ReplayDirector::Mode::User);
         play.stepReplay();
         CHECK(play.buffer.current() == all[++idx]);
     }
     CHECK(idx == all.size() - 1);
+    CHECK(play.selectMode(false) == ReplayDirector::Mode::Play && !play.buffer.playing() && play.type() == 0);
+
+    // With zero or one delta the first displayable record is also the last.
+    for (int count : {1, 2}) {
+        CHECK(play.startLoaded(live.buffer.exportBlock(count)));
+        CHECK(play.buffer.current() == all.back());
+        CHECK(play.selectMode(false) == ReplayDirector::Mode::Play);
+    }
+    CHECK(play.startLoaded(live.buffer.exportBlock(4)));
+    play.setSpeed(0x8000);
+    for (int half = 1; half <= 4; ++half) {
+        CHECK(play.selectMode(false) == ReplayDirector::Mode::User);
+        play.stepReplay();
+        CHECK(play.buffer.current() == all[all.size() - 3 + std::size_t(half / 2)]);
+        CHECK(play.buffer.alpha16() == (half & 1) * 0x8000);
+    }
+    CHECK(play.selectMode(false) == ReplayDirector::Mode::Play);
+    CHECK(play.startLoaded(f->block));
+    CHECK(play.selectMode(true) == ReplayDirector::Mode::Play && !play.buffer.playing());
+
+    // A declared entry length cannot be shorter than the payload its flags request.
+    auto truncated = live.buffer.exportBlock(2);
+    constexpr std::size_t first = 4 + rec::kSize;
+    truncated.resize(first + 0x60);
+    truncated[first] = 0;
+    truncated[first + 1] = 0x60;
+    truncated[first + 2] = 0x80;
+    CHECK(!play.startLoaded(truncated));
     std::vector<std::uint8_t> junk(0x400, 0xFF);
     ReplayDirector none;
     CHECK(!none.startLoaded(junk)); // bad entry lengths are rejected, not trusted

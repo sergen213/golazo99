@@ -8,6 +8,7 @@
 
 #include "f99/gameplay/game.hpp"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -48,6 +49,54 @@ std::map<std::int32_t, pr::ReplayRecord> run(const gameplay::MatchSetup& s, cons
     return out;
 }
 
+// LOADHIGH starts before the first live tick. Even its exit tick must not run the match.
+void checkHighlight(const std::filesystem::path& root, const gameplay::MatchSetup& setup, const pr::ReplayBuffer& recording) {
+    MatchPlay match(root, setup, {});
+    match.setReplayEnabled(true);
+    const auto before = sim::stateHash(match.world());
+    auto saved = match.world();
+    saved.match.score[0] = 2;
+    saved.match.score[1] = 1;
+    saved.match.elapsedSec = 30;
+    const auto time = sim::MatchClock_toGameSeconds(saved, saved.match.elapsedSec);
+    // A different team-list order in the recording must override today's starting line-up.
+    std::swap(saved.teams[1].players[0], saved.teams[1].players[1]);
+    pr::highlight::File reel;
+    reel.block = recording.exportBlock(4);
+    reel.extra = highlightMatchBlock(saved);
+    for (bool legacy : {false, true}) {
+        if (legacy) {
+            for (std::size_t team : {0u, 1u})
+                std::fill_n(reel.extra.begin() + team * 0x530 + 0xCC, 11 * 0x44, 0);
+        }
+        CHECK(match.playHighlight(reel));
+        CHECK(match.snapshot().hud.replay && !match.snapshot().hud.markers);
+        CHECK(match.snapshot().hud.score[0] == 2 && match.snapshot().hud.score[1] == 1);
+        CHECK(time > 0 && match.snapshot().hud.clockSeconds == float(time));
+        const auto& lineup = legacy ? match.world() : saved;
+        for (int t = 0; t < 2; ++t) {
+            int keepers = 0;
+            for (int k = 0; k < 11; ++k) {
+                const auto& view = match.snapshot().players[std::size_t(11 * t + k)];
+                const auto& player = lineup.players[std::size_t(lineup.teams[t].players[k])];
+                const auto& db = lineup.data->sheets[t].squad[std::size_t(player.dbPlayer)];
+                CHECK(view.visible && view.team == t && view.shirtNumber == db.shirtNumber);
+                CHECK(view.skinTone == int((db.raw[1] >> 16) & 3));
+                CHECK((view.role == pr::Role::Goalkeeper) == (player.slot == 0));
+                keepers += view.role == pr::Role::Goalkeeper;
+            }
+            CHECK(keepers == 1);
+        }
+        CHECK(match.replay().buffer.position() == 1);
+        CHECK(match.tick() && match.tick());
+        CHECK(match.replaying() && match.replay().buffer.current() == recording.current());
+        match.tick();
+        CHECK(!match.replaying() && match.snapshot().hud.replay);
+        CHECK(match.snapshot().ball.pos.x == recording.current().s16(pr::rec::kBall));
+        CHECK(sim::stateHash(match.world()) == before);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -76,6 +125,7 @@ int main() {
     std::printf("ring: %d frames, %d checked rewinding, %d total\n", a.frames(), back, checked);
     CHECK(back >= a.frames() - 1 && checked >= 2 * back - 2);
     a.stop();
+    checkHighlight(root, setup, a);
 
     // Auto replay: same play after the same number of sim frames with and without replays. The replay start
     // 0x41B9CC says 0x201 (0x4809D0), whose rule check 0x5044CC draws the commentary rand 0x49715C (w.rand2),

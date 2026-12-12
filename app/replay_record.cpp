@@ -1,10 +1,20 @@
 #include "replay_record.hpp"
 
+#include "f99/bytes.hpp"
+#include "f99/presentation/kits.hpp"
+
+#include <algorithm>
+#include <limits>
+
 namespace f99::app {
 
 namespace pr = presentation;
 
 namespace {
+
+// Highlight_captureMatch (0x402FEC): a keeper flag followed by the expanded player (0x403093..0x4030C8).
+constexpr std::size_t kTeamStride = 0x530, kPlayersOffset = 0xCC, kPlayerStride = 0x44;
+constexpr std::size_t kSkinTone = 4 + 0x0B, kShirtNumber = 4 + 0x26; // Player_expandFcdb 0x52061E / 0x520612
 
 // FUN_004688CC: (pos >> 16) truncated to 16 bits; objects outside +-32000 are parked at 0x7D10.
 void putPos(pr::ReplayRecord& r, std::size_t o, const sim::Vec3& p, std::int32_t facing) {
@@ -106,8 +116,20 @@ std::vector<std::uint8_t> highlightMatchBlock(const sim::World& w) { // 0x402FEC
         for (int k = 0; k < 4; ++k) b[o + std::size_t(k)] = std::uint8_t(std::uint32_t(v) >> (8 * k));
     };
     for (int t = 0; t < 2; ++t) {
-        put(std::size_t(t) * 0x530, w.opt.teamPlayers[t]);
-        put(std::size_t(t) * 0x530 + 4, w.teams[std::size_t(t)].playerCount);
+        const auto& team = w.teams[std::size_t(t)];
+        const std::size_t base = std::size_t(t) * kTeamStride;
+        put(base, w.opt.teamPlayers[t]);
+        put(base + 4, team.playerCount);
+        for (int k = 0; k < team.playerCount && k < sim::kPlayersPerTeam; ++k) {
+            const auto& player = w.players[std::size_t(team.players[k])];
+            const std::size_t offset = base + kPlayersOffset + std::size_t(k) * kPlayerStride;
+            put(offset, player.slot == 0);
+            const auto& squad = w.data->sheets[t].squad;
+            if (std::size_t(player.dbPlayer) >= squad.size()) continue;
+            const auto look = pr::lookOf(squad[std::size_t(player.dbPlayer)]);
+            b[offset + kSkinTone] = std::uint8_t(look.skin);
+            b[offset + kShirtNumber] = std::uint8_t(look.number);
+        }
     }
     const sim::Pitch& p = w.pitch;
     put(0xA6C, p.length), put(0xA70, p.width), put(0xA74, p.penAreaDepth), put(0xA78, p.penAreaWidth);
@@ -115,6 +137,35 @@ std::vector<std::uint8_t> highlightMatchBlock(const sim::World& w) { // 0x402FEC
     put(0xA88, w.match.score[0]), put(0xA8C, w.match.score[1]), put(0xA90, w.match.elapsedSec);
     put(0xA94, 11);
     return b;
+}
+
+void applyHighlightMatchBlock(const sim::World& w, std::span<const std::uint8_t> block,
+                              pr::RecordIdentity& identity, pr::HudView& hud) {
+    if (block.size() < pr::highlight::kExtra) return;
+    for (std::size_t t = 0; t < identity.slot.size(); ++t) {
+        const std::size_t base = t * kTeamStride;
+        const auto count = ByteReader(block, base + 4).u32le();
+        if (count > identity.slot[t].size()) continue;
+        const auto players = block.subspan(base + kPlayersOffset, count * kPlayerStride);
+        // Older native saves left this entire region zero; keep the line-up from the header teams.
+        if (std::ranges::all_of(players, [](auto b) { return b == 0; })) continue;
+        for (std::size_t k = 0; k < count; ++k) {
+            const auto entry = players.subspan(k * kPlayerStride, kPlayerStride);
+            auto& view = identity.slot[t][k];
+            view.role = ByteReader(entry).u32le() ? pr::Role::Goalkeeper : pr::Role::Outfield;
+            view.shirtNumber = entry[kShirtNumber];
+            view.skinTone = std::int8_t(entry[kSkinTone] & 3);
+        }
+    }
+    ByteReader scoreboard(block, 0xA88);
+    hud.score = {scoreboard.i32le(), scoreboard.i32le()};
+    const auto elapsed = scoreboard.i32le();
+    if (elapsed >= 0 && elapsed <= std::numeric_limits<std::int32_t>::max() / 60) {
+        sim::World clock;
+        clock.match = w.match;
+        clock.match.clockFrames = 0; // the saved clock is in whole seconds
+        hud.clockSeconds = float(sim::MatchClock_toGameSeconds(clock, elapsed));
+    }
 }
 
 } // namespace f99::app

@@ -135,19 +135,32 @@ Near misses (seq 15 0x472A08), woodwork, saves and corners fire none of 1 / 2 / 
   `MatchPlay::startUserReplay/setReplaySpeed/setReplayCamera/stopUserReplay`. Not reproduced: the 0x5B3758
   gate on cameras 1/3/5, orbit mouse steering 0x42A6A0, the widget highlight updates, and `pmsave`'s name/slot
   entry (BUT2 saves to the first free slot with an empty name).
-* Highlight save FUN_004369EC: 8-dword header (+0x10 option byte [0x633028] >> 24, +0x14/+0x16 profile words
+* `Highlight_save` (0x4369EC): 8-dword header (+0x10 option byte [0x633028] >> 24, +0x14/+0x16 profile words
   0x66C646, +0x18/+0x1A team ids, +0x1C 'FIFA' 0x46494641), CRC-16 0x4994D0 (table 0x586888, CRC-16/ARC with
   initial 0xFBEA) at +0x20 over [+0x24, +0x10AFC), the ring block 0x44DC3C / 0x44DEEC at +0x24 (u32 n, latest
   0x2F4 record, n delta entries, ≤ 0x10000 bytes, zero-padded), the 0xAB8-byte match block at +0x10024. Load
-  FUN_00436788: `user\replay%02.2d.sav` (0x56DD3C), magic and checksum checked, plays as type 3 (0x44DAB0 with
+  `Highlight_load` (0x436788): `user\replay%02.2d.sav` (0x56DD3C), magic and checksum checked, plays as type 3 (0x44DAB0 with
   a block, 0x44E1C8). Native: `presentation::highlight::{encode, decode, checksum}`,
   `ReplayBuffer::exportBlock/startBlock`, `ReplayDirector::startLoaded`; `MatchPlay::saveHighlight(slot)`,
   `loadHighlight(slot)`, `playHighlight(file)`, `highlightPath(slot)` (`<data dir>/user/replayNN.sav`).
-  `highlightMatchBlock` (app/replay_record.cpp) fills the match-block fields the port models (counts, pitch,
-  score, elapsed seconds); the team record / player / kit / stadium words stay zero.
+* `Highlight_captureMatch` (0x402FEC) writes `highlightMatch` (0x5A3328). Each team (+t × 0x530)
+  has a list count at +4. For each slot (+0xCC + k × 0x44), the keeper flag is 1 for formation
+  slot zero (0x40309D..0x4030B2); the expanded player follows at +4 (0x403093, 0x4030C8).
+  `Player_expandFcdb` (0x5202B0) stores shirt number at player +0x26 (0x520612) and skin tone at
+  +0x0B (0x52061E). Native saves preserve these fields, counts, pitch, scores (+0xA88/+0xA8C)
+  and elapsed period seconds (+0xA90). Other player fields, team record, kit and stadium words
+  remain zero. Older native files with empty player records use the header teams' starting line-ups.
+  The saved seconds use the playback setup's period and duration; the block does not establish
+  the original period or half length.
 * LOADHIGH playback: `loadHighlight(slot)` → construct a `MatchPlay` for the teams in header +0x18/+0x1A,
-  `setReplayEnabled(true)`, `playHighlight(file)`, then `tick()` with `setReplaySpeed` / `setReplayCamera`.
-  Playback positions run 1..n, so the oldest exported frame is not shown (as in 0x44D744).
+  `setReplayEnabled(true)`, `playHighlight(file)`, then `tick()` while `replaying()`. The first snapshot
+  comes from the recording, not the new match. Playback positions run 1..n, so the oldest exported
+  frame is not shown (as in `Replay_stepBack` 0x44D744); a lone record is shown once.
+  **Native viewer policy:** start at one record per 30 Hz tick, allow speed and camera changes,
+  keep the last picture through the exit tick, and never advance the match. This does not assert
+  original menu parity. `Replay_advance` (0x436578) sets `replayStatus` (0x62C752) on any nonzero
+  step result, including a fractional step without a whole record. LOADHIGH uses the actual buffer
+  position for completion, so slow playback does not end early. Instant replay still starts paused.
 
 ## Cut-scenes (AISCRIPT.VIV, ported)
 
@@ -173,7 +186,9 @@ the exe. Camera events drive camera mode 25 (`presentation::ScriptCam`, update 0
   plays and leaves the sim state hash unchanged (seed 0x4242: auto replay of 216 records at tick 1978, with the
   fade-cuts in place), and the first fade-cut follows the exe's sequence (above).
 * `test_highlight` (no game data): CRC value, block export from a wrapped ring, file encode/decode, rejected
-  corrupt checksum / missing magic, type-3 playback reproducing every exported record.
+  corrupt checksum / missing magic / truncated delta, type-3 playback through the last record at normal
+  and half speed, skip and single-picture reels. `test_replay_match` also checks saved and legacy
+  line-ups, both goalkeepers, scoreboard and a bounded exit with the complete world hash unchanged.
 * `test_aiscript` (F99_GAME_DIR): all 139 scripts parse, every clip resolves in MOAI, two runs with Cinemas on
   play the same scenes with the same state hash.
 * Screenshots: `fifa99 --scene match --seed 0x4242 --match-ticks 1400 --match-shots 1000,1060,1100,1335
