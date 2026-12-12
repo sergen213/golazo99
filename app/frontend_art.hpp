@@ -8,14 +8,14 @@
 
 namespace f99::app {
 
-// Personal HD layers follow the live menu draw list, not a separate copy of the menu state.
+// HD layers follow the live menu draw list, not a separate copy of the menu state.
 class FrontEndArt {
   public:
     bool draw(render::Renderer& renderer, render::SpriteBatch& batch, ui::FrontEnd& fe, float aspect);
 
   private:
     std::string screen_;
-    std::filesystem::path directory_;
+    std::filesystem::path directory_, overrides_;
     std::map<std::string, render::TextureId> textures_;
 };
 

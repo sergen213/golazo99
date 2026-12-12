@@ -2,12 +2,23 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.12.1 — 2026-12-12
+
+### Changed
+
+- Select **Enhanced** to use the restored licensing, title and Match Select artwork at any
+  resolution. No separate pack or download is needed. Turning off high-resolution menus
+  and text no longer disables this artwork. **Original** mode is unchanged.
+- Local PNG overrides still take priority. A missing or invalid override now falls back to
+  the bundled layer instead of switching the entire screen back to the original artwork.
+- You still need your own FIFA 99 game files. The restored artwork is not covered by the GPL.
+
 ## 0.12.0 — 2026-12-12
 
 ### Added
 
-- Enhanced mode can load a [local HD UI pack](docs/INSTALL.md#optional-hd-ui-pack) for the
-  legal notice, title and match selection screens. Artwork is not included. Screens with
+- Enhanced mode can load a [local HD UI pack](docs/INSTALL.md#enhanced-menu-artwork) for the
+  legal notice, title and match selection screens. The 0.12.0 pack shipped separately. Screens with
   missing or invalid required layers keep their usual appearance.
 
 ## 0.11.1 — 2026-12-12

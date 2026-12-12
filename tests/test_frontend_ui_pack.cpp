@@ -1,4 +1,4 @@
-// Offscreen LEGALSCR: only Enhanced with UI upscale may replace the centred 4:3 art.
+// Enhanced uses bundled art without user files, independently of the classic UI scaler.
 #include "f99/file.hpp"
 #include "f99/formats/png.hpp"
 #include "frontend.hpp"
@@ -27,10 +27,11 @@ int main() {
         scene.setOutputSize(1280, 720);
         return t.r->renderOffscreen(scene.frame(*t.r), 1280, 720);
     };
-    const auto absent = shot(PresentMode::Enhanced, true);
-    const auto off = shot(PresentMode::Enhanced, false);
+    const auto bundled = shot(PresentMode::Enhanced, true);
     const auto original = shot(PresentMode::Original, true);
-    CHECK(near(pixel(absent, 80, 360), 0, 0, 0));
+    CHECK(near(pixel(original, 80, 360), 0, 0, 0));
+    CHECK(pixel(bundled, 80, 360)[2] > 20);
+    CHECK(shot(PresentMode::Enhanced, false).rgba == bundled.rgba);
 
     {
         std::vector<std::uint8_t> green(3840u * 2160 * 4, 255);
@@ -41,11 +42,11 @@ int main() {
     // The original UI spans x=160..1119. Check both gutters and the centre, top to bottom.
     for (auto x : {0u, 640u, 1279u})
         for (auto y : {0u, 360u, 719u}) CHECK(near(pixel(wide, x, y), 0, 255, 0));
-    CHECK(shot(PresentMode::Enhanced, false).rgba == off.rgba);
+    CHECK(shot(PresentMode::Enhanced, false).rgba == wide.rgba);
     CHECK(shot(PresentMode::Original, true).rgba == original.rgba);
 
     fs::resize_file(layer, 48); // valid dimensions, truncated image data
-    CHECK(shot(PresentMode::Enhanced, true).rgba == absent.rgba);
+    CHECK(shot(PresentMode::Enhanced, true).rgba == bundled.rgba);
     fs::remove_all(dir);
     t.finish();
     return 0;

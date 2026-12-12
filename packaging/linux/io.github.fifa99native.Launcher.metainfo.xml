@@ -2,7 +2,7 @@
 <component type="desktop-application">
   <id>io.github.fifa99native.Launcher</id>
   <metadata_license>CC0-1.0</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
+  <project_license>GPL-3.0-or-later AND LicenseRef-proprietary</project_license>
   <name>FIFA 99 Native</name>
   <developer id="io.github.fifa99native">
     <name>FIFA 99 Native contributors</name>
@@ -13,8 +13,8 @@
   <description>
     <p>
       A preservation project that runs EA Sports' FIFA 99 (1998) natively on Linux with SDL3 and Vulkan.
-      No game content is included: the launcher finds, validates and (from an ISO image) extracts the data
-      of the original CD that you own, and configures graphics, audio and controls.
+      Restored menu artwork is included, but you need your own copy of the game. The launcher finds,
+      validates and extracts game data from your disc image and configures graphics, audio and controls.
     </p>
     <ul>
       <li>The complete game: front end, friendlies, leagues, cups, Dream League, Golden Goal, Training, team management</li>
@@ -38,8 +38,11 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.12.1" date="2026-12-12">
+      <description><p>Enhanced mode now includes restored licensing, title and Match Select artwork at every resolution, even with UI upscaling off. Local overrides still work. Original mode is unchanged.</p></description>
+    </release>
     <release version="0.12.0" date="2026-12-12">
-      <description><p>Enhanced mode supports an optional local HD UI pack for the legal notice, title and match selection screens. Artwork is not included.</p></description>
+      <description><p>Enhanced mode supports a separate local HD UI pack for the legal notice, title and match selection screens.</p></description>
     </release>
     <release version="0.11.1" date="2026-12-12">
       <description><p>The Friendly overlay shows both team names and flags during the walk-out. Teams enter through the stadium opening, Quick Start uses the correct stadium, and restarting a match picks a new camera shot. Scripted camera zooms now play.</p></description>

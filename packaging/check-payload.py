@@ -20,6 +20,10 @@ for line in Path(__file__).with_name('assets.sha256').read_text().splitlines():
     elif path.startswith('packaging/icons/') and platform == 'linux':
         assets['usr/share/' + path.removeprefix('packaging/')] = digest
 
+for line in Path(__file__).with_name('menus.sha256').read_text().splitlines():
+    digest, path = line.split('  ')
+    assets['usr/share/fifa99-native/' + path] = digest
+
 # The Windows port shares a name with the original executable, but not its architecture.
 def native_exe(path):
     with path.open('rb') as f:

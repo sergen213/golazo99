@@ -1,13 +1,13 @@
 # Maintainer: FIFA 99 Native contributors
-# Builds the engine and launcher from git. Game data is not included: supply your own FIFA 99 CD
+# Builds the engine and launcher with restored menu artwork. Supply your own FIFA 99 CD
 # (see /usr/share/licenses/fifa99-native-git/INSTALL.md or run fifa99-launcher).
 pkgname=fifa99-native-git
-pkgver=0.12.0
+pkgver=0.12.1
 pkgrel=1
-pkgdesc="Native Linux engine and launcher for your own copy of EA Sports FIFA 99 (game data not included)"
+pkgdesc="Native Linux engine and launcher with restored menus for your own copy of EA Sports FIFA 99"
 arch=('x86_64')
 url="https://github.com/sergen213/golazo99"
-license=('GPL-3.0-or-later')
+license=('GPL-3.0-or-later' 'LicenseRef-proprietary')
 depends=('sdl3' 'openal' 'libarchive' 'openssl' 'libpng' 'zlib' 'ffmpeg' 'vulkan-icd-loader' 'vulkan-driver'
          'qt6-base' 'qt6-svg' 'hicolor-icon-theme')
 optdepends=('qt6-wayland: native Wayland launcher window'
@@ -34,6 +34,7 @@ build() {
   CXXFLAGS+=" -march=x86-64 -mtune=generic -ffp-contract=off"
   cmake -S fifa99-native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
     -DF99_GAME_DIR="${F99_GAME_DIR:-}" -DF99_ORIGINALS_DIR="${F99_ORIGINALS_DIR:-}" \
+    ${F99_MENU_ARCHIVE:+-DF99_MENU_ARCHIVE="$F99_MENU_ARCHIVE"} \
     ${F99_ORACLE_PYTHON:+-DF99_ORACLE_PYTHON="$F99_ORACLE_PYTHON"}
   cmake --build build
 }

@@ -6,17 +6,17 @@ Preservation project: reverse engineering of **EA Sports FIFA 99 (1998, Windows)
 Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original game data supplied by the user.
 
 * No Wine/Proton, and the original executable is never needed or read at run time.
-* **No original game content is in this repository or in the release packages.** You must supply
-  your own legally obtained FIFA 99 CD or installation. See [docs/LEGAL.md](docs/LEGAL.md).
+* **You need your own legally obtained FIFA 99 CD or installation.** Neither the repository nor
+  the packages include original disc files.
 * **Licence**: the engine, launcher and tools are free software under the **GNU GPL, version 3 or
-  later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
-  are not covered by this licence and are never distributed.
+  later** ([LICENSE](LICENSE)). This does not cover EA's game files or the restored menu artwork
+  derived from them and included in the packages. See [docs/LEGAL.md](docs/LEGAL.md).
 
-## Features (0.12.0)
+## Features (0.12.1)
 
-* **Optional HD menus**: Enhanced mode can use your own PNG artwork for the legal notice,
-  title and match selection screens. [Install a local UI pack](docs/INSTALL.md#optional-hd-ui-pack)
-  separately; the artwork is not included.
+* **Built-in HD menus**: select **Enhanced** for restored artwork on the licensing, title and
+  Match Select screens at any resolution. No separate pack is needed. [Local PNG overrides](docs/INSTALL.md#enhanced-menu-artwork)
+  still work. **Original** mode is unchanged.
 
 * **Friendly walk-out**: both team names and flags appear as the players enter the stadium.
 
@@ -60,7 +60,7 @@ What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Install and play
 
-Download [Golazo99 0.12.0](https://github.com/sergen213/golazo99/releases/tag/v0.12.0)
+Download [Golazo99 0.12.1](https://github.com/sergen213/golazo99/releases/tag/v0.12.1)
 for Linux (AppImage or portable `.tar.gz`) or Windows (`setup.exe` or portable `.zip`).
 Check your download against `SHA256SUMS` from the same release before running it.
 
@@ -81,6 +81,10 @@ hashes and lists what any missing group of files costs.
 Dependencies (Arch package names): `cmake ninja gcc|clang sdl3 vulkan-headers vulkan-icd-loader shaderc
 glslang glm openal libpng zlib openssl libarchive ffmpeg qt6-base qt6-svg` (FFmpeg is optional: front-end
 video; Qt 6 is optional: the launcher).
+
+CMake fetches the pinned menu artwork at configure time. To build offline, add
+`-DF99_MENU_ARCHIVE=/absolute/path/to/golazo99-0.12.0-menus-4k.zip` to the first command
+([archive details](docs/PACKAGING.md#menu-artwork)).
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DF99_GAME_DIR=/path/to/FIFA99/cd-or-install

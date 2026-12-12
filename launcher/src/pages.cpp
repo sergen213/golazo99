@@ -94,8 +94,8 @@ template <class T, class F, class Done> void runAsync(QObject* owner, F work, Do
 }
 
 constexpr const char* kGameHelp =
-    R"(<p><b>Supplying the game.</b> FIFA 99 Native contains no game content: it needs the data
-of your own FIFA 99 CD (Europe edition; other editions are reported as unknown variants).</p>
+    R"(<p><b>Supplying the game.</b> Enhanced menu artwork is included. You still need your own
+FIFA 99 CD (Europe edition; other editions are reported as unknown variants).</p>
 <ul>
 <li><b>CD or mounted ISO:</b> add the folder that contains <tt>DATA</tt> and <tt>Fifa99.exe</tt>.</li>
 <li><b>ISO or ZIP image:</b> add the file, then <i>Extract</i> it once to <tt>%1</tt>; the extracted folder replaces the image
@@ -485,7 +485,7 @@ QWidget* makeGraphicsPage(Context& c) {
         "HUD scale (enhanced):",
         uintCombo(g.hudScale, {{"50%", 50}, {"75%", 75}, {"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}}));
     form->addRow("", check("Widescreen: HUD in the screen corners", g.hudAnchor));
-    form->addRow("", check("High-resolution menus and text (enhanced)", g.uiUpscale));
+    form->addRow("", check("Upscale classic menus and text (enhanced)", g.uiUpscale));
     auto* dev = new QComboBox;
     dev->addItem("Automatic", "");
     auto vk = queryVulkan();

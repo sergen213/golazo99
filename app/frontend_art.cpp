@@ -5,6 +5,7 @@
 #include "f99/formats/png.hpp"
 #include "f99/gameplay/save.hpp"
 #include "f99/log.hpp"
+#include "f99/platform/paths.hpp"
 
 #include <algorithm>
 
@@ -38,10 +39,7 @@ Layer layerFor(const ui::Screen& screen, const ui::DrawCommand& command) {
     return {};
 }
 
-render::Image loadLayer(const std::filesystem::path& directory, const Layer& layer) {
-    if (layer.key.empty() || layer.key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos)
-        throw FormatError("unknown UI layer");
-    const auto path = directory / (layer.key + ".png");
+render::Image loadLayer(const std::filesystem::path& path, const Layer& layer) {
     if (!std::filesystem::is_regular_file(path) || std::filesystem::file_size(path) > 40 * 1024 * 1024)
         throw FormatError("missing or oversized PNG");
     const auto bytes = readFile(path);
@@ -70,13 +68,15 @@ bool FrontEndArt::draw(render::Renderer& renderer, render::SpriteBatch& batch, u
         textures_.clear();
         screen_ = name;
         directory_.clear();
+        overrides_.clear();
         if (name == "LEGALSCR" || name == "TITLE" || name == "MATCHSEL") {
+            if (auto root = platform::bundledDir("ui"); !root.empty()) directory_ = root / name;
             auto dir = gameplay::dataDir() / "ui" / name;
             std::error_code ec;
-            if (std::filesystem::is_directory(dir, ec)) directory_ = std::move(dir);
+            if (std::filesystem::is_directory(dir, ec)) overrides_ = std::move(dir);
         }
     }
-    if (directory_.empty() || fe.resources().language() != ui::Language::English) return false;
+    if ((directory_.empty() && overrides_.empty()) || fe.resources().language() != ui::Language::English) return false;
 
     for (const auto& command : screen.draw()) {
         auto layer = layerFor(screen, command);
@@ -86,10 +86,29 @@ bool FrontEndArt::draw(render::Renderer& renderer, render::SpriteBatch& batch, u
         if (inserted) {
             render::Image image;
             try {
-                image = loadLayer(directory_, layer);
+                if (layer.key.empty() ||
+                    layer.key.find_first_not_of("ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-") != std::string::npos)
+                    throw FormatError("unknown UI layer");
+                const auto file = layer.key + ".png";
+                if (!overrides_.empty()) {
+                    std::error_code ec;
+                    const auto path = overrides_ / file;
+                    if (std::filesystem::is_regular_file(path, ec)) {
+                        try {
+                            image = loadLayer(path, layer);
+                        } catch (const std::runtime_error& e) {
+                            log::warn("Ignoring UI override {}/{}: {}", name, layer.key, e.what());
+                        }
+                    }
+                }
+                if (image.rgba.empty()) {
+                    if (directory_.empty()) throw FormatError("missing bundled artwork");
+                    image = loadLayer(directory_ / file, layer);
+                }
             } catch (const std::runtime_error& e) {
                 log::warn("UI pack {}/{}: {}; using standard menu", name, layer.key, e.what());
                 directory_.clear();
+                overrides_.clear();
                 batch.clear();
                 return false;
             }

@@ -61,12 +61,15 @@
   `renderOffscreen` keeps its output image and readback buffer between calls of one size; the
   buffer is HOST_CACHED (CPU reads of write-combined memory cost ~45 ms per 2560x1440 frame).
 
-## Personal menu artwork
+## Enhanced menu artwork
 
-[Install the pack](INSTALL.md) in the user data folder, not in the game files. The English
-front end can use three independent folders under `ui/` in Enhanced mode with high-resolution
-menus enabled and a UI height above 480 pixels. Use straight-alpha PNGs. A missing or invalid
-layer switches that screen back to the normal renderer for the visit.
+Enhanced mode uses the bundled English artwork for the licensing, title and Match Select
+screens at any resolution, even with `ui_upscale` off. That setting controls scaling of
+other menus and text. Original mode ignores both bundled artwork and local overrides.
+
+For [local overrides](INSTALL.md#enhanced-menu-artwork), put straight-alpha PNGs under `ui/`
+in the user data folder, not in the game files. A missing or invalid override falls back to
+the bundled PNG for that layer.
 
 * `LEGALSCR/BACK-BACK.png`: 3840×2160. The whole image fits inside the selected aspect ratio.
 * `TITLE/BKGD-BACK.png`: 2880×2160 including the copyright line. `TITLE/PRES.png` is the

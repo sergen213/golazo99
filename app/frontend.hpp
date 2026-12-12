@@ -27,8 +27,7 @@ public:
     void finishMatch(const gameplay::MatchSetup& setup, const std::optional<gameplay::MatchResult>& result);
     // Software composite of the current draw list (original fonts/art, 640x480) as one UI texture.
     render::Image compose();
-    // Frame with the composed UI as a full-screen sprite. Enhanced presentation (RenderSettings::uiUpscale):
-    // composited at output resolution, and the texture is kept while the screen does not change.
+    // Enhanced uses the bundled layers where available. uiUpscale controls the classic UI compositor.
     render::Frame frame(render::Renderer& r);
     // Output size the next frames are rendered at (picks the hi-res composite scale).
     void setOutputSize(std::uint32_t w, std::uint32_t h) { outSize_ = {w, h}; }

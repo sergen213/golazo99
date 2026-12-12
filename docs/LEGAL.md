@@ -8,7 +8,7 @@
 * Where exact behaviour depends on them, numeric constant tables are transcribed from the executable
   (`*_tables.inc`, `exe_tables.inc`, `competition_exe.inc`, `aiaud_tables.inc`: numbers only, each file
   names its generator script and the executable's hash). No text, image, audio, video, model, animation
-  or database content of the game is included. `assets/src/europe_manifest.inc` holds only paths, sizes
+  or database content of the game is committed to this repository. `assets/src/europe_manifest.inc` holds only paths, sizes
   and SHA-256 hashes used to validate the user's copy.
 * Never commit original files or renders of them (screenshots, match shots, audio captures). The
   `.gitignore` blocks common original extensions and root-level images/audio, and CI
@@ -18,7 +18,7 @@
 * The CD executable is protected (Petite-packed + CD check). This project does **not** unpack or
   circumvent that protection. Static analysis uses an already-unpacked installed executable supplied
   by the user; the native engine never needs or reads any executable at run time.
-* **No game files are authorised for redistribution.** In particular, the eleven meshes and textures
+* **The project grants no rights to redistribute game files.** In particular, the eleven meshes and textures
   extracted from FIFA 2001 (© 2000 Electronic Arts) are not project artwork. Older local 0.10.0
   archives included them; do not redistribute those archives. Generating the pack locally does not
   establish redistribution rights. Where permitted, users can import their own `model.ini` or glTF
@@ -33,6 +33,11 @@
   **GNU General Public License, version 3 or later** (`SPDX-License-Identifier: GPL-3.0-or-later`; full
   text in `LICENSE`, installed to `usr/share/licenses/fifa99-native/LICENSE`). The original FIFA 99
   game assets and executable are © Electronic Arts and are not covered by this licence.
+* **Restored menu artwork is proprietary, not GPL.** Since 0.12.1, packages include 98 PNG layers
+  derived from FIFA 99 imagery for the licensing, title and Match Select screens. They come from
+  the separate 0.12.0 menu archive, not the source tree or a user's installation. Publication and
+  matching `packaging/menus.sha256` hashes do not establish redistribution rights. Obtain permission
+  from the rights holders before redistributing this artwork or packages containing it.
 * Statically linked AMD FidelityFX SDK and Jolt Physics, and the GLM headers, use MIT terms. Their
   notices are installed under `FidelityFX-SDK/`, `JoltPhysics/` and `GLM/` alongside `LICENSE`.
 * Bundled libraries (including Qt plugins) are replaceable files under `usr/lib`, `usr/plugins`

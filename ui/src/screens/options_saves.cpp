@@ -173,7 +173,7 @@ std::vector<GItem> pageItems(int page, GraphicsHost& h) {
                                           true));
         v.push_back(choice<std::uint32_t>("HUD Scale", &GS::hudScale, g, {{"50%", 50}, {"75%", 75}, {"100%", 100}, {"125%", 125}, {"150%", 150}, {"200%", 200}}, enh));
         v.push_back(onOff("HUD in Corners", &GS::hudAnchor, g, enh));
-        v.push_back(onOff("Hi-Res Menus", &GS::uiUpscale, g, enh));
+        v.push_back(onOff("UI Upscaling", &GS::uiUpscale, g, enh));
         v.push_back(choice("Scaling", &GS::outputFilter, g,
                            {{"Nearest", OutputFilter::Nearest}, {"Integer", OutputFilter::Integer}, {"Sharp", OutputFilter::Sharp}, {"CRT", OutputFilter::Crt}}, !enh));
         break;
