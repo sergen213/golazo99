@@ -21,6 +21,12 @@ FrontEndScene::FrontEndScene(const std::filesystem::path& gameDir, std::string_v
     fe_->tick(0);
 }
 
+void FrontEndScene::finishMatch(const gameplay::MatchSetup& setup, const std::optional<gameplay::MatchResult>& result) {
+    if (result) gameplay::ingestResult(game_, setup, *result);
+    else if (setup.competitionFixture >= 0) game_.competition.abandonUserMatch(game_);
+    fe_->matchFinished(result.has_value());
+}
+
 render::Image FrontEndScene::compose() {
     return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe_->draw())};
 }
@@ -121,6 +127,8 @@ void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::fun
                 frame();
                 std::this_thread::sleep_for(std::chrono::milliseconds(20));
             }
+            if (cmd == "waitmatch" && !fe.hasMatchRequest())
+                throw std::runtime_error("fe-script: '" + std::string(step) + "' timed out on " + fe.currentName());
         } else if (cmd == "waitrows" || cmd == "waitscreen" || cmd == "waitpicks") { // real time: waitrows:LIST,N,MS until LIST
             const auto c1 = arg.find(',');                     // has N rows; waitscreen:NAME,MS until NAME is current;
             const auto c2 = cmd == "waitrows" ? arg.find(',', c1 + 1) : c1; // waitpicks:N,MS until the Controller Select
@@ -216,9 +224,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 o.enhanced = renderer->settings().mode == render::PresentMode::Enhanced;
                 o.joltBall = run.joltBall;
                 o.refereeModel = run.refereeModel;
-                const gameplay::MatchResult r = runMatchOffscreen(*renderer, *m, o);
-                gameplay::ingestResult(scene.game(), *m, r);
-                scene.fe().matchFinished(true);
+                scene.finishMatch(*m, runMatchOffscreen(*renderer, *m, o));
                 scene.fe().tick(20);
             }
         }
@@ -354,8 +360,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 }
             }
             if (exitRequested) break; // pause menu Exit to Windows (0x57C604 = 4)
-            if (r) gameplay::ingestResult(scene.game(), *m, *r);
-            scene.fe().matchFinished(r.has_value());
+            scene.finishMatch(*m, r);
             last = SDL_GetTicks();
         }
         if (window.minimized()) SDL_Delay(16);

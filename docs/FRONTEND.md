@@ -171,8 +171,9 @@ validator/packer 0x5230D0/0x523460 and the TM line edit 0x525A80 against unicorn
 - Match hand-off: `takeMatchRequest()` yields `gameplay::MatchSetup` (0x52D530: squads with the cusplyr.db overrides
   and the 0x52168C tactics block in `TeamSheet::tactics` with DB player ids, +2 = 0, converted in the match by
   0x49E970; competition modes set `competitionFixture`
-  and call `beforeUserMatch`); `app/frontend.cpp` plays it (docs/MATCH_PLAY.md), folds the result back with
-  `gameplay::ingestResult` and calls `FrontEnd::matchFinished(played)`, which resumes on the mode's table screen
+  and call `beforeUserMatch`); `app/frontend.cpp` plays it (docs/MATCH_PLAY.md), folds a finished result back with
+  `gameplay::ingestResult` or restores the pending fixture on an early stop. A `waitmatch:MS` script step times out
+  with an error if no kick-off request arrives. `FrontEnd::matchFinished(played)` resumes on the mode's table screen
   (Dream League ESTAND, leagues SLEASTND, cups SCUPSTND/SCPKNOC) or MATCHSEL (the exe's post-match return screen
   itself is not traced; `matchFinished` is that reduction).
 - Trophy presentation (`Competition::trophyCheck`, traced): EFIXTURE/SFIXTURE (0x4AE890) clear the state 0x66F916 at

@@ -1593,15 +1593,15 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         }
         if (pf) pf->end(r);
     }
-    const auto res = match->result();
-    log::info("match: {} {}-{} after {} ticks, {} sim events, state hash {:016x}", match->finished() ? "full time" : "stopped (tick limit)", res.goals[0],
-              res.goals[1], match->ticks(), match->world().events.size(), sim::stateHash(match->world()));
-    return leave(res);
+    const auto& score = match->world().match.score;
+    log::info("match: {} {}-{} after {} ticks, {} sim events, state hash {:016x}", match->finished() ? "full time" : "stopped (tick limit)", score[0],
+              score[1], match->ticks(), match->world().events.size(), sim::stateHash(match->world()));
+    return leave(match->finished() ? std::optional(match->result()) : std::nullopt);
 }
 
 // ------------------------------------------------------------------------------------- offscreen
 
-gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setupIn, const MatchOffscreen& o) {
+std::optional<gameplay::MatchResult> runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setupIn, const MatchOffscreen& o) {
     const gameplay::MatchSetup setup = withBallPhysics(setupIn, o.joltBall && o.enhanced);
     // Script: "<tick> <controller> <bits hex>" sets the pad word from that tick on.
     std::multimap<long, std::pair<int, std::uint32_t>> script;
@@ -1687,9 +1687,9 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
         while (nextShot < shots.size() && shots[nextShot] <= match.ticks()) shoot(match.ticks()), ++nextShot;
     }
     if (match.finished() && nextShot < shots.size()) shoot(match.ticks()); // shots past full time: one final frame
-    const auto res = match.result();
+    const auto& score = match.world().match.score;
     log::info("match: stopped at tick {} ({}), score {}-{}, {} sim events, {} audio cues, state hash {:016x}", match.ticks(),
-              match.finished() ? "full time" : "tick limit", res.goals[0], res.goals[1], match.world().events.size(),
+              match.finished() ? "full time" : "tick limit", score[0], score[1], match.world().events.size(),
               match.director() ? match.director()->timeline().size() : 0, sim::stateHash(match.world()));
     if (match.director())
         for (const auto& e : match.director()->timeline())
@@ -1700,7 +1700,7 @@ gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::Mat
         writeFile(o.audioWav, formats::toWav(pcm));
         log::info("wrote {} ({} s of match audio)", o.audioWav, pcm.frames() / std::max(1u, pcm.sampleRate));
     }
-    return res;
+    return match.finished() ? std::optional(match.result()) : std::nullopt;
 }
 
 namespace {

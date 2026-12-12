@@ -67,7 +67,7 @@ MatchSetup makeMatchSetup(Game& g) {
     s.options = toSimOptions(g.useMatchOptions ? g.matchOptions : g.options, s.mode, &g.input());
     s.options.goldenGoalTarget = g.selection.goldenGoalTarget;
     if (g.competition.active()) {
-        g.competition.matchIntroGlobals(g, s.timeOfDay); // 0x52D760..0x52E02F, 0x52E154, 0x554324
+        g.competition.matchIntroGlobals(g, s); // 0x52D760..0x52E02F, 0x52E154, 0x554324
         competitionSimMode(g, g.competition.type()); // 0x52D989
     }
     s.options.gameMode = g.simGameMode;                     // 0x65EEC8
@@ -291,6 +291,7 @@ void ingestResult(Game& g, const MatchSetup& s, const MatchResult& r) {
         }
     for (const auto& e : r.injuries)
         if (e.playerId >= 0) entry(e.side, e.playerId).injured = true;
+    // 0x4705A2 already added one to the shoot-out winner's score. 0x52E600 stores it without the kick tally.
     g.competition.afterUserMatch(g, std::uint8_t(r.goals[0]), std::uint8_t(r.goals[1]), stats);
 }
 

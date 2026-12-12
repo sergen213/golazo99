@@ -2685,6 +2685,11 @@ void Competition::beforeUserMatch(const Game& g) {
     e.preMatch(kObj, g.options.raw);
 }
 
+void Competition::abandonUserMatch(const Game& g) {
+    CompetitionEngine e(*this, g);
+    e.rebuild({}, false, true, 0, 0, {});
+}
+
 void Competition::afterUserMatch(Game& g, std::uint8_t homeGoals, std::uint8_t awayGoals, std::span<const PlayerMatchStats> stats) {
     CompetitionEngine e(*this, g);
     e.rebuild({}, false, false, homeGoals, awayGoals, {});
@@ -2908,7 +2913,7 @@ std::array<std::uint16_t, 2> Competition::matchTeamIds() const { // 0x52D530 (0x
     if (const std::uint16_t t = rd16(object, 0x114E6)) ids = {t, t}; // 0x52DC2F
     return ids;
 }
-void Competition::matchIntroGlobals(Game& g, std::int32_t& timeOfDay) const {
+void Competition::matchIntroGlobals(Game& g, MatchSetup& setup) const {
     Competition copy = *this; // stage reads write the stage back-pointer
     CompetitionEngine e(copy, g);
     const u8 type = e.b(kObj + 0x11444);
@@ -2924,10 +2929,24 @@ void Competition::matchIntroGlobals(Game& g, std::int32_t& timeOfDay) const {
     for (int s = 0; s < 2; ++s)
         if (const std::size_t ti = g.data.teamIndex(ids[std::size_t(s)]); ti != std::size_t(-1) && g.data.db.teams[ti].rivalTeamId == ids[std::size_t(1 - s)])
             g.simIntroEf4c |= 2;
+    auto& options = setup.options;
+    options.tieBreak = kind == 5 ? 3 : 0; // match decider 0x65EEEC (0x52D7F9, 0x52DDC9)
     if (!fixed) {
-        timeOfDay = e.b(rec + 0xB) >> 6; // 0x52D7E5: 0x65EF10 from the fixture
-        // 0x52D85C: the phase's last match day (+0x10 == +0xE - 1) before a code-0x22 round: the previous record
-        if (std::int32_t(e.h(ph + 0x10)) == std::int32_t(e.h(ph + 0xE)) - 1 && e.b(ph + 0x2C4) == 0x22) rec -= 0x14;
+        setup.timeOfDay = e.b(rec + 0xB) >> 6; // 0x52D7E5: 0x65EF10 from the fixture
+        // 0x52D85C: only the last fixture of a phase uses its script's decider code.
+        const auto played = e.h(ph + 0x10), count = e.h(ph + 0xE);
+        if (played == count - 1) {
+            switch (e.b(ph + 0x2C4)) {
+            case 0x21: options.tieBreak = 1; break;
+            case 0x23: options.tieBreak = 2; break;
+            case 0x22:
+                options.tieBreak = 4;
+                rec -= 0x14; // 0x52D89D: reverse the first leg's sides; the intro also uses its date.
+                options.firstLegGoals[0] = e.b(rec + 7);
+                options.firstLegGoals[1] = e.b(rec + 6);
+                break;
+            }
+        }
     }
     // 0x52D8B6 .. 0x52D955 (table 0x52D4A0): setup +0xC0 = the phase's team count, flag 0x200 = the team's last
     // league match ((count - 1) * legs - 1 played); types 16..20 and the rest clear the flag (0x52DED5)

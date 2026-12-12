@@ -249,7 +249,7 @@ struct MatchPlayOptions {
     std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     bool audio = true;
-    long maxTicks = 0; // > 0: stop after this many ticks (window smoke runs; returns the result so far)
+    long maxTicks = 0; // > 0: stop after this many ticks (window smoke runs; no result before full time)
     // Network game (docs/NETWORK_PROTOCOL.md): pad words go through the lockstep session; `in`'s devices
     // with a side are this machine's devices in roster order. The session must be Running.
     net::Session* net = nullptr;
@@ -262,7 +262,7 @@ struct MatchPlayOptions {
 };
 
 // Windowed match from kick-off to full time (ESC: pause menu PMPAUSG, Resume / Quit Match). Returns
-// nullopt when the user quits (or closes the window) before full time.
+// nullopt when stopped before full time (quit, window closed or tick limit).
 std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Window& window, input::Input& in,
                                                const std::filesystem::path& gameDir, const gameplay::MatchSetup& setup,
                                                const MatchPlayOptions& opt);
@@ -284,8 +284,8 @@ struct MatchOffscreen {
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     perf::Report* perf = nullptr; // --perf-report: render every tick (renderOffscreen) and profile it
 };
-// Returns the result (also when stopped at maxTicks before full time).
-gameplay::MatchResult runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setup, const MatchOffscreen& o);
+// Only a completed match returns a result; tick-limited previews and highlight playback return nullopt.
+std::optional<gameplay::MatchResult> runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setup, const MatchOffscreen& o);
 
 // `fifa99 --scene match`: a friendly between FCDB teams `home`/`away` set up through the gameplay layer
 // (options.sav or defaults, keyboard on the home side), windowed or offscreen.

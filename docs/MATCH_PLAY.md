@@ -153,7 +153,9 @@ When `SimRunner::tick()` reports full time, `resultOf` builds the `gameplay::Mat
 0x65E050, scorers / own goals / penalties (Goal/OwnGoal events, game seconds), cards, shoot-out
 score (last ShootoutGoal/Miss event), extra time (a period of type 2 started), golden goal (match
 ended by a goal in extra time). Player ids are FCDB ids. The front end calls
-`gameplay::ingestResult` and `ui::FrontEnd::matchFinished`.
+`gameplay::ingestResult` only for a finished match. A quit or a tick limit before full time returns no result:
+the preview still reports the live score, but the fixture remains available to play. See
+[played fixtures and deciders](GAME_MODES.md#played-fixtures-and-deciders) for the shoot-out score convention.
 
 ## Status (2026-11-26)
 

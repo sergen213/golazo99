@@ -11,6 +11,7 @@
 #include <filesystem>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 
@@ -22,6 +23,7 @@ public:
     FrontEndScene(const std::filesystem::path& gameDir, std::string_view startScreen = "LEGALSCR", ui::FrontEnd::NetConfig net = {});
     ui::FrontEnd& fe() { return *fe_; }
     gameplay::Game& game() { return game_; }
+    void finishMatch(const gameplay::MatchSetup& setup, const std::optional<gameplay::MatchResult>& result);
     // Software composite of the current draw list (original fonts/art, 640x480) as one UI texture.
     render::Image compose();
     // Frame with the composed UI as a full-screen sprite. Enhanced presentation (RenderSettings::uiUpscale):

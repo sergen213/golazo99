@@ -160,6 +160,7 @@ int main() {
     click(fe, "IC03"); // SLOAD: its first SM_TICK hands the fixture over (0x4ED4BC)
     auto m = fe.takeMatchRequest();
     CHECK(m && m->competitionFixture >= 0 && m->mode == 9);
+    CHECK(m->options.tieBreak == 0); // a league fixture can finish level
     { // 0x52D530 intro / setup inputs on the custom league's first human fixture (8 teams, nothing played)
         CHECK(m->introEf3c == 0); // the first date of the stage (0x52DABE)
         CHECK(m->setupC0[0] == 8 && m->setupC0[1] == 8); // +0xC0 = phase team count (0x52D930)

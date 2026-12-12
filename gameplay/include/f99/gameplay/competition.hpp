@@ -16,6 +16,7 @@
 namespace f99::gameplay {
 
 struct Game;
+struct MatchSetup;
 
 // Competition RNG 0x44F3E8: 16-bit lagged additive generator over 6 lanes (object +0x11474..+0x11488).
 // Separate from the match RNG 0x466FD0.
@@ -109,6 +110,8 @@ public:
     [[nodiscard]] bool waitingForTable() const; // object +0x114EC (set at the end of a round, 0x44FB91)
     // 0x4A9DA4 + 0x52D530 part: before a human match is played (sync persistent block, flag as played (2)).
     void beforeUserMatch(const Game& g);
+    // 0x4A9E10: undo the pending played lane without appending a score or updating player stats.
+    void abandonUserMatch(const Game& g);
     // 0x52E600 + 0x4A9E10: after it: store the score, rebuild from the persistent block and replay;
     // `stats` = per-player {id, team, goals, yellow cards, red card, injured} folded in by 0x52E3DC.
     struct PlayerMatchStats { std::uint16_t player = 0, team = 0, goals = 0; std::uint8_t yellow = 0, red = 0; bool injured = false; };
@@ -129,9 +132,8 @@ public:
     // home team twice); other kinds: the current record (+0x11C). Object +0x114E6 set: that team on both sides.
     [[nodiscard]] std::array<std::uint16_t, 2> matchTeamIds() const;
     // 0x52D530 intro / setup part (0x52D760..0x52E02F, 0x52E034..0x52E0B0, 0x52E154, 0x52E388, 0x554324): updates the
-    // Game::sim* intro globals and team setup words where the competition type sets them, and `timeOfDay` (0x65EF10)
-    // with the fixture's when the stage kind is not 5..10 (0x52D7E5).
-    void matchIntroGlobals(Game& g, std::int32_t& timeOfDay) const;
+    // Game::sim* intro globals, team setup words, fixture time of day and decider rules.
+    void matchIntroGlobals(Game& g, MatchSetup& setup) const;
     // Front-end queries: 0x4AACAC structure kind of stage 0 (1 / 2 = league / group phases, else 0),
     // 0x4AAFA4 round class (0..5), 0x4509F4 (via 0x4AAE30) true when no human team holds a qualification mark.
     [[nodiscard]] std::uint8_t structureKind() const;

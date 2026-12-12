@@ -71,6 +71,20 @@ tables (xfer 5, tmmng 6, custom 3, cusplyr 4) are kept, saved and loaded (docs/f
 player records are carried but not yet applied to the team and player data (PLYREDIT / TEAMEDIT are not ported). Non-cup types (friendlies 0..3, 22) are created exactly but never saved (0x4AA010
 leaves EDI unset for them). Custom type 20 with format 0 divides by zero in the exe too (0x4C8D7C).
 
+### Played fixtures and deciders
+
+`Match_prepareFixture` (0x52D530) sets the match decider (0x65EEEC) at 0x52D7F9..0x52D8B1 and 0x52DDC9.
+Fixed stage kind 5 uses 3. Otherwise, outside fixed stages, the last fixture of each phase (played count
++0x10 = fixture count +0x0E minus one) reads the script's decider code at phase +0x2C4. Codes 0x21 and 0x23
+select 1 and 2; 0x22 selects 4 and reads the previous leg's away and home scores, in that order, into
+first-leg goals for today's home and away teams (0x65F04C and 0x65F180). Other fixtures allow draws.
+`Match_decidePeriodOutcome` (0x46FDE4) compares aggregate scores and then away goals for a return leg.
+
+`Shootout_recordKick` (0x470224, winning increment at 0x4705A2) awards one goal to the winner in the match
+score. `Competition_storeScore` (0x52E600) copies that score to the season, not the individual kicks.
+Quitting early or stopping at a tick limit uses the abandoned-match branch of `Competition_rebuild`
+(0x4A9E10): the pending fixture stays unplayed and no score or player events are added.
+
 ## Team management, player and team edit
 
 Implemented from 0x52D084 / 0x52CFE4 / 0x52D258 / 0x4ABD90:
