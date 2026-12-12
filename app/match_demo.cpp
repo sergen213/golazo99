@@ -81,6 +81,7 @@ MatchDemo::MatchDemo(render::Renderer& r, const std::filesystem::path& gameDir, 
 }
 
 void MatchDemo::tick() {
+    snapshot.effectsSeconds += 2.0 / 60;
     for (auto& p : snapshot.players) p.clipTime += 2;
     for (auto& p : snapshot.officials) p.clipTime += 2;
     camera.tick(snapshot, 2);
@@ -91,7 +92,8 @@ void MatchDemo::settle(int ticks) {
 }
 
 const render::Frame& MatchDemo::frame(bool enhanced) {
-    scene->setFrameMs(16); // shortcut: assumes 60 Hz presents for the weather particles; the demo has no frame clock
+    if (camera.takeCut()) scene->markCut();
+    scene->setFrameMs(16); // Original screen-space weather assumes 60 Hz presents; Enhanced uses the demo ticks
     return scene->build(snapshot, camera.camera(), enhanced, camera.yaw());
 }
 

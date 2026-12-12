@@ -7,6 +7,7 @@
 #include "f99/gameplay/competition.hpp"
 #include "f99/gameplay/game.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -74,7 +75,9 @@ void mapping() {
     presentation::MatchSnapshot base;
     base.hud.teamNames = {"HOME", "AWAY"};
     const sim::HumanBinding humans[1] = {{0, 0, 0}};
+    w.time.totalFrames = 90;
     const auto s = snapshotOf(w, clips, base, humans);
+    CHECK(s.effectsSeconds == 1.5);
     {
         // The simulation's ball spin reaches the snapshot with Jolt ball physics only (rad per 60 Hz frame -> rad/s).
         CHECK(!s.ball.spun);
@@ -146,6 +149,31 @@ void mapping() {
         for (int t = 0; t < 3000; t += ms) n += c.advance(std::uint64_t(ms));
         const int elapsed = (3000 / ms + (3000 % ms ? 1 : 0)) * ms;
         CHECK(n == elapsed / 10 * 30 / 100);
+    }
+    // The first two sub-tick frames at high refresh can share a 100 Hz HUD count.
+    // Their effects still move with the player, without sampling the next input tick early.
+    for (int hz : {120, 144, 240}) {
+        TickClock clock;
+        presentation::MatchSnapshot prev = s, cur = s;
+        cur.effectsSeconds += 1.0 / 30;
+        int ticks = 0, last = 0;
+        double displayed = prev.effectsSeconds;
+        for (int i = 1; i <= hz; ++i) {
+            const int now = i * 1000 / hz;
+            const int due = clock.advance(std::uint64_t(now - last));
+            if (due) {
+                prev = cur;
+                cur.effectsSeconds += 1.0 / 30;
+                ++ticks;
+            }
+            CHECK(ticks == now / 10 * 30 / 100);
+            const auto sample = presentation::interpolate(prev, cur, std::min(clock.alpha(), 1.0f));
+            CHECK(sample.effectsSeconds >= displayed && sample.effectsSeconds <= cur.effectsSeconds);
+            if (now < 30) CHECK(sample.effectsSeconds > displayed);
+            displayed = sample.effectsSeconds;
+            last = now;
+        }
+        CHECK(std::abs(displayed - 2.5) < 1e-6);
     }
     {
         TickClock c; // 0x41B764 runs the whole backlog after a stall: 10 s = 300 ticks at once

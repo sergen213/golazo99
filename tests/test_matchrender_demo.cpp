@@ -42,6 +42,20 @@ static void cameras(VkTest& t, const std::filesystem::path& dir) {
             CHECK(near(pixel(img, std::uint32_t(x0 + 20), 20), 0xA4, 0xA1, 0x87, enhanced ? 4 : 9)); // original: RGB565 + dither
         }
         if (!c) {
+            // Set a flag moving, then change only FOV at the same instant. A shot cut must
+            // invalidate the image history without re-settling cloth or advancing the players.
+            demo.snapshot.effectsSeconds += 1.0 / 30;
+            const Frame& moving = demo.frame(true);
+            CHECK(!moving.cameraCut);
+            const std::vector<glm::mat4> joints(moving.joints.begin(), moving.joints.end());
+            Camera view = moving.camera;
+            view.verticalFovDeg += 0.25f;
+            CHECK(!demo.scene->build(demo.snapshot, view, true, demo.camera.yaw()).cameraCut);
+            demo.scene->markCut();
+            view.verticalFovDeg += 5;
+            const Frame& cut = demo.scene->build(demo.snapshot, view, true, demo.camera.yaw());
+            CHECK(cut.cameraCut && std::ranges::equal(joints, cut.joints));
+            CHECK(!demo.scene->build(demo.snapshot, view, true, demo.camera.yaw()).cameraCut);
             t.r->setSettings({});
             const Frame& restored = demo.frame(false);
             CHECK(!restored.lighting.enabled && restored.shadowLights.empty());

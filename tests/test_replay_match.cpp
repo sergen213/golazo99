@@ -95,6 +95,22 @@ void checkHighlight(const std::filesystem::path& root, const gameplay::MatchSetu
         CHECK(match.snapshot().ball.pos.x == recording.current().s16(pr::rec::kBall));
         CHECK(sim::stateHash(match.world()) == before);
     }
+
+    // Run inside the clip: the Enhanced clock follows fractional records, not viewer ticks.
+    CHECK(match.playHighlight(reel));
+    const double start = match.snapshot().effectsSeconds;
+    CHECK(start > 0 && match.tick());
+    const double whole = match.snapshot().effectsSeconds;
+    CHECK(whole > start);
+    match.setReplaySpeed(0);
+    CHECK(match.tick() && match.tick() && match.snapshot().effectsSeconds == whole);
+    match.setReplaySpeed(-0x8000);
+    CHECK(match.tick());
+    const double halfway = match.snapshot().effectsSeconds;
+    CHECK(halfway > start && halfway < whole);
+    match.setReplaySpeed(0x8000);
+    CHECK(match.tick() && match.snapshot().effectsSeconds == whole);
+    CHECK(sim::stateHash(match.world()) == before);
 }
 
 } // namespace

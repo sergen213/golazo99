@@ -238,7 +238,7 @@ public:
             push.a = {float(W), float(H), float(T), std::min(pp.motionBlur, 1.0f) * 0.5f};
             push.b = {40.0f, 0, 0, 0}; // soft depth range: ~1 m in game units
             push.c = {float(lf.renderExtent.width), float(lf.renderExtent.height), 0, 0};
-            push.n.x = int(lf.frameNumber & 0x7FFFFFFF);
+            push.n.x = int(lf.sampleIndex & 0x7FFFFFFF);
             dispatch(MbTiles, set({lf.motion.view}, {RO}, mbTiles_.view), push, tw, th);
             dispatch(MbNeighbor, set({mbTiles_.view}, {G}, mbNeighbor_.view), push, tw, th);
             dispatch(MbGather, set({src, lf.motion.view, lf.depth.view, mbNeighbor_.view}, {srcLayout, RO, RO, G}, out.view), push, W, H);
@@ -292,7 +292,7 @@ public:
         if (hdr && (P != hdrCache_.x || float(int(st.tonemapper)) != hdrCache_.y)) hdrCache_ = {P, float(int(st.tonemapper)), hdrMidScale(st.tonemapper, P)};
         push.d = {P, hdr ? hdrCache_.z : 1.0f, st.hdrPaperWhiteNits / 10000.0f, float(W) / float(H)};
         push.e = {std::max(1.0f, float(H) / 1080.0f), 0, 0, 0};
-        push.n = {int(st.tonemapper), hdr ? 1 : 0, int(lf.frameNumber & 0x7FFFFFFF), 0};
+        push.n = {int(st.tonemapper), hdr ? 1 : 0, int(lf.sampleIndex & 0x7FFFFFFF), 0};
         const VkDescriptorSet fs = set({src, bloom ? bloom_[0].view : dummy_.view}, {srcLayout, G});
 
         transition(cmd, lf.output, VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL, VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT, VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT);

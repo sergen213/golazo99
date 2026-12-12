@@ -11,11 +11,16 @@ Enhanced lit matches (enhanced presentation + lit pipeline) replace the 1998 scr
 `presentation/src/weather_physics.{hpp,cpp}` (`WeatherPhysics`), drawn by `MatchScene::Impl::drawWeather3d`.
 The pitch letter picks the weather: R (rain) and S (sleet) rain, W snow; C and H are dry.
 
-**Time.** Everything advances only with the snapshot's game time (`HudView::timer100`): a pause, a still rendered
-eight times (`renderStill`) or a redraw changes nothing. A step backwards or longer than 0.25 s (replay jump)
-re-seeds the particle volume from a fixed seed and that time instead of simulating the gap, so the same game time
-looks the same in every render. Wetness is a function of match time alone; the snow cover regrows per texel from
-the last time something cleared it.
+**Time.** Enhanced effects follow `MatchSnapshot::effectsSeconds`: the interpolated 60 Hz simulation frame
+counter (`totalSimFrames`, 0x65F1D4) or its recorded value at replay record +0x2EC. Like
+`Replay_readInterpolatedFrame` (0x468DB0), playback interpolates the absolute frame numbers by the replay
+fraction (0x57F5E4). This is separate from the 100 Hz HUD timer. Pause, a stopped replay, a redraw or a still
+rendered eight times (`renderStill`) does not advance the effects.
+
+A seek over 0.25 s or the start of rewind re-seeds the particle volume. Rewind drops future deposits, tracks
+and settled flakes, keeping pitch-line caps and growth rates. Continuing backwards moves the seeded particles
+and ripples in reverse without creating new collisions or footprints. Wetness and background snow follow match
+time. The replay does not record individual impacts, so reverse playback is a visual reconstruction.
 
 **Particles.** Rain and snow fall in a square box covering the ground the view shows out to 2500 units (about
 60 m) and the air between it and the eye: the xz bounds of the eye and of the frustum's corner rays where they
@@ -29,7 +34,8 @@ ring at (`Config::groundRate`: that rate x box area x the time a drop takes to f
 one broad-phase query (`CollectTransformedShapes`) per step gathers the bodies of `PhysicsWorld` overlapping the
 volume (posts, crossbars, cloth nets, flags, player limbs, ball; the ground is the plane y = 0, the ground body is
 skipped) and marks the 64-unit squares of the ground within a step's travel of one; each particle below the highest
-of those bodies and over a marked square then ray-casts only the bodies whose bounds its step segment touches. Steps are at most 1/20 s (one per 30 Hz tick: the match clock moves in hundredths, 0.03 / 0.04 s).
+of those bodies and over a marked square then ray-casts only the bodies whose bounds its step segment touches.
+Forward particle steps are at most 1/20 s.
 The body's `Surface` user data decides what a hit does:
 
 - Rain: a small burst where a drop hits a body, and two short-lived droplets (crown on the grass, bounce off bar and
@@ -133,13 +139,11 @@ Enhanced lit matches (enhanced presentation with the lit pipeline) run a present
 `presentation/src/physics_world.{hpp,cpp}` (`PhysicsWorld`, metres inside, `kMetresPerUnit = 2.44 / 152`). It never
 feeds back into the simulation; original mode never creates it. `MatchScene` creates it on the first lit frame.
 
-**Time.** It advances by snapshot time (`HudView::timer100`), never by `build()` calls: pauses, menus, redraws and
-renderStill's repeated builds of one snapshot do not step it. `MatchScene::markCut`, a backwards time step or a jump of
-more than 0.25 s reset it to a deterministic rest state (cloth back to its rest shape, flag poles upright, ball
-orientation identity) and
-settle it for 90 fixed 60 Hz substeps, so the same snapshot always renders the same nets and flags. Wind gusts take
-their phase from snapshot time. Each build first moves the player limbs and the ball to the frame's snapshot, then
-steps (`MatchScene::Impl::stepPhysics`).
+**Time.** The same fractional clock as weather drives the scene, not `build()` calls. Only creation and seeks
+over 0.25 s reset it to rest (cloth at its rest shape, flag poles upright, ball orientation identity) and settle
+it for 90 fixed 60 Hz substeps. Changing the camera does not reset a moving net. On continuous rewind the
+recorded targets run backwards while the solver uses positive time steps. This reconstructs contact with the
+net rather than attempting to reverse the solver. Wind gusts take their phase from snapshot time.
 
 **Layers.** `kStatic` (posts, crossbars), `kMoving` (player limbs from the hips up), `kLegs` (thighs, shins, feet),
 `kGround` (the pitch box, top at y = 0), `kBall`, `kFlag` (corner flag poles and cloth), `kNet` (goal net cloth). The

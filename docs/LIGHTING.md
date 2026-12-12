@@ -151,9 +151,12 @@ specular 0.004; as the match goes on the rain soaks the pitch towards 0.3 / 0.00
   once and narrows with a short glide. Both 0 in live play.
 * `Material::{roughness, specular, emissive, lit}`: rig material sections (statics re-styled on reload).
 * `DrawItem::prevModel` (players, the ball's shadow caster) and `Frame::prevJoints`: last frame's placement and
-  skeleton palette, for motion vectors; `Frame::cameraCut` on camera snaps (`MatchScene::markCut`, called by
-  `MatchPlay` on camera resets and replay jumps), on jumps of more than 400 units or 30° between frames, and
-  when the previous frame was not lit.
+  skeleton palette, for motion vectors. `Frame::cameraCut` discards earlier lighting and motion on camera snaps,
+  replay switches, seeks or direction changes, rig reloads, jumps over 400 units or 30°, or return from an unlit
+  frame. This includes a script changing only the field of view: `Script_execCameraEvent` (0x46312C) checks
+  glide duration at event +0x0A (0x46321C). Zero sets the horizontal half-angle (0x663394), start (0x663398)
+  and target (0x66339C) together; a glide keeps the current view as its start (0x463559). A camera cut alone
+  leaves the ball, cloth and weather simulation intact.
 * Mesh normals: angle-weighted smooth normals with a 60° crease angle, welded across UV seams
   (`presentation/normals.hpp`); player skins get them without a crease, stored per influence in joint space
   (`SkinVertex::normal`), so the GPU skinning rotates them with the limbs. The rounded bodies of lit frames

@@ -287,14 +287,14 @@ struct MatchScene::Impl {
     glm::mat4 lastBallModel{1.0f};
     void setupBall3d();
     // Enhanced lit matches: Jolt world for presentation-only physics (ball spin, nets, flags, player limbs,
-    // weather); created on the first lit frame, stepped by snapshot time (HudView::timer100) after the frame's
-    // targets are set, never on redraws or repeated snapshots; reset to a settled rest state on markCut, time jumps
-    // and creation, so one snapshot always renders the same.
+    // weather); driven by snapshot time, including the fractional replay position. A camera cut invalidates
+    // render history but does not take the ball out of a moving net.
     std::unique_ptr<PhysicsWorld> physics;
     std::array<PlayerPose, 26> limbPose{}; // per draw slot: this build's limb axes (drawPlayer), for stepPhysics
     std::array<bool, 26> limbShown{};
-    std::uint32_t physicsTime = 0; // timer100 of the last step
-    bool physicsReset = true;      // MatchScene::markCut
+    double physicsTime = 0;
+    bool physicsReset = true;
+    bool physicsReplay = false, rewinding = false;
     bool clothJump = false;        // this frame reset the cloth: no motion history
     // Cloth (nets, flags) replaces these net.pc / cflag.pc parts in lit frames; the posts and poles then cast shadow
     // maps and the planar net / flag shadow decals give way to them.
@@ -1666,11 +1666,13 @@ void MatchScene::Impl::setupPhysics() {
 }
 
 void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
-    // Snapshot time drives it: a pause, a menu or renderStill's repeated builds of one snapshot never step; a jump
-    // (replay switch or scrub, the next offscreen shot) resets to the settled rest state.
-    const std::int32_t adv = std::int32_t(s.hud.timer100 - physicsTime);
-    const bool reset = physicsReset || adv < 0 || adv > 25;
-    const float dt = reset ? 0 : physics->stepTime(float(adv) * 0.01f);
+    // Replay can run backwards: the bodies follow the reversed targets, but Jolt always steps
+    // forward. Only a seek needs a new settled net, not every sample during rewind.
+    const float elapsed = float(std::abs(s.effectsSeconds - physicsTime));
+    const bool reset = physicsReset;
+    clothJump = reset;
+    if (!reset && elapsed == 0) return;
+    const float dt = reset ? 0 : physics->stepTime(elapsed);
     for (std::size_t i = 0; i < limbPose.size(); ++i) physics->trackPlayer(i, limbShown[i] ? &limbPose[i] : nullptr, dt, reset);
     if (s.ball.visible) {
         float yaw = 0, best = 1e30f; // the holder: the goalkeeper nearest the ball
@@ -1679,13 +1681,13 @@ void MatchScene::Impl::stepPhysics(const MatchSnapshot& s) {
                 best = d, yaw = p.facing * (2 * std::numbers::pi_v<float> / 1024);
         // The simulation's ball is 5 units, the drawn one kBallRadius: its spin scaled so a rolling ball's skin keeps
         // pace with the ground.
-        const glm::vec3 spin = s.ball.spin * (5.0f / PhysicsWorld::kBallRadius);
+        const glm::vec3 spin = s.ball.spin * ((rewinding ? -5.0f : 5.0f) / PhysicsWorld::kBallRadius);
         physics->trackBall(s.ball.pos + glm::vec3(0, PhysicsWorld::kBallRadius, 0), s.ball.held, yaw, dt, reset, s.ball.spun ? &spin : nullptr);
     }
-    physics->setClock(float(s.hud.timer100) * 0.01f);
+    physics->setClock(float(s.effectsSeconds));
     if (reset) physics->reset(90); // 1.5 s: the nets sag and the flags fall into the wind
-    else if (adv > 0) physics->step(float(adv) * 0.01f);
-    physicsTime = s.hud.timer100, physicsReset = false, clothJump = reset;
+    else physics->step(elapsed);
+    physicsTime = s.effectsSeconds, physicsReset = false;
 }
 
 void MatchScene::Impl::drawCloth() {
@@ -2071,7 +2073,7 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
     }
     WeatherPhysics& W = *weather3d;
     // Game time (constant while paused or a still is rendered again): nothing advances unless it moves.
-    const float t = float(s.hud.timer100) / 100.0f;
+    const float t = float(physicsTime);
     const glm::vec2 eye(cam.eye.x, cam.eye.z);
     constexpr float kReach = 2500; // ground distance from the eye that gets rain (about 60 m); beyond it drops are a pixel
     const render::RenderSettings& rs = r.settings();
@@ -2293,12 +2295,13 @@ void MatchScene::prewarm(const MatchSnapshot& s, bool litOnly) {
 
 void MatchScene::setFrameMs(int ms) { impl_->weatherFx.setFrameMs(ms); }
 void MatchScene::setViewAspect(float aspect) { impl_->viewAspect = aspect; }
-void MatchScene::markCut() { impl_->cut = impl_->physicsReset = true; }
+void MatchScene::markCut() { impl_->cut = true; }
 
 const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw) {
     Impl& m = *impl_;
     ++m.frameNo;
     const bool wasLit = m.litFrame;
+    bool holdPhysics = redraw;
     m.litFrame = enhanced && m.r.settings().mode == render::PresentMode::Enhanced;
     m.prevJoints.clear();
     if (m.litFrame) {
@@ -2442,7 +2445,7 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         } else m.dofNear = m.dofFar = 0;
         m.frame.prevJoints = m.prevJoints;
         m.frame.cameraCut = m.cut;
-        m.cut = false;
+        if (!redraw) m.cut = false;
         m.lastCam = cam, m.lastLitFrame = m.frameNo;
     }
     return m.frame;

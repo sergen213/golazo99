@@ -175,6 +175,7 @@ struct MatchSnapshot {
     int card = 0;  // DAT_0065E01C: 0 none, 1 yellow, 2 red (the referee's card colour, 0x411824)
     DirectorView dir;
     AimView aim;
+    double effectsSeconds = 0; // Enhanced presentation only: fractional simulation / replay time, not the HUD timer
 };
 
 // Game pitch dimensions for a size index (Pitch_setDimensions 0x455930): {width (x), length (z)}.

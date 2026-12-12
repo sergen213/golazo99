@@ -52,6 +52,9 @@ MatchSnapshot interpolate(const MatchSnapshot& a, const MatchSnapshot& b, float 
     for (std::size_t i = 0; i < r.officials.size(); ++i) r.officials[i] = lerp(a.officials[i], b.officials[i], t);
     r.ball.pos = glm::mix(a.ball.pos, b.ball.pos, t);
     r.ball.heading = lerpAngle(a.ball.heading, b.ball.heading, t);
+    // A seek or a change of timeline has no intermediate effects samples.
+    if (a.hud.replay == b.hud.replay && std::abs(b.effectsSeconds - a.effectsSeconds) <= 0.25)
+        r.effectsSeconds = std::lerp(a.effectsSeconds, b.effectsSeconds, double(t));
     if (b.hud.clockSeconds >= a.hud.clockSeconds) r.hud.clockSeconds = a.hud.clockSeconds + (b.hud.clockSeconds - a.hud.clockSeconds) * t;
     return r;
 }

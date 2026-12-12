@@ -55,7 +55,7 @@ public:
     explicit WeatherPhysics(const Config& c);
 
     // Advances to game time `t` (seconds). The volume is [centre.xz +- half] x [0, top]. A step longer than a
-    // quarter second or backwards in time (replay jump) re-seeds the volume instead of simulating the gap.
+    // quarter second or the start of rewind re-seeds the volume instead of simulating the gap.
     // `world` may be null (ground only).
     void advance(float t, glm::vec2 centre, float half, float top, const PhysicsWorld* world);
     // Rain ripples do not come from the drops (whose volume ends where drops get too small to see): they ring at
@@ -118,6 +118,7 @@ private:
     glm::vec2 rippleLo_{}, rippleHi_{};
     float rippleDebt_ = 0; // ripples due but not yet whole
     bool started_ = false;
+    bool rewinding_ = false;
     glm::vec3 wind_{};
     std::vector<Particle> p_, s_;
     std::vector<Splash> splash_;

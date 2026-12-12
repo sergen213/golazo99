@@ -334,7 +334,7 @@ public:
         u.ground = {f.lighting.groundColor, 0};
         const VkExtent2D re = lf.renderExtent;
         u.renderSize = {float(re.width), float(re.height), 1.0f / float(re.width), 1.0f / float(re.height)};
-        u.frame = {std::uint32_t(counter_), 0, 0, 0};
+        u.frame = {lf.sampleIndex, 0, 0, 0};
         u.chan = chan;
         for (std::size_t i = 0; i < nLights; ++i) {
             const LocalLight& l = f.lighting.lights[i];

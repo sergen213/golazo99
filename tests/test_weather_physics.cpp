@@ -9,6 +9,7 @@
 #include "check.hpp"
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdio>
 
 using namespace f99::presentation;
@@ -84,6 +85,21 @@ void snowSettlesAndClears() {
     f99::render::Image img;
     CHECK(w.map(img) && img.width == WeatherPhysics::kMapW && img.height == WeatherPhysics::kMapH);
     CHECK(!w.map(img)); // unchanged time: no new map
+
+    // Even a rewind shorter than the upload interval must discard future deposits and the
+    // stamped track, including snow which settled on the slab.
+    const float rewind = t - 0.02f;
+    WeatherPhysics fresh(c);
+    fresh.advance(rewind, centre, 60, 200, &world);
+    w.advance(rewind, centre, 60, 200, &world);
+    CHECK(w.settled().empty() && w.cover(open) == fresh.cover(open));
+    f99::render::Image expected;
+    CHECK(fresh.map(expected) && w.map(img) && img.rgba == expected.rgba);
+    const auto flake = w.particles().front();
+    w.advance(rewind - 0.01f, centre, 60, 200, &world);
+    const float expectedY = std::fmod(flake.pos.y - flake.vel.y * 0.01f, 200.0f);
+    CHECK(std::abs(w.particles().front().pos.y - expectedY) < 0.001f);
+    CHECK(!w.map(img)); // continuous rewind keeps the normal upload throttle
 }
 
 void weatherMeetsALyingPlayer() { // limb capsules along x, 10 units up: rain splashes on him head to foot, snow melts

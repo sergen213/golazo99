@@ -47,6 +47,7 @@ struct LitFrame {
     VkCommandBuffer cmd = VK_NULL_HANDLE;
     std::uint32_t frameSlot = 0;   // 0..kFramesInFlight-1: index per-frame resources (descriptor sets, buffers) with it
     std::uint64_t frameNumber = 0; // increments every lit frame
+    std::uint32_t sampleIndex = 0; // restarts on lost history; never used for resource parity or frame IDs
     bool offscreen = false;        // renderOffscreen: no presentation (frame generation must not interpolate)
     VkExtent2D renderExtent{};     // G-buffer / HDR size (upscale pass input)
     VkExtent2D displayExtent{};    // hdrDisplay / output size (Layout::sceneW x sceneH)

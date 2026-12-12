@@ -33,6 +33,7 @@
 #include <algorithm>
 #include <cctype>
 #include <chrono>
+#include <cmath>
 #include <cstring>
 #include <functional>
 #include <thread>
@@ -180,6 +181,7 @@ void prewarmSquads(pr::MatchScene& scene, const sim::World& w, pr::MatchSnapshot
 
 pr::MatchSnapshot snapshotOf(const sim::World& w, const ClipMap& clips, const pr::MatchSnapshot& base, std::span<const sim::HumanBinding> humans) {
     pr::MatchSnapshot s = base;
+    s.effectsSeconds = double(w.time.totalFrames) / 60.0; // totalSimFrames 0x65F1D4, also replay record +0x2EC
     for (auto& p : s.players) p.visible = false;
     for (int t = 0; t < 2; ++t) {
         const sim::TeamState& T = w.teams[std::size_t(t)];
@@ -783,6 +785,9 @@ void MatchPlay::replaySnapshot() {
     const pr::ReplayBuffer& b = replay_.buffer;
     base_.camera.mode = camera.mode();
     cur_ = pr::snapshotOfRecord(b.current(), b.next(), b.alpha16(), true, identity_, clips_, base_, &data_->anim);
+    // Replay_readInterpolatedFrame 0x468DB0: negative frames mark recording breaks, not negative time.
+    const double from = std::abs(double(b.current().frame())), to = std::abs(double(b.next().frame()));
+    cur_.effectsSeconds = std::lerp(from, to, double(b.alpha16()) / 65536.0) / 60.0;
     cur_.hud = liveHud_;
     cur_.hud.controlled = {-1, -1};
     cur_.hud.markers = false, cur_.hud.replay = true, cur_.hud.keyPlayer = cur_.hud.highlight = -1; // 0x44D734: DAT_0057BA64 = 0 (0x412B1D)
@@ -800,9 +805,11 @@ void MatchPlay::replaySnapshot() {
 // change (a script event setting the view without a glide).
 void MatchPlay::cameraTicked() {
     const bool snap = camera.takeCut();
-    if (snap && scene_) scene_->markCut(); // lit pipeline: no motion history across the snap
     const bool scriptCut = scriptCam_.takeCut();
-    if (snap || (scriptView() && scriptCut)) prevCam_ = viewCamera();
+    if (snap || (scriptView() && scriptCut)) {
+        if (scene_) scene_->markCut(); // includes zero-glide FOV changes (Script_execCameraEvent 0x46321C)
+        prevCam_ = viewCamera();
+    }
 }
 
 // Transition 0x4051B4 (13 presents): the frame just drawn is captured (0x404C00, 128-pixel tiles) and
@@ -864,14 +871,17 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     // Black while a fade-in is pending: the scene is still drawn (not flipped, 0x403E0A); not at all in the
     // fade-cut's hidden ticks.
     if (black_) return overlaid(cur_, viewCamera(), scriptView() ? scriptCam_.yaw() : camera.yaw(), enhanced, 0xFF, cutHidden_ > 0);
-    pr::MatchSnapshot s = pr::interpolate(prev_, cur_, std::clamp(alpha, 0.0f, 1.0f));
-    s.hud.timer100 = std::uint32_t(t / 10.0); // DAT_0065FAA4: the 100 Hz timer, 10 ms per count (game time as above)
+    // Entering a replay or crossing a recording break must not sweep the Enhanced limbs
+    // and ball through the pitch between two unrelated snapshots.
+    const bool seek = enhanced && cur_.hud.replay && (!prev_.hud.replay || replay_.buffer.jumped() || replay_.speed() == 0);
+    const float u = seek ? 1.0f : presentAlpha_;
+    pr::MatchSnapshot s = pr::interpolate(prev_, cur_, u);
+    s.hud.timer100 = std::uint32_t(t / 10.0); // markerTimer100 0x65FAA4, independent of replay speed
     s.hud.cutScene = cutScene_, s.hud.cutEnds = cutEnds_;
     if (menuOpen) s.hud.markers = false; // 0x43D608
     scene_->setViewAspect(viewAspect);
     const render::Camera cur = viewCamera();
     render::Camera cam = cur;
-    const float u = std::clamp(alpha, 0.0f, 1.0f);
     cam.eye = glm::mix(prevCam_.eye, cur.eye, u), cam.target = glm::mix(prevCam_.target, cur.target, u);
     cam.verticalFovDeg = glm::mix(prevCam_.verticalFovDeg, cur.verticalFovDeg, u);
     const render::Frame& f = scene_->build(s, cam, enhanced, scriptView() ? scriptCam_.yaw() : camera.yaw());

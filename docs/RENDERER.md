@@ -142,7 +142,8 @@ the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
    materials flip the normal to the viewer. Zero normals or `Material::lit = false` are unlit (albedo out).
    `depthWrite = false` opaque draws (the 1998 pitch) do write G-buffer depth, slope-biased back so coplanar
    lines and decals still win. Motion uses `DrawItem::prevModel`, `Frame::prevJoints` and the last frame's
-   view-projection (history reset on `Frame::cameraCut`, size or upscaler change).
+   view-projection. A cut, change of render or display extent, settings change or switch between offscreen
+   and window rendering starts a new history: current camera, model and palette supply both sides of motion.
 2. hooks **ao** then **rt** (ao, `vk_ao.cpp`: GTAO / SSAO traced at the render extent, or half of it above 1440
    rows, from depth + facet normals reconstructed from depth, radius 40 units ≈ 1 m with a distance falloff so far
    occluders leave no halo; a joint-bilateral 4×4 resolve (depth plane + normal weights) and motion-vector temporal
@@ -188,7 +189,8 @@ the upscale pass's job). Frame order (`vk_lit_pipeline.cpp`):
 Hook contract (`vk_passes.hpp`): each phase-2 file implements `LitPass::record(LitFrame&)` and owns its
 resources. `LitFrame` carries the frame, settings, command buffer, frame slot, render/display extents,
 jittered and unjittered matrices (Halton(2,3) jitter only when the upscale pass's `wantsJitter()`; it also picks
-`renderExtent()`), `historyValid`, and the named targets `depth, albedo, normal, motion, hdr` (core),
+`renderExtent()`), `historyValid`, `sampleIndex` (the common phase for jitter, RT, AO, motion blur, grain and
+dither; restarts at zero with history even without AA), and the named targets `depth, albedo, normal, motion, hdr` (core),
 `shadowMask, ao, gi` (+ `shadowMaskLight[4]`, `giReplacesAmbient`; defaults 1×1 white/white/black),
 `hdrDisplay` (upscale output) and `output` (post output). Every `Target` carries its layout; passes call
 `transition()` and publish their own images by assigning the target. Helpers on the backend:
@@ -225,7 +227,8 @@ testing).
   context failure falls back to TAA.
 - `frame_generation` (window only): `afterPost` runs FSR 3.1.4 optical flow + frame interpolation (its own
   `ffxFrameInterpolationPrepare`, so it also works with `taa`/`off`) on the HUD-less LDR output; the UI is drawn
-  into the generated and the real frame. A reset (cut, first frame) shows the real frame twice. `present()` then
+  into the generated and the real frame. A reset (including the first frame after resize or a gap in generation)
+  shows the real frame twice. Generation uses real-frame intervals even when upscaling is off. `present()` then
   hands both images to a presenter thread (after IKV's present loop): it waits for the frame's fence, presents the
   generated image at once and the real one half the measured frame interval (− 0.5 ms) after it. Needs an output
   layout without the output shader (`render_scale` 1, no FXAA). `--perf-report` shows `presented images / frame`;
@@ -286,6 +289,8 @@ alpha blend/test, checkerboard texture, UI sprite, pillarbox, Hor+; all modes; M
 0.5x render scale, HUD right anchor, original integer/sharp/CRT output, shadow map umbra and lit area),
 `test_renderer_layout` also covers output filters, render scale and `uiSupersample`; `test_ui` the Lanczos
 upscale and `HiResCompositor`; `test_config` the new keys; `test_matchrender_demo` the left-anchored scoreboard,
+`test_vulkan_offscreen` also compares the first two lit frames after a resize and an explicit cut with TAA,
+AA off and FSR Quality (or its device fallback), including grain, AO and RT where supported;
 `test_vulkan_resources` (create/destroy churn, cache keys, 32-bit indices),
 `test_vulkan_assets` (original scenes; needs `F99_GAME_DIR`), `fifa99_window_smoke` (swapchain
 recreation through resize + fullscreen toggles). Vulkan tests force validation on and fail on

@@ -3,6 +3,7 @@
 #include "check.hpp"
 
 #include "f99/presentation/camera.hpp"
+#include "f99/presentation/script_cam.hpp"
 #include "f99/presentation/snapshot.hpp"
 
 #include <cmath>
@@ -58,6 +59,17 @@ int main() {
     glm::vec3 f0 = cameraForward(0, 0), f1 = cameraForward(16384, 0), fd = cameraForward(0, 65536 - 4096);
     CHECK(close(f0.z, 1) && close(f1.x, -1) && fd.y < 0 && fd.z > 0);
     CHECK(close(verticalFovDeg4x3(3200), 26.73f, 0.01f) && close(verticalFovDeg4x3(3900), 32.80f, 0.01f));
+
+    // A script can change only the FOV. A glide is continuous; zero duration cuts the shot.
+    ScriptCam script;
+    script.begin(0, 0, {}, 3200);
+    ScriptCamEvent fov{};
+    fov.raw[0] = 20, fov.raw[0xC] = 0xD, fov.raw[0xA] = 15;
+    script.apply(fov);
+    CHECK(!script.takeCut());
+    fov.raw[0xA] = 0;
+    script.apply(fov);
+    CHECK(script.takeCut() && !script.takeCut());
 
     // --- camera state machine ---
     MatchSnapshot s; // ball at the centre spot, nobody in possession

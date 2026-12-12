@@ -77,7 +77,8 @@ struct LitPipeline::Impl {
     std::unique_ptr<LitPass> ao, rt, upscale, post;
     std::uint64_t frameNumber = 0;
     glm::mat4 prevViewProj{1};
-    std::uint32_t jitterIndex = 0; // restarts with history: a cut / offscreen settle sequence gets the same samples
+    std::uint32_t nextSample = 0;
+    bool prevOffscreen = false;
     glm::vec2 prevJitter{0};
     Upscaler prevUpscaler = Upscaler::Off;
     std::vector<DrawInfo> infos;
@@ -213,9 +214,12 @@ struct LitPipeline::Impl {
         return {i.image, i.view, f, i.extent, VK_IMAGE_LAYOUT_UNDEFINED, aspect};
     }
 
-    void ensureTargets(VkExtent2D render, VkExtent2D display) {
-        if (render.width != renderExt.width || render.height != renderExt.height) {
-            vkDeviceWaitIdle(b.device_);
+    bool ensureTargets(VkExtent2D render, VkExtent2D display) {
+        const bool resizeRender = render.width != renderExt.width || render.height != renderExt.height;
+        const bool resizeDisplay = display.width != displayExt.width || display.height != displayExt.height;
+        if (!resizeRender && !resizeDisplay) return false;
+        vkDeviceWaitIdle(b.device_);
+        if (resizeRender) {
             for (Img* i : {&depth, &albedo, &normal, &motion, &hdr}) b.destroyImage(*i);
             constexpr VkImageUsageFlags c = VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
             const auto [w, h] = render;
@@ -227,8 +231,7 @@ struct LitPipeline::Impl {
             hdr = b.createImage(w, h, 1, VK_SAMPLE_COUNT_1_BIT, kHdrFormat, c | VK_IMAGE_USAGE_STORAGE_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
             renderExt = render;
         }
-        if (display.width != displayExt.width || display.height != displayExt.height) {
-            vkDeviceWaitIdle(b.device_);
+        if (resizeDisplay) {
             b.destroyImage(output);
             output = b.createImage(display.width, display.height, 1, VK_SAMPLE_COUNT_1_BIT, kColorFormat,
                                    VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
@@ -245,6 +248,7 @@ struct LitPipeline::Impl {
                 s.outputView = output.view;
             }
         }
+        return true;
     }
 
     // Host-visible storage buffer of at least `bytes`; rewrites the frame set's binding when reallocated.
@@ -277,19 +281,20 @@ struct LitPipeline::Impl {
         const VkExtent2D display{screen.sceneW, screen.sceneH};
         VkExtent2D render = upscale->renderExtent(display, st);
         render = {std::max(render.width, 1u), std::max(render.height, 1u)};
-        ensureTargets(render, display);
+        const bool resized = ensureTargets(render, display);
 
         LitFrame lf{b, f, st};
         lf.cmd = cmd, lf.frameSlot = slot, lf.frameNumber = frameNumber, lf.offscreen = offscreen;
         lf.renderExtent = render, lf.displayExtent = display;
         const bool settingsChanged = std::exchange(b.historyReset_, false);
-        lf.historyValid = frameNumber > 0 && !f.cameraCut && st.upscaler == prevUpscaler && !settingsChanged;
+        lf.historyValid = frameNumber > 0 && !f.cameraCut && !resized && !settingsChanged && st.upscaler == prevUpscaler && offscreen == prevOffscreen;
+        if (!lf.historyValid) nextSample = 0;
+        lf.sampleIndex = nextSample++;
         const glm::mat4 flipY = glm::scale(glm::mat4(1.0f), glm::vec3(1, -1, 1));
         lf.view = f.camera.view();
         lf.projNoJitter = flipY * f.camera.projection(float(render.width) / float(render.height));
         if (upscale->wantsJitter(st)) {
-            if (!lf.historyValid) jitterIndex = 0;
-            const std::uint32_t i = jitterIndex++ % std::max(upscale->jitterPhases(display, st), 1u) + 1;
+            const std::uint32_t i = lf.sampleIndex % std::max(upscale->jitterPhases(display, st), 1u) + 1;
             lf.jitter = {halton(i, 2) - 0.5f, halton(i, 3) - 0.5f};
         }
         lf.proj = glm::translate(glm::mat4(1.0f), glm::vec3(2.0f * lf.jitter.x / float(render.width), 2.0f * lf.jitter.y / float(render.height), 0)) * lf.projNoJitter;
@@ -309,7 +314,7 @@ struct LitPipeline::Impl {
         infos.clear();
         infos.reserve(f.draws.size() + worldRuns);
         ensureStorage(s, s.draws, 1, (f.draws.size() + worldRuns) * sizeof(DrawInfo));
-        const std::span<const glm::mat4> prevJ = f.prevJoints.size() == f.joints.size() ? f.prevJoints : f.joints;
+        const std::span<const glm::mat4> prevJ = lf.historyValid && f.prevJoints.size() == f.joints.size() ? f.prevJoints : f.joints;
         ensureStorage(s, s.prevJoints, 2, prevJ.size_bytes());
         if (!prevJ.empty()) std::memcpy(s.prevJoints.mapped, prevJ.data(), prevJ.size_bytes());
         {
@@ -345,7 +350,7 @@ struct LitPipeline::Impl {
             bind(skinned ? skinnedPipe : rigid);
             vkCmdSetCullMode(cmd, d.material.doubleSided ? VK_CULL_MODE_NONE : VK_CULL_MODE_BACK_BIT);
             vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, layout, 1, 1, &b.textures_[d.material.texture].sets[1], 0, nullptr);
-            const std::uint32_t idx = addInfo(d.model, d.prevModel, d.material, d.jointOffset);
+            const std::uint32_t idx = addInfo(d.model, lf.historyValid ? d.prevModel : d.model, d.material, d.jointOffset);
             Push push{d.model, {d.material.alphaCutoff, d.material.colorScale, 0, 0}, {d.jointOffset, 0, d.tint, idx}, d.lightBlend};
             vkCmdPushConstants(cmd, layout, VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof push, &push);
             std::array<VkBuffer, 2> vbs{m.vb.buf, m.sb.buf};
@@ -563,6 +568,7 @@ struct LitPipeline::Impl {
         b.stats_.streamBytes += sizeof u + infos.size() * sizeof(DrawInfo) + prevJ.size_bytes();
 
         prevViewProj = lf.viewProjNoJitter, prevJitter = lf.jitter, prevUpscaler = st.upscaler;
+        prevOffscreen = offscreen;
         ++frameNumber;
         return {lf.output.image, s.outputSet, lf.generated.image};
     }

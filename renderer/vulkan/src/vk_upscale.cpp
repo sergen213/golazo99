@@ -125,17 +125,19 @@ public:
 
     void record(LitFrame& lf) override {
         const Mode mode = modeOf(lf.settings);
+        // Frame generation needs real frame timing even when the upscaler is off.
+        const bool consecutive = lastFrame_ && *lastFrame_ + 1 == lf.frameNumber;
+        if (mode != Mode::Off || b_.genOut_) {
+            const auto now = std::chrono::steady_clock::now();
+            frameMs_ = lf.offscreen || !lf.historyValid || !consecutive ? 16.6667f
+                : std::clamp(std::chrono::duration<float, std::milli>(now - lastRecord_).count(), 0.1f, 100.0f);
+            lastRecord_ = now;
+            lastFrame_ = lf.frameNumber;
+        }
         if (mode == Mode::Off) {
             lf.hdrDisplay = lf.hdr;
             return;
         }
-        const auto now = std::chrono::steady_clock::now();
-        // Offscreen renders are not paced: a fixed 60 Hz delta keeps them deterministic.
-        frameMs_ = lf.offscreen || lastRecord_ == decltype(now){} ? 16.6667f
-                                                                    : std::clamp(std::chrono::duration<float, std::milli>(now - lastRecord_).count(), 0.1f, 100.0f);
-        lastRecord_ = now;
-        const bool consecutive = lastFrame_ && *lastFrame_ + 1 == lf.frameNumber;
-        lastFrame_ = lf.frameNumber;
         const bool fsr = mode == Mode::Fsr && fsr_ && !(lf.renderExtent != fsrRender_) && !(lf.displayExtent != fsrDisplay_);
         // Free the other path's images (settings changed: the presenter is stopped, the queue is ours).
         if (fsr && taaHistory_[0].image) vkDeviceWaitIdle(b_.device_), destroyTaa();
@@ -162,6 +164,7 @@ public:
                                       VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT,
                                   VK_IMAGE_ASPECT_COLOR_BIT);
             fgRender_ = render, fgDisplay_ = display, fgFrame_ = 0;
+            lastFgFrame_.reset();
         }
         VkCommandBuffer cmd = lf.cmd;
         const bool reset = !lf.historyValid || !lastFgFrame_ || *lastFgFrame_ + 1 != lf.frameNumber;

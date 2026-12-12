@@ -271,6 +271,22 @@ int main() {
                      horizon[2], ground[0], ground[1], ground[2], disc[0], disc[1], disc[2]);
         CHECK(zenith[2] > zenith[0] + 40 && horizon[0] > horizon[2] + 100 && ground[1] > 2 * ground[0] && ground[1] > 2 * ground[2]);
         CHECK(lum(disc) > lum(zenith) + 150);
+        // Without a settings change, resizing must still look like a fresh cut. Repeat the same two
+        // samples after an odd number of frames to exercise both history slots and the noise sequence.
+        post.filmGrain = true, post.ao = AmbientOcclusion::Gtao, post.gi = GlobalIllumination::RayTraced;
+        sun.castsRtShadow = true;
+        for (Upscaler mode : {Upscaler::Taa, Upscaler::Off, Upscaler::FsrQuality}) {
+            post.upscaler = mode;
+            t.r->setSettings(post);
+            t.r->renderOffscreen(f, 320, 240);
+            const Image resized = t.r->renderOffscreen(f, 256, 192);
+            const Image settled = t.r->renderOffscreen(f, 256, 192);
+            t.r->renderOffscreen(f, 256, 192);
+            f.cameraCut = true;
+            CHECK(t.r->renderOffscreen(f, 256, 192).rgba == resized.rgba);
+            f.cameraCut = false;
+            CHECK(t.r->renderOffscreen(f, 256, 192).rgba == settled.rgba);
+        }
         sun.sourceRadius = 0;
 
         // Settings changed between frames (the in-game graphics pages): MSAA samples, shadow map size, upscaler / FSR

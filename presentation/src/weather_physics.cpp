@@ -23,7 +23,7 @@ constexpr float kFlutter = 0.4f / kMetresPerUnit;   // snow's sideways sway
 constexpr float kSnowRate = 1.0f / 180.0f;         // pitch cover per second of snow (full in about three minutes)
 constexpr float kWetTime = 150.0f;                 // seconds of rain to soak the pitch to 1 - 1/e
 constexpr float kLineCap = 0.35f;                  // cover over the lines
-constexpr float kSubstep = 1.0f / 20.0f; // the clock moves 0.03 / 0.04 s a tick: one step each (collisions are ray casts)
+constexpr float kSubstep = 1.0f / 20.0f; // collision ray casts are bounded even during fast playback
 constexpr float kCell = 64, kTravel = 48; // collider map squares; further than wind or spray carries a particle in a step
 constexpr std::size_t kMaxSecondary = 12000, kMaxSplash = 8192, kMaxSettled = 4000, kMaxDrips = 256; // a wide view's rain: ~5000 live splashes
 
@@ -80,10 +80,11 @@ void WeatherPhysics::respawn(Particle& p, glm::vec2 c, float half, float top) {
 }
 
 void WeatherPhysics::prefill(glm::vec2 c, float half, float top) {
-    rng_ = hash(cfg_.seed ^ std::uint32_t(std::lround(t_ * 100))) | 1; // the same time fills the same volume
+    rng_ = hash(cfg_.seed ^ std::uint32_t(std::llround(t_ * 100))) | 1; // the same time fills the same volume
     p_.resize(count(half, top));
     for (Particle& p : p_) respawn(p, c, half, top), p.pos.y = top * rand01();
     s_.clear(), splash_.clear(), drips_.clear();
+    rippleDebt_ = 0;
     if (cfg_.kind == Kind::Rain) // ripples already ringing at every age, as if it had rained before
         for (float n = kRippleRate * rippleArea() * kSplashLife; n >= 1 && splash_.size() < kMaxSplash; n -= 1) addRipple(kSplashLife * rand01());
     centre_ = c, half_ = half, top_ = top;
@@ -109,13 +110,23 @@ std::size_t WeatherPhysics::count(float half, float top) const {
 }
 
 void WeatherPhysics::advance(float t, glm::vec2 centre, float half, float top, const PhysicsWorld* world) {
-    if (!started_ || t < t_ || t - t_ > 0.25f) { // first frame, replay jump: no history to simulate
+    const float dt = t - t_;
+    if (started_ && dt == 0) return;
+    const bool startRewind = dt < 0 && !rewinding_;
+    rewinding_ = dt < 0;
+    if (startRewind && cfg_.kind == Kind::Snow) {
+        // Preserve line caps and seeded growth rates, not flakes or tracks from the future.
+        settled_.clear();
+        settledNext_ = 0;
+        std::ranges::fill(clearT_, 0.0f);
+        std::ranges::fill(extra_, 0.0f);
+        mapT_ = -1;
+    }
+    if (!started_ || startRewind || std::abs(dt) > 0.25f) {
         started_ = true, t_ = t;
         prefill(centre, half, top);
         return;
     }
-    const float dt = t - t_;
-    if (dt <= 0) return; // the same game time (pause, a still rendered again): nothing moves
     if (half != half_ || top != top_) {
         // The view widened, narrowed or rose (most frames of a zoom). Drops stay where they are, so nothing slides:
         // those outside the new box go, the rest thin to the new density, and new ones fill the part of the new box
@@ -136,6 +147,22 @@ void WeatherPhysics::advance(float t, glm::vec2 centre, float half, float top, c
         half_ = half, top_ = top;
     }
     centre_ = centre;
+    if (rewinding_) {
+        // The recording has no collision history. Run the seeded fall backwards, without inventing
+        // impacts or reshuffling every particle on each frame of a continuous rewind.
+        for (Particle& p : p_) {
+            p.pos += p.vel * dt;
+            p.pos.x = centre.x + wrap(p.pos.x - centre.x, half);
+            p.pos.z = centre.y + wrap(p.pos.z - centre.y, half);
+            if (p.pos.y >= top) p.pos.y -= top;
+        }
+        for (Splash& ripple : splash_) {
+            ripple.age += dt;
+            if (ripple.age < 0) ripple.age += kSplashLife;
+        }
+        t_ = t;
+        return;
+    }
     const int n = int(std::ceil(dt / kSubstep));
     for (int i = 1; i <= n; ++i) {
         t_ += dt / float(n);
@@ -313,7 +340,7 @@ void WeatherPhysics::deposit(glm::vec2 xz) {
 }
 
 void WeatherPhysics::stamp(glm::vec2 xz, float radius) {
-    if (cfg_.kind != Kind::Snow) return;
+    if (cfg_.kind != Kind::Snow || rewinding_) return;
     const glm::vec2 cell = (max_ - min_) / glm::vec2(kMapW, kMapH);
     const glm::ivec2 lo = glm::ivec2(glm::floor((xz - radius - min_) / cell)), hi = glm::ivec2(glm::floor((xz + radius - min_) / cell));
     for (int y = std::max(lo.y, 0); y <= std::min(hi.y, kMapH - 1); ++y)

@@ -114,7 +114,7 @@ public:
         ub.proj = proj, ub.invProj = glm::inverse(proj), ub.view = view;
         ub.prevClipFromView = lf.prevViewProjNoJitter * glm::inverse(view);
         ub.size = {float(full.width), float(full.height), 1.0f / float(full.width), 1.0f / float(full.height)};
-        ub.aoSize = {float(aoExt.width), float(aoExt.height), float(scale), float(lf.frameNumber % 1024)};
+        ub.aoSize = {float(aoExt.width), float(aoExt.height), float(scale), float(lf.sampleIndex % 1024)};
         ub.params = {kAoRadius, float(int(st.ao)), history ? 1.0f : 0.0f, 0};
         ub.key = {0, 0, 0, -1};
         if (key >= 0) {
