@@ -683,7 +683,14 @@ void PhysicsWorld::trackBall(glm::vec3 centre, bool held, float keeperYaw, float
     else if (struck) bi.SetAngularVelocity(ball_, roll.Length() > kStrikeSpin ? roll.Normalized() * kStrikeSpin : roll);
 }
 
-glm::quat PhysicsWorld::ballRotation() const { return fromJolt(system_.GetBodyInterface().GetRotation(ball_)); }
+glm::quat PhysicsWorld::ballRotation() const {
+    const glm::quat rotation = fromJolt(system_.GetBodyInterface().GetRotation(ball_));
+    if (ballHeld_ || accumulator_ <= 0) return rotation;
+    // Render the fractional step without changing the ball or advancing contacts.
+    const glm::vec3 spin = ballAngularVelocity();
+    const float speed = glm::length(spin);
+    return speed > 1e-5f ? glm::angleAxis(speed * accumulator_, spin / speed) * rotation : rotation;
+}
 
 glm::vec3 PhysicsWorld::ballAngularVelocity() const {
     const JPH::Vec3 w = system_.GetBodyInterface().GetAngularVelocity(ball_);

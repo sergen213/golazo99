@@ -52,6 +52,28 @@ int main() {
     const ClothMesh flag = flagMesh(FlagShape{});
     for (std::size_t i = 0; i < flag.pos.size(); ++i) CHECK(bool(flag.pinned[i]) == (flag.pos[i].x == FlagShape{}.x0));
 
+    // Between fixed steps the panel texture must keep turning. At the next
+    // boundary the pose must match the 60 Hz render exactly, not turn twice.
+    glm::quat fixedEnd{};
+    for (int hz : {60, 120, 240}) {
+        PhysicsWorld scene;
+        const glm::vec3 centre(0, 100, 0), spin(0, 12, 0);
+        scene.trackBall(centre, false, 0, 0, true);
+        scene.trackBall(centre, false, 0, 1.0f / 60, false, &spin);
+        scene.step(1.0f / 60);
+        glm::quat last = scene.ballRotation();
+        for (int i = 0; i < hz / 60; ++i) {
+            const float dt = 1.0f / float(hz);
+            scene.trackBall(centre, false, 0, scene.stepTime(dt), false, &spin);
+            scene.step(dt);
+            const glm::quat current = scene.ballRotation();
+            const glm::quat delta = current * glm::inverse(last);
+            CHECK(std::abs(2 * std::atan2(delta.y, delta.w) - spin.y * dt) < 0.005f);
+            last = current;
+        }
+        if (hz == 60) fixedEnd = last;
+        else CHECK(std::abs(glm::dot(last, fixedEnd)) > 0.999999f);
+    }
     PhysicsWorld w;
     const float L = 2544; // half pitch length (size 2)
     const glm::mat4 far = glm::translate(glm::mat4(1.0f), glm::vec3(0, 0, -L)) * glm::rotate(glm::mat4(1.0f), 3.14159265f, glm::vec3(0, 1, 0));
