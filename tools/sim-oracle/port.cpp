@@ -95,6 +95,29 @@ void loadHex(const Row& r, const std::string& hex) {
     std::memcpy(reinterpret_cast<unsigned char*>(g.get()) + r.off, b.data(), r.size);
 }
 
+// Exercise Team_convertTacticsIds (0x49E970) with real FCDB ids rather than preconverted indices.
+// Swap two outfield slots, use opposite reserve formations and leave one taker for automatic selection.
+void selectDbTactics(TeamState& team, TeamSheet& sheet, int side) {
+    auto setTag = [&](std::uint8_t* tag, int index) {
+        const std::uint16_t id = index < 0 ? 0xffff : sheet.squad.at(index).id;
+        std::memcpy(tag, &id, sizeof id);
+    };
+    team.blk[2] = 0;
+    // Team_initPlayers (0x451210) always starts on record zero.
+    std::memcpy(team.rec(0), team.rec(side + 1), 0x6e);
+    for (int record = 0; record < 3; ++record) {
+        int index = 0;
+        for (int slot = 0; slot < kSlots; ++slot) {
+            auto* entry = team.rec(record) + 8 + slot * 6;
+            if (!entry[0]) continue;
+            setTag(entry + 4, index == 1 ? 2 : index == 2 ? 1 : index);
+            ++index;
+        }
+    }
+    for (int k = 0; k < 9; ++k) setTag(team.blk + 0x154 + 2 * k, k == 3 ? -1 : 10 - k);
+    std::memcpy(sheet.tactics.emplace().data(), team.blk, sizeof team.blk);
+}
+
 using Args = std::vector<std::int64_t>;
 using Out = std::vector<std::int64_t>;
 Fixed I(const Args& a, std::size_t i) { return static_cast<Fixed>(a.at(i)); }
@@ -150,6 +173,7 @@ const std::map<std::string, std::function<Out(const Args&)>> kFns = {
      }},
     {"match_init", [](const Args& a) { g->data = gData.get(); Match_init(*g, static_cast<std::uint32_t>(a.at(0))); return Out{}; }},
     {"start_period", [](const Args&) { Match_startPeriod(*g); return Out{}; }},
+    {"decide_period", [](const Args&) { Match_decidePeriodOutcome(*g); return Out{}; }},
     {"comm_load", [](const Args&) { Commentary_matchLoad(*g); return Out{}; }},
     {"script_load_all", [](const Args&) { Script_loadAll(*g); return Out{}; }},
     {"train_start", [](const Args& a) { Training_start_46D420(*g, I(a, 0), I(a, 1), I(a, 2), I(a, 3), I(a, 4)); return Out{}; }},
@@ -203,12 +227,13 @@ int main() {
                 unsigned char b[0x100] = {};
                 b[0x6f] = static_cast<unsigned char>(Team_dbByte6f(tmp, t));
                 std::cout << hexBytes(b, sizeof b) << '\n';
-            } else if (cmd == "fe_blk") { // fe_blk <t>: FE tactics block (0x178) at *(0x65EF5C)
+            } else if (cmd == "fe_blk" || cmd == "fe_db_tactics") { // FE tactics block (0x178) at *(0x65EF5C)
                 int t = 0;
                 ls >> t;
                 World tmp;
                 tmp.data = gData.get();
                 Team_buildTacticsBlock(tmp, t);
+                if (cmd == "fe_db_tactics") selectDbTactics(tmp.teams[t], gData->sheets[t], t);
                 std::cout << hexBytes(tmp.teams[t].blk, sizeof tmp.teams[t].blk) << '\n';
             } else if (cmd == "fe_dbp") { // fe_dbp <t> <squad>: expanded DB player (0x3E) at 0x65EF60[t*0x4D+i]
                 int t = 0, i = 0;
@@ -217,6 +242,8 @@ int main() {
                 tmp.data = gData.get();
                 unsigned char b[0x3e];
                 for (int k = 0; k < 0x3e; ++k) b[k] = Player_dbByte(tmp, t, i, k);
+                const std::uint16_t id = gData->sheets[t].squad.at(i).id; // 0x49E9C9: expanded player +0
+                std::memcpy(b, &id, sizeof id);
                 std::cout << hexBytes(b, sizeof b) << '\n';
             } else if (cmd == "reset") {
                 g = std::make_unique<World>();

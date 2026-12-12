@@ -7,8 +7,8 @@ loaded from the user's game files: FCDB.DBI, GEN4TBLS.T, AISEQS.TBI and MOAI.VIV
 
 Status: **f99_sim links** (F99_SIM_LINKS defaults to ON). f99-simrun plays complete deterministic matches
 (goals, restarts, fouls, cards, substitutions, both periods, extra time and shoot-outs). Under the differential
-oracle the whole Sim_advance plus period changes is **byte-identical to the exe** from kick-off to full time for five
-full matches (three team pairings, extra time and shoot-outs included); see "Differential oracle" and
+oracle, the mapped fields after Sim_advance and period changes were **byte-identical to the exe** from kick-off to
+full time in five recorded matches (extra time and shoot-outs included); see "Differential oracle" and
 "Measured match results" below.
 
 Legend: **exact** = transcribed instruction by instruction; **partial** = exact except what is
@@ -242,10 +242,9 @@ Exact (transcribed from the disassembly):
   Motion_rootMotionPre/Step 0x4CAB40/0x4CAED0 (motion.cpp), Motion_updateHeadAim 0x4CD00C (anim.cpp).
 
 Untraced / deviations in this block:
-- `untraced_FeTakerIds_52183A`: the front end takes the 9 set-piece taker DB ids from a front-end team struct
-  (not the 80-byte FCDB record), and that struct is not loaded. All taker tags start unmatched (0xFF), so
-  0x4A0AA0 allocates takers from player attributes.
-- `untraced_FeTagConvert_49E970`: the front-end conversion from DB id to squad index is skipped; the tags are already squad indices.
+- With no front-end tactics block (`f99-simrun`), slot tags start as squad indices and takers are allocated
+  from attributes by `Team_allocateTakers` (0x4A0AA0). A supplied block (`makeMatchSetup`) instead carries
+  DB ids. `Team_convertTacticsIds` (0x49E970) converts them when byte +2 is zero.
 - 0x4A0AA0's man-marking lookup `Team_playerBySquad(opp, 0xFF)` can never match (squad indices are < 22), so f1e8/f1ec stay -1.
 - 0x4CF0AC with slot -1 (tag missing from a record) would read 0x58B024 in the exe; the port skips it.
 - SeqTrigger 0x581050 is presentation; 0x480570 and 0x504FBC are commentary (src/commentary.cpp).
@@ -285,18 +284,46 @@ generates the field map (tools/sim-oracle/layout.inc) from the `// 0xADDR` comme
 (PlayerState/TeamState/AnimCtl/KickRequest/KickVec at their static_asserted exe offsets). Pointer fields are
 normalised to ids. Run with:
 `python reverse/simulation/oracle/simoracle.py --port <build>/tools/sim-oracle/f99-sim-port [--only match]`
-(venv with unicorn + pefile). Env `F99_ORACLE_TICKS/SEED/HOME/AWAY/HALF/TIEBREAK` select the match (the run stops
-at full time); `F99_ORACLE_DRILL=T,N0,N1,K0,K1` runs a training drill instead.
-Between periods both sides run Match_startPeriod (exe 0x454B14 with EAX = DAT_005AAB98, as
-Match_run 0x40A874 does). `F99_ORACLE_SHOW` sets the number of rows printed. ctest `test_sim_oracle` uses cache `F99_ORACLE_PYTHON` and exits
-77 (skip) without the exe, unicorn or pefile.
+(venv with unicorn + pefile). The log identifies the SHA-256 of the executable and labels the installed
+v1.1 and official patch builds separately (see [executable anatomy](reverse/EXECUTABLE.md)). An unidentified
+build does not establish v1.1 fidelity. CTest uses `F99_ORACLE_PYTHON` and skips without the exe, unicorn or
+pefile. Rebuild `f99-sim-port` after regenerating the map.
 
-Verified identical:
+`F99_ORACLE_TICKS/SEED/HOME/AWAY/HALF/TIEBREAK` select the match. `F99_ORACLE_DRILL=T,N0,N1,K0,K1`
+runs a training drill instead. `F99_ORACLE_SHOW` sets the number of mismatch rows printed.
+
+- A capped run (default 600 ticks) compares a **prefix**, not necessarily a completed match. `--finish full-time`
+  requires a final result. `--finish shootout` also requires both halves, both extra-time periods, a decided
+  shoot-out and the winner's one-goal score increment. `test_sim_oracle_shootout` uses teams 0/1, seed 1,
+  four-minute halves, tie-break 1 and a 30,000-tick ceiling. `test_sim_oracle_truncated` requires that the
+  same comparison fail specifically for incomplete play with a one-tick ceiling.
+- The period table (0x65DFB8), event dispatcher (0x58104C), kick order (0x66755C) and shoot-out record
+  (0x65EE14) are compared per tick. `Match_recordShootoutKick` (0x470224) writes the taker's name address
+  (expanded player +0x28) at 0x65EE3C; the oracle translates native player ids before comparison.
+  When the sim halts (match status 0x65F228 bit 0x20), the oracle executes the result branch of
+  `MatchLoop_runPeriod` (0x41B4D0 up to, not including, the draw call at 0x41B4FA). Period result
+  0x57C604 must agree with `Match_periodResult` before either side advances. Result 1 starts the next
+  period on both sides (`Match_startPeriod` 0x454B14, EAX = next index as at 0x40A874). Result 2 calls
+  `Match_winnerFromScore` (0x46D2C8; 0 home, 1 away, 2 draw). This reads shoot-out goals (0x65EE64)
+  in period type 3, otherwise the match score (0x65E050), not an aggregate across two legs.
+- `--only decisions` exercises `Match_decidePeriodOutcome` (0x46FDE4) directly with controlled score,
+  tie-break and first-leg inputs. These are branch tests, not recorded matches. Compare the next phase,
+  whistle, end team and status against the exe.
+- `test_sim_oracle_tactics*` uses `--db-tactics` to hand both sides the same unconverted block with two
+  outfield slots swapped, different active formations, designated takers and an unmatched taker.
+  The player id at expanded record +0 is read at 0x49E9C9. These are constructed selections from the
+  real FCDB squads, not a test of the menu itself. `--difficulty 0..2` is compared with the same single
+  human pad script because `Team_setControlLevels` (0x45159C) forces Professional for CPU vs CPU.
+  `--surface 0..4` selects a simulation surface, not the rendered weather. `--rules 0x57` enables
+  injuries and cinemas and requires the kick-off script request (script state 0x6633D8 = 2).
+  Enabling an option alone does not prove that an injury occurred.
+
+Historical comparisons with the earlier field map (not evidence for the additional fields above):
 - Leaf tests: RNG, math/trig, Pitch_setDimensions, Ball_init and its tables, Ball_placeAt, Ball_kick, the
   trajectory integration (whole ring), consume and collide, and the intercept solvers.
 - `match`: both sides initialise themselves from the same FE data (exe 0x4544D0 / 0x4546F8 / 0x454888 /
   0x454B14; FE block 0x65EF58 built by the port's FE layer). Then Sim_advance 0x454ED8 runs every tick with all
-  world globals, 22 players + referee, both teams, controllers 0..3 (minus padBits and the two table pointers)
+  mapped world globals, 22 players + referee, both teams, controllers 0..3 (minus padBits and the two table pointers)
   and the anim engine (69 instances) compared.
   Human input: `F99_ORACLE_INPUT` takes an f99-simrun `--input` script, or `gen:SEED:TICKS[:c,t,d...]` for
   random pad words from `gen_pads.py`. Binds go through 0x4554C0 before kick-off on both sides; the exe's pad
@@ -305,6 +332,10 @@ Verified identical:
   with two on one team; drills 0..3 with a human on team 0 (including the seq 10 aiming path); 45-minute
   halves with random pads (teams 0/1 seed 12: 94764 ticks; 5/6 seed 70, two humans: 34464 ticks, ended after
   one period). ctest: test_sim_oracle_input1..3 and test_sim_oracle_inputdrill.
+  The generated human match cases preserve the old 20,000-tick comparison window. If still
+  playing, both engines release all held directions at tick 20,000 and must reach full time by
+  tick 24,000. The two-opponent script previously held its last directions beyond the end of
+  generated input, repeatedly forcing corners. Drills retain their separate stopping rules.
   Byte-identical from kick-off to full time (every tick, both sides driving the period changes):
   - teams 0/1, seed 1, 4-minute halves: 14782 ticks;
   - teams 0/1, seed 1, 4-minute halves, tieBreak 1: 21770 ticks (two halves, two extra-time halves, shoot-out);

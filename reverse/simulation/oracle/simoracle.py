@@ -6,10 +6,11 @@ executable into an emulator, calls the original functions with Watcom register a
 every World field that has an exe address (tools/sim-oracle/layout.inc) after each step.
 
   simoracle.py --port build/tools/sim-oracle/f99-sim-port [--exe FIFA99.EXE] [--seed N] [--only name,...]
+               [--finish full-time|shootout] [--db-tactics] [--difficulty 0..2] [--surface 0..4] [--rules MASK]
 
 Exit 0 all identical, 1 mismatches, 77 when the exe or unicorn is unavailable (CTest skip).
 """
-import argparse, os, random, re, struct, subprocess, sys
+import argparse, hashlib, os, random, re, struct, subprocess, sys
 
 try:
     from unicorn import Uc, UcError, UC_ARCH_X86, UC_MODE_32, UC_HOOK_MEM_UNMAPPED, UC_HOOK_BLOCK
@@ -24,6 +25,13 @@ except ImportError as e:
 STACK = 0x7F000000
 RET = 0x7FF00000
 M32 = 0xFFFFFFFF
+MATCH_STATUS = 0x65F228
+PERIOD_RESULT = 0x57C604
+PERIOD_TYPE = 0x65F220
+END_TEAM = 0x65F274
+MATCH_SCORE = 0x65E050
+SHOOTOUT_GOALS = 0x65EE64
+SHOOTOUT_FLAGS = 0x65EE84
 
 
 def s32(v): return v - (1 << 32) if v & 0x80000000 else v
@@ -119,21 +127,26 @@ class Port:
             n, off, size, addr, kind = line.split()
             self.rows[n] = (int(size), int(addr), int(kind))
 
+    def reply(self, line):
+        raw = self.p.stdout.readline()
+        if not raw:
+            raise RuntimeError('port closed during %s' % line)
+        if raw.startswith('error'):
+            raise RuntimeError('port: %s (%s)' % (raw.strip(), line))
+        return raw.strip()
+
     def cmd(self, line):
         if self.log:
             self.log.write(line + '\n')
             self.log.flush()
         self.p.stdin.write(line + '\n')
-        r = self.p.stdout.readline().strip()
-        if r.startswith('error'):
-            raise RuntimeError('port: %s (%s)' % (r, line))
-        return r
+        return self.reply(line)
 
     def lines(self, line):
         self.p.stdin.write(line + '\n')
         out = []
         while True:
-            r = self.p.stdout.readline().strip()
+            r = self.reply(line)
             if r == 'end':
                 return out
             out.append(r)
@@ -143,21 +156,24 @@ class Port:
         return [int(x) for x in r.split()] if r else []
 
     def dump(self):
-        return {n: bytes.fromhex(h) for n, h in (l.split() for l in self.lines('dump'))}
+        fields = {n: bytes.fromhex(h) for n, h in (l.split() for l in self.lines('dump'))}
+        if len(fields) != len(self.rows):
+            raise RuntimeError('incomplete state dump: %d of %d fields' % (len(fields), len(self.rows)))
+        return fields
 
     def load(self, name, b): self.cmd('load %s %s' % (name, b.hex()))
 
 
 class Oracle:
-    def __init__(self, exe_path, port_path):
-        self.exe_path = exe_path
-        self.port = Port(port_path)
+    def __init__(self, args):
+        self.args = args
+        self.game = args.game
+        self.port = Port(args.port)
         self.fail = 0
-        self.passed = []
 
     def fresh(self):
         """Fresh exe image (original .data, zero .bss) and a default-constructed port World."""
-        self.exe = Exe(self.exe_path)
+        self.exe = Exe(self.args.exe)
         self.port.cmd('reset')
 
     def to_exe(self, names=None):
@@ -178,8 +194,24 @@ class Oracle:
         return 0x667594 if i == 22 else 0x65AA60 + i * 0x26C
 
     def normalize(self, n, kind, e, b, dump):
-        """Pointer-valued record fields (gen_layout.py kinds 2..13): map both sides to one comparable form."""
+        """Map pointer-valued fields on both sides to one comparable form."""
         x = self.exe
+        if kind == 15:  # Match_selectEventDispatcher 0x46F630: normal, training, shoot-out, presentation
+            return e, struct.pack('<I', (0x470F98, 0x473B20, 0x4715F8, 0x4741A0)[struct.unpack('<I', b)[0]])
+        if kind == 16:
+            # 0x4702EE..0x470300 stores expandedPlayer.name (+0x28), not the player object.
+            # Player zero is also the empty native slot. Old names survive a five-round reset.
+            if e == b and not any(e) and not any(dump['match.so.result']):
+                return e, b
+            names = bytearray(len(b))
+            for i, pid in enumerate(struct.unpack('<10i', b)):
+                result = struct.unpack_from('<i', dump['match.so.result'], 4 * i)[0]
+                if pid or result in (1, 2) or struct.unpack_from('<I', e, 4 * i)[0]:
+                    if not 0 <= pid < 22:
+                        raise RuntimeError('invalid shoot-out taker %d in slot %d' % (pid, i))
+                    player = 0x65AA60 + pid * 0x26C
+                    struct.pack_into('<I', names, 4 * i, x.r32(player + 0x24) + 0x28)
+            return e, names
         out_e, out_p = bytearray(e), bytearray(b)
         for k in range(0, len(e) - 3, 4):
             ev, pv = struct.unpack_from('<I', e, k)[0], struct.unpack_from('<i', b, k)[0]
@@ -481,6 +513,35 @@ def t_solvers(o, rnd):
     return ok
 
 
+def t_decisions(o, rnd):
+    """Controlled boundary inputs; the executable decides the whistle, next phase, winner and status."""
+    for tie, period, score, pens, first_leg in (
+            (0, 1, (1, 1), (0, 0), (0, 0)),  # draw allowed
+            (1, 1, (1, 1), (0, 0), (0, 0)),  # extra time
+            (0, 1, (2, 1), (0, 0), (0, 0)),
+            (0, 1, (0, 1), (0, 0), (0, 0)),
+            (1, 3, (0, 0), (4, 3), (0, 0)),
+            (1, 3, (0, 0), (4, 5), (0, 0)),
+            (4, 1, (2, 1), (0, 0), (0, 1)),  # equal aggregate, away goals decide
+            (4, 1, (1, 2), (0, 0), (2, 1))):  # equal aggregate and away goals
+        o.fresh()
+        p = o.port
+        p.load('opt.tieBreak', struct.pack('<i', tie))
+        p.load('match.periodType', struct.pack('<i', period))
+        p.load('match.score', struct.pack('<2i', *score))
+        p.load('match.so.goals', struct.pack('<2i', *pens))
+        for team, goals in enumerate(first_leg):
+            p.load('opt.firstLegGoals[%d]' % team, struct.pack('<i', goals))
+        o.to_exe({n for n in p.rows if n.startswith('opt.')} |
+                 {'match.periodType', 'match.score', 'match.so.goals', 'teams[0].playerCount', 'teams[1].playerCount'})
+        o.exe.call(0x46FDE4)
+        p.call('decide_period')
+        if not o.diff(('match.status', 'match.nextPhase', 'match.endWhistle', 'match.endTeam'),
+                      f'Match_decidePeriodOutcome 0x46FDE4 tie={tie} score={score} pens={pens} first_leg={first_leg}'):
+            return False
+    return True
+
+
 def game_file(game, rel):
     cur = game
     for part in rel.split('/'):
@@ -551,7 +612,9 @@ def match_setup(o, home, away, seed):
     # return without writing the forecast point [esp]; the port reads {0,0,0} (keeper_ai.cpp goingOut_4C0834).
     e.watch[0x4C08B8] = lambda e: e.u.mem_write(e.u.reg_read(UC_X86_REG_ESP), bytes(12))
     nsq = [int(x) for x in p.cmd('load_data %s %d %d' % (o.game, home, away)).split()]
-    p.load('opt.rules', bytes([3 | 0x10]))  # the match loader 0x41085F sets 0x10
+    p.load('opt.rules', bytes([o.args.rules | 0x10]))  # the match loader 0x41085F sets 0x10
+    p.load('opt.aiAssist', struct.pack('<i', o.args.difficulty))
+    p.load('opt.surfaceColumn', struct.pack('<i', o.args.surface))
     p.load('opt.halfLengthMinutes', struct.pack('<i', int(os.environ.get('F99_ORACLE_HALF', '4'))))
     p.load('opt.tieBreak', struct.pack('<i', int(os.environ.get('F99_ORACLE_TIEBREAK', '0'))))  # 1: extra time + shoot-out
     drill = [int(x, 0) for x in os.environ.get('F99_ORACLE_DRILL', '').split(',') if x]  # type,n0,n1,k0,k1
@@ -581,9 +644,9 @@ def match_setup(o, home, away, seed):
     for t in (0, 1):
         b = 0x65EF58 + t * 0x134
         e.w32(b + 0x00, e.halloc(bytes.fromhex(p.cmd('fe_team %d' % t))))
-        blk = bytearray.fromhex(p.cmd('fe_blk %d' % t))
-        blk[2] = 1  # tags already squad indices: skip the FE DB-id conversion 0x49E970 (team+0x0E)
-        e.w32(b + 0x04, e.halloc(bytes(blk)))
+        block = 'fe_db_tactics' if o.args.db_tactics else 'fe_blk'
+        blk = bytes.fromhex(p.cmd('%s %d' % (block, t)))
+        e.w32(b + 0x04, e.halloc(blk))
         for i in range(min(nsq[t], 22)):
             ptr = e.halloc(bytes.fromhex(p.cmd('fe_dbp %d %d' % (t, i))))
             o.dbp[ptr] = i
@@ -591,8 +654,6 @@ def match_setup(o, home, away, seed):
             e.w32(b + 0x60 + 4 * i, e.halloc(bytes(0x10)))  # season status: no injury / suspension
         e.w32(b + 0xEC, min(nsq[t], 22))  # 0x65F044 squad size
         e.w32(b + 0xF0, 11)               # 0x65F048 players on the pitch
-        for k in range(3):
-            e.w32(b + 0x11C + 4 * k, 0xFFFFFFFF)  # 0x65F074.. no early-decision targets
     files = [e.halloc(game_file(o.game, 'DATA/CMN/AI/' + f)) for f in ('GEN4TBLS.T', 'MOAI.VIV', 'AISEQS.TBI')]
     e.w32(0x582E8C, 0x41DF38)  # stand-wall handler (stadium setup 0x41CEDF, untraced)
     e.call(0x4544D0, eax=files[0], edx=files[1], ebx=files[2])
@@ -670,35 +731,90 @@ SIM_PREFIXES = ('rng.', 'time.', 'territory.', 'ball.', 'match.', 'pitch.', 'opt
                 'controllers[', 'commentary.', 'rand2.')
 
 
+def period_result(exe):
+    # Only the decision block of MatchLoop_runPeriod, after Sim_advance halts. Stop before drawing.
+    if not exe.r32(MATCH_STATUS) & 0x20:
+        return 0
+    exe.w32(PERIOD_RESULT, 0)
+    exe.u.emu_start(0x41B4D0, 0x41B4FA, count=20)
+    if exe.u.reg_read(UC_X86_REG_EIP) != 0x41B4FA:
+        raise RuntimeError('MatchLoop_runPeriod did not reach the result boundary')
+    return exe.r32(PERIOD_RESULT)
+
+
+def check_finish(o, periods, tick):
+    e = o.exe
+    score = struct.unpack('<2i', e.rd(MATCH_SCORE, 8))
+    penalties = struct.unpack('<2i', e.rd(SHOOTOUT_GOALS, 8))
+    winner = e.call(0x46D2C8)  # Match_winnerFromScore: shoot-out goals in period type 3
+    print(f'    full time at tick {tick}: periods={periods} score={score} penalties={penalties} winner={winner}')
+    if o.args.finish == 'shootout' and periods != [0, 1, 2, 2, 3]:
+        return o.check(False, 'required two halves, two extra-time halves and a shoot-out')
+    if periods[-1] == 3:
+        if not o.check(e.r32(SHOOTOUT_FLAGS) & 0x20 and winner in (0, 1) and score[winner] == score[1 - winner] + 1,
+                       'shoot-out not decided or official score inconsistent with penalties'):
+            return False
+    # Aggregate decisions can have a different winner from the second leg.
+    return o.check(e.r32(0x65EEEC) == 4 or winner == e.r32(END_TEAM),
+                   'Match_winnerFromScore 0x46D2C8 disagrees with the matched end team')
+
+
 def t_match(o, rnd):
     env = lambda k, d: int(os.environ.get(k, d), 0)
     home, away, seed = env('F99_ORACLE_HOME', '0'), env('F99_ORACLE_AWAY', '1'), env('F99_ORACLE_SEED', '1')
+    ticks = env('F99_ORACLE_TICKS', '600')
+    if ticks <= 0:
+        raise RuntimeError('F99_ORACLE_TICKS must be positive')
+    required = {'match.periods', 'match.kickOrder', 'match.dispatcher', 'match.so.result', 'match.so.taker',
+                'match.so.goals', 'match.so.remaining', 'match.so.kicker', 'match.so.first', 'match.so.round',
+                'match.so.flags', 'match.endTeam', 'match.score', 'match.status'}
+    missing = required - o.port.rows.keys()
+    if missing:
+        raise RuntimeError('rebuild f99-sim-port; missing ' + ', '.join(sorted(missing)))
+    print(f'    teams={home}/{away} seed={seed} difficulty={o.args.difficulty} surface={o.args.surface} '
+          f'rules={o.args.rules | 0x10:#x} db_tactics={o.args.db_tactics} tick limit={ticks}')
     match_setup(o, home, away, seed)
     if not o.diff(SIM_PREFIXES, 'after Match_init + Match_startPeriod (teams %d/%d, seed %d)' % (home, away, seed)):
         return False
-    period = 1  # Match_run 0x40A874: Match_startPeriod(EAX = DAT_005AAB98++) after each period result 1
-    for f in range(env('F99_ORACLE_TICKS', '600')):
+    if o.args.db_tactics and not all(o.exe.rd(0x65A2DE + t * 0x3C8, 1) == b'\x01' for t in (0, 1)):
+        return o.check(False, 'Team_convertTacticsIds 0x49E970 did not convert both blocks')
+    if o.args.rules & 0x40 and not os.environ.get('F99_ORACLE_DRILL') and o.exe.r32(0x6633D8) != 2:
+        return o.check(False, 'CutScene_playForEvent 0x4643F0 did not request the kick-off script')
+    periods = [o.exe.r32(PERIOD_TYPE)]
+    for f in range(ticks):
+        if f == o.args.release_at:
+            for c in o.pads:
+                o.pads[c] = 0
+                o.port.call('pad', c, 0)
         for c, bits in o.pad_script.get(f, ()):  # f99-simrun applies tick f's pad words before tick f
             o.pads[c] = bits
             o.port.call('pad', c, bits)
         o.exe.call(0x454ED8, eax=0x20000, edx=0x20000, ebx=60)  # Sim_advance (MatchLoop_stepTick 0x41B8AC)
         res = o.port.call('sim_advance', 0x20000, 0x20000)[0]
-        if not o.diff(SIM_PREFIXES, 'Sim_advance tick %d (period %d)' % (f + 1, period)):
+        if not o.diff(SIM_PREFIXES, 'Sim_advance tick %d (period %d)' % (f + 1, len(periods))):
             return False
-        if res == 1:
-            o.exe.call(0x454B14, eax=period)
+        expected = period_result(o.exe)
+        if res != expected:
+            return o.check(False, f'MatchLoop_runPeriod tick {f + 1}: exe {expected} port {res}')
+        if expected == 1:
+            if len(periods) >= 6:
+                return o.check(False, 'next period would exceed the six-entry period table')
+            o.exe.call(0x454B14, eax=len(periods))  # Match_run 0x40A874 passes the next period index
+            o.exe.w32(PERIOD_RESULT, 0)
             o.port.call('start_period')
-            period += 1
-            if not o.diff(SIM_PREFIXES, 'Match_startPeriod %d (tick %d)' % (period, f + 1)):
+            periods.append(o.exe.r32(PERIOD_TYPE))
+            if not o.diff(SIM_PREFIXES, 'Match_startPeriod %d (tick %d)' % (len(periods), f + 1)):
                 return False
-        elif res == 2:
-            print('    full time at tick %d after %d periods' % (f + 1, period))
-            break
+        elif expected == 2:
+            return check_finish(o, periods, f + 1)
+    if o.args.finish:
+        return o.check(False, f'required full time not reached at tick {ticks} (periods={periods})')
+    print(f'    prefix only: {ticks} ticks, periods={periods}')
     return True
 
 
 TESTS = [('rng', t_rng), ('math', t_math), ('pitch', t_pitch), ('ball_init', t_ball_init),
-         ('ball_kick', t_ball_kick), ('solvers', t_solvers), ('match', t_match)]
+         ('ball_kick', t_ball_kick), ('solvers', t_solvers), ('decisions', t_decisions), ('match', t_match)]
 
 
 def main():
@@ -707,15 +823,31 @@ def main():
     root = os.environ.get('F99_ORIGINALS_DIR', '/mnt/2nd4TB/FIFA99')
     ap.add_argument('--exe', default=os.environ.get('F99_EXE', os.path.join(root, 'original/rip/FIFA_99/FIFA99.EXE')))
     ap.add_argument('--seed', type=int, default=1)
-    ap.add_argument('--game', default=os.environ.get('F99_GAME_DIR', os.path.join(root, 'original/iso/extracted')))
+    ap.add_argument('--game', default=os.environ.get('F99_GAME_DIR') or os.path.join(root, 'original/iso/extracted'))
     ap.add_argument('--only', default='')
+    ap.add_argument('--finish', choices=('full-time', 'shootout'), help='fail if the tick cap truncates the match')
+    ap.add_argument('--release-at', type=int, help='send neutral words to both engines at this tick before applying any new inputs')
+    ap.add_argument('--db-tactics', action='store_true')
+    ap.add_argument('--difficulty', type=int, choices=range(3), default=0)
+    ap.add_argument('--surface', type=int, choices=range(5), default=0)
+    ap.add_argument('--rules', type=lambda s: int(s, 0), default=0x13)
     a = ap.parse_args()
+    only = set(filter(None, a.only.split(',')))
+    if not 0 <= a.rules <= 0xff:
+        ap.error('--rules must fit in one byte')
+    if only - {name for name, _ in TESTS}:
+        ap.error('unknown test in --only')
+    if a.finish and ((only and 'match' not in only) or os.environ.get('F99_ORACLE_DRILL')):
+        ap.error('--finish requires a match, not a drill or leaf test')
     if not os.path.isfile(a.exe):
         print('skip: %s not found (set F99_EXE or F99_ORIGINALS_DIR)' % a.exe)
         return 77
-    o = Oracle(a.exe, a.port)
-    o.game = a.game
-    only = set(filter(None, a.only.split(',')))
+    with open(a.exe, 'rb') as image:
+        digest = hashlib.sha256(image.read()).hexdigest()
+    editions = {'6c8a665b179cc318c776d19038cfa932c1f4743a12dee9573a9cdbb49160bfc5': 'v1.1 installed',
+                'e249b195adfe270674f53ad46cbc7f1e0e40f06c7b540172b6358751a1923cfb': 'v1.1 official patch'}
+    print('reference FIFA99.EXE %s sha256=%s' % (editions.get(digest, 'unidentified build'), digest), flush=True)
+    o = Oracle(a)
     for name, fn in TESTS:
         if only and name not in only:
             continue

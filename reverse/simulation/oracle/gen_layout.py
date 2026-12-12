@@ -43,11 +43,10 @@ PLAYER_REFS = {
 CTRL_REFS = {'match.setPieceAimCtrl', 'match.offenderCtrl', 'match.victimCtrl'}
 EXCLUDE = {
     'time.focus',            # exe stores a pointer to the focus vector (0x65F2B4); port uses a code
-    'match.periods',         # 16-byte records match, but kept out until the period table is verified
-    'match.dispatcher',      # exe: function pointer; port: index
+    'match.dispatcher',      # explicit function pointer mapping below
     'match.nextPeriod',      # DAT_005AAB98 belongs to Match_run, not the sim globals block
     'opt.winTarget', 'opt.firstLegGoals', 'opt.teamPlayers',  # strided per-team blocks (+t*0x134)
-    'match.stats', 'match.so', 'match.kickOrder',  # nested structs mapped separately when needed
+    'match.stats', 'match.so',  # shoot-out split below to normalise name pointers
     'ball.net',              # four separate globals DAT_0066BA2C..38 (contiguous: kept below explicitly)
     'ball.stadiumWalls',     # exe: handler pointer 0x41DF38 (port: flag); the oracle installs it
     'pitch.penSpot',         # two non-adjacent globals 0x65F3A0 / 0x65F3AC (explicit rows below)
@@ -63,6 +62,12 @@ EXTRA = [  # explicit rows the comment parser cannot express
     # anim engine: struct *(0x580A18) and its heap pool (reservememadr), compared by simoracle.diff_anim
     ('anim.clock', 0, 14), ('anim.freeCount', 0, 14), ('anim.freeHead', 0, 14), ('anim.inst', 0, 14),
     ('match.seqE0', 0x6675E0, 0), ('match.seqE4', 0x6675E4, 0), ('match.seqE8', 0x6675E8, 0),
+    ('match.dispatcher', 0x58104C, 15),  # Match_selectEventDispatcher 0x46F630
+    ('match.so.result', 0x65EE14, 0), ('match.so.taker', 0x65EE3C, 16),  # Match_recordShootoutKick 0x470224
+    ('match.so.goals', 0x65EE64, 0), ('match.so.remaining', 0x65EE6C, 0), ('match.so.kicker', 0x65EE74, 0),
+    ('match.so.round', 0x65EE7C, 0), ('match.so.first', 0x65EE80, 0), ('match.so.flags', 0x65EE84, 0),
+    ('opt.firstLegGoals[0]', 0x65F04C, 0), ('opt.firstLegGoals[1]', 0x65F180, 0),
+    ('opt.winTarget[0]', 0x65F074, 0), ('opt.winTarget[1]', 0x65F1A8, 0),
     ('rand2.s', 0x586860, 0), ('commentary.aim[0]', 0x66729C, 0), ('commentary.aim[2]', 0x6672A4, 0),
 ] + [r for i in range(5) for r in (('commentary.ring[%d].kind' % i, 0x666FE8 + 8 * i, 0),
                                    ('commentary.ring[%d].player' % i, 0x666FEC + 8 * i, 1))]
