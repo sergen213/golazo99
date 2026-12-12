@@ -11,4 +11,10 @@ if(Python3_FOUND)
     COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/visual-regress/visual_regress.py golden
             --fifa99 $<TARGET_FILE:fifa99> --out ${CMAKE_BINARY_DIR}/visual)
   set_tests_properties(visual_golden PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "F99_GAME_DIR=${F99_GAME_DIR}")
+  option(F99_ENHANCED_GOLDEN "Compare 4K ray-query and Enhanced match reference frames" OFF)
+  if(F99_ENHANCED_GOLDEN)
+    add_test(NAME visual_enhanced COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tools/visual-regress/visual_regress.py
+             enhanced --fifa99 $<TARGET_FILE:fifa99> --out ${CMAKE_BINARY_DIR}/visual)
+    set_tests_properties(visual_enhanced PROPERTIES SKIP_RETURN_CODE 77 ENVIRONMENT "F99_GAME_DIR=${F99_GAME_DIR}")
+  endif()
 endif()

@@ -11,7 +11,7 @@
 Only hashes and metrics go into the repo: renders contain original game textures.
 Needs numpy and Pillow. F99_GAME_DIR must point at the game data (CD tree).
 """
-import argparse, hashlib, html, json, os, subprocess, sys
+import argparse, hashlib, html, json, os, subprocess, sys, tempfile
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 REPO_GENERATED = os.path.normpath(os.path.join(HERE, "..", "..", "..", "generated"))
@@ -33,13 +33,27 @@ def load_manifest():
 
 def render(fifa99, scene, out_png):
     """Render one scene with fifa99; returns None on success, 'skip' when there is no Vulkan device."""
-    cmd = [fifa99, "--width", str(W), "--height", str(H), "--screenshot", out_png] + scene["args"]
-    p = subprocess.run(cmd, capture_output=True, text=True)
-    log = p.stdout + p.stderr
-    if p.returncode != 0 or not os.path.exists(out_png):
-        if "no Vulkan" in log:
-            return "skip"
-        raise RuntimeError(f"{scene['id']}: fifa99 exited {p.returncode}\n{' '.join(cmd)}\n{log}")
+    width, height = scene.get("size", (W, H))
+    # Never mistake a previous capture for evidence from this invocation.
+    with tempfile.TemporaryDirectory(dir=os.path.dirname(out_png)) as tmp:
+        png = os.path.join(tmp, "frame.png")
+        cmd = [fifa99, "--width", str(width), "--height", str(height), "--screenshot", png] + scene["args"]
+        if "tick" in scene:
+            tick = scene["tick"]
+            cmd += ["--match-ticks", str(tick), "--match-shots", str(tick)]
+            png = os.path.join(tmp, f"frame_t{tick:06d}.png")
+        p = subprocess.run(cmd, capture_output=True, text=True)
+        log = p.stdout + p.stderr
+        if p.returncode != 0 or not os.path.exists(png):
+            if "no Vulkan" in log:
+                return "skip"
+            raise RuntimeError(f"{scene['id']}: fifa99 exited {p.returncode}\n{' '.join(cmd)}\n{log}")
+        if scene.get("ray_query") and "ray query on" not in log:
+            raise RuntimeError(f"{scene['id']}: ray query unavailable; cannot use a fallback as RT evidence")
+        with Image.open(png) as image:
+            if image.size != (width, height):
+                raise RuntimeError(f"{scene['id']}: expected {width}x{height}, got {image.size}")
+        os.replace(png, out_png)
     return None
 
 
@@ -186,6 +200,8 @@ def cmd_report(a):
         os.makedirs(os.path.join(out, d), exist_ok=True)
     rows = []
     for s in load_manifest():
+        if s.get("enhanced") and not a.only:
+            continue
         if a.only and s["id"] not in a.only.split(","):
             continue
         nat_png = os.path.join(out, "native", s["id"] + ".png")
@@ -266,27 +282,36 @@ def signature(path):
 
 def cmd_golden(a):
     need_game_dir()
-    gpath = os.path.join(HERE, "golden.json")
+    enhanced = a.mode == "enhanced"
+    gpath = os.path.join(HERE, "enhanced.json" if enhanced else "golden.json")
     golden = {} if a.update or not os.path.exists(gpath) else json.load(open(gpath))
-    tmp = os.path.join(a.out, "golden")
+    tmp = os.path.join(a.out, a.mode)
     os.makedirs(tmp, exist_ok=True)
     fails, new = [], {}
     for s in load_manifest():
-        if not s.get("golden"):
+        if not s.get("enhanced" if enhanced else "golden"):
             continue
         png = os.path.join(tmp, s["id"] + ".png")
         if render(a.fifa99, s, png) == "skip":
             print("no Vulkan device; skipping", file=sys.stderr)
             return SKIP
         sig = new[s["id"]] = signature(png)
+        if enhanced:
+            # Keep the tolerant grid in common coordinates, but hash every native pixel.
+            with Image.open(png) as image:
+                sig["sha256"] = hashlib.sha256(image.convert("RGB").tobytes()).hexdigest()
+                sig["size"] = list(image.size)
         g = golden.get(s["id"])
         if a.update:
             print(f"{s['id']}: {sig['sha256'][:16]}")
             continue
         if g is None:
-            fails.append(f"{s['id']}: not in golden.json (run with --update)")
+            fails.append(f"{s['id']}: not in {os.path.basename(gpath)}")
             continue
-        dmax = max(abs(x - y) for x, y in zip(sig["grid"], g["grid"]))
+        if sig.get("size") != g.get("size"):
+            fails.append(f"{s['id']}: resolution changed")
+            continue
+        dmax = max(abs(x - y) for x, y in zip(sig["grid"], g["grid"], strict=True))
         exact = sig["sha256"] == g["sha256"]
         ok = exact or dmax <= a.tolerance
         print(f"{s['id']}: {'exact' if exact else f'grid max delta {dmax:.1f}'} -> {'ok' if ok else 'FAIL'}")
@@ -305,12 +330,12 @@ def cmd_golden(a):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    p.add_argument("mode", choices=["report", "golden"])
+    p.add_argument("mode", choices=["report", "golden", "enhanced"])
     p.add_argument("--fifa99", required=True)
     p.add_argument("--ref-dir", default=os.path.join(REPO_GENERATED, "oracle", "shots"))
     p.add_argument("--out", default=os.path.join(REPO_GENERATED, "visual"))
     p.add_argument("--only", default="")
-    p.add_argument("--update", action="store_true", help="golden: rewrite golden.json from the current renders")
+    p.add_argument("--update", action="store_true", help="rewrite only the selected golden or enhanced signatures")
     p.add_argument("--tolerance", type=float, default=2.0, help="golden: max 8x6 block luma delta when the hash differs")
     a = p.parse_args()
     return cmd_report(a) if a.mode == "report" else cmd_golden(a)

@@ -29,7 +29,31 @@ sleep 1; park; cap friendly_team_select
 click 602 467; sleep 3; park; cap stadium_select              # default stadium: Manchester (home ground)
 click 602 467; sleep 3
 key Left; sleep 0.5; park; cap controller_select              # keyboard -> Manchester Utd
-click 602 467; sleep 16                                       # loading + walk-out; the human home side waits at kick-off
+click 602 467
+# Loading and the walk-out vary with the Wine renderer. Escape during the walk-out
+# skips it, so subsequent menu clicks would send gameplay input instead.
+clock_signature() {
+  python3 - "$SHOTS/$1.png" <<'EOF'
+from PIL import Image
+import hashlib, sys
+im = Image.open(sys.argv[1]).convert("RGB")
+if any(im.getpixel((x, 10)) != (165, 162, 132) for x in (10, 25, 75)):
+    sys.exit(1)
+if sys.argv[1].endswith("/kickoff.png"):
+    # The clock is already visible during the walk-out. Wait for the yellow
+    # controlled-player marker at the centre spot, not the intro overlay.
+    centre = im.crop((290, 210, 350, 290))
+    if sum(r > 175 and g > 160 and b < 95 for r, g, b in centre.getdata()) < 15:
+        sys.exit(1)
+print(hashlib.sha256(im.crop((40, 6, 76, 20)).tobytes()).hexdigest())
+EOF
+}
+i=0
+until cap kickoff && kickoff_clock=$(clock_signature kickoff); do
+  i=$((i+1))
+  if [ "$i" -ge 90 ]; then echo "kickoff scoreboard not visible" >&2; exit 1; fi
+  sleep 1
+done
 # each camera: pause -> Camera Select -> row -> Back -> Resume -> capture (clock must read 00:00)
 n=0
 for c in tele sideline action end stadium shoulder ball tower; do
@@ -42,5 +66,9 @@ for c in tele sideline action end stadium shoulder ball tower; do
   click 432 457; sleep 1.2
   click 320 179; move 636 476; sleep 1.5
   cap "cam_${n}_$c"
+  if [ "$(clock_signature "cam_${n}_$c")" != "$kickoff_clock" ]; then
+    echo "missing scoreboard or clock advanced during camera capture: $c" >&2
+    exit 1
+  fi
 done
 echo "shots in $SHOTS"

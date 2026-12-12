@@ -40,7 +40,12 @@ tools/visual-regress/oracle/capture_all.sh    # private Xvfb :77, runs FIFA99.EX
 ## Harness: `tools/visual-regress/visual_regress.py`
 
 The manifest (`manifest.json`) lists, per scene: id, `fifa99` args, reference id, report threshold
-(`min_ssim`), regions `[x,y,w,h]`, and `golden` membership. All renders are 640x480.
+(`min_ssim`), regions `[x,y,w,h]`, and `golden` membership. Original comparisons are 640×480.
+`enhanced` entries have independent native sizes and signatures in `enhanced.json`. They cover day
+at 3840×2160 with ray queries, a non-RT night stadium, rain with FSR, sleet, snow and live match
+ticks for the HUD and replay. The exact hash uses the full frame; only the fallback grid is scaled.
+Use `enhanced` instead of `golden` below for these entries on ray-query hardware. Inspect renders
+before accepting new signatures. A PNG cannot validate HDR10 signalling or frame generation.
 
 ```sh
 export F99_GAME_DIR=/mnt/2nd4TB/FIFA99/original/iso/extracted

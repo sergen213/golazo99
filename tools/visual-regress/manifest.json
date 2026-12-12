@@ -32,6 +32,13 @@
      "regions": {"hud": [0, 0, 320, 24], "pitch_centre": [120, 120, 400, 240]}},
     {"id": "match_tele_enhanced_wide", "args": ["--scene", "match-demo", "--camera", "tele", "--mode", "enhanced", "--aspect", "wide"], "golden": true},
     {"id": "pitch_original", "args": ["--scene", "pitch", "--mode", "original"], "golden": true},
-    {"id": "ui_demo_original", "args": ["--scene", "ui", "--mode", "original"], "golden": true}
+    {"id": "ui_demo_original", "args": ["--scene", "ui", "--mode", "original"], "golden": true},
+    {"id": "day_4k_rt", "size": [3840,2160], "enhanced": true, "ray_query": true, "args": ["--scene","match-demo","--mode","enhanced","--aspect","wide","--weather","c","--gfx","gi=raytraced","--gfx","rt_shadows=on","--gfx","ao=gtao","--gfx","upscaler=taa"]},
+    {"id": "night_no_rt_ssao", "size": [1280,720], "enhanced": true, "args": ["--scene","match-demo","--mode","enhanced","--aspect","wide","--stadium","MILA","--night","--gfx","gi=ambient","--gfx","rt_shadows=off","--gfx","ao=ssao"]},
+    {"id": "rain_fsr", "size": [1280,720], "enhanced": true, "args": ["--scene","match-demo","--mode","enhanced","--aspect","wide","--weather","r","--gfx","upscaler=fsr_quality"]},
+    {"id": "sleet_night", "size": [1280,720], "enhanced": true, "args": ["--scene","match-demo","--mode","enhanced","--aspect","wide","--weather","s","--night"]},
+    {"id": "snow_stadium", "size": [1280,720], "enhanced": true, "args": ["--scene","match-demo","--mode","enhanced","--aspect","wide","--weather","w","--camera","stadium"]},
+    {"id": "live_hud", "size": [1280,720], "tick": 300, "enhanced": true, "args": ["--scene","match","--mode","enhanced","--aspect","wide","--seed","0x1234","--half","0","--ball-physics","original"]},
+    {"id": "replay_entry", "size": [1280,720], "tick": 6030, "enhanced": true, "args": ["--scene","match","--mode","enhanced","--aspect","wide","--seed","0x1234","--half","0","--ball-physics","original"]}
   ]
 }
