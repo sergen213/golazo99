@@ -1,4 +1,4 @@
-# Known limitations — 0.11.0 development
+# Known limitations — 0.11.0
 
 ## Original behavior and deliberate differences
 

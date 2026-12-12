@@ -5,7 +5,7 @@ The 0.10.0 baseline (`6f93c30`) passed 90 tests, none skipped, on Linux with `F9
 for 0.11.0. See [Testing](TESTING.md) and [Known limitations](KNOWN_LIMITATIONS.md).
 Historical measurements below refer to their respective test builds.
 
-## 0.11.0 development validation
+## 0.11.0 validation
 
 - The Linux release build passed 101/101 CTests with the original data, including the
   five-period executable comparison. The two-opponent script reached full time at tick
@@ -18,7 +18,9 @@ Historical measurements below refer to their respective test builds.
   with unchanged tracked allocation sizes. The synchronization-validation sweep passed.
 - AppImage and portable install checks passed; the Windows installer was exercised under Wine.
   The Linux payload references glibc 2.44. A clean install is not approval to redistribute
-  dependencies: see [Legal](LEGAL.md). No stable release is certified.
+  dependencies: see [Legal](LEGAL.md). The GitHub release includes source and the native Arch
+  package, which uses system libraries. The Arch build passed 101/101 CTests; the extracted
+  package passed all 36 game checks.
 
 ## Implemented and verified
 | Area | Evidence | Doc |

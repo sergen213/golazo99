@@ -2,7 +2,11 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
-## 0.11.0 — Unreleased
+## 0.11.0 — 2026-12-12
+
+The GitHub release provides source and a native Arch Linux / CachyOS x86-64 package.
+It uses system libraries. Self-contained bundles remain out of the automatic update channel
+pending dependency review. See [Installation](docs/INSTALL.md).
 
 - Select Original or Jolt ball physics independently of graphics. The host negotiates rules,
   physics and compatibility before kickoff; mismatched peers get an explanation. Network

@@ -1,6 +1,6 @@
 # Gameplay validation
 
-## 0.11.0 development checks
+## 0.11.0 checks
 
 Use the game [self-test](TESTING.md#game-executable-diagnostics) with a complete installation. Run
 `ctest --test-dir build -R 'test_competition_match|test_replay_match|test_net_match|net_two_process' -V`
