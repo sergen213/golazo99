@@ -33,9 +33,15 @@ void main() {
     outWorld = world.xyz;
     outUv = inUv;
     vec4 l = pc.light;
-    // 0x40E0C8: each light colour channel * tint >> 8 before the blend (tint 0 = none).
-    vec3 tint = pc.iparams.z != 0u ? unpackUnorm4x8(pc.iparams.z).rgb * (255.0 / 256.0) : vec3(1.0);
-    outColor = dot(l, vec4(1.0)) > 0.0
-        ? vec4(min(tint * (l.x * inLight0.rgb + l.y * inLight1.rgb + l.z * inLight2.rgb + l.w * inLight3.rgb), vec3(1.0)), inColor.a)
-        : inColor;
+    outColor = inColor;
+    if (dot(l, vec4(1.0)) > 0.0) {
+        // Model_blendCornerColours 0x40E0C8: truncate each tinted direction weight, then the weighted sum.
+        uvec3 tint = pc.iparams.z != 0u ? uvec3(round(unpackUnorm4x8(pc.iparams.z).rgb * 255.0)) : uvec3(256);
+        uvec4 weight = uvec4(round(l * 256.0));
+        uvec3 sum = ((weight.x * tint) >> 8) * uvec3(round(inLight0.rgb * 255.0))
+                  + ((weight.y * tint) >> 8) * uvec3(round(inLight1.rgb * 255.0))
+                  + ((weight.z * tint) >> 8) * uvec3(round(inLight2.rgb * 255.0))
+                  + ((weight.w * tint) >> 8) * uvec3(round(inLight3.rgb * 255.0));
+        outColor.rgb = vec3(min(sum >> 8, uvec3(255))) / 255.0;
+    }
 }

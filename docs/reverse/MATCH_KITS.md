@@ -299,7 +299,8 @@ a      = ((a16 >> 6) + 0x22A) & 0x3FF          // 1024/turn, light offset 0x22A
 q      = a >> 8 ; f = a & 0xFF
 wSin   = T[f] >> 8 ; wCos = T[256-f] >> 8       // T = 65536*sin(i*90°/256) (0x582EB4)
 A      = 3 - q ; B = 3 - ((q+1) & 3)
-rgb    = min(255, (lm[c][A]*wCos + lm[c][B]*wSin) >> 8)    per channel, then × tint/256 if tint≠0
+if model.cornerTintArgb != 0: wCos = (wCos*tintByte) >> 8; wSin = (wSin*tintByte) >> 8  // per channel
+rgb    = min(255, (lm[c][A]*wCos + lm[c][B]*wSin) >> 8)    per channel
 diffuse(corner c) = 0xFF000000 | rgb                         // D3DTLVERTEX +0x10
 ```
 Tint (`Model_setTint` 0x40E04C) on 3D with detail flag [12] (0x62B974) and 0x5A3DCC: tint =
@@ -310,7 +311,7 @@ position-dependent light colour (stadium-shadow/floodlight sampling; owned by th
 The exe never sets THRASH state 0x196 (→ D3DRENDERSTATE_TEXTUREMAPBLEND, 0x15) and D3DA doesn't set it
 at init, so the D3D default **MODULATE**: `out = texel × diffuse` (1×, no add). Strong hypothesis.
 The PCMD per-corner RGB of player models is not used on the lit path (lm replaces it).
-Port: `colour = texture(clut) * lmBlend(corner) [* tint]`.
+Port: `colour = texture(clut) * lmBlend(corner, tintedWeights)`; the model tint at +0x04 scales the two weights before the corner sum (`Model_blendCornerColours` 0x40E0C8).
 
 ---------------------------------------------------------------------------------------------------
 ## 3. LOD, part variants, shadows

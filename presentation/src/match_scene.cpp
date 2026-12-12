@@ -201,7 +201,8 @@ struct MatchScene::Impl {
     std::vector<TextureId> refModelTex;
     std::vector<Material> refModelLook;
     std::array<std::map<std::string, std::map<std::string, TextureId>>, 2> playerTex; // [sharp] key -> tag -> texture
-    std::unordered_map<std::uint64_t, TextureId> sharpTex; // texturesFor(sharp): page content (FNV-1a) -> its 4x texture
+    std::array<std::unordered_set<std::string>, 2> playerTags; // Original: all LODs, sharp: shi only
+    std::array<std::unordered_map<std::uint64_t, TextureId>, 2> playerPages; // [sharp] page content (FNV-1a) -> texture
     // texturesFor() result per draw slot with the key inputs it was looked up with (no per-frame key string).
     std::array<std::array<std::pair<std::array<int, 10>, const std::map<std::string, TextureId>*>, 26>, 2> slotTex{}; // [sharp]
     std::map<int, std::vector<std::size_t>> partNodes; // partsFor() cache: (lod, hair group, gk) -> node indices
@@ -361,7 +362,26 @@ struct MatchScene::Impl {
 
     Impl(render::Renderer& rr, const GameData& d, const MatchSetup& s) : r(rr), data(d), setup(s) {}
 
-    TextureId texture(const Image& img, render::Wrap wrap, const std::string& key) { return r.createTexture(img, wrap, key); }
+    // Only the scene shares these IDs. In particular the front-end preview and a replacement weather scene
+    // can coexist with this one. Claim a slot before uploading so a failed load unwinds through ~Impl too.
+    std::vector<TextureId> ownedTextures;
+    std::vector<MeshId> ownedMeshes;
+    std::unordered_map<std::string, TextureId> textureIds;
+    ~Impl() { r.releaseResources(ownedTextures, ownedMeshes); }
+
+    TextureId uploadTexture(const Image& img, render::Wrap wrap) {
+        auto& id = ownedTextures.emplace_back();
+        return id = r.createTexture(img, wrap);
+    }
+    TextureId texture(const Image& img, render::Wrap wrap, const std::string& key) {
+        auto& id = textureIds[key];
+        if (!id) id = uploadTexture(img, wrap);
+        return id;
+    }
+    MeshId uploadMesh(const render::MeshData& mesh) {
+        auto& id = ownedMeshes.emplace_back();
+        return id = r.createMesh(mesh);
+    }
     // Lit frames draw these alpha-blended textures alpha-tested and opaque instead (restyle): their alpha is a cutout
     // with soft edges (crowds, stand structure), and opaque surfaces get AO, RT shadows and GI from the G-buffer.
     std::unordered_set<TextureId> litCutout;
@@ -589,7 +609,7 @@ void MatchScene::Impl::setupShadows() {
     render::MeshData mesh;
     for (glm::vec3 p : v) mesh.vertices.push_back({p, p});
     mesh.indices = std::move(sub);
-    ballSphere = r.createMesh(mesh, "enhanced:ball-sphere");
+    ballSphere = uploadMesh(mesh);
 }
 
 void MatchScene::Impl::setupBall3d() {
@@ -649,7 +669,7 @@ void MatchScene::Impl::setupBall3d() {
         const std::uint32_t a = faces[f], b = faces[f + 1], c = faces[f + 2];
         addFace({third(a, b), third(b, a), third(b, c), third(c, b), third(c, a), third(a, c)}, {0.25f, 0.5f});
     }
-    ball3d = r.createMesh(mesh, "enhanced:ball-3d");
+    ball3d = uploadMesh(mesh);
 }
 
 void MatchScene::Impl::loadStadium() {
@@ -682,7 +702,7 @@ void MatchScene::Impl::loadStadium() {
                 const PcmdMaterial& mat = m.materials[part.material];
                 auto [tex, img] = lookup(trimTag(mat.texture));
                 if (!tex) log::warn("{}: texture '{}' not found", rel, mat.texture);
-                MeshId mesh = r.createMesh(part.mesh, std::format("{}#{}#{}", rel, ni, part.material));
+                MeshId mesh = uploadMesh(part.mesh);
                 Material mm = materialFor(tex, img ? &*img : nullptr);
                 mm.doubleSided = true; // the THRASH cull state (setstate 2) is not enabled for the bowl
                 addStatic({mesh, mm, xf, 0}, trimTag(mat.texture), m.nodes[ni].name, glow && glowOut);
@@ -740,6 +760,12 @@ int MatchScene::Impl::brightness(glm::vec2 p) const {
 }
 
 void MatchScene::Impl::loadProps() {
+    std::unordered_map<std::string, MeshId> sharedMeshes;
+    auto propMesh = [&](const render::MeshData& mesh, const std::string& key) {
+        auto& id = sharedMeshes[key];
+        if (!id) id = uploadMesh(mesh);
+        return id;
+    };
     // MISC16.FSH: props, ball discs, radar, markers (3D-card path, FUN_0040336C).
     FshFile m16 = FshFile::parse(data.file("DATA/BE/MISC16.FSH"));
     for (const auto& e : m16.entries)
@@ -784,7 +810,7 @@ void MatchScene::Impl::loadProps() {
             if (cloth && !std::exchange(looked, true)) clothLooks.push_back({statics.size(), mm.texture, rgba, tag, key == "net.pc"});
             litRole.resize(statics.size() + 1);
             litRole.back() = cloth ? LitRole::Cloth : behind ? LitRole::Caster : role;
-            addStatic({r.createMesh(part.mesh, std::format("{}#{}#{:08x}", key, part.material, rgba)), mm, xf, 0}, tag, key.substr(0, key.find('.')));
+            addStatic({propMesh(part.mesh, std::format("{}#{}#{:08x}", key, part.material, rgba)), mm, xf, 0}, tag, key.substr(0, key.find('.')));
         }
     };
     auto maxOf = [](const render::MeshData& m, int axis) {
@@ -864,7 +890,7 @@ void MatchScene::Impl::loadProps() {
                     sm.lit = false; // planar shadow decal
                     litRole.resize(statics.size() + 1);
                     litRole.back() = LitRole::Decal;
-                    addStatic({r.createMesh(part.mesh, std::format("cflag.shadow#{}#{:08x}", part.material, shadowCol)), sm,
+                    addStatic({propMesh(part.mesh, std::format("cflag.shadow#{}#{:08x}", part.material, shadowCol)), sm,
                                shadowMatrix(glm::vec3(pos.x, 0, pos.z), l, 0.3f) * xf, 0},
                               "", "shadow");
                 }
@@ -1039,6 +1065,11 @@ void MatchScene::Impl::loadPlayers() {
     for (std::size_t l = 0; l < 4; ++l) {
         PlayerLod& lod = lods[l];
         lod.model = PcmdModel::parse(data.member(models, std::string(kNames[l]) + ".xxx"));
+        for (const auto& mat : lod.model.materials) {
+            if (!mat.type) continue;
+            playerTags[0].insert(trimTag(mat.texture));
+            if (l == 3) playerTags[1].insert(trimTag(mat.texture));
+        }
         lod.rig = PlayerRig::fromModel(lod.model);
         CmapFile cm = CmapFile::parse(data.member(cmap, std::string(kNames[l]) + ".lm"));
         if (cm.colors.size() != lod.model.cornerCount() * 4) throw std::runtime_error("lm/model corner mismatch");
@@ -1055,18 +1086,18 @@ void MatchScene::Impl::loadPlayers() {
     };
     shadowModel("shmed.xxx", shmed, shRigMed);
     shadowModel("shhig.xxx", shhig, shRigHig);
-    auto parts = [&](const PcmdModel& m, const PlayerRig& rig, const NodeFilter& f, const std::string& key) {
+    auto parts = [&](const PcmdModel& m, const PlayerRig& rig, const NodeFilter& f) {
         std::vector<std::pair<std::uint32_t, MeshId>> out;
         const std::uint32_t sc = argbToRgba(rp.u32(0x1C)); // flat shadow colour (FUN_004157E0)
         for (auto& p : buildSkinnedParts(m, rig, f)) {
             for (auto& v : p.mesh.vertices) v.rgba = sc;
-            out.emplace_back(p.material, r.createMesh(p.mesh, std::format("{}{}#{:08x}", key, p.material, sc)));
+            out.emplace_back(p.material, uploadMesh(p.mesh));
         }
         return out;
     };
-    shmedParts = parts(shmed, shRigMed, {}, "shmed#");
-    shhigBody = parts(shhig, shRigHig, [&](std::size_t n) { return nodeKey(shhig.nodes[n].name) == "obj"; }, "shhig.body#");
-    shhigArms = parts(shhig, shRigHig, [&](std::size_t n) { return nodeKey(shhig.nodes[n].name) == "arms"; }, "shhig.arms#");
+    shmedParts = parts(shmed, shRigMed, {});
+    shhigBody = parts(shhig, shRigHig, [&](std::size_t n) { return nodeKey(shhig.nodes[n].name) == "obj"; });
+    shhigArms = parts(shhig, shRigHig, [&](std::size_t n) { return nodeKey(shhig.nodes[n].name) == "arms"; });
 
     // Teams: FCDB (patch 1.1 file when installed) -> kits, looks, names.
     auto db = FcdbDatabase::parse(data.file("DATA/CMN/FE/FCDB.DBI"));
@@ -1094,7 +1125,7 @@ void MatchScene::Impl::loadPlayers() {
         if (gk != squad.end()) eleven.push_back(*gk);
         for (const auto* p : squad)
             if (eleven.size() < 11 && (gk == squad.end() || p != *gk)) eleven.push_back(p);
-        std::stable_sort(eleven.begin() + 1, eleven.end(), [](auto* a, auto* b) { return a->position < b->position; });
+        if (!eleven.empty()) std::stable_sort(eleven.begin() + 1, eleven.end(), [](auto* a, auto* b) { return a->position < b->position; });
         for (std::size_t i = 0; i < 11 && i < eleven.size(); ++i) looks[std::size_t(t)][i] = lookOf(*eleven[i]);
     }
     refLook = looks[0][0]; // Referee_selectLookSource 0x4179F0: copies render slot 0 or 11
@@ -1187,7 +1218,7 @@ void MatchScene::Impl::loadRefereeModel() {
                 if (const float cost = glm::dot(d.p - me.p, d.p - me.p) * (glm::dot(d.n, me.n) > 0.3f ? 1.0f : 16.0f); cost < bestCost)
                     bestCost = cost, s.light = d.light;
         }
-        refModelParts.emplace_back(part.material, r.createMesh(part.mesh, std::format("model:{}:{}", info->id, refModelParts.size())));
+        refModelParts.emplace_back(part.material, uploadMesh(part.mesh));
     }
     log::info("referee model {}: {} meshes{}", info->id, refModelParts.size(), ref.variants.empty() ? "" : ", variant " + ref.variants[kit].name);
 }
@@ -1223,16 +1254,12 @@ const std::map<std::string, TextureId>& MatchScene::Impl::texturesFor(KitKind ki
     if (it != playerTex[sharp].end()) return it->second;
     std::map<std::string, TextureId> out;
     for (auto& [tag, img] : kits->build(kind, kit, look)) {
-        if (!sharp) {
-            out[tag] = texture(img, render::Wrap::Repeat, "player:" + key + ":" + tag);
-            continue;
-        }
-        if (std::ranges::none_of(lods[3].model.materials, [&](const PcmdMaterial& m) { return trimTag(m.texture) == tag; })) continue;
-        std::uint64_t hash = 0xcbf29ce484222325ull ^ img.width;
+        if (!playerTags[sharp].contains(tag)) continue;
+        std::uint64_t hash = 0xcbf29ce484222325ull ^ (std::uint64_t(img.height) << 32) ^ img.width;
         for (std::uint8_t b : img.rgba) hash = (hash ^ b) * 0x100000001b3ull;
-        auto [page, fresh] = sharpTex.try_emplace(hash);
-        if (fresh) page->second = texture(upscale4x(img), render::Wrap::Repeat, std::format("player:4x:{:016x}", hash));
-        out[tag] = page->second;
+        auto& page = playerPages[sharp][hash];
+        if (!page) page = sharp ? uploadTexture(upscale4x(img), render::Wrap::Repeat) : uploadTexture(img, render::Wrap::Repeat);
+        out[tag] = page;
     }
     return playerTex[sharp].emplace(key, std::move(out)).first->second;
 }
@@ -1245,7 +1272,8 @@ const std::vector<std::array<std::uint32_t, 4>>& MatchScene::Impl::lodLight(int 
     std::vector<std::array<std::uint32_t, 4>>& light = lit->second;
     if (fresh) {
         light.resize(lod.model.cornerCount());
-        const int gamma = night ? 205 : 235;
+        // Player_loadModels 0x4163B5..D6, 0x416514..53C: night, rain and sleet use the brighter value curve.
+        const int gamma = night || setup.pitch == Pitch::R || setup.pitch == Pitch::S ? 205 : 235;
         std::unordered_map<std::uint32_t, std::uint32_t> memo; // adjustLm rebuilds its curve tables per call; colours repeat
         for (std::size_t c = 0; c < light.size(); ++c)
             for (std::size_t s = 0; s < 4; ++s) {
@@ -1269,7 +1297,7 @@ const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::lodNode(i
     if (it != perSkin.end()) return it->second;
     std::vector<std::pair<std::uint32_t, MeshId>> out;
     for (auto& p : buildSkinnedParts(lod.model, lod.rig, [&](std::size_t n) { return n == node; }, {}, lodLight(l, skin)))
-        out.emplace_back(p.material, r.createMesh(p.mesh, std::format("player:{}:{}:{}:{}", l, skin, node, p.material)));
+        out.emplace_back(p.material, uploadMesh(p.mesh));
     return perSkin.emplace(node, std::move(out)).first->second;
 }
 
@@ -1281,7 +1309,7 @@ const std::vector<std::pair<std::uint32_t, MeshId>>& MatchScene::Impl::roundBody
     const std::vector<std::size_t>& nodes = partsFor(3, group, gk);
     auto parts = buildSkinnedParts(lod.model, lod.rig, [&](std::size_t n) { return std::ranges::find(nodes, n) != nodes.end(); }, {}, lodLight(3, skin));
     refineSkinnedParts(parts, roundPose, kRoundLevels);
-    for (auto& p : parts) it->second.emplace_back(p.material, r.createMesh(p.mesh, std::format("player:round:{}:{}:{}:{}", skin, group, int(gk), p.material)));
+    for (auto& p : parts) it->second.emplace_back(p.material, uploadMesh(p.mesh));
     return it->second;
 }
 
@@ -1405,10 +1433,13 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
     blend[3 - ((q + 1) & 3)] += wSin;
     // Model_setTint 0x40E04C (0x411940..0x411983): RPARMS colour lerp at +0 by the pitch brightness under the player.
     const std::uint32_t tint = argbToRgba(rp.lerp(0x00, brightness(glm::vec2(p.pos.x, p.pos.z))));
-    auto draw = [&](TextureId t, const Material& look, MeshId mesh) {
+    auto draw = [&](TextureId t, const std::vector<Material>& looksByMaterial, std::uint32_t mat, MeshId mesh) {
         Material m{t};
         m.alphaCutoff = kAlphaTest;
-        if (litFrame) m.roughness = look.roughness, m.specular = look.specular, m.emissive = look.emissive, m.lit = look.lit;
+        if (litFrame) {
+            const Material& style = looksByMaterial[mat];
+            m.roughness = style.roughness, m.specular = style.specular, m.emissive = style.emissive, m.lit = style.lit;
+        }
         render::DrawItem d{.mesh = mesh, .material = m, .model = model, .prevModel = prevModel, .jointOffset = jointBase};
         // The .lm prelight is the 1998 lighting, baked for four headings: lit frames light the bare texture.
         if (!litFrame) d.lightBlend = blend, d.tint = tint | 0xFF000000u; // never 0 (0 = no tint)
@@ -1416,7 +1447,7 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
         draws.push_back(d);
     };
     if (replaced)
-        for (auto [mat, mesh] : refModelParts) draw(refModelTex[mat], refModelLook[mat], mesh);
+        for (auto [mat, mesh] : refModelParts) draw(refModelTex[mat], refModelLook, mat, mesh);
     else {
         const std::array<int, 10> texKey{int(dress.kind), dress.team,     dress.kit->file, dress.kit->col[2],  dress.kit->col[5],
                                          look.skin,       look.hairColour, look.hairStyle,  look.facialHair * 16 + look.face, look.number};
@@ -1426,7 +1457,7 @@ void MatchScene::Impl::drawPlayer(const PlayerView& p, int slot, int lod, float 
         auto pcmd = [&](std::uint32_t mat, MeshId mesh) {
             const PcmdMaterial& pm = L3.model.materials[mat];
             auto it = tex.find(trimTag(pm.texture));
-            draw(pm.type == 0 ? dark : it != tex.end() ? it->second : white, playerLook[std::size_t(lod)][mat], mesh);
+            draw(pm.type == 0 ? dark : it != tex.end() ? it->second : white, playerLook[std::size_t(lod)], mat, mesh);
         };
         if (round)
             for (auto [mat, mesh] : roundBody(look.skin, hairGroup(look.hairStyle), gk)) pcmd(mat, mesh);
@@ -1606,7 +1637,7 @@ void MatchScene::Impl::setupPhysics() {
         ClothChunk chunk;
         auto flush = [&] {
             if (md.indices.empty()) return;
-            chunk.mesh = r.createMesh(md, std::format("enhanced:cloth:{}:{}:{:08x}", ci, clothChunks[ci].size(), rgba));
+            chunk.mesh = uploadMesh(md);
             for (std::uint32_t v : chunk.verts) local[v] = -1;
             clothChunks[ci].push_back(std::move(chunk));
             md = {}, chunk = {};
@@ -2072,9 +2103,8 @@ void MatchScene::Impl::drawWeather3d(const MatchSnapshot& s, const render::Camer
         weatherT = t;
     }
     if (snow && W.map(snowImage)) {
-        // Keyed, so every match reuses the one texture (the cache hands back last match's texels: always upload).
-        if (!snowMap) snowMap = r.createTexture(snowImage, render::Wrap::Clamp, "weather3d:snowmap");
-        r.updateTexture(snowMap, snowImage);
+        if (!snowMap) snowMap = uploadTexture(snowImage, render::Wrap::Clamp);
+        else r.updateTexture(snowMap, snowImage);
     }
 
     const glm::vec2 lo = W.mapMin(), hi = W.mapMax();
@@ -2247,7 +2277,7 @@ void MatchScene::prewarm(const MatchSnapshot& s, bool litOnly) {
         const Impl::Dress d = m.dressOf(p, slot);
         // One set per presentation: lit frames draw only the magnified pages on the round bodies, every other frame
         // the 1998 pages on the LOD meshes (changing the presentation during a match builds the other set on first
-        // use). Textures stay for the session and the renderer has 4096 of them: both sets would use them up sooner.
+        // use). All pages and meshes are shared only within this scene.
         if (m.r.settings().mode == render::PresentMode::Enhanced) {
             (void)m.texturesFor(d.kind, d.team, *d.kit, d.look, true);
             (void)m.roundBody(d.look.skin, hairGroup(d.look.hairStyle), d.kind == KitKind::Goalkeeper);
@@ -2268,6 +2298,7 @@ void MatchScene::markCut() { impl_->cut = impl_->physicsReset = true; }
 const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw) {
     Impl& m = *impl_;
     ++m.frameNo;
+    const bool wasLit = m.litFrame;
     m.litFrame = enhanced && m.r.settings().mode == render::PresentMode::Enhanced;
     m.prevJoints.clear();
     if (m.litFrame) {
@@ -2277,6 +2308,10 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         const glm::vec3 f0 = glm::normalize(m.lastCam.target - m.lastCam.eye), f1 = glm::normalize(cam.target - cam.eye);
         if (m.lastLitFrame + 1 != m.frameNo || glm::length(cam.eye - m.lastCam.eye) > 400.0f || !(glm::dot(f0, f1) > std::cos(glm::radians(30.0f))))
             m.cut = true;
+    } else if (wasLit) {
+        // The rig turns translucent crowds into opaque cutouts. Restore the authored blend modes and colours.
+        for (std::size_t i = 0; i < m.statics.size(); ++i) m.statics[i].material = m.staticBase[i];
+        for (std::size_t i = 0; i < m.glows.size(); ++i) m.glows[i].material = m.glowBase[i];
     }
     m.joints.clear();
     m.world.clear();

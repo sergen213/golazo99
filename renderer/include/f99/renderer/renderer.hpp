@@ -98,8 +98,8 @@ struct DrawItem {
     // it in the main pass (invisible casters, e.g. a sphere for the ball sprite).
     static constexpr std::uint8_t kCastShadow = 1, kShadowOnly = 2;
     std::uint8_t shadow = 0;
-    // Skinned meshes with lightBlend: RGB (packRgba) the blended lights are scaled by, channel * c / 256
-    // (Model_setTint 0x40E04C / 0x40E0C8); 0 = none.
+    // Original skinned prelight: scale each direction weight by its RGB tint byte before the corner sum
+    // (Model_setTint 0x40E04C / Model_blendCornerColours 0x40E0C8); packRgba, 0 = none.
     std::uint32_t tint = 0;
 };
 
@@ -359,6 +359,9 @@ public:
     virtual MeshId createMesh(const MeshData& mesh, std::string_view cacheKey = {}) = 0;
     virtual void destroyTexture(TextureId id) = 0;
     virtual void destroyMesh(MeshId id) = 0;
+    // End a scene in one synchronization step. Each nonzero ID must be live and owned exclusively by the caller.
+    // Zero slots can be left by an interrupted upload.
+    virtual void releaseResources(std::span<const TextureId> textures, std::span<const MeshId> meshes) noexcept = 0;
     // New texels for a texture of the same size (mips rebuilt). Waits until earlier frames stop sampling it, so
     // meant for a few updates per second (a slowly changing map), not per-frame streaming.
     virtual void updateTexture(TextureId id, const Image& img) = 0;

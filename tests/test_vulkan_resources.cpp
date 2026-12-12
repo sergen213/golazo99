@@ -51,6 +51,23 @@ int main() {
         t.r->destroyTexture(tex);
     }
 
+    // Model_blendCornerColours 0x40E0C8 truncates the tinted weights *before* blending the two .lm bytes.
+    MeshData skin = grid(1);
+    for (const auto& vertex : skin.vertices) {
+        SkinVertex& v = skin.skin.emplace_back();
+        v.pos[0] = vertex.pos;
+        v.weight.x = 1;
+        v.light[0] = packRgba(160, 216, 125);
+        v.light[1] = packRgba(125, 74, 202);
+    }
+    const std::array palette{glm::mat4(1)};
+    DrawItem player{t.r->createMesh(skin), {}};
+    player.tint = packRgba(178, 232, 150);
+    player.lightBlend = {181 / 256.0f, 181 / 256.0f, 0, 0};
+    const Image lit = t.r->renderOffscreen(Frame{{}, {&player, 1}, nullptr, {}, palette, nullptr, {}}, 64, 48);
+    CHECK(near(pixel(lit, 32, 24), 139, 185, 135, 0));
+    t.r->destroyMesh(player.mesh);
+
     // 300x300 grid = 90601 vertices -> 32-bit indices.
     MeshId big = t.r->createMesh(grid(300));
     TextureId red = t.r->createTexture(solid(2, 2, 255, 0, 0), Wrap::Clamp, "red");

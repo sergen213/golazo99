@@ -35,7 +35,7 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
     // ponytail: one CPU-composited texture per frame (exact original glyph/blend behaviour of ui::composite);
     // switch to per-image/glyph sprites if upload cost ever matters.
     const ui::PlayerPreview* p = ui::playerPreview();
-    if (!p && preview_) preview_->close();
+    if (!p && preview_) preview_->close(r);
     const int s = render::uiSupersample(r.settings(), outSize_.first, outSize_.second);
     if (s > 1) { // enhanced: art and text composited at output resolution (ui::HiResCompositor)
         if (!hires_) hires_ = std::make_unique<ui::HiResCompositor>();

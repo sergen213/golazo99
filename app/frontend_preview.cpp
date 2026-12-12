@@ -51,7 +51,15 @@ struct PlayerPreviewRenderer::Impl {
     std::uint32_t yaw = 0;     // 0x57A350 (16-bit angle)
     std::int64_t time = 0;     // instance 8.8 frame time
     render::TextureId white = 0, dark = 0;
-    std::map<std::string, std::map<std::string, render::TextureId>> tex;  // look/kit key -> tag -> texture
+    std::array<int, 16> textureKey{};
+    std::map<std::string, render::TextureId> tex;
+    std::vector<render::TextureId> pages;
+    void releasePages(render::Renderer& r) {
+        if (pages.empty()) return;
+        r.releaseResources(pages, {});
+        pages.clear();
+        tex.clear();
+    }
     std::map<std::string, std::vector<std::pair<std::uint32_t, render::MeshId>>> meshes; // skin:node -> parts
 
     explicit Impl(const std::filesystem::path& root) : data(root) {
@@ -106,7 +114,10 @@ struct PlayerPreviewRenderer::Impl {
 
 PlayerPreviewRenderer::PlayerPreviewRenderer(const std::filesystem::path& gameDir) : impl_(std::make_unique<Impl>(gameDir)) {}
 PlayerPreviewRenderer::~PlayerPreviewRenderer() = default;
-void PlayerPreviewRenderer::close() { impl_->open = false; }
+void PlayerPreviewRenderer::close(render::Renderer& r) {
+    impl_->releasePages(r);
+    impl_->open = false;
+}
 
 void PlayerPreviewRenderer::draw(render::Renderer& r, const ui::PlayerPreview& p, std::uint32_t clockCs, render::Image& ui) {
     Impl& m = *impl_;
@@ -130,11 +141,11 @@ void PlayerPreviewRenderer::draw(render::Renderer& r, const ui::PlayerPreview& p
     if (p.keeper) kit = presentation::goalkeeperKit(p.player % 10, kit), kind = presentation::KitKind::Goalkeeper;
     presentation::Look look{.skin = p.looks[0] & 3, .hairColour = p.looks[3] & 3, .hairStyle = std::min<int>(p.looks[4], 13),
                             .facialHair = std::min<int>(p.looks[2], 6), .face = std::min<int>(p.looks[1], 8), .number = 0};
-    const std::string key = std::format("{}:{}:{}:{}:{}:{}:{}:{}:{}:{}", int(kind), kit.file, kit.col[2], kit.col[3], kit.col[4], kit.col[5],
-                                        kit.col[6], kit.col[7], kit.col[8], kit.shortsPattern * 4 + kit.sockPattern);
-    const std::string lookKey = std::format("{}:{}:{}:{}:{}", look.skin, look.hairColour, look.hairStyle, look.facialHair, look.face);
-    auto& tex = m.tex[key + "|" + lookKey];
-    if (tex.empty()) {
+    const std::array key{int(kind), kit.file, kit.col[2], kit.col[3], kit.col[4], kit.col[5], kit.col[6], kit.col[7], kit.col[8],
+                         kit.shortsPattern, kit.sockPattern, look.skin, look.hairColour, look.hairStyle, look.facialHair, look.face};
+    auto& tex = m.tex;
+    if (tex.empty() || key != m.textureKey) {
+        m.releasePages(r);
         auto imgs = m.kits.build(kind, kit, look);
         // 0x405A93: the preview's jersey back slot (0x2D) holds "hjfr" mirrored (0x407F7C); no number is composed.
         if (auto f = imgs.find("hjfr"); f != imgs.end()) {
@@ -145,7 +156,16 @@ void PlayerPreviewRenderer::draw(render::Renderer& r, const ui::PlayerPreview& p
                         std::swap(b.rgba[(y * b.width + x) * 4 + std::size_t(c)], b.rgba[(y * b.width + b.width - 1 - x) * 4 + std::size_t(c)]);
             imgs["hjbx"] = std::move(b);
         }
-        for (auto& [tag, img] : imgs) tex[tag] = r.createTexture(img, render::Wrap::Repeat, "preview:" + key + "|" + lookKey + ":" + tag);
+        for (const auto& mat : m.model.materials) {
+            if (!mat.type) continue;
+            auto tag = trimTag(mat.texture);
+            auto img = imgs.find(tag);
+            if (img == imgs.end() || tex.contains(tag)) continue;
+            auto& page = m.pages.emplace_back();
+            page = r.createTexture(img->second, render::Wrap::Repeat);
+            tex.emplace(std::move(tag), page);
+        }
+        m.textureKey = key;
     }
 
     // 0x4609B4 + 0x416F38: looping clip (flags 4) sampled into the pose, rig palette.

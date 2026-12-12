@@ -16,7 +16,7 @@ public:
     ~PlayerPreviewRenderer();
     // Advances the preview to FE clock `clockCs` (1/100 s) and blends it over `ui` inside p.rect.
     void draw(render::Renderer& r, const ui::PlayerPreview& p, std::uint32_t clockCs, render::Image& ui);
-    void close(); // 0x4057CC: the next draw starts a new preview (yaw 0xA21C, clip at time 0)
+    void close(render::Renderer& r); // 0x4057CC: the next draw starts a new preview (yaw 0xA21C, clip at time 0)
 
 private:
     struct Impl;

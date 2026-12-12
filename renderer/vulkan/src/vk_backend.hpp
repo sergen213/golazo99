@@ -151,6 +151,7 @@ public:
     MeshId createMesh(const MeshData& mesh, std::string_view key) override;
     void destroyTexture(TextureId id) override;
     void destroyMesh(MeshId id) override;
+    void releaseResources(std::span<const TextureId> textures, std::span<const MeshId> meshes) noexcept override;
     void updateTexture(TextureId id, const Image& img) override;
     void setSettings(const RenderSettings& s) override {
         if (s == settings_) return;

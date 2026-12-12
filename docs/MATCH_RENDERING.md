@@ -94,7 +94,7 @@ first light, colour rparms +0x40.
     (one mesh per material and body instead of per node).
 * Colour: `.lm` files are corner-major (4 light directions per corner, `docs/formats/CMAP.md` corrected), bytes
   B,G,R,A (D3DCOLOR; `Lm_convertColours` 0x40DF60 feeds byte 2 to the hue math as red); 4 skin
-  tone variants through the SKIN.SHD HSV curves (gamma 235 day / 205 night); per frame two directions blended by
+  tone variants through the SKIN.SHD HSV curves (gamma 205 at night or in rain/sleet, 235 otherwise); per frame two directions blended by
   heading (`SkinVertex::light` × `DrawItem::lightBlend`), × texture.
 * Textures: per player palette rows 0..14 from `paljer.fsh` 16xx ramps (face skin, hair, jersey ×3, shorts ×2,
   socks ×2, body skin, crest, number contrast); shorts/socks/cleat aliases; face composite fa+hr+fh(+hr);
@@ -104,7 +104,7 @@ first light, colour rparms +0x40.
   special team-id pairs override. The front end's kit choice is not an input to it. GK kits GK01/GK02 with
   team shorts/socks, referee RK01/02 with black shorts/socks.
 * Enhanced lit frames sample the `shi` pages magnified 4x (`upscale4x`, `upscale.hpp`; `texturesFor(..., sharp)`,
-  own cache and texture keys `player:4x:<content hash>`; Original mode and LODs 0..2 keep the composed pages). The
+  separate scene-local cache by page content; Original mode and LODs 0..2 keep the composed pages). The
   pages are whole opaque images sampled with `Wrap::Repeat` (16x24 .. 128x128; none is an atlas with keyed
   borders), palette-dithered, with one-texel staircases on numbers, stripes, collars and crests.
   * Two 2x passes in the manner of Super-xBR (Hyllian 2015): source texels stay, the middle of every 2x2 is the
@@ -128,11 +128,12 @@ first light, colour rparms +0x40.
     composed 1x pages and LOD meshes (`prewarm` builds one set per presentation; changing the presentation
     during a match builds the other on first use). The offscreen `--scene match-demo` and the front-end preview
     build on first use; the preview draws flat meshes and composed pages.
-  * Like every keyed texture the pages stay in the renderer for the session, and it holds 4095 textures. The
-    seed-7 match takes 301 of them in Enhanced mode (167 are magnified pages) and 1050 in Original (about 900
-    composed 1x pages: every LOD's, about 40 per look). A pair of teams not met before adds its own pages: in
-    Enhanced mode at most those 167, up to about 60 MB of video memory with mips (skin, face, boot and sock pages
-    are shared by content); in Original mode up to those 900 small ones (docs/KNOWN_LIMITATIONS.md).
+  * Both modes upload only tags used by their models and share identical pages within a match. The 4095
+    texture slots (plus built-in white) limit **simultaneously live** resources, not successive matches.
+    Closing or replacing the match releases its textures, descriptors, meshes and ray-tracing mesh data in
+    one batch, including after a partial load. A new match cannot inherit a previous kit's colours, the
+    wrong day/night prelight or another pitch's snow. The front-end editor keeps only its current preview
+    pages; changing the look or closing the preview releases them independently.
 * Animation: poses are the exe's own. `PlayerView::pose` carries the 16-slot pose buffer 0x6757FC as 0x468220
   leaves it: live play fills it from `sim::Anim_renderPose` (0x4609B4: newest clip, every older cross-fading
   instance at 1 − weight, normalise 0x5019F4, head yaw 0x502EDC / pitch 0x503084; or 0x460854, newest clip only,
@@ -212,9 +213,13 @@ Set-piece aiming arrow (`SetPiece_drawAimArrow` 0x4021E8 / 0x402348, loader 0x40
 `(angle − spin/2)·64 − 0x4000`), joints bent by `(spin·64)/5`, joints 2..5 spaced `(power/15)/5`, the 3D arrow
 lofted by `−loft·64`; skinned on the CPU with the exe's 16.16 node matrices. Shown while DAT_00632F20 is set.
 
-Players: the four `.lm` prelights are blended with the sine-table weights `>> 8` (0x411918) and scaled per
-channel by `rparms lerp(+0x00, brightness under the player)` (`Model_setTint` 0x40E04C / 0x40E0C8,
-`DrawItem::tint`).
+Players: `Player_prepareDraw` (0x411824, heading blend at 0x411918) selects two `.lm` directions and
+`Model_setTint` (0x40E04C) sets the model's `cornerTintArgb` (+0x04) from the RPARMS +0x00 colour ramp
+and `Pitch_sampleBrightness` (0x406604) under the player. `Model_blendCornerColours` (0x40E0C8)
+truncates twice: per channel `weight = (directionWeight * tintByte) >> 8` for each direction, then
+`diffuse = min(255, (weightA * lightA + weightB * lightB) >> 8)`. `skin.vert` applies that order before
+interpolation. `Player_loadModels` asks `Stadium_getSelection` (0x41C818) for time (0x57CA4C) and
+weather (0x57CA50); 0x4163B5–0x4163D6 and 0x416514–0x41653C select the gamma above.
 
 ## match-demo and verification
 Kick-off line-up = the ported simulation's settled kick-off (SimRunner seed 1, tick 600, Manchester Utd 4-4-2
@@ -240,7 +245,12 @@ and 3), rows monotonic, 10-90 % of the step within 4 texels per texel of run; cu
 key colour in opaque texels; moving the source around the torus moves the result exactly; 4x4 block means within
 2 levels of a smooth source), `test_matchrender_math` (interpolation, angle
 helpers, camera conventions/state machine), `test_matchrender_demo` (all cameras, original + wide, zero
-validation messages, scoreboard pixel).
+validation messages, scoreboard pixel, Original materials restored after switching profiles).
+`F99_SCENE_CYCLES=100 ctest --test-dir build-matchrender -R '^test_matchrender_demo$' -V` also
+loads and prewarms 100 Original line-ups from successive FCDB teams, alternating day and night. It checks
+live mesh/texture counts and Vulkan buffer/image bytes after each unload against the same idle renderer
+with an editor preview open. This is a load/unload test, not a full-match soak or a measurement of driver
+memory. `test_vulkan_resources` checks the tinted corner blend at an interior pixel without RGB565 dithering.
 
 ## Replay
 Auto replays render from the exe's per-tick record (`snapshotOfRecord` = FUN_00468370, positions interpolated
@@ -280,6 +290,8 @@ was found: the time-of-day getter 0x41C818 is read only by file selection 0x41C3
 the skin grade 0x4163B5 (gamma 205 at night) and the match-info copy 0x40318C.
 
 ## Grass tint (open)
+The following measurements predate the integer player-light blend correction. That correction only changes
+skinned colour arithmetic, not pitch shading. No per-channel compensation has been applied to match Wine.
 Traced and matching the port: D3D (driver 4, the oracle's `dxa`) loads `PITCH_<w><t>.FSH` (`pitch%c%c%c` with
 '_' because 0x579D10 is set only for driver 7), 8-bit `gras` with an ARGB palette (alpha 255 on every used
 texel); prelit vertex colours of `PITCH__D.PC` are near grey (mean 222/218/219); the rparms +0x44 grade is

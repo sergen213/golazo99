@@ -506,18 +506,20 @@ void weatherChange(const std::filesystem::path& root) {
         for (int i = 0; i < 62; ++i) ref.tick();
         reference = shot(ref);
     }
-    setup.options.surfaceColumn = 0; // clear
-    MatchPlay m(root, setup, {});
-    m.attachRenderer(*t.r, presentation::CameraMode::Tele);
-    for (int i = 0; i < 60; ++i) m.tick();
-    const render::Image clear = shot(m);
-    m.setSurface(3); // ball tables differ only on surface row 1 (0x581CBC), so the column is what counts
-    CHECK(m.world().opt.surfaceColumn == 3 && m.surface() == 3);
-    for (int i = 0; i < 2; ++i) m.tick();
-    const render::Image snow = shot(m);
-    const double toRef = diff(snow, reference), toClear = diff(snow, clear), clearRef = diff(clear, reference);
-    std::printf("weather change: changed->reference %.1f, changed->clear %.1f, clear->reference %.1f\n", toRef, toClear, clearRef);
-    CHECK(toRef * 2 < toClear && toRef * 2 < clearRef);
+    {
+        setup.options.surfaceColumn = 0; // clear
+        MatchPlay m(root, setup, {});
+        m.attachRenderer(*t.r, presentation::CameraMode::Tele);
+        for (int i = 0; i < 60; ++i) m.tick();
+        const render::Image clear = shot(m);
+        m.setSurface(3); // ball tables differ only on surface row 1 (0x581CBC), so the column is what counts
+        CHECK(m.world().opt.surfaceColumn == 3 && m.surface() == 3);
+        for (int i = 0; i < 2; ++i) m.tick();
+        const render::Image snow = shot(m);
+        const double toRef = diff(snow, reference), toClear = diff(snow, clear), clearRef = diff(clear, reference);
+        std::printf("weather change: changed->reference %.1f, changed->clear %.1f, clear->reference %.1f\n", toRef, toClear, clearRef);
+        CHECK(toRef * 2 < toClear && toRef * 2 < clearRef);
+    }
     t.finish();
 }
 

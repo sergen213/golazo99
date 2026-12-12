@@ -27,6 +27,7 @@ struct MatchSetup {
 
 class MatchScene {
 public:
+    // The renderer and data must outlive the scene. Destruction releases all its GPU resources.
     MatchScene(render::Renderer& r, const GameData& data, const MatchSetup& setup);
     ~MatchScene();
 

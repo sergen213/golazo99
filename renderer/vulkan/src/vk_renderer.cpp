@@ -587,6 +587,13 @@ std::uint32_t VulkanRenderer::memoryType(std::uint32_t bits, VkMemoryPropertyFla
 
 // ponytail: one VkDeviceMemory per resource. Fine for the few hundred textures/meshes a match
 // uses; maxMemoryAllocationCount is >= 4096. Switch to a sub-allocator (or VMA) past that.
+// Keep partial allocations owned until they are handed to the caller or published in a live slot.
+template<class F> struct Cleanup {
+    F release;
+    bool armed = true;
+    ~Cleanup() { if (armed) release(); }
+};
+
 Buffer VulkanRenderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage, bool hostVisible, bool hostCached) {
     Buffer b;
     b.size = size;
@@ -595,6 +602,7 @@ Buffer VulkanRenderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
     ci.usage = usage;
     if (!bufferDeviceAddress_) ci.usage &= ~VkBufferUsageFlags(VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT);
     VK(vkCreateBuffer(device_, &ci, nullptr, &b.buf));
+    Cleanup rollback{[&] { destroyBuffer(b); }};
     VkMemoryRequirements req;
     vkGetBufferMemoryRequirements(device_, b.buf, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
@@ -610,11 +618,14 @@ Buffer VulkanRenderer::createBuffer(VkDeviceSize size, VkBufferUsageFlags usage,
     VkMemoryAllocateFlagsInfo flags{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_FLAGS_INFO};
     flags.flags = VK_MEMORY_ALLOCATE_DEVICE_ADDRESS_BIT;
     if (ci.usage & VK_BUFFER_USAGE_SHADER_DEVICE_ADDRESS_BIT) ai.pNext = &flags;
-    VK(vkAllocateMemory(device_, &ai, nullptr, &b.mem));
+    VkDeviceMemory memory;
+    VK(vkAllocateMemory(device_, &ai, nullptr, &memory));
+    b.mem = memory;
     VK(vkBindBufferMemory(device_, b.buf, b.mem, 0));
     b.alloc = req.size;
     stats_.bufferBytes += req.size;
     if (hostVisible) VK(vkMapMemory(device_, b.mem, 0, VK_WHOLE_SIZE, 0, &b.mapped));
+    rollback.armed = false;
     return b;
 }
 
@@ -641,12 +652,15 @@ Img VulkanRenderer::createImage(std::uint32_t w, std::uint32_t h, std::uint32_t 
     ci.usage = usage;
     ci.initialLayout = VK_IMAGE_LAYOUT_UNDEFINED;
     VK(vkCreateImage(device_, &ci, nullptr, &i.image));
+    Cleanup rollback{[&] { destroyImage(i); }};
     VkMemoryRequirements req;
     vkGetImageMemoryRequirements(device_, i.image, &req);
     VkMemoryAllocateInfo ai{VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO};
     ai.allocationSize = req.size;
     ai.memoryTypeIndex = memoryType(req.memoryTypeBits, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
-    VK(vkAllocateMemory(device_, &ai, nullptr, &i.mem));
+    VkDeviceMemory memory;
+    VK(vkAllocateMemory(device_, &ai, nullptr, &memory));
+    i.mem = memory;
     VK(vkBindImageMemory(device_, i.image, i.mem, 0));
     i.alloc = req.size;
     stats_.imageBytes += req.size;
@@ -656,8 +670,11 @@ Img VulkanRenderer::createImage(std::uint32_t w, std::uint32_t h, std::uint32_t 
         vci.viewType = VK_IMAGE_VIEW_TYPE_2D;
         vci.format = fmt;
         vci.subresourceRange = {viewAspect, 0, mips, 0, 1};
-        VK(vkCreateImageView(device_, &vci, nullptr, &i.view));
+        VkImageView view;
+        VK(vkCreateImageView(device_, &vci, nullptr, &view));
+        i.view = view;
     }
+    rollback.armed = false;
     return i;
 }
 
@@ -674,6 +691,7 @@ void VulkanRenderer::destroyImage(Img& i) {
 // image is already in use, so the copy first waits for every earlier submission that may still sample it.
 void VulkanRenderer::uploadTexels(VkImage im, const Image& img, std::uint32_t mips, bool replace) {
     Buffer staging = createBuffer(img.rgba.size(), VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    Cleanup releaseStaging{[&] { destroyBuffer(staging); }};
     std::memcpy(staging.mapped, img.rgba.data(), img.rgba.size());
     immediate([&](VkCommandBuffer cmd) {
         constexpr auto T = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT, FS = VK_PIPELINE_STAGE_2_FRAGMENT_SHADER_BIT;
@@ -710,7 +728,6 @@ void VulkanRenderer::uploadTexels(VkImage im, const Image& img, std::uint32_t mi
         b = imageBarrier(im, DST, RO, T, VK_ACCESS_2_TRANSFER_WRITE_BIT, FS, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT, VK_IMAGE_ASPECT_COLOR_BIT, mips - 1, 1);
         barrier(cmd, {&b, 1});
     });
-    destroyBuffer(staging);
 }
 
 void VulkanRenderer::updateTexture(TextureId id, const Image& img) {
@@ -729,6 +746,11 @@ TextureId VulkanRenderer::createTexture(const Image& img, Wrap wrap, std::string
     if (img.width > props_.limits.maxImageDimension2D || img.height > props_.limits.maxImageDimension2D)
         throw std::invalid_argument("createTexture: image too large for device");
 
+    const auto slot = std::ranges::find_if(textures_, [](const Texture& x) { return !x.live; });
+    const auto id = static_cast<TextureId>(slot - textures_.begin());
+    if (id == kMaxTextures) throw std::runtime_error("createTexture: too many live textures");
+    if (slot == textures_.end()) textures_.emplace_back();
+
     Texture t;
     t.key = key;
     t.live = true;
@@ -737,6 +759,10 @@ TextureId VulkanRenderer::createTexture(const Image& img, Wrap wrap, std::string
     auto mips = static_cast<std::uint32_t>(std::bit_width(std::max(img.width, img.height)));
     t.img = createImage(img.width, img.height, mips, VK_SAMPLE_COUNT_1_BIT, kColorFormat,
                         VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT, VK_IMAGE_ASPECT_COLOR_BIT);
+    Cleanup rollback{[&] {
+        if (t.sets[0]) vkFreeDescriptorSets(device_, descPool_, 2, t.sets.data());
+        destroyImage(t.img);
+    }};
     uploadTexels(t.img.image, img, mips, false);
 
     std::array<VkDescriptorSetLayout, 2> layouts{texLayout_, texLayout_};
@@ -755,11 +781,9 @@ TextureId VulkanRenderer::createTexture(const Image& img, Wrap wrap, std::string
         vkUpdateDescriptorSets(device_, 1, &w, 0, nullptr);
     }
 
-    auto slot = std::ranges::find_if(textures_, [](const Texture& x) { return !x.live; });
-    auto id = static_cast<TextureId>(slot - textures_.begin());
-    if (slot == textures_.end()) textures_.push_back(std::move(t));
-    else *slot = std::move(t);
     if (!key.empty()) textureCache_.emplace(key, id);
+    textures_[id] = std::move(t);
+    rollback.armed = false;
     return id;
 }
 
@@ -769,6 +793,10 @@ MeshId VulkanRenderer::createMesh(const MeshData& mesh, std::string_view key) {
     if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0) throw std::invalid_argument("createMesh: empty or non-triangle mesh");
     if (std::ranges::max(mesh.indices) >= mesh.vertices.size()) throw std::invalid_argument("createMesh: index out of range");
     if (!mesh.skin.empty() && mesh.skin.size() != mesh.vertices.size()) throw std::invalid_argument("createMesh: skin/vertex count mismatch");
+
+    const auto slot = std::ranges::find_if(meshes_.begin() + 1, meshes_.end(), [](const Mesh& x) { return !x.live; });
+    const auto id = static_cast<MeshId>(slot - meshes_.begin());
+    if (slot == meshes_.end()) meshes_.emplace_back();
 
     Mesh m;
     m.key = key;
@@ -782,6 +810,8 @@ MeshId VulkanRenderer::createMesh(const MeshData& mesh, std::string_view key) {
         for (int i = 0; i < 3; ++i)
             if (s.weight[i] != 0) m.maxJoint = std::max(m.maxJoint, (s.joints >> (8 * i)) & 0xFFu);
     Buffer staging = createBuffer(vbytes + ibytes + sbytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, true);
+    Cleanup releaseStaging{[&] { destroyBuffer(staging); }};
+    Cleanup rollback{[&] { destroyBuffer(m.vb), destroyBuffer(m.ib), destroyBuffer(m.sb); }};
     auto* dst = static_cast<std::uint8_t*>(staging.mapped);
     std::memcpy(dst, mesh.vertices.data(), vbytes);
     if (sbytes) std::memcpy(dst + vbytes + ibytes, mesh.skin.data(), sbytes);
@@ -808,13 +838,9 @@ MeshId VulkanRenderer::createMesh(const MeshData& mesh, std::string_view key) {
         mb.dstAccessMask = VK_ACCESS_2_VERTEX_ATTRIBUTE_READ_BIT | VK_ACCESS_2_INDEX_READ_BIT;
         barrier(cmd, {}, {&mb, 1});
     });
-    destroyBuffer(staging);
-
-    auto slot = std::ranges::find_if(meshes_.begin() + 1, meshes_.end(), [](const Mesh& x) { return !x.live; });
-    auto id = static_cast<MeshId>(slot - meshes_.begin());
-    if (slot == meshes_.end()) meshes_.push_back(std::move(m));
-    else *slot = std::move(m);
     if (!key.empty()) meshCache_.emplace(key, id);
+    meshes_[id] = std::move(m);
+    rollback.armed = false;
     return id;
 }
 
@@ -822,24 +848,48 @@ MeshId VulkanRenderer::createMesh(const MeshData& mesh, std::string_view key) {
 // queue if resources ever get destroyed every frame.
 void VulkanRenderer::destroyTexture(TextureId id) {
     if (id == 0 || id >= textures_.size() || !textures_[id].live) throw std::invalid_argument("destroyTexture: invalid id");
-    drainPresenter();
-    vkDeviceWaitIdle(device_);
-    Texture& t = textures_[id];
-    VK(vkFreeDescriptorSets(device_, descPool_, 2, t.sets.data()));
-    destroyImage(t.img);
-    if (!t.key.empty()) textureCache_.erase(t.key);
-    t = {};
+    releaseResources({&id, 1}, {});
 }
 
 void VulkanRenderer::destroyMesh(MeshId id) {
     if (id == 0 || id >= meshes_.size() || !meshes_[id].live) throw std::invalid_argument("destroyMesh: invalid id");
-    drainPresenter();
-    vkDeviceWaitIdle(device_);
-    Mesh& m = meshes_[id];
-    if (lit_) lit_->meshDestroyed(id);
-    destroyBuffer(m.vb), destroyBuffer(m.ib), destroyBuffer(m.sb);
-    if (!m.key.empty()) meshCache_.erase(m.key);
-    m = {};
+    releaseResources({}, {&id, 1});
+}
+
+void VulkanRenderer::releaseResources(std::span<const TextureId> textures, std::span<const MeshId> meshes) noexcept {
+    if (textures.empty() && meshes.empty()) return;
+    // A scene can unwind after an upload fails. Presenter::drain waits for all jobs before reporting an error.
+    try {
+        drainPresenter();
+    } catch (const std::exception& e) {
+        log::error("presenter failed during resource release: {}", e.what());
+        ++*validationCount_;
+    }
+    const VkResult idle = vkDeviceWaitIdle(device_);
+    if (idle != VK_SUCCESS) {
+        log::error("vkDeviceWaitIdle during resource release: {}", int(idle));
+        ++*validationCount_;
+    }
+    for (MeshId id : meshes) {
+        if (!id) continue;
+        Mesh& m = meshes_[id];
+        if (lit_) lit_->meshDestroyed(id);
+        destroyBuffer(m.vb), destroyBuffer(m.ib), destroyBuffer(m.sb);
+        if (!m.key.empty()) meshCache_.erase(m.key);
+        m = {};
+    }
+    for (TextureId id : textures) {
+        if (!id) continue;
+        Texture& t = textures_[id];
+        const VkResult result = vkFreeDescriptorSets(device_, descPool_, 2, t.sets.data());
+        if (result != VK_SUCCESS) {
+            log::error("vkFreeDescriptorSets during resource release: {}", int(result));
+            ++*validationCount_;
+        }
+        destroyImage(t.img);
+        if (!t.key.empty()) textureCache_.erase(t.key);
+        t = {};
+    }
 }
 
 VkShaderModule VulkanRenderer::createShader(std::span<const std::uint32_t> spirv) {
