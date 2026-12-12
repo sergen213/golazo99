@@ -79,7 +79,23 @@ docker run --rm --privileged -v "$PWD:/src:ro" archlinux:latest bash -c '
 
 Gameplay checklist with results: [GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md).
 
-## Latest results
+## Game executable diagnostics
+
+`F99_GAME_DIR=/path/to/game build/app/fifa99 --self-test results.json` runs inside the actual game,
+independently of `fifa99-launcher --self-test`. It uses temporary save data and loopback UDP.
+A missing game database or failed check returns nonzero, as does failure to write the report.
+The version 1 JSON contains `steps` with `step`, `passed`, `status` and `detail`, and a `failures` count.
+Only `passed` denotes a successful observation. `unsupported` is a capability gap, not a successful
+hardware test; `missing` denotes a required dependency. The test uses a fixed profile matrix rather
+than treating the current graphics preferences as coverage.
+
+Run `ctest --test-dir build -R '^game_self_test$' -V` to check report contents, failure exits and the
+real-data run. For the longer renderer lifecycle check use
+`F99_SCENE_CYCLES=100 ctest --test-dir build -R '^test_matchrender_demo$' -V`.
+Keep the Windows oracle, visual comparisons, sanitizers and install/rollback checks separate: passing
+the game diagnostics does not establish compatibility on another machine.
+
+## Historical results
 
 2026-11-27, release 0.3.0 (HEAD f44dfd7 + version bump; CachyOS, GCC 16, RX 7900 XTX RADV):
 

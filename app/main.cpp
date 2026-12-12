@@ -6,6 +6,7 @@
 #include "match_play.hpp"
 #include "frontend.hpp"
 #include "scenes.hpp"
+#include "self_test.hpp"
 
 #include "f99/file.hpp"
 #include "f99/config/settings.hpp"
@@ -31,6 +32,7 @@ using namespace f99;
 namespace {
 
 constexpr const char* kUsage =
+    "usage: fifa99 --self-test FILE.json [--game-dir DIR]\n"
     "usage: fifa99 [--scene frontend|match|match-demo|pitch|ui (default frontend: the game)] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
     "              [--home N --away N --seed N --half 0..6 --tie-break N --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
     "              [--ball-physics jolt|original (independent of --mode; network host decides)]\n"
@@ -72,6 +74,7 @@ int run(int argc, char** argv) {
     std::string scene = "frontend", screenshot, pitch = "NM", gameDir, feScript, feStart = "LEGALSCR";
     std::vector<std::string> feJoin; // --net-join addresses for the MLTIPLYR browser (direct connect)
     bool netPortGiven = false;
+    std::string selfTestReport;
     app::MatchSceneRun matchRun;
     bool matchOffscreen = false;
     presentation::MatchSetup match;
@@ -107,6 +110,10 @@ int run(int argc, char** argv) {
         };
         if (a == "--scene") scene = next();
         else if (a == "--screenshot") screenshot = next();
+        else if (a == "--self-test") {
+            selfTestReport = next();
+            if (selfTestReport.empty()) throw std::invalid_argument("--self-test needs an output path");
+        }
         else if (a == "--width") width = parseUint(next());
         else if (a == "--height") height = parseUint(next());
         else if (a == "--frames") frames = parseUint(next());
@@ -231,6 +238,7 @@ int run(int argc, char** argv) {
             return 0;
         } else throw std::invalid_argument("unknown argument '" + std::string(a) + "'\n" + kUsage);
     }
+    if (!selfTestReport.empty()) return app::runSelfTest(gameDir, selfTestReport);
     if (gameDir.empty()) throw std::invalid_argument("original game directory not set (--game-dir or F99_GAME_DIR)");
     if (scene == "frontend")
         return app::runFrontEnd({gameDir, screenshot, feScript, feStart, width, height, fullscreen, matchOffscreen ? matchRun.offscreen.maxTicks : -1,

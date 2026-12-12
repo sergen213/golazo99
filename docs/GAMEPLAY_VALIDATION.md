@@ -1,4 +1,16 @@
-# Gameplay validation (goal §20 E)
+# Gameplay validation
+
+## 0.11.0 development checks
+
+Use the game [self-test](TESTING.md#game-executable-diagnostics) with a complete installation. Run
+`ctest --test-dir build -R 'test_competition_match|test_replay_match|test_net_match|net_two_process' -V`
+for the fixture-abandonment, saved-highlight and peer agreement checks. Repeat a seeded match with
+`--mode original` and `--mode enhanced` at each fixed `--ball-physics` setting. Compare final hashes
+**within** each physics mode, not across the two flight models. A graphics choice is not a physics choice.
+The original executable and Windows captures are independent references; a native replay of itself
+does not establish parity.
+
+## Historical 0.3.0 evidence
 
 Actual gameplay with the original assets: FIFA 99 Europe CD 1.0 tree (`F99_GAME_DIR`), release build
 0.3.0 (`build-release` from `packaging/release.sh`, Release, GCC 16, HEAD f44dfd7 + version bump), AMD

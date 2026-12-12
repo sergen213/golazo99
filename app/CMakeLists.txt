@@ -4,7 +4,8 @@ add_library(f99_scenes STATIC scenes.cpp match_demo.cpp)
 target_include_directories(f99_scenes PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 target_link_libraries(f99_scenes PUBLIC f99_presentation f99_renderer f99_formats f99_core)
 
-add_executable(fifa99 main.cpp)
+add_executable(fifa99 main.cpp self_test.cpp self_test_frontend.cpp self_test_match.cpp self_test_render.cpp self_test_net.cpp)
+target_include_directories(fifa99 PRIVATE ${PROJECT_SOURCE_DIR}/tools)
 target_link_libraries(fifa99 PRIVATE f99_scenes f99_renderer_vk f99_config f99_platform f99_formats f99_core)
 f99_windows_app(fifa99 "Golazo99 (FIFA 99 Native)")
 
