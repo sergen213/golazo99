@@ -92,6 +92,19 @@ int main() {
     key(in, SDL_SCANCODE_D, false);
     CHECK(in.sample(kb) == 0);
 
+    // Menus use keyboard events directly. Neither a queued Esc tap nor a still-held confirm
+    // may turn into a pause or shot at kick-off.
+    key(in, SDL_SCANCODE_ESCAPE, true);
+    key(in, SDL_SCANCODE_ESCAPE, false);
+    key(in, SDL_SCANCODE_D, true);
+    in.handoff(Focus::Match);
+    CHECK(in.sample(kb) == 0 && in.sample(kb) == 0);
+    key(in, SDL_SCANCODE_D, false);
+    key(in, SDL_SCANCODE_D, true);
+    CHECK(in.sample(kb) == 0x40);
+    key(in, SDL_SCANCODE_D, false);
+    CHECK(in.sample(kb) == 0);
+
     // Hot-plug a virtual gamepad.
     SDL_JoystickID jid = attachPad();
     pump(in);
@@ -143,11 +156,34 @@ int main() {
     in.fill(padId, cs);
     CHECK(cs.padBits == 0x100 && cs.devType == 0);
 
+    // The second human pauses; Start fires once, and holding it doesn't close the new menu.
+    std::uint32_t pressed = 0;
+    key(in, SDL_SCANCODE_W, true);
+    key(in, SDL_SCANCODE_LEFT, true);
+    button(SDL_GAMEPAD_BUTTON_START, true);
+    CHECK(in.sample(kb, &pressed) == (0x100 | kLeft) && !(pressed & kPause));
+    CHECK(in.sample(padId, &pressed) == (0x100 | kPause) && pressed == kPause);
+    CHECK(in.sample(padId, &pressed) == (0x100 | kPause) && !pressed);
+    in.handoff(Focus::Pause);
+    CHECK(in.sampleGamepads().front() == 0);
+    key(in, SDL_SCANCODE_W, false);
+    key(in, SDL_SCANCODE_S, true);
+    key(in, SDL_SCANCODE_S, false);
+    button(SDL_GAMEPAD_BUTTON_START, false);
+    in.handoff(Focus::Match);
+    CHECK(in.sample(kb) == kLeft && in.sample(kb) == kLeft); // uninterrupted hold, no sprint or menu tap
+    CHECK(in.sample(padId) == 0x100);
+    key(in, SDL_SCANCODE_LEFT, false);
+    in.handoff(Focus::Pause);
+    button(SDL_GAMEPAD_BUTTON_START, true); // unplug before this menu press can be sampled
     // Unplug while held: the release still reaches the sim, the device drops out of the humans.
     SDL_CloseJoystick(joy);
     CHECK(SDL_DetachVirtualJoystick(jid));
     pump(in);
     CHECK(!in.devices()[1].connected);
+    CHECK(!in.sampleGamepads().front().has_value());
+    CHECK(in.sample(padId) == 0);
+    in.handoff(Focus::Match);
     CHECK(in.sample(padId) == 0);
     CHECK(in.humans().size() == 1);
     // Re-plug: same id and side.
@@ -159,8 +195,9 @@ int main() {
     button(SDL_GAMEPAD_BUTTON_EAST, true); // "b" -> shoot
     CHECK(in.sample(padId) == 0x40);
     SDL_CloseJoystick(joy);
-    SDL_DetachVirtualJoystick(jid);
+    CHECK(SDL_DetachVirtualJoystick(jid));
     pump(in);
+    CHECK(in.sample(padId) == 0 && in.humans().size() == 1);
 
     // Mouse state.
     SDL_Event m{};

@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -98,6 +99,8 @@ struct ControllerTable {
     // Tests / --scene match: put device `key` of machine `m` on `side` as left/right presses would.
     void place(int m, int key, int devType, int side);
     [[nodiscard]] std::vector<ControllerRef> bindings() const; // 0x466600
+    // PMCNTRL starts from the match's assigned slots, including holes left by devices that withdrew.
+    void restore(std::span<const ControllerRef> controllers);
 };
 
 struct Selection {

@@ -400,6 +400,17 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
 
 MatchPlay::~MatchPlay() = default;
 
+void MatchPlay::rebindControllers(std::vector<sim::HumanBinding> humans) {
+    // Input_rebuildControllerMap (0x466600): unbind all 20 slots before choosing any new players.
+    for (int c = 0; c < sim::kMaxControllers; ++c) {
+        sim::Input_assignController(world(), c, 2, 0);
+        setPad(c, 0);
+    }
+    humans_ = std::move(humans);
+    for (const auto& h : humans_) sim::Input_assignController(world(), h.controller, h.team, h.devType);
+    if (scene_) cur_ = prev_ = snapshotOf(world(), clips_, base_, humans_);
+}
+
 void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers, bool indicators) {
     renderer_ = &r;
     gameData_ = std::make_unique<pr::GameData>(gameDir_);
@@ -894,7 +905,7 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const game
     for (const gameplay::ControllerRef& c : controllers) {
         if (int(out.size()) >= sim::kMaxControllers) break;
         const int di = deviceOfKey(in, c.key);
-        if (c.machine != 0 || di < 0 || !devs[std::size_t(di)].connected) continue;
+        if (c.machine != 0 || di < 0) continue; // a disconnected slot stays neutral until the device returns
         in.assign(devs[std::size_t(di)].id, c.side ? input::Side::Away : input::Side::Home);
         out.push_back({int(out.size()), c.side, simDevType(c)});
         deviceIds.push_back(devs[std::size_t(di)].id);
@@ -997,7 +1008,7 @@ void runNetFrame(MatchPlay& m, net::Session& s, std::span<const gameplay::Contro
         for (std::size_t c = 0; c < controllers.size() && c < std::size_t(sim::kMaxControllers); ++c) {
             const std::size_t mi = std::size_t(controllers[c].machine),
                               si = std::size_t(net::kPadWord + controllers[c].slot);
-            m.setPad(int(c), mi < f.size() && si < f[mi].size() ? f[mi][si] : 0);
+            m.setPad(int(c), mi < f.size() && si < f[mi].size() && !net::controllerSelectRecord(f[mi]) ? f[mi][si] : 0);
         }
         m.tick();
         if (after) after();
@@ -1141,8 +1152,8 @@ struct PerfFrame {
 // ReplayMenu below. Docs: docs/MATCH_PLAY.md "Pause screens".
 class PauseHost final : public ui::MatchHost {
 public:
-    PauseHost(const std::filesystem::path& gameDir, gameplay::Game& game, const gameplay::MatchSetup& setup, net::Session* net)
-        : game_(game), setup_(setup), net_(net), res_(gameDir, ui::Language::English), fe_(res_, game, nullptr, true) {
+    PauseHost(const std::filesystem::path& gameDir, gameplay::Game& game, gameplay::MatchSetup& setup, net::Session* net, input::Input& input)
+        : game_(game), setup_(setup), net_(net), input_(input), res_(gameDir, ui::Language::English), fe_(res_, game, nullptr, true) {
         fe_.match = this;
     }
     MatchPlay* m = nullptr;
@@ -1151,11 +1162,37 @@ public:
     bool replayResume = false;  // pmsave back: show PMREPLAY again (replay still running)
     int code = 0;               // 0x57C604
     ui::FrontEnd& fe() { return fe_; }
+    std::vector<std::uint32_t> devices;
+    std::vector<int> netSlots; // local device index -> record slot
+    std::vector<sim::HumanBinding> bindControllers() {
+        if (!net_) return bindHumans(input_, setup_.controllers, devices);
+        // Every machine simulates all assignments, even when it has no matching physical device.
+        devices.clear();
+        netSlots.clear();
+        const auto& devs = input_.devices();
+        for (const input::Device& d : devs) input_.assign(d.id, input::Side::None);
+        for (const auto& c : setup_.controllers) {
+            if (c.machine != fe_.ownMachine()) continue;
+            const int index = deviceOfKey(input_, c.key);
+            if (index < 0) continue;
+            const auto id = devs[std::size_t(index)].id;
+            input_.assign(id, c.side ? input::Side::Away : input::Side::Home);
+            devices.push_back(id);
+            netSlots.push_back(c.slot);
+        }
+        return netBindings(setup_.controllers);
+    }
+    void controllersChanged() override { // Pause_handleControls 0x42BA66: pass Input_assignController (0x4554C0)
+        setup_.controllers = game_.selection.controllers.bindings();
+        m->rebindControllers(bindControllers());
+    }
     // 0x43CB40 / 0x43CC24: open the menu for `reason` (1 pause, 2 / 3 half / full time, 0x18 pmscene, 0x1C pmgold).
     void openMenu(int reason) {
         if (open) return;
         const std::string s = ui::pauseMenuScreen(m->world(), reason, *this);
         if (s.empty()) return;
+        input_.handoff(input::Focus::Pause);
+        fe_.resetInput();
         direct = false, open = true;
         fe_.gotoScreen(s);
         fe_.tick(0);
@@ -1185,7 +1222,10 @@ public:
     int camera() const override { return int(m->camera.mode()); }
     void setCamera(int mode) override { m->camera.setMode(pr::CameraMode(mode)); }
     void request(int c) override { code = c; }
-    void closeMenu() override { open = false, direct = false, menuMode = 0; }
+    void closeMenu() override {
+        input_.handoff(input::Focus::Match);
+        open = false, direct = false, menuMode = 0;
+    }
     void startReplay() override { replayRequest = true; }
     void replayMenu() override { replayResume = true, open = false; }
     void setGoldenGoalTarget(int goals) override { m->world().opt.goldenGoalTarget = goals; }
@@ -1225,8 +1265,9 @@ public:
 
 private:
     gameplay::Game& game_;
-    const gameplay::MatchSetup& setup_;
+    gameplay::MatchSetup& setup_;
     net::Session* net_;
+    input::Input& input_;
     int weatherRow_ = game_.options[gameplay::opt::Weather]; // the Weather row when the match started / last applied
     ui::Resources res_;
     ui::FrontEnd fe_;
@@ -1248,7 +1289,7 @@ public:
         if (!screen_) throw std::runtime_error("PMREPLAY layout not found");
     }
     void reset() { screen_->setFocus(screen_->find("BUT5")); }
-    void navigate(std::string_view fej) { screen_->navigate(fej); }
+    void navigate(std::string_view fej) { ui::navigateReplay(*screen_, fej); }
     [[nodiscard]] std::string focusName() const { return screen_->focus() >= 0 ? screen_->name(screen_->focus()) : std::string(); }
     std::string hit(int x, int y) {
         const int o = screen_->hitTest(x, y);
@@ -1347,33 +1388,28 @@ static gameplay::MatchSetup withBallPhysics(gameplay::MatchSetup s, bool jolt) {
 std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Window& window, input::Input& in,
                                                const std::filesystem::path& gameDir, const gameplay::MatchSetup& setupIn,
                                                const MatchPlayOptions& opt) {
-    const gameplay::MatchSetup setup = withBallPhysics(setupIn, opt.joltBall && opt.enhanced && !opt.net);
+    gameplay::MatchSetup setup = opt.net ? setupIn : withBallPhysics(setupIn, opt.joltBall);
     if (setup.highlightSlot >= 0) { // highlight reel: nothing to ingest (the FE calls matchFinished(false))
         playHighlightReel(r, window, gameDir, setup, opt);
         return std::nullopt;
     }
-    std::vector<std::uint32_t> devices;
-    std::vector<int> netSlots; // network: the entry slot of devices[i] (0x480F20 binds the device to it)
-    std::vector<sim::HumanBinding> humans;
-    if (opt.net) { // every machine's controllers (0x466600); this machine's devices fill their slots' words
-        humans = netBindings(setup.controllers);
-        const auto& devs = in.devices();
-        for (const input::Device& d : devs) in.assign(d.id, input::Side::None);
-        for (const gameplay::ControllerRef& c : setup.controllers)
-            if (const int di = deviceOfKey(in, c.key); c.machine == opt.net->machine() && di >= 0) {
-                in.assign(devs[std::size_t(di)].id, c.side ? input::Side::Away : input::Side::Home);
-                devices.push_back(devs[std::size_t(di)].id), netSlots.push_back(c.slot);
-            }
-    } else humans = bindHumans(in, setup.controllers, devices);
+    const int localMachine = opt.net ? opt.net->machine() : 0;
     std::optional<SessionService> loading(std::in_place, opt.net); // serviced until the barrier (nothing below touches it)
     std::unique_ptr<gameplay::Game> ownGame;
     gameplay::Game* game = opt.game;
-    if (!game) ownGame = std::make_unique<gameplay::Game>(gameplay::Game::load(gameDir)), game = ownGame.get();
+    if (!game) {
+        ownGame = std::make_unique<gameplay::Game>(gameplay::Game::load(gameDir));
+        game = ownGame.get();
+    }
+    // Standalone games skip Controller Select; MATCHSEL can also reset the table before the match starts.
+    game->selection.controllers.restore(setup.controllers);
     std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
     audio::match::SessionStatics networkAudio;
     std::unique_ptr<MatchPlay> match;
-    PauseHost pause(gameDir, *game, setup, opt.net);
-    if (opt.net) pause.fe().setFrameDriven(true); // the in-match screens run on the session's frames
+    in.handoff(input::Focus::Match);
+    PauseHost pause(gameDir, *game, setup, opt.net, in);
+    if (opt.net) pause.fe().setFrameDriven(true, localMachine);
+    const auto& devices = pause.devices;
     GraphicsApply graphics(r, window); // PMOPTION's graphics pages; settings are per machine, so none in network play
     if (!opt.net) pause.fe().graphics = &graphics;
     std::uint32_t netKey = 0; // this machine's in-match key word (record +0 in input mode 2, 0x48135C)
@@ -1386,7 +1422,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         keepRand();
         const int surface = match ? match->surface() : setup.options.surfaceColumn; // a weather set from the menu stays
         match.reset();
-        match = std::make_unique<MatchPlay>(gameDir, setup, humans, opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
+        match = std::make_unique<MatchPlay>(gameDir, setup, pause.bindControllers(), opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
         match->setSurface(surface); // before attachRenderer: the scene is built with it
         if (opt.net) match->setAudioSession(networkAudio);
         match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
@@ -1406,7 +1442,14 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     start();
     ReplayMenu replayMenu(gameDir);
     bool inReplay = false; // screen pmreplay (MatchLoop 0x41B764 plays the user replay)
+    std::uint32_t replayPad = 0;
+    auto replayHandoff = [&] {
+        in.handoff(input::Focus::ReplayMenu);
+        pause.fe().resetInput();
+        replayPad = 0;
+    };
     auto replayAct = [&](ReplayAction a) {
+        if (a != ReplayAction::None) replayHandoff();
         if (a == ReplayAction::Exit) { // 0x42A8A0 -> previous screen (the pause menu)
             match->stopUserReplay();
             inReplay = false, pause.open = true;
@@ -1428,10 +1471,9 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     }
     TickClock clock;
     std::uint64_t last = net::nowMs(); // the session clock: a network game's session was polled with it already
-    std::uint32_t prevPad = 0;
     bool periodMenuShown = false; // status 8 / 0x10 with the end-of-period sequence done (0x20): menu opened once
     bool audioHeld = false;       // the match's voices paused while an in-match menu is up
-    log::info("match: kick-off, {} human controller(s)", humans.size());
+    log::info("match: kick-off, {} human controller(s)", match->humans().size());
     double prevFrameStart = 0;
     net::Pacer pacer; // network game: ticks on this clock, a few records of input delay, the picture held while late
     auto toVirtualXY = [&](float x, float y) {
@@ -1460,6 +1502,9 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         bool quit = false;
         while (SDL_PollEvent(&e)) {
             if (e.type == SDL_EVENT_QUIT || e.type == SDL_EVENT_WINDOW_CLOSE_REQUESTED) quit = true;
+            // A menu can consume an event, but the physical device must still see releases and hot-plugs.
+            const bool menuInput = pause.open || inReplay;
+            if (menuInput) in.handle(e);
             if (inReplay && e.type == SDL_EVENT_KEY_UP && (e.key.key == SDLK_RETURN || e.key.key == SDLK_KP_ENTER || e.key.key == SDLK_SPACE)) {
                 replayAct(replayButton(*match, replayMenu.focusName(), true));
                 continue;
@@ -1515,7 +1560,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 else if (e.type == SDL_EVENT_MOUSE_BUTTON_UP && e.button.button == SDL_BUTTON_LEFT) { auto [x, y] = toVirtualXY(e.button.x, e.button.y); pause.fe().pointerUp(x, y); }
                 continue;
             }
-            in.handle(e);
+            if (!menuInput) in.handle(e);
         }
         if (quit) {
             if (opt.net) opt.net->hangUp(net::nowMs());
@@ -1525,12 +1570,31 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         const std::uint64_t now = net::nowMs();
         const std::uint64_t dt = now - last;
         last = now;
-        if (pause.open && !opt.net) pause.fe().tick(std::uint32_t(dt));
+        if (inReplay) {
+            std::uint32_t levels = 0;
+            for (auto pad : in.sampleGamepads()) levels |= pad.value_or(0);
+            const auto previous = std::exchange(replayPad, levels);
+            const auto pressed = levels & ~previous;
+            if (pressed & (input::kPause | 0x1000)) replayAct(ReplayAction::Exit);
+            else {
+                if (pressed & input::kUp) replayMenu.navigate("FEJ_UP");
+                else if (pressed & input::kDown) replayMenu.navigate("FEJ_DOWN");
+                else if (pressed & input::kLeft) replayMenu.navigate("FEJ_LEFT");
+                else if (pressed & input::kRight) replayMenu.navigate("FEJ_RIGHT");
+                const bool confirm = (levels & 0x70) != 0; // lob/pass/shoot buttons
+                if (confirm != ((previous & 0x70) != 0))
+                    replayAct(replayButton(*match, replayMenu.focusName(), !confirm));
+            }
+        }
+        if (pause.open && !opt.net) {
+            pause.fe().setGamepadPads(in.sampleGamepads());
+            if (pause.open) pause.fe().tick(std::uint32_t(dt));
+        }
         if (std::exchange(pause.replayRequest, false)) { // INST: 0x43D5F8(3), pmreplay
             match->startUserReplay();
-            if (match->replaying()) inReplay = true, pause.open = false, replayMenu.reset();
+            if (match->replaying()) inReplay = true, pause.open = false, replayMenu.reset(), replayHandoff();
         }
-        if (std::exchange(pause.replayResume, false)) inReplay = true;
+        if (std::exchange(pause.replayResume, false)) inReplay = true, replayHandoff();
         // MatchLoop result 0x57C604 (0x41B480): 2 leave, 3 quit match, 4 exit to Windows, 7 restart.
         if (const int c = std::exchange(pause.code, 0); c != 0) {
             if (c == 7) {
@@ -1557,7 +1621,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                     return false;
                 }
                 for (std::size_t mi = 0; mi < f.size(); ++mi)
-                    if (f[mi].size() >= std::size_t(net::kRecordWords) && f[mi][3]) {
+                    if (f[mi].size() >= std::size_t(net::kRecordWords) && !net::controllerSelectRecord(f[mi]) && f[mi][3]) {
                         if (f[mi][3] == 1) {
                             pause.openMenu(1);
                             if (pause.open) pauseOwner = int(mi);
@@ -1572,12 +1636,18 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
                 if (!(st & 0x18)) periodMenuShown = false;
             };
             auto sample = [&] {
+                if (pause.open) pause.fe().setGamepadPads(in.sampleGamepads());
                 net::Record rec = pause.open ? pause.fe().frameRecord() : net::Record(net::kRecordWords);
-                for (std::size_t c = 0; c < devices.size(); ++c) {
-                    const std::uint32_t bits = in.sample(devices[c]);
-                    rec[std::size_t(net::kPadWord + netSlots[c])] = pause.open ? 0 : bits | match->padOrientation();
+                if (!pause.open) {
+                    for (std::size_t c = 0; c < devices.size(); ++c) {
+                        std::uint32_t pressed;
+                        const auto bits = in.sample(devices[c], &pressed);
+                        if (pressed & input::kPause) netKey = 1; // same merged hotkey and pause owner as Esc
+                        rec[std::size_t(net::kPadWord + pause.netSlots[c])] = bits | match->padOrientation();
+                    }
+                    rec[3] = netKey;
                 }
-                if (!pause.open) rec[3] = std::exchange(netKey, 0u);
+                netKey = 0;
                 if (opt.perf)
                     gSubmitAt[opt.net->submitted() % gSubmitAt.size()] = {opt.net->submitted(), perf::nowMs()};
                 return rec;
@@ -1597,16 +1667,16 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             if (match->finished() && !pause.open) break;
         } else if (!pause.open) {
             for (int n = clock.advance(dt); n > 0 && !match->finished(); --n) {
-                for (std::size_t c = 0; c < devices.size(); ++c) {
-                    const std::uint32_t bits = in.sample(devices[c]);
-                    if (c == 0) {
-                        if ((bits & 0x2000) && !(prevPad & 0x2000)) { // pad pause bit (auto replay: skip, 0x41BB49)
-                            if (match->replaying()) match->skipReplay();
-                            else pause.openMenu(1);
-                        }
-                        prevPad = bits;
-                    }
+                bool pausePressed = false;
+                for (std::size_t c = 0; !inReplay && c < devices.size(); ++c) {
+                    std::uint32_t pressed;
+                    const auto bits = in.sample(devices[c], &pressed);
+                    if (pressed & input::kPause) pausePressed = true;
                     match->setPad(int(c), bits | match->padOrientation());
+                }
+                if (pausePressed) { // one action even when two players press Start on the same tick
+                    if (match->replaying()) match->skipReplay(); // auto replay: skip (0x41BB49)
+                    else pause.openMenu(1);
                 }
                 if (pause.open) break;
                 match->tick();

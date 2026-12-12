@@ -263,7 +263,12 @@ In-match screens: Esc goes into this machine's record (word 3 = hotkey index 1);
 frame (0x460D58) opens the pause menu on every machine on the same tick, driven by the machine that pressed it
 (0x41B3E1: owner 0x6605EA = 0x6605EB); half / full time open on every machine driven by machine 0. While a screen is
 up the sim holds and each session frame runs one screen frame from the owner's record (`FrontEnd::runFrame`,
-`netAdvance` `before` / `after` hooks); closing resets the owner (0x460E44(9)). The pad-start pause is not sent.
+`netAdvance` `before` / `after` hooks); closing resets the owner (0x460E44(9)). Start on an assigned controller
+sends the same pause request as Esc. In the pause Controller Select screen (PMCNTRL), word 1 bit 31 marks
+slot records (the pointer occupies bits 0..21). Gameplay and other screens leave this bit clear. A record
+from the other mode cannot change the assignments, navigate a different screen or drive a player.
+On leaving PMCNTRL each machine rebuilds the same controller map in machine/slot order; only physical
+device sampling is local.
 
 Bulk files (net commands 0x1F / 0x21, control `File` = 9, protocol version 3): a file the lockstepped front end
 loads comes from the server: the save list ("gamelist", 0x43B67A) and the game save (0x43A279) on LOADGAME. The

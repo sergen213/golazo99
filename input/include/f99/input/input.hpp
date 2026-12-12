@@ -12,6 +12,7 @@
 #include <array>
 #include <cstdint>
 #include <deque>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -22,6 +23,8 @@ namespace f99::input {
 
 // Pad-word bits (exe layout; Space 0x1000 is moved to 0x20000 inside the sim).
 inline constexpr std::uint32_t kUp = 1, kDown = 2, kRight = 4, kLeft = 8;
+inline constexpr std::uint32_t kPause = 0x2000;
+enum class Focus { FrontEnd, Match, Pause, ReplayMenu };
 std::uint32_t actionBit(config::Action a); // 0 for actions without a pad bit
 
 // Controller Select (the original's per-device side choice).
@@ -56,8 +59,12 @@ public:
     // Connected devices with a side, in device order: the match's human controllers.
     [[nodiscard]] std::vector<const Device*> humans() const;
 
-    // Pad word of one device for the next sim tick (consumes at most one queued transition per bit).
-    std::uint32_t sample(std::uint32_t deviceId);
+    // Do not carry taps across screens. Only uninterrupted gameplay holds survive a pause.
+    void handoff(Focus focus);
+    // One transition per bit per tick; pressed reports this device's rising edges.
+    std::uint32_t sample(std::uint32_t deviceId, std::uint32_t* pressed = nullptr);
+    // Menu levels in stable device order, null for an unplugged slot. Valid until the next sampleGamepads.
+    const std::vector<std::optional<std::uint32_t>>& sampleGamepads();
     // sample() into ControllerState::padBits; devType 0 (every device reports the keyboard layout,
     // which the button-mask table 0x58BAE8 row 0 expects).
     void fill(std::uint32_t deviceId, sim::ControllerState& c);
@@ -67,6 +74,7 @@ public:
 private:
     struct State {
         std::uint32_t phys = 0, reported = 0;
+        std::uint32_t blocked = 0, resume = 0;
         std::array<std::deque<bool>, 32> queue;
         std::vector<std::string> active; // currently active input names
         config::DeviceBindings bindings;
@@ -80,6 +88,7 @@ private:
     const config::Settings& settings_;
     std::vector<Device> devices_;
     std::vector<State> states_;     // indexed by device id
+    std::vector<std::optional<std::uint32_t>> gamepads_;
     std::uint32_t nextId_ = 2;
     Mouse mouse_;
     bool padSystem_ = false; // SDL_INIT_GAMEPAD reference held by this object

@@ -317,12 +317,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         }
         if (quit) break;
         std::uint64_t now = SDL_GetTicks();
-        { // gamepads as Controller Select devices (keys 1..: input device order after the keyboard)
-            std::vector<std::uint32_t> pads;
-            for (std::size_t i = 1; i < input.devices().size(); ++i)
-                pads.push_back(input.devices()[i].connected ? input.sample(input.devices()[i].id) : 0);
-            scene.fe().setGamepadPads(std::move(pads));
-        }
+        scene.fe().setGamepadPads(input.sampleGamepads());
         {
             perf::Scope t(rep, perf::M::Scene); // FE logic + jukebox; the composite build is added below
             scene.fe().tick(std::uint32_t(now - last));
@@ -350,6 +345,8 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             if (feAudio) rand = feAudio->randState();
             if (rand && !ns) mo.audioRand = &*rand;
             const auto r = playMatch(*renderer, window, input, run.gameDir, *m, mo);
+            input.handoff(input::Focus::FrontEnd);
+            scene.fe().resetInput();
             if (ns) scene.fe().endNetGame();
             if (feAudio) {
                 feAudio->setRandState(*rand);

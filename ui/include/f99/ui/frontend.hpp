@@ -42,6 +42,8 @@ enum Fej : std::uint32_t {
 };
 // FEJ_* symbol name -> bit (0 when unknown); used to match Message keyMask fields.
 std::uint32_t fejBit(std::string_view name);
+// PMREPLAY has transport and camera buttons but no directional links in the PC layout.
+void navigateReplay(Screen& screen, std::string_view direction);
 // Keyboard device (Input_readKeyboard 0x42E2D0) for a PC set-1 scan code: the FEJ bit of the d-pad table 0x57E188
 // (arrows) or button table 0x57E130 (A S D Q W E -> BUTA..BUTZ, LCtrl / LShift -> BUTL, Alt / Ins -> BUTR, Space ->
 // SELECT), and the key word of 0x497A30 (tables 0x57F688 normal / 0x57F6E3 shift / 0x57F73E caps / 0x57F799 ctrl /
@@ -205,7 +207,7 @@ public:
     // The in-match screens of a network game (0x45C224 FE kind 1 on the session, 0x460E44(4)): input is captured
     // into this machine's record (frameRecord, one per 30 Hz tick) and the screens run only from runFrame: the input
     // owner machine's buttons / pointer / keys (0x6605EA: the machine that opened the screen, 0x41B3E1, else machine 0).
-    void setFrameDriven(bool on);
+    void setFrameDriven(bool on, int machine = 0);
     [[nodiscard]] net::Record frameRecord() { return buildRecord(); }
     void runFrame(net::Frame f, int owner);
     // A file the front end loads (`read`: its bytes, empty when absent). In a running network game the server's copy
@@ -222,8 +224,9 @@ public:
     [[nodiscard]] const net::Frame& inputFrame() const { return frame_; }
     [[nodiscard]] int ownMachine() const { return ownMachine_; }
     // Local devices (registry 0x66B8FC; key = index): 0 the keyboard (type 1), fed by this front end's own key input;
-    // the app passes the gamepads' pad words (keys 1.., type 6) every frame.
-    void setGamepadPads(std::vector<std::uint32_t> pads) { padLevels_ = std::move(pads); }
+    // the app passes the gamepads' pad words (keys 2.., type 6; null when disconnected) every frame.
+    void setGamepadPads(const std::vector<std::optional<std::uint32_t>>& pads);
+    void resetInput(); // returning from a match or opening a new pause menu
     // 0x45C22C: FE clock in 1/100 s; 0x45C23C: clock value of the last input.
     [[nodiscard]] std::uint32_t clock() const { return clock_; }
     [[nodiscard]] std::uint32_t lastInput() const { return lastInput_; }
@@ -324,7 +327,9 @@ private:
     // Devices: keyboard pad word from the FE keys (FEJ >> 26 d-pad, >> 12 buttons), taps latched until read; per device
     // the 0x480AD4 direction latch (+5) and 0x480A40 button latch (+6): a latched bit is reported once, on release.
     std::uint32_t kbPad_ = 0, kbTap_ = 0;
-    std::vector<std::uint32_t> padLevels_;
+    std::vector<std::optional<std::uint32_t>> padLevels_;
+    std::uint32_t gamepadFej_ = 0, passButton_ = 0, backButton_ = 0;
+    void menuButtons(std::uint32_t up, std::uint32_t down);
     std::array<std::uint8_t, 4> dirLatch_{};
     std::array<std::uint16_t, 4> btnLatch_{};
     void deviceWords(net::Record& r);

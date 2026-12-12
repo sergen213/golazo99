@@ -110,6 +110,20 @@ void ControllerTable::place(int m, int key, int devType, int side) {
     if (apply(m, w).kind == Change::Removed) apply(m, w);
 }
 
+void ControllerTable::restore(std::span<const ControllerRef> controllers) {
+    reset();
+    for (const auto& c : controllers) {
+        if (total >= 20) break;
+        auto& entry = entries.at(std::size_t(c.machine)).at(std::size_t(c.slot));
+        entry.machine = std::uint8_t(c.machine);
+        entry.key = std::uint8_t(c.key);
+        entry.side = std::uint8_t(c.side);
+        entry.devType = c.devType;
+        ++sideCount.at(entry.side);
+        ++total;
+    }
+}
+
 std::vector<ControllerRef> ControllerTable::bindings() const {
     std::vector<ControllerRef> out;
     for (std::size_t m = 0; m < entries.size(); ++m)

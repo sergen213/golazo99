@@ -3,11 +3,11 @@
 // (FCONTROL, 0x480D24 slot words, SM_CONTROLLER_SELECT 0x465EDA) moves the pad to a side; the kick-off request
 // binds it (key 2 = the first gamepad, input::Input::devices()[1]).
 #include "check.hpp"
-#include "f99/gameplay/team_select.hpp"
 #include "f99/input/input.hpp"
 #include "f99/ui/frontend.hpp"
 
 #include <SDL3/SDL.h>
+#include <algorithm>
 
 using namespace f99;
 
@@ -21,20 +21,7 @@ void pump(input::Input& in) {
 // One app frame (app/frontend.cpp): the gamepads' pad words, then the front-end tick.
 void frame(ui::FrontEnd& fe, input::Input& in) {
     pump(in);
-    std::vector<std::uint32_t> pads;
-    for (std::size_t i = 1; i < in.devices().size(); ++i) pads.push_back(in.devices()[i].connected ? in.sample(in.devices()[i].id) : 0);
-    fe.setGamepadPads(std::move(pads));
-    fe.tick(20);
-}
-
-void click(ui::FrontEnd& fe, std::string_view obj) {
-    const int o = fe.screen().find(obj);
-    CHECK(o >= 0);
-    auto b = fe.screen().bounds(o);
-    fe.pointerMove(b.x + b.w / 2, b.y + b.h / 2);
-    fe.pointerDown(b.x + b.w / 2, b.y + b.h / 2);
-    fe.tick(20);
-    fe.pointerUp(b.x + b.w / 2, b.y + b.h / 2);
+    fe.setGamepadPads(in.sampleGamepads());
     fe.tick(20);
 }
 
@@ -70,15 +57,31 @@ int main() {
     fe.gotoScreen("MATCHSEL");
     frame(fe, in);
     CHECK(fe.currentName() == "MATCHSEL");
-    // QKBN (0x4EC313): default teams, one-off competition, FCONTROL
-    game.mode = gameplay::GameMode(2);
-    auto teams = gameplay::defaultFriendlyTeams(0);
-    for (int side = 0; side < 2; ++side)
-        game.selection.sides[std::size_t(side)].league = int(gameplay::leagueIndex(game.data, teams[0])),
-        game.selection.sides[std::size_t(side)].team = int(game.data.teamIndex(teams[1 + std::size_t(side)]));
-    gameplay::startOneOffMatch(game);
-    fe.gotoScreen("FCONTROL");
+    auto button = [&](SDL_GamepadButton b, bool down) {
+        CHECK(SDL_SetJoystickVirtualButton(joy, b, down));
+        SDL_UpdateJoysticks();
+        frame(fe, in);
+    };
+    auto tap = [&](SDL_GamepadButton b) { button(b, true), button(b, false); };
+
+    // Real MATCHSEL.INC navigation and its Quick Match action (0x4EC313), without the mouse.
+    CHECK(fe.screen().focus() == fe.screen().find("QKBN"));
+    fe.keyboardKey(0x4B, false, false, false, false, true); // keyboard and pad hold the same direction
+    button(SDL_GAMEPAD_BUTTON_DPAD_LEFT, true);
+    fe.keyboardKeyUp(0x4B);
     frame(fe, in);
+    CHECK(fe.screen().focus() == fe.screen().find("QKBN")); // one device is still holding it
+    button(SDL_GAMEPAD_BUTTON_DPAD_LEFT, false);
+    CHECK(fe.screen().focus() == fe.screen().find("FRBN"));
+    tap(SDL_GAMEPAD_BUTTON_EAST);
+    CHECK(fe.currentName() == "FTEAM");
+    tap(SDL_GAMEPAD_BUTTON_BACK);
+    CHECK(fe.currentName() == "MATCHSEL");
+    tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    CHECK(fe.screen().focus() == fe.screen().find("ESBN"));
+    tap(SDL_GAMEPAD_BUTTON_DPAD_LEFT);
+    CHECK(fe.screen().focus() == fe.screen().find("QKBN"));
+    tap(SDL_GAMEPAD_BUTTON_SOUTH);
     CHECK(fe.currentName() == "FCONTROL" && fe.inputMode() == 1);
 
     // Stick right: the direction is latched (0x480AD4) and reported on release; SM 0x20 puts key 2 on the away side.
@@ -92,15 +95,53 @@ int main() {
     const int e = game.selection.controllers.find(0, 2);
     CHECK(e >= 0 && game.selection.controllers.entries[0][std::size_t(e)].side == 1);
 
-    click(fe, "IC03"); // -> FLOAD -> kick-off request
+    button(SDL_GAMEPAD_BUTTON_START, true);
+    CHECK(!fe.takeMatchRequest());
+    button(SDL_GAMEPAD_BUTTON_START, false);
+    frame(fe, in); // FLOAD -> kick-off request
     auto m = fe.takeMatchRequest();
     CHECK(m.has_value());
     bool bound = false;
     for (const auto& c : m->controllers) bound = bound || (c.machine == 0 && c.side == 1 && c.key == 2 && c.devType == 6);
     CHECK(bound);
 
+    // In session-driven menus the owner's input, not the local render frame, moves the focus.
+    fe.resetInput();
+    fe.gotoScreen("MATCHSEL");
+    fe.tick(20);
+    fe.setFrameDriven(true);
+    tap(SDL_GAMEPAD_BUTTON_DPAD_RIGHT);
+    CHECK(fe.screen().focus() == fe.screen().find("QKBN"));
+    const auto right = fe.frameRecord();
+    const auto neutral = fe.frameRecord();
+    fe.runFrame({right, neutral}, 1);
+    CHECK(fe.screen().focus() == fe.screen().find("QKBN"));
+    fe.runFrame({neutral, right}, 1);
+    fe.runFrame({neutral, neutral}, 1);
+    CHECK(fe.screen().focus() == fe.screen().find("ESBN"));
+
+    // PMREPLAY.INC has mouse controls but no directional messages. Verify the port's focus
+    // path against the actual transport and camera buttons rather than a fabricated layout.
+    const auto screens = ui::listScreens(root);
+    const auto replay = std::ranges::find(screens, std::string_view("PMREPLAY"), &ui::ScreenRef::name);
+    CHECK(replay != screens.end());
+    auto menu = ui::Screen::load(res, *replay);
+    CHECK(menu.name(menu.focus()) == "BUT5");
+    ui::navigateReplay(menu, "FEJ_RIGHT");
+    CHECK(menu.name(menu.focus()) == "BUT4");
+    ui::navigateReplay(menu, "FEJ_UP");
+    CHECK(menu.name(menu.focus()) == "LAR1");
+    ui::navigateReplay(menu, "FEJ_RIGHT");
+    CHECK(menu.name(menu.focus()) == "RAR1");
+    ui::navigateReplay(menu, "FEJ_DOWN");
+    CHECK(menu.name(menu.focus()) == "BUT5");
+
+    fe.setFrameDriven(false);
+    button(SDL_GAMEPAD_BUTTON_EAST, true);
     SDL_CloseJoystick(joy);
-    SDL_DetachVirtualJoystick(jid);
+    CHECK(SDL_DetachVirtualJoystick(jid));
+    frame(fe, in);
+    CHECK(fe.currentName() == "MATCHSEL"); // unplug isn't a confirmation
     SDL_Quit();
     std::puts("test_frontend_gamepad: ok");
 }

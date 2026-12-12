@@ -30,6 +30,11 @@ inline constexpr int kRecordWords = 8;
 inline constexpr int kPadWord = 4; // index of slot 0's word
 using Record = std::vector<std::uint32_t>;
 using Frame = std::vector<Record>;         // the records of all machines for one tick, in machine order
+// Pointer fields occupy bits 0..21. Delayed PMCNTRL slot words must never become gameplay pad words.
+inline constexpr std::uint32_t kControllerSelectRecord = 1u << 31;
+inline bool controllerSelectRecord(const Record& record) {
+    return record.size() >= kRecordWords && (record[1] & kControllerSelectRecord) != 0;
+}
 
 // Event: the 4-byte event word of net commands 0x1A / 0x1C (type 2, 0x458518): MLTIPLYR lobby signals
 // (0x10000 game gone, 0x20000 start, 0x30000 | machine eject). Assign: a client's new machine id after a

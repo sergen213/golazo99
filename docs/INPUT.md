@@ -73,6 +73,30 @@ tick become press/release/press/release on consecutive ticks (2-frame gaps at 30
 inside the 12-frame window). Holds are reported every tick while held. Queues of devices that are
 never sampled are capped at 8 transitions.
 
+## Menus and pause
+
+- The d-pad and left stick move menu focus. Shoot (East by default) sends the original `FEJ_BUTC`
+  confirm, Lob (West) sends `FEJ_BUTA` used by pause screens, and Through Pass (right shoulder)
+  sends `FEJ_BUTZ` for the icon bar. As a port shortcut Pass (South) confirms unless the focused
+  control already uses `FEJ_BUTB`; Back acts like Esc unless the layout uses `FEJ_SELECT`.
+- In Controller Select, choose a side with Left/Right and start with **Start** on an assigned host
+  pad. Both gestures act on release, not on press (`Input_latchSide` 0x480AD4,
+  `Input_latchButton` 0x480A40, slot-processing branch 0x465EDA of `ControllerSelect_handleScreen` 0x465E48). Unplugging cancels
+  the gesture. In a match, Start on any assigned pad pauses; Start again backs out. In network
+  play this uses the same synchronized pause request as Esc and the menu follows its input owner.
+- Changes in Pause → Controllers take effect when leaving the screen, without restarting the
+  match. `Pause_handleControls` (0x42B928, purge call at 0x42BA6B) invokes
+  `Input_rebuildControllerMap` (0x466600): unbind all 20 controllers, then use
+  `Input_assignController` (0x4554C0) in machine and slot order for every selected device.
+  The names describe the recovered behavior, not original source symbols.
+- In Instant Replay, move between the transport controls with Left/Right and switch between
+  transport and camera controls with Up/Down. Use South, East or West to activate a button and
+  Start or Back to exit. This directional navigation is a port addition: the original PC
+  `PMREPLAY.INC` has no directional focus links.
+- Taps made in menus are discarded at kick-off and resume. Release a held menu control before
+  pressing it in play. Controls held continuously from play through pause resume with the match;
+  releases and unplug events during pause still take effect.
+
 ## Devices, hot-plug, controller select
 
 - Device 1 is the keyboard. A gamepad gets the next id when `SDL_EVENT_GAMEPAD_ADDED` arrives;
@@ -96,7 +120,10 @@ unnecessary.
 `tests/test_input.cpp` (registered in `tests/inputaudio.cmake`): keyboard words through
 `SDL_PushEvent`, tap/double-tap/hold latching, an `SDL_AttachVirtualJoystick` gamepad (buttons,
 stick thresholds at exactly 0x4000/0x4001, trigger), controller select, `ControllerState` output,
-unplug while held and re-plug with the same id and side. Runs headless (`SDL_VIDEO_DRIVER=dummy`).
+unplug while held, same-id reconnect, kick-off handoff and second-player pause edges.
+`tests/test_frontend_gamepad.cpp` exercises navigation, Quick Match, side selection and Start with a
+virtual pad on the game data, plus session input ownership and replay focus. Both run headless
+(`SDL_VIDEO_DRIVER=dummy`).
 `tests/test_matchplay.cpp` (game data) drives a human with pad words end to end: `screenDirections`
 checks every arrow under each orientation against the camera's forward/right, that the Tele
 camera's real yaw gives the hard-wired orientation 1, and that holding up moves the controlled

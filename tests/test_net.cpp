@@ -44,6 +44,23 @@ void protocol() {
     const auto hash = decodeHash(ds.ctl[1].data);
     CHECK(hash && hash->tick == 30 && hash->value == 0x0123456789ABCDEFull && hash->groups[1] == 42);
 
+    // Fuzz the whole datagram, including both length-prefixed sections.
+    // A mutation can be a valid different command; it must survive forwarding.
+    auto mutated = bytes;
+    for (auto& byte : mutated) {
+        for (unsigned mask = 1; mask < 256; mask <<= 1) {
+            byte ^= std::uint8_t(mask);
+            if (auto packet = decode(mutated)) {
+                const auto canonical = encode(*packet);
+                const auto forwarded = decode(canonical);
+                CHECK(forwarded && encode(*forwarded) == canonical);
+                CHECK(forwarded->session == packet->session && forwarded->machine == packet->machine);
+                CHECK(forwarded->body.index() == packet->body.index());
+            }
+            byte ^= std::uint8_t(mask);
+        }
+    }
+
     p.body = Hello{42, "Machine Name", {0, 1}, 7, 0xFEDCBA9876543210ull};
     auto h = decode(encode(p));
     CHECK(h && std::get<Hello>(h->body).machineName == "Machine Name" &&

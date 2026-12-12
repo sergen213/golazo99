@@ -127,6 +127,31 @@ int main() {
         if (fe.currentName() != "PMPAUSG") std::fprintf(stderr, "%s -> %s\n", at.c_str(), fe.currentName().c_str());
         CHECK(fe.currentName() == "PMPAUSG");
     }
+    // PMCNTRL accepts every machine's slot words, but only this synchronized menu may consume them.
+    click(fe, "CTRL");
+    CHECK(fe.currentName() == "PMCNTRL");
+    fe.setFrameDriven(true, 1);
+    auto choose = [&](int scan) {
+        fe.keyboardKey(scan, false, false, false, false);
+        (void)fe.frameRecord(); // latch the press
+        return fe.frameRecord(); // side is reported on release
+    };
+    auto home = choose(0x4B), away = choose(0x4D);
+    auto stale = home;
+    stale[1] = 0; // an earlier gameplay pad word with the same low bits
+    fe.runFrame({stale, away}, 1);
+    auto& table = game.selection.controllers;
+    CHECK(fe.ownMachine() == 1 && table.find(0, 0) == -1 && table.find(1, 0) == 0);
+    fe.runFrame({home, away}, 1);
+    CHECK(table.total == 2 && table.entries[0][0].side == 0 && table.entries[1][0].side == 1);
+    fe.setGamepadPads({0x1000u}); // owner's Back -> IC03 -> purge
+    fe.runFrame({home, fe.frameRecord()}, 1);
+    CHECK(fe.currentName() == "PMPAUSG");
+    away[3] = 1; // delayed menu Esc must not close the next screen
+    fe.runFrame({home, away}, 1);
+    CHECK(h.closed == 0);
+    fe.setFrameDriven(false);
+    table.reset();
     click(fe, "RESM");
     CHECK(h.closed == 1);
     open(fe, h, 1);

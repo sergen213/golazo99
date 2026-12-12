@@ -177,6 +177,44 @@ void ingestion(const std::filesystem::path& root) {
     CHECK(g.competition.playerStats(roster[0]).goals >= 1);
 }
 
+void pauseRebind(const std::filesystem::path& root) {
+    auto game = gameplay::Game::load(root);
+    game.mode = gameplay::GameMode::Friendly;
+    game.selection.sides[0].team = 110, game.selection.sides[1].team = 69;
+    auto& table = game.selection.controllers;
+    table.place(0, 0, 1, 0);
+    table.place(1, 0, 1, 0);
+    table.place(1, 2, 6, 1);
+    table.apply(1, 1 | (4 << 10)); // remove client keyboard, leaving its pad in slot 1
+    const auto setup = gameplay::makeMatchSetup(game);
+    table.reset();
+    table.restore(setup.controllers);
+    CHECK(table.total == 2 && table.find(1, 2) == 1 && table.sideCount[0] == 1 && table.sideCount[1] == 1);
+    MatchPlay match(root, setup, netBindings(setup.controllers));
+    match.tick();
+    match.setPad(1, 0x120);
+    const auto tick = match.ticks();
+    const auto& world = match.world();
+    CHECK(world.controllers[0].player > 0 && world.controllers[0].player <= 11);
+    CHECK(world.controllers[1].player > 11);
+
+    table.place(0, 0, 1, 1);
+    table.place(1, 2, 6, 0);
+    match.rebindControllers(netBindings(table.bindings()));
+    CHECK(match.ticks() == tick && match.humans().size() == 2);
+    CHECK(world.teams[0].humans == 1 && world.teams[1].humans == 1);
+    CHECK(world.controllers[0].player > 11 && world.controllers[0].devType == 1);
+    CHECK(world.controllers[1].player > 0 && world.controllers[1].player <= 11 && world.controllers[1].devType == 0);
+    CHECK(world.controllers[1].padBits == 0);
+    for (int c = 0; c < 2; ++c) CHECK(world.players[std::size_t(world.controllers[c].player - 1)].ctrl == c + 1);
+
+    table.reset();
+    match.rebindControllers(netBindings(table.bindings()));
+    CHECK(match.humans().empty() && world.teams[0].humans == 0 && world.teams[1].humans == 0);
+    CHECK(world.controllers[0].player == 0 && world.controllers[1].player == 0);
+    for (const auto& player : world.players) CHECK(player.ctrl == 0);
+}
+
 // Render-rate independence: the same pad script fed per tick gives the same sim state whatever the
 // frame period driving the TickClock.
 void determinism(const std::filesystem::path& root) {
@@ -489,6 +527,7 @@ int main() {
     mapping();
     const auto root = gameDirOrSkip();
     ingestion(root);
+    pauseRebind(root);
     determinism(root);
     screenDirections(root);
     oneTwoKeys(root);

@@ -106,6 +106,8 @@ public:
     void setAudioSession(audio::match::SessionStatics& s) { director_->setSession(s); }
 
     void setPad(int controller, std::uint32_t bits) { runner_->setPadBits(controller, bits); }
+    // PMCNTRL purge: rebuild the human controller map without restarting the simulation.
+    void rebindControllers(std::vector<sim::HumanBinding> humans);
     // Bits 14-15 the frame builder 0x460CC0 adds to this machine's local pads: the presented camera's d-pad
     // orientation (0x42E660 -> 0x45A448), so the arrows move players in screen directions.
     [[nodiscard]] std::uint32_t padOrientation() const;

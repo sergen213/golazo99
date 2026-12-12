@@ -88,6 +88,7 @@ bool modeMatches(std::string_view flag, int mode) {
 
 // Keyboard device pad word of FEJ bits (Input_readKeyboard 0x42E2D0 tables: d-pad nibble << 26, buttons << 12).
 std::uint32_t padOf(std::uint32_t fej) { return (fej >> 26 & 0xF) | (fej >> 12 & 0x3FF0); }
+std::uint32_t fejOf(std::uint32_t pad) { return (pad & 0xF) << 26 | (pad & 0x3FF0) << 12; }
 
 } // namespace
 
@@ -101,6 +102,21 @@ std::uint32_t fejBit(std::string_view name) {
     for (auto [n, b] : kBits)
         if (iequals(n, name)) return b;
     return 0;
+}
+
+void navigateReplay(Screen& screen, std::string_view direction) {
+    if (screen.navigate(direction)) return;
+    // Port addition: left-to-right order in PMREPLAY.LAY; Up/Down switch rows.
+    static constexpr std::array<std::string_view, 9> controls{"BUT7", "BUT6", "BUT5", "BUT4", "BUT3", "BUT2", "BUT1", "LAR1", "RAR1"};
+    if (screen.focus() < 0) return;
+    const auto current = std::ranges::find(controls, screen.name(screen.focus()));
+    if (current == controls.end()) return;
+    auto index = std::size_t(current - controls.begin());
+    if (direction == "FEJ_UP" && index < 7) index = 7;
+    else if (direction == "FEJ_DOWN" && index >= 7) index = 2;
+    else if (direction == "FEJ_LEFT" && index != 0 && index != 7) --index;
+    else if (direction == "FEJ_RIGHT" && index != 6 && index != 8) ++index;
+    screen.setFocus(screen.find(controls[index]));
 }
 
 KeyboardInput keyboardInput(int scan, bool shift, bool caps, bool ctrl, bool alt) {
@@ -943,8 +959,85 @@ void FrontEnd::keyboardKeyUp(int scan) {
         if (cap_.word && (cap_.word == k.word || cap_.word == shifted)) cap_.word = 0;
         return;
     }
-    if (k.fej) holdRelease(k.fej);
+    if (k.fej) holdRelease(k.fej & ~gamepadFej_);
     if (heldWord_ && (k.word || shifted)) keyUp(std::exchange(heldWord_, 0u));
+}
+
+void FrontEnd::resetInput() {
+    cap_ = {}, held_ = {}, heldWord_ = 0, pressed_ = -1;
+    mergedFej_ = mergedWord_ = 0, mergedBtn_ = false, mergedX_ = mergedY_ = -1;
+    kbPad_ = kbTap_ = gamepadFej_ = passButton_ = backButton_ = 0;
+    padLevels_.clear();
+    dirLatch_ = {}, btnLatch_ = {};
+}
+
+void FrontEnd::menuButtons(std::uint32_t up, std::uint32_t down) {
+    if (up) holdRelease(up);
+    if (!down) return;
+    if (held_.fej && !held_.down) holdTick(); // direction released and next button pressed in one frame
+    if (down & FEJ_START) {
+        // PMCNTRL's only exit is its IC03 button; the other menus use Esc.
+        if (inGame_ && inputMode_ == 1 && !stack_.empty()) deliver(screen().find("IC03"), "OM_BUTTON_UP", FEJ_BUTA);
+        else keyboardKey(0x01, false, false, false, false);
+        return;
+    }
+    if (inGame_ && !stack_.empty() && screen().focus() < 0) {
+        // PMPAUSG/PMPAUST name a missing LN01; the first interactive object in file order is Exit.
+        if (const int resume = screen().find("RESM"); screen().interactive(resume)) setFocus(resume);
+    }
+    const auto button = down & (~down + 1); // one held button at a time (lowest new bit)
+    if ((button & (FEJ_BUTA | FEJ_BUTB | FEJ_BUTC)) && !stack_.empty() && screen().focus() >= 0 &&
+        !screen().enabled(screen().focus())) return;
+    holdPress(button);
+}
+
+void FrontEnd::setGamepadPads(const std::vector<std::optional<std::uint32_t>>& pads) {
+    std::uint32_t levels = 0, removed = 0;
+    for (std::size_t i = 0; i < pads.size(); ++i) {
+        if (pads[i]) levels |= *pads[i];
+        else if (i < padLevels_.size()) removed |= padLevels_[i].value_or(0);
+        if (inputMode_ != 1 || i + 2 >= dirLatch_.size()) continue;
+        // A complete tap can fall between session records. Unplug is cancellation, not a Start release.
+        if (pads[i]) {
+            dirLatch_[i + 2] |= std::uint8_t(*pads[i] & 0xC);
+            btnLatch_[i + 2] |= std::uint16_t(*pads[i] & 0x3000);
+        } else dirLatch_[i + 2] = 0, btnLatch_[i + 2] = 0;
+    }
+    padLevels_ = pads;
+    // Controller Select already handles side changes and the host Start release through deviceWords.
+    if (inputMode_ == 1) levels &= ~(inGame_ ? 0xCu : 0x200Cu);
+    auto accepts = [&](std::uint32_t button) {
+        if (stack_.empty() || screen().focus() < 0) return false;
+        const int focus = screen().focus();
+        for (const auto& m : screen().layout().objects[std::size_t(focus)].messages)
+            if (keyMatches(m.keyMask, button) && modeMatches(m.flag, screen().inputMode(focus))) return true;
+        return false;
+    };
+    // Port shortcuts: keep explicit layout actions, otherwise South confirms and Back acts as Esc.
+    // Keep the chosen mapping until release even when the press changes the screen.
+    const auto raw = fejOf(levels);
+    if ((raw & FEJ_BUTB) && !passButton_) {
+        if (accepts(FEJ_BUTB)) passButton_ = FEJ_BUTB;
+        else if (accepts(FEJ_BUTC)) passButton_ = FEJ_BUTC;
+        else passButton_ = inGame_ || accepts(FEJ_BUTA) ? FEJ_BUTA : FEJ_BUTC;
+    }
+    if ((raw & FEJ_SELECT) && !backButton_) backButton_ = accepts(FEJ_SELECT) ? FEJ_SELECT : FEJ_START;
+    auto mapped = [&](std::uint32_t bits) {
+        return (bits & ~(FEJ_BUTB | FEJ_SELECT)) | (bits & FEJ_BUTB ? passButton_ : 0u) | (bits & FEJ_SELECT ? backButton_ : 0u);
+    };
+    const auto next = mapped(raw), cancelled = mapped(fejOf(removed));
+    if (!(raw & FEJ_BUTB)) passButton_ = 0;
+    if (!(raw & FEJ_SELECT)) backButton_ = 0;
+    const auto previous = std::exchange(gamepadFej_, next);
+    const auto down = next & ~previous;
+    if (capturing()) {
+        cap_.fejPressed |= down;
+        return;
+    }
+    const auto keyboard = fejOf(kbPad_);
+    const auto up = previous & ~next & ~keyboard;
+    if (held_.fej & up & cancelled) held_ = {};
+    menuButtons(up, down & ~keyboard);
 }
 
 void FrontEnd::setInputMode(int mode) {
@@ -961,7 +1054,8 @@ void FrontEnd::deviceWords(net::Record& r) {
     const std::size_t n = std::min<std::size_t>(net::kRecordWords - net::kPadWord, 2 + padLevels_.size());
     for (std::size_t k = 0; k < n; ++k) {
         if (k == 1) continue; // the mouse
-        std::uint32_t w = k == 0 ? (kbPad_ | std::exchange(kbTap_, 0u)) : padLevels_[k - 2];
+        if (k && !padLevels_[k - 2]) continue;
+        std::uint32_t w = k == 0 ? (kbPad_ | std::exchange(kbTap_, 0u)) : *padLevels_[k - 2];
         for (const std::uint32_t b : {8u, 4u}) {
             if (w & b) dirLatch_[k] = std::uint8_t(dirLatch_[k] | b), w &= ~b;
             else if (dirLatch_[k] & b) dirLatch_[k] = std::uint8_t(dirLatch_[k] & ~b), w |= b;
@@ -977,7 +1071,7 @@ void FrontEnd::deviceWords(net::Record& r) {
 
 net::Record FrontEnd::buildRecord() {
     net::Record r(net::kRecordWords);
-    r[0] = cap_.fej | std::exchange(cap_.fejPressed, 0u);
+    r[0] = cap_.fej | gamepadFej_ | std::exchange(cap_.fejPressed, 0u);
     if (cap_.ptrDirty || cap_.btnPressed) {
         const bool btn = cap_.btn || cap_.btnPressed;
         r[1] = std::uint32_t(cap_.x & 0x3FF) | std::uint32_t(cap_.y & 0x3FF) << 10 | std::uint32_t(btn) << 20 | 1u << 21;
@@ -986,8 +1080,10 @@ net::Record FrontEnd::buildRecord() {
     }
     r[2] = cap_.word ? cap_.word : std::exchange(cap_.wordTap, 0u);
     if (!cap_.hotkeys.empty()) r[3] = std::uint32_t(cap_.hotkeys.front()), cap_.hotkeys.pop_front();
-    if (inputMode_ == 1) deviceWords(r);
-    else kbTap_ = 0;
+    if (inputMode_ == 1) {
+        deviceWords(r);
+        if (frameDriven_) r[1] |= net::kControllerSelectRecord;
+    } else kbTap_ = 0;
     return r;
 }
 
@@ -1011,8 +1107,7 @@ void FrontEnd::applyFrame() {
     }
     const std::uint32_t up = mergedFej_ & ~fej, down = fej & ~mergedFej_;
     mergedFej_ = fej;
-    if (up) holdRelease(up);
-    if (down) holdPress(down & (~down + 1)); // one held button at a time (lowest new bit)
+    menuButtons(up, down);
     if (ptr >> 21 & 1) {
         const int x = int(ptr & 0x3FF), y = int(ptr >> 10 & 0x3FF);
         const bool b = ptr >> 20 & 1;
@@ -1054,8 +1149,8 @@ void FrontEnd::beginLockstep() {
     netGame->lockstep = netGame->started = true, net.gameRunning = true, netGame->frames = 0;
     game_->selection.controllers.reset();
     clock_ = clockMs_ = lastInput_ = 0;
-    held_ = {}, heldWord_ = 0, cap_ = {}, sample3_ = 0, pressed_ = -1, pointerMode_ = false;
-    mergedFej_ = mergedWord_ = 0, mergedBtn_ = false, mergedX_ = mergedY_ = -1, inputOwner_ = hotkeyMachine_ = 0;
+    resetInput();
+    sample3_ = 0, pointerMode_ = false, inputOwner_ = hotkeyMachine_ = 0;
     setInputMode(0);
     pending_.reset();
     switchNow("MATCHSEL", false);
@@ -1079,13 +1174,14 @@ void FrontEnd::lockstepTick(std::uint32_t ms) {
     }
 }
 
-void FrontEnd::setFrameDriven(bool on) {
-    frameDriven_ = on, drivenFrames_ = 0, inputOwner_ = hotkeyMachine_ = 0;
-    cap_ = {}, held_ = {}, heldWord_ = 0, pressed_ = -1;
-    mergedFej_ = mergedWord_ = 0, mergedBtn_ = false, mergedX_ = mergedY_ = -1;
+void FrontEnd::setFrameDriven(bool on, int machine) {
+    frameDriven_ = on, drivenFrames_ = 0, inputOwner_ = hotkeyMachine_ = 0, ownMachine_ = machine;
+    resetInput();
 }
 
 void FrontEnd::runFrame(net::Frame f, int owner) {
+    for (auto& record : f)
+        if (net::controllerSelectRecord(record) != (inputMode_ == 1)) record.clear();
     frame_ = std::move(f), inputOwner_ = owner;
     const std::uint32_t k = drivenFrames_++;
     applyFrame();

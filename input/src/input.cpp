@@ -24,7 +24,7 @@ std::uint32_t actionBit(config::Action a) {
     case A::Skill1: return 0x400;
     case A::Skill2: return 0x800;
     case A::Igm: return 0x1000;
-    case A::Pause: return 0x2000;
+    case A::Pause: return kPause;
     // in-game keys, table 0x57E1A8 (record +4) << 16: Z 0x40000, X 0x80000, C 0x100000, V 0x200000,
     // F 0x400000 (1-2 pass back, action 0x2A), R 0x800000 (1-2 off-ball run, action 0x2B) via 0x4E0E24
     case A::TacticWingBack: return 0x40000;
@@ -80,11 +80,13 @@ void Input::recompute(Device& d) {
     for (int b = 0; b < 32; ++b) {
         bool now = bits >> b & 1;
         auto& q = s.queue[std::size_t(b)];
-        if (now == bool(s.phys >> b & 1)) continue;
+        if (now == bool(s.phys >> b & 1) || (s.blocked >> b & 1)) continue;
         q.push_back(now);
         if (q.size() > 8) q.erase(q.begin(), q.begin() + 2); // never sampled (device unused): keep it bounded
     }
     s.phys = bits;
+    s.blocked &= bits;
+    s.resume &= bits;
 }
 
 void Input::setInput(Device& d, const std::string& name, bool on) {
@@ -151,7 +153,9 @@ bool Input::handle(const SDL_Event& e) {
             SDL_CloseGamepad(s.pad);
             s.pad = nullptr;
             s.active.clear();
-            recompute(*d); // releases everything held
+            // Unplug cancels unsampled presses too, including on a rapid same-GUID reconnect.
+            for (auto& q : s.queue) q.clear();
+            s.phys = s.reported = s.blocked = s.resume = 0;
             d->connected = false;
         }
         return true;
@@ -182,24 +186,42 @@ bool Input::handle(const SDL_Event& e) {
     }
 }
 
-std::uint32_t Input::sample(std::uint32_t id) {
+void Input::handoff(Focus focus) {
+    for (auto& s : states_) {
+        for (auto& q : s.queue) q.clear();
+        s.blocked = focus == Focus::Match ? s.phys & ~s.resume : s.phys;
+        // Switching between the replay controls and pause screens does not resume the match.
+        if (focus != Focus::ReplayMenu) s.resume = focus == Focus::Pause ? s.reported & s.phys & ~kPause : 0;
+        s.reported = 0;
+    }
+}
+
+std::uint32_t Input::sample(std::uint32_t id, std::uint32_t* pressed) {
+    if (pressed) *pressed = 0;
     auto* d = find(id);
     if (!d) return 0;
     auto& s = state(*d);
-    std::uint32_t r = 0;
+    std::uint32_t r = s.phys & ~s.blocked;
     for (int b = 0; b < 32; ++b) {
         auto& q = s.queue[std::size_t(b)];
-        bool level;
-        if (!q.empty()) {
-            level = q.front();
-            q.pop_front();
-        } else {
-            level = s.phys >> b & 1;
-        }
-        r |= std::uint32_t(level) << b;
+        if (q.empty()) continue;
+        if (q.front()) r |= 1u << b;
+        else r &= ~(1u << b);
+        q.pop_front();
     }
+    if (pressed) *pressed = r & ~s.reported;
     s.reported = r;
     return r;
+}
+
+const std::vector<std::optional<std::uint32_t>>& Input::sampleGamepads() {
+    gamepads_.resize(devices_.size() - 1);
+    for (std::size_t i = 1; i < devices_.size(); ++i) {
+        const auto& d = devices_[i];
+        if (d.connected) gamepads_[i - 1] = sample(d.id);
+        else gamepads_[i - 1].reset();
+    }
+    return gamepads_;
 }
 
 void Input::fill(std::uint32_t id, sim::ControllerState& c) {
