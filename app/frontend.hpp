@@ -41,10 +41,11 @@ private:
     std::unique_ptr<ui::FrontEnd> fe_;
     render::SpriteBatch batch_;
     FrontEndArt art_;
-    render::TextureId tex_ = 0;
+    ScenePhoto photo_;
+    render::TextureId tex_ = 0, dialogTex_ = 0;
     std::unique_ptr<PlayerPreviewRenderer> preview_; // PLY1 on TEAMEDIT / PLYREDIT, loaded on first use
-    std::unique_ptr<ui::HiResCompositor> hires_;
-    render::Image hiImg_; // last hi-res composite
+    std::unique_ptr<ui::HiResCompositor> hires_, previewDialog_;
+    render::Image hiImg_; // last hi-res composite, without the animated player
     std::pair<std::uint32_t, std::uint32_t> outSize_{1280, 960};
     MenuCursor pointer_{gameDir_, false};
     SDL_Window* pointerWindow_ = nullptr;

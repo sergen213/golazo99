@@ -63,11 +63,21 @@
 
 ## Enhanced menu artwork
 
-Enhanced mode uses the bundled English artwork for the licensing, title and Match Select
-screens at any resolution, even with `ui_upscale` off. That setting controls scaling of
-other menus and text. Original mode ignores both bundled artwork and local overrides.
+Enhanced mode uses the bundled artwork even with `ui_upscale` off. That setting scales
+menu controls and text from 1× to 4×. Original mode ignores bundled artwork and overrides.
 
-The full centre image fits the selected viewport at its own aspect ratio (16:9 for licensing,
+The front end, pause and replay menus match shared artwork by bitmap content. Unmatched
+images, video and palette edits keep the game's graphics. Names, scores and option values
+are drawn live, not baked into the photos.
+
+* `SCENES`: 65 full-screen photos. Each wide image is 3840×1080 with a 1440×1080 centre;
+  each tall image is 720×1280 with a 720×540 centre. The original 4:3 area stays aligned
+  with the controls. Only the margins stretch beyond 32:9 or 9:16.
+* `SPRITES`: 4× artwork aligned to the original silhouettes. The restoration used GPT Image 2
+  on 19 sprite sheets and retained source-derived lettering masks and small flags.
+
+These two folders are bundle-only. The English licensing, title and Match Select screens
+use separate layers. Their centre image fits the viewport at its own aspect ratio (16:9 for licensing,
 4:3 for the title and main menu). Wider views reveal more of `EXT-LEFT.png` and `EXT-RIGHT.png`;
 taller views reveal `EXT-TOP.png` and `EXT-BOTTOM.png` in the same screen folder. Beyond 32:9
 or 9:16, only the extensions stretch. Buttons and click targets keep their original positions
@@ -86,6 +96,11 @@ the bundled PNG for that layer.
   multiply each edge of the original bitmap on the menu by 4.5 and round halves up before
   subtracting left from right and top from bottom. `HELP-<focused object>.png` is the caption,
   828×85 at (216, 1967). Leave the side bars out of the images.
+* `STADIUM/ADDA.png` through `STADIUM/ADDM.png`: 1024×128 advertising boards.
+* `HUD`: 8× the original dimensions. `CLOCK.png` (648×184), `TRIP8B.png` (font atlas),
+  `FRND.png` (Friendly badge), `TGT0.png` (shared target), `RPL0.png` (radar dot) and
+  `RPIT`, `RSP0`, `RSP1`, `RBAL`, `AL00`, `AL01`, `AUL0`, `AUL1`, `SPT3`, `SPB0`, `SA00`,
+  `SB00` with the same `.png` extension.
 
 ## Presentation modes
 | | original | enhanced, `--aspect 4:3` | enhanced, `--aspect wide` |
@@ -98,7 +113,7 @@ the bundled PNG for that layer.
 | Texture filter | nearest (exe) | nearest / bilinear / trilinear / anisotropic 2–16×, full mip chains | same |
 | Shadows | planar, per body part (Player_drawShadow 0x415024), ball blob `bsha` | shadow maps (below), or planar with `shadows = off` | same |
 | UI (640x480 virtual) | in the 640x480 target | output resolution | output resolution, HUD in the screen corners |
-| Front-end / pause menus | 640x480 software composite | composite at 640·s × 480·s (Lanczos-3 art, re-sharpened glyphs) | centred 4:3 layout; restored backgrounds fill the viewport |
+| Front-end / pause menus | 640x480 software composite | controls and text at 640·s × 480·s over restored photos where available | centred 4:3 layout; restored backgrounds fill the viewport |
 
 Original mode never changes its 640x480 image: every option except `output_filter` applies to the enhanced
 presentation only, and nothing here touches the simulation. Original-mode shots and the visual goldens are

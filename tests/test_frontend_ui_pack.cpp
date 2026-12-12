@@ -54,7 +54,7 @@ int main() {
         scene.setOutputSize(w, h);
         return t.r->renderOffscreen(scene.frame(*t.r), w, h);
     };
-    for (const char* screen : {"TITLE", "MATCHSEL"}) {
+    for (const char* screen : {"TITLE", "MATCHSEL", "FTEAM", "FOPTION"}) {
         scene.fe().gotoScreen(screen);
         scene.fe().tick(20);
         const auto center = resize(768, 576);

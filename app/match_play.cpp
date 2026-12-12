@@ -1,4 +1,5 @@
 #include "match_play.hpp"
+#include "frontend_art.hpp"
 #include "graphics.hpp"
 
 #include "f99/net/p2p.hpp"
@@ -438,7 +439,12 @@ void MatchPlay::loadScene(const pr::MatchSetup& ps) {
         if (sw.club)
             for (int i = 0; i < 3; ++i) panel.setPaletteEntry(flag, i, sw.palette[i]);
     }
-    scene_->setFriendlyPanel({330, 92, ui::composite(panel.draw(), 330, 92, true)});
+    if (renderer_->settings().mode == render::PresentMode::Enhanced) {
+        ui::HiResCompositor compositor;
+        scene_->setFriendlyPanel({330 * 4, 92 * 4, *compositor.compose(panel.draw(), 4, true, 330, 92)});
+    } else {
+        scene_->setFriendlyPanel({330, 92, ui::composite(panel.draw(), 330, 92, true)});
+    }
 }
 
 void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers, bool indicators) {
@@ -1240,13 +1246,6 @@ public:
         fe_.gotoScreen(s);
         fe_.tick(0);
     }
-    // s > 1 (enhanced RenderSettings::uiUpscale): composited at s x 640x480 like the front end. Transparent: the exe
-    // draws these screens over the frozen match frame (BACK), e.g. PMPAUSG's DRK1/DRK2 colour 0x80000000 boxes.
-    render::Image image(int s) {
-        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(fe_.draw(), ui::kVirtualWidth, ui::kVirtualHeight, true)};
-        if (const auto* px = hires_.compose(fe_.draw(), s, true)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
-        return last_;
-    }
 
     sim::World& world() override { return m->world(); }
     std::array<int, 2> teams() const override { return {setup_.teams[0], setup_.teams[1]}; }
@@ -1314,8 +1313,6 @@ private:
     int weatherRow_ = game_.options[gameplay::opt::Weather]; // the Weather row when the match started / last applied
     ui::Resources res_;
     ui::FrontEnd fe_;
-    ui::HiResCompositor hires_;
-    render::Image last_;
 };
 
 // Instant Replay screen (DATA/BEART/PMREPLAY, handler 0x42A240). Button down (event 0x12, 0x42A517):
@@ -1339,18 +1336,11 @@ public:
         if (o >= 0) screen_->setFocus(o);
         return o >= 0 ? screen_->name(o) : std::string();
     }
-    // s > 1 (enhanced RenderSettings::uiUpscale): composited at s x 640x480 like the front end.
-    render::Image image(int s) {
-        if (s <= 1) return {ui::kVirtualWidth, ui::kVirtualHeight, ui::composite(screen_->draw(), ui::kVirtualWidth, ui::kVirtualHeight, true)};
-        if (const auto* px = hires_.compose(screen_->draw(), s, true)) last_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
-        return last_;
-    }
+    std::vector<ui::DrawCommand> draw() { return screen_->draw(); }
 
 private:
     ui::Resources res_;
     std::unique_ptr<ui::Screen> screen_;
-    ui::HiResCompositor hires_;
-    render::Image last_;
 };
 
 enum class ReplayAction { None, Exit, Save };
@@ -1502,6 +1492,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         }
     };
     render::TextureId pauseTex = 0;
+    ScenePhoto pausePhoto;
+    std::optional<ui::HiResCompositor> pauseUi;
     render::SpriteBatch overlay;
     // Match_run 0x40A75F: net barrier 0x459B84(0x14) once the match is loaded, then the 30 Hz tick timer starts
     // (0x41AED0 installs 0x41B704; its counters start at 0): every machine's clock starts together, so no machine
@@ -1525,6 +1517,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     };
     auto leave = [&](std::optional<gameplay::MatchResult> res) {
         keepRand();
+        pausePhoto.reset(r);
         if (pauseTex) r.destroyTexture(pauseTex);
         cursor.release();
         if (opt.perf) opt.perf->notes += perf::threadCpuTable(); // while the match's Mixer threads are alive
@@ -1744,15 +1737,35 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         // The presentation may change in PMOPTION's graphics pages (the ball physics stays as the match started).
         render::Frame f = match->frame(pause.open || (opt.net && pacer.late()) ? 1.0f : clock.alpha(),
                                        r.settings().mode == render::PresentMode::Enhanced);
-        cursor.update(window.sdl(), pause.open || inReplay); // the pointer only over the in-match screens
+        cursor.update(window.sdl(), r.settings().mode == render::PresentMode::Enhanced, pause.open || inReplay);
         if (pause.open || inReplay) {
-            if (pauseTex) r.destroyTexture(pauseTex);
             const auto [ow, oh] = window.pixelSize();
-            const int us = render::uiSupersample(r.settings(), ow, oh);
-            pauseTex = r.createTexture(inReplay ? replayMenu.image(us) : pause.image(us), render::Wrap::Clamp);
+            auto commands = inReplay ? replayMenu.draw() : pause.fe().draw();
             overlay = f.ui ? *f.ui : render::SpriteBatch{};
-            overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
+            glm::vec4 rect{0, 0, ui::kVirtualWidth, ui::kVirtualHeight};
+            if (r.settings().mode == render::PresentMode::Enhanced) {
+                pausePhoto.draw(r, overlay, commands, ow, oh);
+                rect = ScenePhoto::menuRect(r, ow, oh);
+                if (!pauseUi) pauseUi.emplace();
+                const int us = render::uiSupersample(r.settings(), ow, oh);
+                if (const auto* px = pauseUi->compose(commands, us, true)) {
+                    if (pauseTex) r.destroyTexture(pauseTex);
+                    pauseTex = r.createTexture({std::uint32_t(ui::kVirtualWidth * us), std::uint32_t(ui::kVirtualHeight * us), *px}, render::Wrap::Clamp);
+                }
+            } else {
+                pauseUi.reset();
+                pausePhoto.reset(r);
+                if (pauseTex) r.destroyTexture(pauseTex);
+                pauseTex = r.createTexture({ui::kVirtualWidth, ui::kVirtualHeight,
+                    ui::composite(commands, ui::kVirtualWidth, ui::kVirtualHeight, true)}, render::Wrap::Clamp);
+            }
+            overlay.draw(pauseTex, rect);
             f.ui = &overlay;
+        } else if (pauseTex) {
+            pauseUi.reset();
+            pausePhoto.reset(r);
+            r.destroyTexture(pauseTex);
+            pauseTex = 0;
         }
         bool rendered;
         {

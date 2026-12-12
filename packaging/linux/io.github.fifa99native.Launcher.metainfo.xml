@@ -13,7 +13,7 @@
   <description>
     <p>
       A preservation project that runs EA Sports' FIFA 99 (1998) natively on Linux with SDL3 and Vulkan.
-      Restored menu artwork is included, but you need your own copy of the game. The launcher finds,
+      Restored menu and match artwork is included, but you need your own copy of the game. The launcher finds,
       validates and extracts game data from your disc image and configures graphics, audio and controls.
     </p>
     <ul>
@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.12.3" date="2026-12-12">
+      <description><p>Enhanced mode adds restored photos and controls across the menus, including team selection and Options, plus stadium advertising boards and match HUD graphics. Original mode is unchanged.</p></description>
+    </release>
     <release version="0.12.2" date="2026-12-12">
       <description><p>Enhanced mode extends the licensing, Press Any Button and main menu backgrounds to fill the selected aspect ratio without stretching the artwork or moving the controls.</p></description>
     </release>

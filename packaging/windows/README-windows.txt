@@ -3,8 +3,9 @@ Golazo99 - FIFA 99 Native for Windows (64-bit, Windows 10 1903 or later)
 You need your own FIFA 99 CD, ISO/ZIP image or Windows installation; nothing from it is executed,
 and no original disc files are included here.
 
-Select Enhanced for built-in licensing, title and Match Select artwork at any resolution.
-No separate pack is needed, even with high-resolution menus and text off. Original is unchanged.
+Select Enhanced for restored menus, match graphics and stadium advertising.
+No separate pack is needed. Keep high-resolution menus and text on for sharper controls
+and live text at larger resolutions. Original is unchanged.
 The restored artwork is proprietary and is not covered by the engine's GPL licence.
 
 Install (recommended): run golazo99-<version>-windows-x64-setup.exe. It installs for your user account

@@ -3,9 +3,13 @@
 // the exe below is converted). Addresses: docs/MATCH_RENDERING.md.
 #include "f99/presentation/match_scene.hpp"
 
+#include "f99/bytes.hpp"
+#include "f99/file.hpp"
 #include "f99/formats/big.hpp"
 #include "f99/formats/fcdb.hpp"
+#include "f99/formats/png.hpp"
 #include "f99/log.hpp"
+#include "f99/platform/paths.hpp"
 #include "f99/presentation/kits.hpp"
 #include "f99/presentation/model.hpp"
 #include "f99/presentation/model_pack.hpp"
@@ -23,6 +27,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <cctype>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -228,11 +233,15 @@ struct MatchScene::Impl {
 
     // HUD
     FfnFont font;
-    TextureId fontTex = 0;
+    TextureId fontTex = 0, hdFont = 0;
     std::array<std::string, 2> names;
     std::string halfLabel[2];
-    std::array<TextureId, 2> radarDot{};
-    TextureId friendlyPanel = 0, friendlyBadge = 0;
+    std::array<TextureId, 2> radarDot{}, hdRadarDot{};
+    TextureId friendlyPanel = 0, friendlyBadge = 0, hdBadge = 0, hdClock = 0;
+    std::array<std::filesystem::path, 2> artRoots;
+    std::map<std::string, TextureId> hdHud, hdBoards;
+    TextureId loadArt(std::string name, unsigned width, unsigned height, render::Wrap wrap = render::Wrap::Clamp);
+    void loadEnhancedArt();
 
     // Set-piece aiming arrow (SetPiece_loadAimArrow 0x402070): 3darrow.pc / arroshad.pc from MODELS2.PAK
     // scaled 100x; node = the skeleton root (model+0xC) and its 5 chained joints (+0x1C).
@@ -520,6 +529,7 @@ void MatchScene::Impl::restyle() {
     const LightingRig& R = rig->rig();
     for (std::size_t i = 0; i < statics.size(); ++i) {
         statics[i].material = staticBase[i];
+        if (auto board = hdBoards.find(staticTag[i][0]); board != hdBoards.end()) statics[i].material.texture = board->second;
         if (Material& m = statics[i].material; m.blend == render::Blend::Alpha && litCutout.contains(m.texture))
             m.blend = render::Blend::Opaque, m.alphaCutoff = 0.5f;
         applyMaterial(R, staticTag[i][0], staticTag[i][1], statics[i].material);
@@ -1225,6 +1235,65 @@ void MatchScene::Impl::loadRefereeModel() {
     log::info("referee model {}: {} meshes{}", info->id, refModelParts.size(), ref.variants.empty() ? "" : ", variant " + ref.variants[kit].name);
 }
 
+TextureId MatchScene::Impl::loadArt(std::string name, unsigned width, unsigned height, render::Wrap wrap) {
+    for (char& c : name) c = char(std::toupper(std::uint8_t(c)));
+    name += ".png";
+    for (const auto& root : artRoots) {
+        if (root.empty()) continue;
+        const auto path = root / name;
+        std::error_code ec;
+        if (!std::filesystem::is_regular_file(path, ec)) continue;
+        PngImage png;
+        try {
+            if (std::filesystem::file_size(path) > (8u << 20)) throw FormatError("oversized PNG");
+            const auto bytes = readFile(path);
+            // The pack is 8x. Bound the decoded image before libpng allocates it, including for personal overrides.
+            ByteReader header(bytes, 12);
+            if (width > 256 || height > 120 || header.fixedString(4) != "IHDR" ||
+                header.u32be() != width * 8 || header.u32be() != height * 8)
+                throw FormatError("unexpected PNG dimensions");
+            png = decodePng(bytes);
+        } catch (const std::runtime_error& e) {
+            log::warn("Ignoring match art {}: {}", name, e.what());
+            continue;
+        }
+        return uploadTexture({png.width, png.height, std::move(png.rgba)}, wrap);
+    }
+    return 0;
+}
+
+void MatchScene::Impl::loadEnhancedArt() {
+    artRoots[1] = platform::bundledDir("ui");
+    try {
+        artRoots[0] = platform::userDirs("fifa99-native").data / "ui";
+    } catch (const std::runtime_error& e) {
+        log::warn("No personal match art directory: {}", e.what());
+    }
+    for (char suffix = 'a'; suffix <= 'm'; ++suffix) {
+        const auto tag = std::format("add{}", suffix);
+        if (auto id = loadArt("STADIUM/" + tag, 128, 16, render::Wrap::Repeat)) hdBoards.emplace(tag, id);
+    }
+    hdClock = loadArt("HUD/CLOCK", 81, 23);
+    hdFont = loadArt("HUD/TRIP8B", font.atlas.width, font.atlas.height);
+    if (friendlyPanel) hdBadge = loadArt("HUD/FRND", 52, 66);
+    // MISC16's five targets share one bitmap, as do the two non-indexed radar dots.
+    const auto target = loadArt("HUD/TGT0", 64, 64);
+    const auto dot = loadArt("HUD/RPL0", 8, 8);
+    hdRadarDot = radarDot;
+    for (std::size_t t = 0; t < radarDot.size(); ++t) {
+        auto src = misc.find(std::format("rpl{}", t));
+        if (dot && src != misc.end() && src->second == radarDot[t]) hdRadarDot[t] = dot; // keep recoloured dots
+    }
+    for (const std::string tag : {"rpit", "rsp0", "rsp1", "rbal", "al00", "al01", "aul0", "aul1", "spt3", "spb0",
+                                  "sa00", "sb00", "tgt0", "tgt1", "tgt2", "tgt3", "tgt4"}) {
+        auto src = misc.find(tag);
+        if (src == misc.end()) continue;
+        const auto size = miscSize.at(tag);
+        const auto id = tag.starts_with("tgt") ? target : loadArt("HUD/" + tag, unsigned(size.x), unsigned(size.y));
+        hdHud.emplace(tag, id ? id : src->second);
+    }
+}
+
 void MatchScene::Impl::loadHud() {
     font = FfnFont::parse(data.file("DATA/FE/TRIP8B.FFN")); // popup font slot 0 (0x57EB78)
     fontTex = texture(toImage(font.atlas), render::Wrap::Clamp, "fe/trip8b");
@@ -1235,14 +1304,17 @@ void MatchScene::Impl::loadHud() {
     for (int t = 0; t < 2; ++t) {
         auto dot = std::ranges::find_if(m16.entries, [&](const FshEntry& e) { return trimTag(e.tag) == std::format("rpl{}", t); });
         if (dot == m16.entries.end() || !dot->bitmap) continue;
+        if (dot->bitmap->indices.empty()) {
+            radarDot[std::size_t(t)] = misc.at(trimTag(dot->tag));
+            continue;
+        }
         Image img = toImage(*dot->bitmap);
-        if (!dot->bitmap->indices.empty())
-            for (std::size_t i = 0; i < dot->bitmap->indices.size(); ++i) {
-                std::uint8_t ix = dot->bitmap->indices[i];
-                if (img.rgba[i * 4 + 3] == 0) continue;
-                auto c = kits->rampColour(teamKits[std::size_t(t)].col[2], ix & 15);
-                std::copy(c.begin(), c.begin() + 3, img.rgba.begin() + std::ptrdiff_t(i * 4));
-            }
+        for (std::size_t i = 0; i < dot->bitmap->indices.size(); ++i) {
+            std::uint8_t ix = dot->bitmap->indices[i];
+            if (img.rgba[i * 4 + 3] == 0) continue;
+            auto c = kits->rampColour(teamKits[std::size_t(t)].col[2], ix & 15);
+            std::copy(c.begin(), c.begin() + 3, img.rgba.begin() + std::ptrdiff_t(i * 4));
+        }
         radarDot[std::size_t(t)] = texture(img, render::Wrap::Clamp, std::format("radar:dot{}:{}", t, teamKits[std::size_t(t)].col[2]));
     }
 }
@@ -1844,10 +1916,11 @@ void MatchScene::Impl::drawText(const std::string& text, float x, float y, std::
         if (auto g = glyph(ch)) w += g->advance;
     if (boxW >= 0) x += std::floor((boxW - w) / 2); // centred in the layout box
     const float aw = font.atlas.width, ah = font.atlas.height;
+    const TextureId atlas = litFrame && hdFont ? hdFont : fontTex;
     for (char ch : text) {
         const FfnGlyph* g = glyph(ch);
         if (!g) continue;
-        ui.draw(fontTex, {x + g->xOffset, y + g->yOffset, g->width, g->height},
+        ui.draw(atlas, {x + g->xOffset, y + g->yOffset, g->width, g->height},
                 {g->x / aw, g->y / ah, (g->x + g->width) / aw, (g->y + g->height) / ah}, rgba);
         x += g->advance;
     }
@@ -1855,17 +1928,21 @@ void MatchScene::Impl::drawText(const std::string& text, float x, float y, std::
 
 void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam) {
     const HudView& hud = s.hud;
+    const auto& sprites = litFrame ? hdHud : misc; // retain the original logical sizes and texel-centre UVs
     auto rect = [&](float x, float y, float w, float h, std::uint32_t argb) { ui.draw(white, {x, y, w, h}, {0, 0, 1, 1}, argbToRgba(argb)); };
     const std::uint32_t kWhite = argbToRgba(exe::kPopupTextColour[1]), kOlive = argbToRgba(exe::kPopupTextColour[6]);
     // Enhanced widescreen: the scoreboard and radar stay in their screen corners and follow the HUD scale.
     ui.setAnchor(render::SpriteBatch::Anchor::Left, {0, 0}, true);
     if (hud.scoreboard) { // PUCONSCR.LAY objects (HUD_drawScoreClock 0x4379FC)
         rect(81, 3, 230, 21, 0x80000000);
-        rect(0, 2, 81, 23, 0xFF000000);
-        rect(1, 3, 79, 21, 0xFFA4A187);
-        rect(37, 6, 1, 15, 0xFF3B3D2E);
-        rect(1, 3, 78, 1, 0xFFD4D3C7), rect(1, 3, 1, 20, 0xFFD4D3C7);
-        rect(2, 23, 78, 1, 0xFF3B3D2E), rect(79, 4, 1, 19, 0xFF3B3D2E);
+        if (litFrame && hdClock) ui.draw(hdClock, {0, 2, 81, 23});
+        else {
+            rect(0, 2, 81, 23, 0xFF000000);
+            rect(1, 3, 79, 21, 0xFFA4A187);
+            rect(37, 6, 1, 15, 0xFF3B3D2E);
+            rect(1, 3, 78, 1, 0xFFD4D3C7), rect(1, 3, 1, 20, 0xFFD4D3C7);
+            rect(2, 23, 78, 1, 0xFF3B3D2E), rect(79, 4, 1, 19, 0xFF3B3D2E);
+        }
         int secs = int(hud.clockSeconds);
         // Popup texts print at the layout x/y (Popup_draw 0x42D3A5): the popup loader 0x42DF60 stores
         // xposition/yposition at obj+0x2C/+0x30 and zeroes obj+0x24 for `align`, discarding its value, so
@@ -1890,7 +1967,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         const float y = 375 + std::round(105 * offset(0, 152));
         const float badgeX = tick < 17 ? float(tick * 3 * 52 / 50 - 52) : -float(std::max(0, tick - 152) * 3 * 52 / 50);
         ui.setAnchor(render::SpriteBatch::Anchor::Left, {0, 480}, true);
-        ui.draw(friendlyBadge, {badgeX, 343, 52, 66});
+        ui.draw(litFrame && hdBadge ? hdBadge : friendlyBadge, {badgeX, 343, 52, 66});
         // 0x43812D / 0x438BC4: the DARK region slides behind the fixed flag column.
         ui.draw(friendlyPanel, {39, y, 330, 37}, {0, 0, 1, 37.f / 92});
         ui.draw(friendlyPanel, {39, y + 37, 52, 55}, {0, 37.f / 92, 52.f / 330, 1});
@@ -1906,16 +1983,16 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
     if (cutDelay) cutDelay -= !redrawing;                  // Radar_draw 0x4177B4: count down, no radar this frame
     else if (hud.radar && !hud.cutScene && !hud.radarBlocked) { // Radar_draw 0x417720..0x4177A8
         const float W = 640, sx = 180.0f / dims.y, sy = 120.0f / dims.x;
-        ui.draw(misc.at("rpit"), {W - 193, 11, 180, 120});
+        ui.draw(sprites.at("rpit"), {W - 193, 11, 180, 120});
         for (std::size_t i = 0; i < s.players.size(); ++i) {
             const PlayerView& p = s.players[i];
             if (!p.visible) continue;
             glm::vec2 at{W - 107 + p.pos.z * sx - 4, 67 + p.pos.x * sy - 4};
             for (int c = 0; c < 2; ++c)
-                if (hud.controlled[std::size_t(c)] == int(i)) ui.draw(misc.at(std::format("rsp{}", c)), {at.x, at.y, 8, 8});
-            ui.draw(radarDot[p.team & 1], {at.x, at.y, 8, 8});
+                if (hud.controlled[std::size_t(c)] == int(i)) ui.draw(sprites.at(std::format("rsp{}", c)), {at.x, at.y, 8, 8});
+            ui.draw((litFrame ? hdRadarDot : radarDot)[p.team & 1], {at.x, at.y, 8, 8});
         }
-        if (s.ball.visible) ui.draw(misc.at("rbal"), {W - 107 + s.ball.pos.z * sx - 4, 67 + s.ball.pos.x * sy - 4, 8, 8});
+        if (s.ball.visible) ui.draw(sprites.at("rbal"), {W - 107 + s.ball.pos.z * sx - 4, 67 + s.ball.pos.x * sy - 4, 8, 8});
     }
     ui.setAnchor(render::SpriteBatch::Anchor::Center);
     // Ground sprites of Indicator_drawGroundMarker 0x412D34 (3D path) and the aim crosshair 0x4133D4: y = 0
@@ -1923,7 +2000,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
     // top-right (0x42132C), given here as offsets (gu) of the quad's top-left, bottom-left, bottom-right,
     // top-right corners; uvs from the shape record (texel centres, 0x41F4A0).
     auto ground = [&](const std::string& tag, glm::vec3 p, const std::array<glm::vec2, 4>& o, std::uint32_t argb) {
-        Material m{misc.at(tag), render::Blend::Alpha};
+        Material m{sprites.at(tag), render::Blend::Alpha};
         m.doubleSided = true;
         m.receiveShadow = true;
         m.lit = false; // HUD marker
@@ -2008,7 +2085,7 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
             const std::array<glm::vec2, 4> uv{{{u0, v0}, {u1, v0}, {u1, v1}, {u0, v1}}}; // TL, TR, BR, BL
             auto at = [&](int k) { return uv[std::size_t((k - turn) & 3)]; };
             const float x = float(X), y = float(Y);
-            ui.quad(misc.at(tag), {glm::vec2(x, y), {x + sz.x, y}, {x + sz.x, y + sz.y}, {x, y + sz.y}}, {at(0), at(1), at(2), at(3)},
+            ui.quad(sprites.at(tag), {glm::vec2(x, y), {x + sz.x, y}, {x + sz.x, y + sz.y}, {x, y + sz.y}}, {at(0), at(1), at(2), at(3)},
                     {0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu});
         }
     }
@@ -2274,6 +2351,7 @@ MatchScene::MatchScene(render::Renderer& r, const GameData& data, const MatchSet
     m.buildLines();
     m.loadPlayers();
     m.loadHud();
+    if (r.settings().mode == render::PresentMode::Enhanced) m.loadEnhancedArt();
     m.loadWeather();
     m.setupShadows();
     m.setupBall3d();
@@ -2318,6 +2396,7 @@ void MatchScene::setFriendlyPanel(const Image& panel) {
     const auto badge = fshImage(FshFile::parse(impl_->data.file("DATA/BE/MODES.FSH")), "FRND");
     if (!badge) throw std::runtime_error("MODES.FSH: missing FRND badge");
     impl_->friendlyBadge = impl_->uploadTexture(*badge, render::Wrap::Clamp);
+    if (!impl_->hdHud.empty()) impl_->hdBadge = impl_->loadArt("HUD/FRND", 52, 66);
     impl_->friendlyPanel = impl_->uploadTexture(panel, render::Wrap::Clamp);
 }
 
@@ -2334,8 +2413,11 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     m.litFrame = enhanced && m.r.settings().mode == render::PresentMode::Enhanced;
     m.prevJoints.clear();
     if (m.litFrame) {
-        if (!m.rig) m.rig.emplace(m.setup.pitch, m.night), m.restyle();
-        else if (m.rig->poll() || !wasLit) m.restyle(), m.cut = true; // hot reload or returning from Original
+        if (!m.rig) {
+            if (m.hdHud.empty()) m.loadEnhancedArt(); // match started in Original
+            m.rig.emplace(m.setup.pitch, m.night);
+            m.restyle();
+        } else if (m.rig->poll() || !wasLit) m.restyle(), m.cut = true; // hot reload or returning from Original
         if (!redraw) {
             const double delta = s.effectsSeconds - m.physicsTime;
             const bool switchReplay = s.hud.replay != m.physicsReplay;

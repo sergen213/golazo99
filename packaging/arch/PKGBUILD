@@ -1,10 +1,10 @@
 # Maintainer: FIFA 99 Native contributors
-# Builds the engine and launcher with restored menu artwork. Supply your own FIFA 99 CD
+# Builds the engine and launcher with restored menu and match artwork. Supply your own FIFA 99 CD
 # (see /usr/share/licenses/fifa99-native-git/INSTALL.md or run fifa99-launcher).
 pkgname=fifa99-native-git
-pkgver=0.12.2
+pkgver=0.12.3
 pkgrel=1
-pkgdesc="Native Linux engine and launcher with restored menus for your own copy of EA Sports FIFA 99"
+pkgdesc="Native Linux engine and launcher with restored artwork for your own copy of EA Sports FIFA 99"
 arch=('x86_64')
 url="https://github.com/sergen213/golazo99"
 license=('GPL-3.0-or-later' 'LicenseRef-proprietary')

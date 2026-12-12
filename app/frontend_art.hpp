@@ -5,9 +5,26 @@
 
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <optional>
+#include <vector>
 
 namespace f99::app {
+
+// Shared by the front end and full-screen pause menus. One immutable FSH image owns the current photo.
+class ScenePhoto {
+  public:
+    static glm::vec4 menuRect(const render::Renderer& renderer, std::uint32_t width, std::uint32_t height);
+    // Removes only the background command, and only when its replacement was drawn.
+    bool draw(render::Renderer& renderer, render::SpriteBatch& batch, std::vector<ui::DrawCommand>& commands,
+              std::uint32_t width, std::uint32_t height);
+    void reset(render::Renderer& renderer);
+
+  private:
+    std::shared_ptr<const formats::FshBitmap> source_;
+    render::TextureId texture_ = 0;
+    bool tall_ = false;
+};
 
 // HD layers follow the live menu draw list, not a separate copy of the menu state.
 class FrontEndArt {

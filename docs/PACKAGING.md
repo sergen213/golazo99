@@ -7,7 +7,7 @@ exception, not clearance for automatic releases.
 Never redistribute older local 0.10.0 archives that included FIFA 2001 files.
 
 The shared CMake install stages `fifa99`, `fifa99-launcher` (Qt 6 Widgets), `golazo99-setup`,
-licences, ten lighting presets, restored menu artwork and platform integration files. `packaging/assets.sha256` lists
+licences, ten lighting presets, restored menu and match artwork and platform integration files. `packaging/assets.sha256` lists
 the reviewed project artwork and presets. CMake verifies their hashes at install time; change
 this list only when reviewing intentional project asset changes. Never glob `assets/` or
 bundle `assets/models/`, extracted game data or local overrides. Personal packs stay local
@@ -15,16 +15,22 @@ bundle `assets/models/`, extracted game data or local overrides. Personal packs 
 
 ## Menu artwork
 
-At configure time CMake fetches the pinned [golazo99-0.12.2-menus-4k.zip](https://github.com/sergen213/golazo99/releases/download/v0.12.2/golazo99-0.12.2-menus-4k.zip)
+At configure time CMake fetches the pinned [golazo99-0.12.3-menus-4k.zip](https://github.com/sergen213/golazo99/releases/download/v0.12.3/golazo99-0.12.3-menus-4k.zip)
 and caches it as `<build>/packaging/menus-4k.zip`. For an offline configure, supply the ZIP
 without unpacking it:
 
 ```sh
-cmake -S . -B build -G Ninja -DF99_MENU_ARCHIVE=/absolute/path/to/golazo99-0.12.2-menus-4k.zip
+cmake -S . -B build -G Ninja -DF99_MENU_ARCHIVE=/absolute/path/to/golazo99-0.12.3-menus-4k.zip
 ```
 
-Packages automatically include the 110 PNG layers verified against `packaging/menus.sha256` under
-`usr/share/fifa99-native/ui/{LEGALSCR,TITLE,MATCHSEL}`. There is no runtime download.
+Packages include the following PNGs under `usr/share/fifa99-native/ui/`:
+
+- `LEGALSCR`, `TITLE`, `MATCHSEL`: 110 layers for the three English screens.
+- `SCENES`: 65 menu photos, each in wide and tall formats. `SPRITES`: 4× menu graphics.
+- `STADIUM`: 13 advertising boards. `HUD`: 17 match graphics.
+
+CMake checks the PNGs against `packaging/menus.sha256`. Only the manifest is stored in the
+source tree, not the artwork. There is no runtime download.
 The artwork is proprietary; checksums verify content, not [redistribution rights](LEGAL.md).
 
 ## Layout

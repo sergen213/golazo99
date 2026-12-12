@@ -6,8 +6,10 @@
 #include "f99/gameplay/save.hpp"
 #include "f99/log.hpp"
 #include "f99/platform/paths.hpp"
+#include "f99/ui/ui.hpp"
 
 #include <algorithm>
+#include <format>
 
 namespace f99::app {
 namespace {
@@ -53,7 +55,84 @@ render::Image loadLayer(const std::filesystem::path& path, const Layer& layer) {
     return {png.width, png.height, std::move(png.rgba)};
 }
 
+bool fullScreen(const ui::Rect& r) {
+    return r.x == 0 && r.y == 0 && r.w == ui::kVirtualWidth && r.h == ui::kVirtualHeight;
+}
+
+float virtualWidth(const render::Renderer& renderer, std::uint32_t width, std::uint32_t height) {
+    return renderer.settings().aspect == render::Aspect::Pillarbox4x3 ? 640 : float(width) * 480 / float(height);
+}
+
 } // namespace
+
+glm::vec4 ScenePhoto::menuRect(const render::Renderer& renderer, std::uint32_t width, std::uint32_t height) {
+    // Match toVirtual's pixel boundaries in the renderer's height-480 coordinate system.
+    if (!width || !height || renderer.settings().aspect == render::Aspect::Pillarbox4x3) return {0, 0, 640, 480};
+    const auto fit = render::fit4x3(width, height);
+    if (!fit.h) return {0, 0, 640, 480};
+    const auto units = [height](float px) { return px * 480 / float(height); };
+    return {320 + units(float(fit.x) - float(width) / 2), units(float(fit.y)), units(float(fit.w)), units(float(fit.h))};
+}
+
+void ScenePhoto::reset(render::Renderer& renderer) {
+    if (texture_) renderer.destroyTexture(texture_);
+    texture_ = 0;
+    source_.reset();
+}
+
+bool ScenePhoto::draw(render::Renderer& renderer, render::SpriteBatch& batch, std::vector<ui::DrawCommand>& commands,
+                      std::uint32_t width, std::uint32_t height) {
+    const auto* image = commands.empty() ? nullptr : std::get_if<ui::DrawImage>(&commands.front().cmd);
+    // Video and palette edits own mutable copies. Only a complete, unmodified disc bitmap qualifies.
+    if (!image || !image->file || image->owned || !fullScreen(image->src) || !fullScreen(image->dst) ||
+        image->bitmap->width != ui::kVirtualWidth || image->bitmap->height != ui::kVirtualHeight ||
+        renderer.settings().mode != render::PresentMode::Enhanced || !width || !height) {
+        reset(renderer);
+        return false;
+    }
+    const auto menu = menuRect(renderer, width, height);
+    const bool tall = menu.w < 480;
+    if (source_.get() != image->bitmap || tall_ != tall) {
+        reset(renderer);
+        // Retain the owning file, including on a miss: a subsequent screen can reuse a freed bitmap's address.
+        source_ = std::shared_ptr<const formats::FshBitmap>(image->file, image->bitmap);
+        tall_ = tall;
+        for (std::size_t i = 3; i < source_->rgba.size(); i += 4)
+            if (source_->rgba[i] != 255) return false;
+        const auto root = platform::bundledDir("ui");
+        if (root.empty()) return false;
+        const Layer layer{std::format("{:016X}{}", ui::bitmapHash(*source_), tall ? "-TALL" : ""),
+                          tall ? ui::Rect{0, 0, 720, 1280} : ui::Rect{0, 0, 3840, 1080}};
+        render::Image photo;
+        try {
+            photo = loadLayer(root / "SCENES" / (layer.key + ".png"), layer);
+        } catch (const std::runtime_error& e) {
+            log::warn("UI pack SCENES/{}: {}; using standard background", layer.key, e.what());
+            return false;
+        }
+        texture_ = renderer.createTexture(photo, render::Wrap::Clamp);
+    }
+    if (!texture_) return false;
+
+    // The centre always maps exactly to the controls, including odd-sized windows. Crop each margin
+    // from the inner edge; only the painted extensions expand beyond 32:9 or 9:16.
+    const float view = virtualWidth(renderer, width, height);
+    const float origin = tall ? 0 : 320 - view / 2;
+    const float first = tall ? menu.y : menu.x, size = tall ? menu.w : menu.z;
+    const float before = first - origin, after = (tall ? 480 : view) - before - size;
+    const float margin = tall ? 370.0f / 1280 : 1200.0f / 3840;
+    const float uvPerUnit = (1 - 2 * margin) / size;
+    auto strip = [&](float start, float length, float lo, float hi) {
+        if (length <= 0) return;
+        if (tall) batch.draw(texture_, {menu.x, start, menu.z, length}, {0, lo, 1, hi});
+        else batch.draw(texture_, {start, menu.y, length, menu.w}, {lo, 0, hi, 1});
+    };
+    strip(origin, before, std::max(0.0f, margin - before * uvPerUnit), margin);
+    strip(first, size, margin, 1 - margin);
+    strip(first + size, after, 1 - margin, std::min(1.0f, 1 - margin + after * uvPerUnit));
+    commands.erase(commands.begin());
+    return true;
+}
 
 std::optional<glm::vec4> FrontEndArt::draw(render::Renderer& renderer, render::SpriteBatch& batch, ui::FrontEnd& fe,
                                            std::uint32_t width, std::uint32_t height) {
@@ -118,16 +197,9 @@ std::optional<glm::vec4> FrontEndArt::draw(render::Renderer& renderer, render::S
         return true;
     };
 
-    // Match toVirtual's pixel boundaries in the renderer's height-480 coordinate system.
-    if (renderer.settings().aspect == render::Aspect::Pillarbox4x3) {
-        width = 640;
-        height = 480;
-    }
-    const auto fit = render::fit4x3(width, height);
-    const auto units = [height](float px) { return px * 480 / float(height); };
-    const float viewWidth = units(float(width)), viewX = 320 - viewWidth / 2;
-    const glm::vec4 menu{320 + units(float(fit.x) - float(width) / 2), units(float(fit.y)), units(float(fit.w)),
-                         units(float(fit.h))};
+    const auto menu = ScenePhoto::menuRect(renderer, width, height);
+    const float viewWidth = virtualWidth(renderer, width, height);
+    const float viewX = 320 - viewWidth / 2;
     const bool legal = name == "LEGALSCR";
     glm::vec4 core = menu;
     if (legal) {

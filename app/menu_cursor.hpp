@@ -17,12 +17,13 @@ public:
     // Missing art: the default system cursor stays.
     MenuCursor(const std::filesystem::path& gameDir, bool inGame);
     // Once a frame: `shown` = this pointer over `window` (rebuilt when the window's menu scale changes); else hidden.
-    void update(SDL_Window* window, bool shown = true);
+    void update(SDL_Window* window, bool enhanced, bool shown = true);
     // Frees the cursor (SDL frees any left at shutdown, so a long-lived one needs no call).
     void release();
 
 private:
-    render::Image img_;
+    render::Image img_, restored_;
+    bool enhanced_ = false;
     int cx_ = 0, cy_ = 0; // FSH centre = hot spot
     SDL_Cursor* cursor_ = nullptr;
     int size_ = 0; // width of cursor_'s image

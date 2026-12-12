@@ -33,21 +33,40 @@ render::Image FrontEndScene::compose() {
 
 render::Frame FrontEndScene::frame(render::Renderer& r) {
     batch_.clear();
-    if (pointerWindow_) pointer_.update(pointerWindow_);
+    if (pointerWindow_) pointer_.update(pointerWindow_, r.settings().mode == render::PresentMode::Enhanced);
     render::Frame frame{};
     frame.ui = &batch_;
     const ui::PlayerPreview* p = ui::playerPreview();
     if (!p && preview_) preview_->close(r);
-    const int s = render::uiSupersample(r.settings(), outSize_.first, outSize_.second);
-    std::optional<glm::vec4> layered;
-    if (!p && r.settings().mode == render::PresentMode::Enhanced)
-        layered = art_.draw(r, batch_, *fe_, outSize_.first, outSize_.second);
-    if (layered && !fe_->below()) return frame;
-    if (s > 1 || layered) {
-        // Pop-ups remain live, drawn transparently over the restored menu.
+    const auto [width, height] = outSize_;
+    const bool enhanced = r.settings().mode == render::PresentMode::Enhanced;
+    auto* below = fe_->below();
+    // MESSAGE overlaps PLY1's feet. Keep it above the animated editor preview, not inside its backing image.
+    const bool previewDialog = enhanced && p && below && !below->layout().isPopup;
+    if (!previewDialog && dialogTex_) {
+        r.destroyTexture(dialogTex_);
+        dialogTex_ = 0;
+        previewDialog_.reset();
+    }
+    if (enhanced) {
+        const auto layered = art_.draw(r, batch_, *fe_, width, height);
+        if (layered) {
+            photo_.reset(r);
+            if (!below) return frame;
+        }
+        auto commands = layered ? fe_->screen().draw() : previewDialog ? below->draw() : fe_->draw();
+        const bool transparent = layered || photo_.draw(r, batch_, commands, width, height);
+        if (transparent && commands.empty() && !p) return frame;
+
+        // Enhanced sprites also apply at 1x. The photo is already in the batch; never resample it into the controls.
+        const int s = render::uiSupersample(r.settings(), width, height);
         if (!hires_) hires_ = std::make_unique<ui::HiResCompositor>();
-        const auto* px = hires_->compose(layered ? fe_->screen().draw() : fe_->draw(), s, layered.has_value());
-        if (px) hiImg_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
+        const auto* px = hires_->compose(commands, s, transparent);
+        if (px) {
+            hiImg_.width = std::uint32_t(ui::kVirtualWidth * s);
+            hiImg_.height = std::uint32_t(ui::kVirtualHeight * s);
+            hiImg_.rgba = *px;
+        }
         if (px || p || !tex_) { // unchanged static screens keep their texture
             if (tex_) r.destroyTexture(tex_);
             if (p) {
@@ -58,8 +77,19 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
             } else
                 tex_ = r.createTexture(hiImg_, render::Wrap::Clamp);
         }
+        const auto menu = ScenePhoto::menuRect(r, width, height);
+        batch_.draw(tex_, menu);
+        if (previewDialog) {
+            if (!previewDialog_) previewDialog_ = std::make_unique<ui::HiResCompositor>();
+            if (const auto* dialog = previewDialog_->compose(fe_->screen().draw(), s, true)) {
+                if (dialogTex_) r.destroyTexture(dialogTex_);
+                dialogTex_ = r.createTexture({hiImg_.width, hiImg_.height, *dialog}, render::Wrap::Clamp);
+            }
+            batch_.draw(dialogTex_, menu);
+        }
     } else {
         // The original composite replaces tex_, invalidating any cached pop-up texture.
+        photo_.reset(r);
         hires_.reset();
         if (tex_) r.destroyTexture(tex_);
         render::Image img = compose();
@@ -68,8 +98,8 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
             preview_->draw(r, *p, fe_->clock(), img);
         }
         tex_ = r.createTexture(img, render::Wrap::Clamp);
+        batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
     }
-    batch_.draw(tex_, layered.value_or(glm::vec4{0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight}));
     return frame;
 }
 

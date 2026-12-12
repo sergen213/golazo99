@@ -1,7 +1,13 @@
 #include "f99/ui/hires.hpp"
 #include "f99/ui/ui.hpp"
+#include "f99/bytes.hpp"
+#include "f99/file.hpp"
+#include "f99/formats/png.hpp"
+#include "f99/platform/paths.hpp"
 #include <algorithm>
 #include <array>
+#include <cassert>
+#include <charconv>
 #include <cmath>
 #include <cstring>
 #include <thread>
@@ -191,6 +197,76 @@ std::uint64_t hashBytes(const std::uint8_t* p, std::size_t n, std::uint64_t h = 
     return h;
 }
 
+// Index the immutable bundle once. Frame-by-frame video and palette changes must never probe the disk.
+auto spriteFiles() {
+    std::unordered_map<std::uint64_t, std::filesystem::path> files;
+    const auto root = platform::bundledDir("ui");
+    if (root.empty()) return files;
+    std::error_code ec;
+    for (std::filesystem::directory_iterator it(root / "SPRITES", ec), end; it != end; it.increment(ec)) {
+        const auto name = it->path().filename().string();
+        if (name.size() != 20 || !name.ends_with(".png") || name.find_first_not_of("0123456789ABCDEF") != 16) continue;
+        std::uint64_t hash;
+        if (std::from_chars(name.data(), name.data() + 16, hash, 16).ec == std::errc{}) files.emplace(hash, it->path());
+    }
+    return files;
+}
+
+void premultiply(std::vector<std::uint8_t>& rgba) {
+    for (std::size_t i = 0; i < rgba.size(); i += 4)
+        for (std::size_t c = i; c < i + 3; ++c) rgba[c] = std::uint8_t((rgba[c] * rgba[i + 3] + 127) / 255);
+}
+
+std::vector<std::uint8_t> scaledSprite(std::uint64_t hash, const formats::FshBitmap& b, int s) {
+    if (b.width == kVirtualWidth && b.height == kVirtualHeight) return {};
+    static const auto files = spriteFiles();
+    const auto it = files.find(hash);
+    if (it == files.end()) return {};
+
+    formats::PngImage png;
+    try {
+        const auto& path = it->second;
+        if (!std::filesystem::is_regular_file(path) || std::filesystem::file_size(path) > (40u << 20)) return {};
+        const auto bytes = readFile(path);
+        // Bound both the input and IHDR dimensions before decodePng allocates the output.
+        ByteReader header(bytes, 12);
+        const unsigned w = b.width * 4u, h = b.height * 4u;
+        if (std::uint64_t(w) * h > 4096u * 4096u || header.fixedString(4) != "IHDR" ||
+            header.u32be() != w || header.u32be() != h) return {};
+        png = formats::decodePng(bytes);
+    } catch (const std::runtime_error&) {
+        return {};
+    }
+    if (s == 4) {
+        premultiply(png.rgba);
+        return std::move(png.rgba);
+    }
+
+    // On a common 4*s grid each output pixel covers 4x4 units, each input pixel s*s.
+    // Weight by exact overlap (including 4:3), premultiplying before averaging to avoid colour fringes.
+    const int width = b.width * s, height = b.height * s;
+    std::vector<std::uint8_t> out(std::size_t(width) * std::size_t(height) * 4);
+    auto* dst = out.data();
+    for (int y = 0; y < height * 4; y += 4)
+        for (int x = 0; x < width * 4; x += 4) {
+            unsigned sum[4]{};
+            for (int iy = y / s; iy * s < y + 4; ++iy) {
+                const int wy = std::min(y + 4, (iy + 1) * s) - std::max(y, iy * s);
+                for (int ix = x / s; ix * s < x + 4; ++ix) {
+                    const int wx = std::min(x + 4, (ix + 1) * s) - std::max(x, ix * s);
+                    const auto* src = png.rgba.data() + (std::size_t(iy) * png.width + std::size_t(ix)) * 4;
+                    const unsigned a = src[3] * unsigned(wx * wy);
+                    for (int c = 0; c < 3; ++c) sum[c] += src[c] * a;
+                    sum[3] += a;
+                }
+            }
+            for (int c = 0; c < 3; ++c) dst[c] = std::uint8_t((sum[c] + 8 * 255) / (16 * 255));
+            dst[3] = std::uint8_t((sum[3] + 8) / 16);
+            dst += 4;
+        }
+    return out;
+}
+
 struct Scaled {
     std::vector<std::uint8_t> px; // premultiplied RGBA8 (w * s) x (h * s)
     int w = 0, h = 0;             // scaled size
@@ -198,6 +274,10 @@ struct Scaled {
 };
 
 } // namespace
+
+std::uint64_t bitmapHash(const formats::FshBitmap& bitmap) {
+    return hashBytes(bitmap.rgba.data(), bitmap.rgba.size());
+}
 
 struct HiResCompositor::Impl {
     std::unordered_map<std::uint64_t, Scaled> images; // key: content hash (+ premul flag, scale)
@@ -207,20 +287,23 @@ struct HiResCompositor::Impl {
     std::vector<std::uint8_t> out;
     std::size_t bytes = 0;
 
-    const Scaled& image(const formats::FshBitmap& b, bool premul, int s, std::uint64_t key) {
+    const Scaled& image(const formats::FshBitmap& b, bool premul, int s, std::uint64_t hash, std::uint64_t key) {
         auto [it, fresh] = images.try_emplace(key);
         Scaled& e = it->second;
         e.used = frame;
         if (!fresh) return e;
-        std::vector<std::uint8_t> pm(b.rgba.size());
-        for (std::size_t i = 0; i + 3 < b.rgba.size(); i += 4) {
-            const unsigned a = b.rgba[i + 3];
-            // 0x2A shapes already store colour x alpha; straight-alpha art is premultiplied for the filter.
-            for (int c = 0; c < 3; ++c) pm[i + std::size_t(c)] = premul ? b.rgba[i + std::size_t(c)] : std::uint8_t((b.rgba[i + std::size_t(c)] * a + 127) / 255);
-            pm[i + 3] = std::uint8_t(a);
+        e.px = scaledSprite(hash, b, s);
+        if (e.px.empty()) {
+            // 0x2A shapes already store colour x alpha; straight-alpha art needs premultiplication.
+            std::vector<std::uint8_t> pm;
+            if (!premul) {
+                pm = b.rgba;
+                premultiply(pm);
+            }
+            e.px = lanczosUpscale(premul ? b.rgba.data() : pm.data(), b.width, b.height, s);
         }
-        e.px = lanczosUpscale(pm.data(), b.width, b.height, s);
         e.w = b.width * s, e.h = b.height * s;
+        assert(e.px.size() == std::size_t(e.w) * std::size_t(e.h) * 4);
         bytes += e.px.size();
         return e;
     }
@@ -267,21 +350,25 @@ struct HiResCompositor::Impl {
 HiResCompositor::HiResCompositor() : impl_(std::make_unique<Impl>()) {}
 HiResCompositor::~HiResCompositor() = default;
 
-const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<DrawCommand>& cmds, int s, bool transparent) {
+const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<DrawCommand>& cmds, int s, bool transparent,
+                                                         int width, int height) {
     Impl& m = *impl_;
     s = std::clamp(s, 1, 4);
     ++m.frame;
     // Signature of the whole draw list (bitmap contents included: screens rebuild recoloured copies every
     // frame and video frames change in place, so pointers say nothing).
-    std::vector<std::uint64_t> keys(cmds.size());
+    struct Key { std::uint64_t hash, cache; };
+    std::vector<Key> keys(cmds.size());
     std::uint64_t sig = mix(std::uint64_t(transparent), std::uint64_t(s));
+    sig = mix(sig, std::uint64_t(width) << 32 | std::uint32_t(height));
     for (std::size_t i = 0; i < cmds.size(); ++i) {
         std::uint64_t h = cmds[i].cmd.index();
         if (const auto* im = std::get_if<DrawImage>(&cmds[i].cmd)) {
             const auto& b = *im->bitmap;
             const bool premul = b.type == 0x7B && b.paletteType == 0x2A;
-            keys[i] = mix(mix(hashBytes(b.rgba.data(), b.rgba.size()), std::uint64_t(b.width) << 32 | std::uint32_t(b.height)), premul * 2 + std::uint64_t(s) * 4);
-            h = mix(mix(mix(h, keys[i]), std::uint64_t(std::uint32_t(im->src.x)) << 32 | std::uint32_t(im->src.y)),
+            keys[i].hash = bitmapHash(b);
+            keys[i].cache = mix(mix(keys[i].hash, std::uint64_t(b.width) << 32 | std::uint32_t(b.height)), premul * 2 + std::uint64_t(s) * 4);
+            h = mix(mix(mix(h, keys[i].cache), std::uint64_t(std::uint32_t(im->src.x)) << 32 | std::uint32_t(im->src.y)),
                     std::uint64_t(std::uint32_t(im->src.w)) << 32 | std::uint32_t(im->src.h));
             h = mix(mix(h, std::uint64_t(std::uint32_t(im->dst.x)) << 32 | std::uint32_t(im->dst.y)), std::uint64_t(std::uint32_t(im->dst.w)) << 32 | std::uint32_t(im->dst.h));
         } else if (const auto* r = std::get_if<DrawRect>(&cmds[i].cmd)) {
@@ -289,8 +376,8 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
                     std::uint64_t(r->argb) << 1 | r->outline);
         } else if (const auto* t = std::get_if<DrawText>(&cmds[i].cmd)) {
             // Fonts are loaded once and shared by the Resources cache, so the object identifies the atlas.
-            keys[i] = std::uint64_t(reinterpret_cast<std::uintptr_t>(t->font.get()));
-            h = mix(mix(mix(h, hashBytes(reinterpret_cast<const std::uint8_t*>(t->text.data()), t->text.size())), keys[i]),
+            keys[i].cache = std::uint64_t(reinterpret_cast<std::uintptr_t>(t->font.get()));
+            h = mix(mix(mix(h, hashBytes(reinterpret_cast<const std::uint8_t*>(t->text.data()), t->text.size())), keys[i].cache),
                     std::uint64_t(t->argb) << 32 | t->shadowArgb);
             h = mix(mix(mix(h, std::uint64_t(t->align)), std::uint64_t(std::uint32_t(t->box.x)) << 32 | std::uint32_t(t->box.y)), std::uint64_t(std::uint32_t(t->box.w)));
             if (t->clip) h = mix(mix(h, std::uint64_t(std::uint32_t(t->clip->x)) << 32 | std::uint32_t(t->clip->y)), std::uint64_t(std::uint32_t(t->clip->w)) << 32 | std::uint32_t(t->clip->h));
@@ -300,7 +387,7 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
     if (sig == m.lastSignature && s == m.lastScale && !m.out.empty()) return nullptr;
     m.lastSignature = sig, m.lastScale = s;
 
-    const int W = kVirtualWidth * s, H = kVirtualHeight * s;
+    const int W = width * s, H = height * s;
     Canvas c{W, H, std::move(m.out)};
     c.px.assign(std::size_t(W) * std::size_t(H) * 4, 0);
     if (!transparent)
@@ -310,7 +397,7 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
         if (const auto* im = std::get_if<DrawImage>(&dc.cmd)) {
             const auto& b = *im->bitmap;
             const bool premul = b.type == 0x7B && b.paletteType == 0x2A;
-            const Scaled& up = m.image(b, premul, s, keys[i]);
+            const Scaled& up = m.image(b, premul, s, keys[i].hash, keys[i].cache);
             const int dw = im->dst.w * s, dh = im->dst.h * s, sw = im->src.w * s, sh = im->src.h * s;
             const int sx0 = im->src.x * s, sy0 = im->src.y * s, ox0 = im->dst.x * s, oy0 = im->dst.y * s;
             // Row/bounds work hoisted out of the pixel loop; per pixel the same arithmetic as before
@@ -348,7 +435,7 @@ const std::vector<std::uint8_t>* HiResCompositor::compose(const std::vector<Draw
             const std::optional<Rect> clip = t->clip ? std::optional<Rect>(Rect{t->clip->x * s, t->clip->y * s, t->clip->w * s, t->clip->h * s}) : std::nullopt;
             auto glyphs = [&](int ox, int oy, std::uint32_t argb) {
                 layoutText(*t, [&](const formats::FfnGlyph& g, int gx, int gy) {
-                    const Scaled& up = m.glyph(*t->font, keys[i], g, s);
+                    const Scaled& up = m.glyph(*t->font, keys[i].cache, g, s);
                     const int x0 = (gx + ox - 1) * s, y0 = (gy + oy - 1) * s; // the padding pixel
                     for (int y = 0; y < up.h; ++y)
                         for (int x = 0; x < up.w; ++x)

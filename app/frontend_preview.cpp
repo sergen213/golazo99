@@ -226,7 +226,12 @@ void PlayerPreviewRenderer::draw(render::Renderer& r, const ui::PlayerPreview& p
         for (int x = x0; x < x1; ++x) {
             const std::size_t i = (std::size_t(y) * ui.width + std::size_t(x)) * 4;
             const unsigned al = shot.rgba[i + 3];
-            for (int k = 0; k < 3; ++k) ui.rgba[i + std::size_t(k)] = std::uint8_t((shot.rgba[i + std::size_t(k)] * al + ui.rgba[i + std::size_t(k)] * (255 - al)) / 255);
+            if (!al) continue;
+            // Straight alpha: the editor controls can now sit on a separate background texture.
+            const unsigned front = al * 255, back = ui.rgba[i + 3] * (255 - al);
+            for (std::size_t k = i; k < i + 3; ++k)
+                ui.rgba[k] = std::uint8_t((shot.rgba[k] * front + ui.rgba[k] * back) / (front + back));
+            ui.rgba[i + 3] = std::uint8_t((front + back + 127) / 255);
         }
 }
 

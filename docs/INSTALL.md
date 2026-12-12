@@ -2,11 +2,11 @@
 
 FIFA 99 Native runs EA Sports' FIFA 99 (1998) natively on Linux and Windows. **You need your own
 FIFA 99 CD (Europe edition), disc image or installation.** The packages include restored menu
-artwork, not original disc files. The original executable is never run.
+and match artwork, not original disc files. The original executable is never run.
 
 ## 1. Install
 
-[Golazo99 0.12.2 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.12.2)
+[Golazo99 0.12.3 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.12.3)
 includes the Linux AppImage and portable `.tar.gz`, the Windows installer (`setup.exe`)
 and portable `.zip`, and `SHA256SUMS`.
 
@@ -77,21 +77,21 @@ The first folder in the list that exists is the one the game uses (**Move up** t
 
 ### Enhanced menu artwork
 
-Select **Enhanced** on the Graphics page. The restored licensing, title and Match Select
-screens are built in at every resolution, even with **High-resolution menus and text** off.
-The backgrounds extend to fill the selected aspect ratio while the artwork and controls
-stay centred. The high-resolution setting still controls other menus and text. **Original** mode uses the
-game's own artwork. No separate pack or in-game download is needed.
+Select **Enhanced** on the Graphics page. Restored artwork is built in across the menus,
+including team selection, Options, pause and replay, and for stadium advertising boards
+and the match HUD. Menu photos extend to fit the screen while controls stay centred.
+Leave **High-resolution menus and text** on for sharper controls and text. Turning it off
+does not disable the artwork. **Original** mode uses the game's own graphics.
 
-To override individual layers, keep the PNG names and subfolders (`LEGALSCR`, `TITLE`,
-`MATCHSEL`) under your user data directory:
+To replace individual PNGs, keep the [names and dimensions](RENDERER.md#enhanced-menu-artwork)
+in `LEGALSCR`, `TITLE`, `MATCHSEL` (English screens), `STADIUM` or `HUD` under:
 
 - Linux: `~/.local/share/fifa99-native/ui/` (or `$XDG_DATA_HOME/fifa99-native/ui/` if set)
 - Windows: `%LOCALAPPDATA%\fifa99-native\ui\`
 
 Restart the game after changing overrides. Each missing or invalid PNG falls back to its
 bundled layer. Existing local packs still take priority; move them out of `ui/` to use only
-the built-in artwork.
+the built-in artwork. The shared `SCENES` and `SPRITES` folders are bundle-only.
 
 ## 3. Launcher pages
 
@@ -159,7 +159,7 @@ shadows = true              ; enhanced soft shadows
 shadow_resolution = 2048    ; 1024 | 2048 | 4096
 hud_scale = 100             ; 50..200 %
 hud_anchor = true           ; widescreen HUD in the corners
-ui_upscale = true           ; scale other menus and text; does not switch off restored artwork
+ui_upscale = true           ; scale menu controls and text; does not switch off restored artwork
 referee_model = fifa99      ; fifa99 | a model pack id, e.g. fifa2001-referee (launcher Models page, MODELS.md)
 output_filter = nearest     ; original presentation: nearest | integer | sharp | crt
 device =                    ; Vulkan device name or pipelineCacheUUID, empty = automatic

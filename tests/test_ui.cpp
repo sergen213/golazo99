@@ -101,6 +101,9 @@ static void hires() {
     CHECK(at(21, 21)[0] == 255 && at(201, 201)[1] == 255 && at(201, 201)[0] == 0 && at(400, 400)[0] == 0);
     CHECK(hc.compose(cmds, 2) == nullptr); // unchanged
     CHECK(hc.compose(cmds, 3) != nullptr); // scale change re-composites
+    const auto* panel = hc.compose(cmds, 3, false, 330, 92);
+    CHECK(panel && panel->size() == 990u * 276 * 4);
+    CHECK((*panel)[(31 * 990 + 31) * 4] == 255); // same content, different row stride
 }
 
 int main() {

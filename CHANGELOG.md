@@ -2,6 +2,20 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.12.3 — 2026-12-12
+
+### Added
+
+- **Enhanced** mode extends the GPT Image 2 restoration to team selection, Options and
+  other front-end and in-match menus. The 65 menu photos have wide and tall versions
+  that keep the original composition and colours behind the controls.
+- All 13 stadium advertising boards and 17 match HUD graphics, including the clock,
+  font, radar and player markers, now have higher-resolution artwork. Team names,
+  scores and menu values still come from the game.
+
+The artwork is built in. No new settings or separate download are needed. **Original**
+mode is unchanged. You still need your own FIFA 99 files. The artwork is not covered by the GPL.
+
 ## 0.12.2 — 2026-12-12
 
 ### Fixed

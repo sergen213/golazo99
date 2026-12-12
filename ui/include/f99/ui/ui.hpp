@@ -340,6 +340,9 @@ private:
     void bracketMetrics(std::size_t object); // builder 0x51B85C geometry into BracketModel (needs the bubble shape)
 };
 
+// Bundled UI art identifies the decoded source by its RGBA bytes alone, independent of layout and scale.
+[[nodiscard]] std::uint64_t bitmapHash(const formats::FshBitmap& bitmap);
+
 // RGBA8 640x480 software composite (alpha blending), used by f99-ui-render and the tests. Over an opaque black
 // backdrop, or with `transparent` over nothing (straight-alpha result for drawing over the match: in-game screens).
 std::vector<std::uint8_t> composite(const std::vector<DrawCommand>& cmds, int width = kVirtualWidth, int height = kVirtualHeight,
