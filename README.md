@@ -12,7 +12,7 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.10.0)
+## Features (0.11.0 development)
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -36,16 +36,16 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   TAA or AMD FSR 3.1 upscaling with frame generation, auto exposure, bloom, replay depth of field, motion
   blur, AgX/ACES tone mapping, grading, HDR10 output, a 3D ball, and Jolt Physics scene effects: cloth goal
   nets that catch the ball and players, sprung corner flags, limb colliders on the animated players, physical
-  ball spin, 3D rain and snow that wet the pitch and settle in tracks). Gameplay is identical in both unless the
-  optional Jolt ball physics (enhanced only, default on; round posts, crossbar and ground contacts with spin)
-  is enabled; network games always use the original ball.
+  ball spin, 3D rain and snow that wet the pitch and settle in tracks). Choose gameplay physics independently
+  with `--ball-physics original` for the executable-derived simulation or `--ball-physics jolt` for swept contacts
+  and spin. The host sets the match physics for all peers. Graphics remain local.
 * **Setup and launcher** (Qt 6): the AppImage installs Golazo99 for your user from your CD, ISO/ZIP or
   Windows installation, with an application-menu shortcut; the installed launcher updates itself
   (and can roll back). The launcher finds, validates and extracts game files, and has
   graphics/audio/controls/network settings, saves import and backup, logs and diagnostics.
-* **Replaceable models**: the referee and linesmen can be any rigged humanoid model: import a glTF (`.glb`/`.gltf`)
-  made in Blender, Mixamo, VRoid or any 3D tool on the launcher's **Models** page (3D viewer, kit variants), or pick
-  the bundled FIFA 2001 referee. The FIFA 99 animations drive it ([docs/MODELS.md](docs/MODELS.md)).
+* **Replaceable referee**: import a rigged glTF (`.glb`/`.gltf`) on the launcher's **Models** page
+  (3D viewer, kit variants). The original animations drive it. Imported packs stay local;
+  no FIFA 2001 model is bundled ([docs/MODELS.md](docs/MODELS.md)).
 * **Tools**: extraction, an asset explorer (texture/font preview, version compare of installs and the
   patch) and an animation inspector (stick-figure GIF/PNG previews, clip compare); see
   [docs/TOOLS.md](docs/TOOLS.md).
@@ -90,6 +90,10 @@ Windows builds are cross-compiled from Linux with MinGW-w64 from the same tree:
 Packages: `packaging/release.sh` (AppImage, portable tar.gz, Windows zip + setup.exe, SHA256SUMS; [docs/PACKAGING.md](docs/PACKAGING.md)),
 `packaging/arch/PKGBUILD`. Tests and how to run them with the originals: [docs/TESTING.md](docs/TESTING.md);
 gameplay checklist with results: [docs/GAMEPLAY_VALIDATION.md](docs/GAMEPLAY_VALIDATION.md).
+
+Run `build/app/fifa99 --game-dir "/path/to/FIFA 99" --self-test results.json` to exercise the game
+itself, including menus, a match, saves, graphics and local network play. Check each step's `status`;
+unsupported hardware features are not passes. See [Testing](docs/TESTING.md).
 
 ## Layout
 

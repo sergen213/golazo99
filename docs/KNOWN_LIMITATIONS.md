@@ -1,36 +1,25 @@
-# Known limitations (0.3.0)
+# Known limitations — 0.11.0 development
 
-Derived from [STATUS.md](STATUS.md) and the 0.2.0 release checks; details in the linked area docs.
+## Original behavior and deliberate differences
 
-## Game
+* The European CD and 1.1 executable are the reference. Other regional editions, translations and patch combinations need independent comparisons. Passing a finite set of recorded inputs does not establish universal parity.
+* [Commentary decisions](MATCH_AUDIO.md) depend on the durations of the original speech streams. A partial installation with stub or missing speech can change a seeded match. Disabling output with `--no-audio` is not equivalent to removing the files. Use matching complete installations for multiplayer.
+* [Original](MATCH_RENDERING.md) targets the 640×480 renderer. Grass and kit colours still need comparison against original hardware, not only Wine's RGB565 output. Correcting player prelight arithmetic does not establish a grass-colour match. The original draw list has one referee and no separate linesmen.
+* [Jolt](PHYSICS.md) contacts intentionally differ from Original. Game logic stays at 30 Hz and authoritative flight at 60 Hz. Higher-rate sampling is not a selectable alternative simulation. Legacy highlights lack angular velocity; displayed spin cannot reconstruct the exact trajectory history. Saved scoreboard time uses the playback setup's period and half length.
 
-* **Network play** — UDP only: the original serial null-modem and TAPI modem links are not supported
-  (MLTIPLYR shows the original failure box). No NAT traversal: on the Internet the host needs a
-  reachable address ([NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md)). The launcher's Network page starts a
-  friendly directly; the in-game MLTIPLYR lobby (browse, host/join, chat) is the full path.
-* **Grass and kit tint** — in 3D the grass and kit colours look bluer than the Wine capture of the
-  original, although every traced step matches ([MATCH_RENDERING.md](MATCH_RENDERING.md) "Grass tint").
-* **Match audio data** — commentary decides part of the sim state (the speech player's busy time comes
-  from the real stream lengths, as in the executable), so an install with stub or missing speech files
-  (e.g. the RIP version) plays a different match from the full CD for the same seed. `--no-audio` or no
-  audio device does not change the match ([MATCH_AUDIO.md](MATCH_AUDIO.md#data)).
-* **Performance** — profiled on one machine (RX 7900 XTX, RADV): per frame, whole 90-minute matches,
-  extra time / shoot-outs, network lockstep, replays and the front end ([PERFORMANCE.md](PERFORMANCE.md)).
-* **Long sessions in the Original presentation** — textures are kept for the session and the renderer holds
-  4095 of them. A match between two teams not seen before adds about 900 kit pages there (the Enhanced
-  presentation at most 167), so after a handful of such matches in one sitting the next one cannot load:
-  restart the game ([MATCH_RENDERING.md](MATCH_RENDERING.md)).
-* **Editions** — only the Europe CD 1.0 (+ patch 1.1) is known to Validate; other regional editions
-  are untested.
+## Network, controls and graphics
+
+* [UDP multiplayer](NETWORK_PROTOCOL.md) supports LAN, direct connections and Internet codes, including automatic mapping and STUN. Neither traversal nor a public endpoint is guaranteed behind every router or carrier NAT. No original IPX, modem or serial transport. Peers must use compatible protocol, simulation, physics and data versions. A rejected setup or divergent state is not automatically repaired.
+* Local processes and virtual pads are not a substitute for physical gamepads, mixed CPU vendors, mixed operating systems or independent Internet links. No input-to-photon claim follows from submission timings.
+* The old 0.3.0 workaround to restart after several Original matches is obsolete: match resources have scene lifetimes. This does not remove per-scene device limits. See [renderer lifecycle checks](TESTING.md#game-executable-diagnostics).
+* [Performance](PERFORMANCE.md) depends on hardware, resolution and renderer settings. Offscreen rendering cannot verify monitor refresh, HDR signalling, presentation latency or VRR. Frame generation is separate from native frame rate. Temporal effects and ray queries require separate verification on each driver.
 
 ## Packages and platforms
 
-* Built and tested only on Arch-based systems with an AMD GPU (RADV); see
-  [COMPATIBILITY.md](COMPATIBILITY.md). The packages need glibc ≥ 2.44.
-* Local multiplayer with several physical gamepads and network play between two physical machines
-  were exercised through automated tests (scripted pad words, two processes on one host), not in a
-  hands-on session ([GAMEPLAY_VALIDATION.md](GAMEPLAY_VALIDATION.md)).
-* The AppStream metadata has no homepage URL (no public repository yet).
-* CI formats only the files listed in `.github/clang-format-files.txt` and runs clang-tidy on the
-  non-port modules; the exact-port modules (simulation, gameplay, ui, presentation) are excluded
-  ([TESTING.md](TESTING.md)).
+* The input ThreadSanitizer run on the host session reported a possible lock-order inversion
+  in `libdbus-1.so.3`. The virtual-pad test passed with both bus addresses isolated. This
+  does not establish that the host D-Bus path is race-free. ASan/UBSan and TSan results
+  cover selected targets, not every third-party component.
+
+* See [Compatibility](COMPATIBILITY.md) for Linux and Windows requirements. A cross-build or Wine run is not a native Windows test. Local launcher install and rollback tests do not exercise a public update service. See [Legal](LEGAL.md) for distribution constraints. Optional game-derived model packs are local inputs, not release contents.
+* CI formats only the files listed in `.github/clang-format-files.txt` and runs clang-tidy on the non-port modules; the exact-port modules (simulation, gameplay, ui, presentation) are excluded ([Testing](TESTING.md)).

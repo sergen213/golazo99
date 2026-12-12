@@ -2,6 +2,23 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.11.0 — Unreleased
+
+- Select Original or Jolt ball physics independently of graphics. The host negotiates rules,
+  physics and compatibility before kickoff; mismatched peers get an explanation. Network
+  protocol 6 requires compatible builds on all machines.
+- Resolve goal-line crossings after a rebound within the same flight step. Smooth ball
+  rotation between physics updates without changing simulation timing.
+- Apply fixture deciders, avoid recording incomplete matches, play saved highlights through
+  the final frame, and preserve player identities and the scoreboard in new highlights.
+- Navigate menus and replay controls with a controller. Releasing a button while paused or
+  disconnecting a pad no longer leaves a stale action at kickoff or resume.
+- Release match textures when leaving a scene, restore Original materials after graphics
+  switches and correct player lighting. Custom models replace the referee, not linesmen.
+  Optional game-derived model packs must be supplied locally; they are not bundled.
+- Run `fifa99 --self-test results.json` for game diagnostics. The launcher self-test remains
+  separate. Native performance and generated frames are reported separately.
+
 ## 0.10.0 — 2026-11-28
 
 ### Added

@@ -1,15 +1,31 @@
 # Project status
 
-Full suite: `ctest --test-dir build` → 80/80 pass (2026-11-27) with `F99_GAME_DIR` set (CD tree), `F99_ORIGINALS_DIR`
-set and `F99_ORACLE_PYTHON` pointing at a Python with unicorn + pefile (otherwise `test_sim_oracle`
-skips). Details per area live in the linked docs.
+The 0.10.0 baseline (`6f93c30`) passed 90 tests, none skipped, on Linux with `F99_GAME_DIR` (Europe CD),
+`F99_ORIGINALS_DIR` and `F99_ORACLE_PYTHON` (Unicorn and pefile). This is **not** a release certification
+for 0.11.0. See [Testing](TESTING.md) and [Known limitations](KNOWN_LIMITATIONS.md).
+Historical measurements below refer to their respective test builds.
+
+## 0.11.0 development validation
+
+- The Linux release build passed 101/101 CTests with the original data, including the
+  five-period executable comparison. The two-opponent script reached full time at tick
+  20,291 with identical compared state. Separate Enhanced signatures matched in seven scenes.
+- The game self-test reported 36 successful observations on Linux and the Windows x64
+  build under Wine. For the two-process 600-tick rain fixture, both peers returned
+  `0e3694555e04240f` (Jolt) or `428ed71347c62d63` (Original) in each combination of
+  Linux and Wine-hosted Windows processes on one AMD machine. This is not a physical WAN test.
+- After 100 Original loads and unloads, the idle renderer retained 17 textures and 13 meshes
+  with unchanged tracked allocation sizes. The synchronization-validation sweep passed.
+- AppImage and portable install checks passed; the Windows installer was exercised under Wine.
+  The Linux payload references glibc 2.44. A clean install is not approval to redistribute
+  dependencies: see [Legal](LEGAL.md). No stable release is certified.
 
 ## Implemented and verified
 | Area | Evidence | Doc |
 |---|---|---|
 | Formats: BIG, RefPack, FSH, FFN, FCDB/FCLG, PCMD, MOAI/ANIM, CMAP, SCHl (PCM/EA-XA/MicroTalk), BNK, speech index, MIDx, CRD, MAD, LAY/VIS/INC, GEN4TBLS, PE | 100% of CD files of each format parse/decode (tests) | `docs/formats/` |
 | Tools: inventory, extract, dbexplorer, model-export (glTF), anim-inspect, audio-extract, play, exeinfo, gamedata, ui-render, commentary-sim, visual-regress | run on original data | per-tool README in docs |
-| Executable RE: Ghidra project + scripts, ~700 evidence-backed names | `reverse/ghidra/names.csv` | `docs/reverse/` |
+| Executable RE: named functions and data with addresses, confidence and evidence | `reverse/ghidra/names.csv`, `reverse/ghidra/globals.csv` | `docs/reverse/` |
 | Vulkan 1.3 renderer, SDL3 platform, original/enhanced modes, Hor+ widescreen | validation-clean tests | `docs/RENDERER.md` |
 | Match presentation: stadium, pitch lines, kitted skinned animated players, ball, 8 cameras, HUD, RGB565 original mode | `fifa99 --scene match`, visual_golden | `docs/MATCH_RENDERING.md` |
 | Match simulation: exact port; whole `Sim_advance` byte-identical to the exe for 15000 ticks under the unicorn differential oracle, including human input on one/two controllers per team and training drills; deterministic full matches with restarts, fouls, cards, both periods | test_sim_oracle*, test_sim_full_match, test_sim_determinism, `f99-simrun` | `docs/SIMULATION_STATUS.md` |
@@ -33,7 +49,7 @@ skips). Details per area live in the linked docs.
   kick-off / period-end speech and the say() deferral 0x667368. Decision data (INF / OFF / AUDSFX / stream
   headers) is separate from samples, so `--no-audio` or no device leaves the match unchanged. The pre-match summary
   0x46B7F4 is ported; the statics 0x582E44..0x582E50 live per app run. The SND ±1 level slide is OpenAL's.
-- Grass/kit colours in 3D are bluer than the Wine capture although every traced step matches
+- Grass and kit colour parity with Wine is not established, including after correcting the player tint arithmetic
   (`docs/MATCH_RENDERING.md` "Grass tint").
 - Fade-cut 0x41BC50, weather particles 0x421F70/0x4221A4 and shadow levels 0/1 are ported; night floodlights
   have no extra flare code (`docs/REPLAY_CUTSCENES.md`, `docs/MATCH_RENDERING.md`).
