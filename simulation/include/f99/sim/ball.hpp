@@ -10,6 +10,7 @@ namespace f99::sim {
 struct World;
 
 inline constexpr int kRingSize = 180; // 0xB4 trajectory frames (3 s)
+inline constexpr int kJoltContacts = 4; // maximum solid impulses per 60 Hz ball frame
 
 // Ring entry flags (u32 at entry+0xC).
 enum BallEntryFlag : std::uint32_t {
@@ -169,7 +170,7 @@ void Ball_setDribblePosition(World& w, const Vec3& posI); // 0x4753DC
 void Ball_setKicker(World& w, int pid, int kind); // 0x4B956C
 int Ball_ringIndex(const World& w, int k);         // 0x4760B4 (-1 when not in the ring)
 // 0x476154 / 0x4760E8: entry for step `frame` since the kick; rel = frame - consumed. False if
-// frame == -1, rel < 0. intPos variant returns integer coordinates.
+// frame == -1, rel < 0, or (Jolt only) not yet integrated. intPos variant returns integer coordinates.
 bool Ball_forecast(const World& w, int frame, Vec3* pos16, int* rel, std::uint32_t* flags);
 bool Ball_forecastInt(const World& w, int frame, Vec3* posI, int* rel, std::uint32_t* flags);
 bool Ball_markerInForecast(const World& w, int k); // stamp[6 + 2k] still ahead in the ring

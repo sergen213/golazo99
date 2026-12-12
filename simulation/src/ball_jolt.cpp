@@ -156,7 +156,6 @@ bool BallJolt_sweep(const World& w, const Vec3& from, JoltContact* out) {
     const BallState& b = w.ball;
     const Vec3 d{b.tpos.x - from.x, b.tpos.y - from.y, b.tpos.z - from.z};
     if (d.x == 0 && d.y == 0 && d.z == 0) return false;
-    const Shapes& sh_ = shapesFor(w);
     const struct {
         std::int32_t hl, hw, ghw, post, r;
     } g{w.pitch.halfLength, w.pitch.halfWidth, w.pitch.goalHalfWidth, w.pitch.postThickness, b.radius};
@@ -164,7 +163,10 @@ bool BallJolt_sweep(const World& w, const Vec3& from, JoltContact* out) {
     const Fixed absZ = iabs(b.tpos.z), absPZ = iabs(from.z), absX = iabs(b.tpos.x), absPX = iabs(from.x);
     const Fixed z0 = sh(g.hl - (g.post + g.r) - 2), z1 = sh(g.hl + g.r + 2), xo = sh(g.post + g.r + g.ghw + 2);
     const bool nearFrame = b.contactMode != 2 && (z0 <= absZ || z0 <= absPZ) && !(z1 < absZ && z1 < absPZ) && !(xo < absX && xo < absPX);
-    const bool outside = sh(g.hl + g.r) < absZ || sh(g.hw + g.r) < absX;
+    const bool stadium = b.stadiumWalls != 0 && (sh(g.hl + g.r) < absZ || sh(g.hw + g.r) < absX);
+    const bool funWalls = (w.opt.funModes & 1) != 0;
+    if (b.tpos.y >= 0 && !nearFrame && !stadium && !funWalls) return false;
+    const Shapes& sh_ = shapesFor(w);
     struct Cast {
         bool on;
         const JPH::Shape* shape;
@@ -173,9 +175,9 @@ bool BallJolt_sweep(const World& w, const Vec3& from, JoltContact* out) {
     } casts[] = {
         {b.tpos.y < 0, sh_.ground.GetPtr(), JPH::Vec3(0, -100 * kM, 0), JoltSurface::Ground},
         {nearFrame, sh_.frame.GetPtr(), JPH::Vec3::sZero(), JoltSurface::Post},
-        {outside && b.stadiumWalls != 0, sh_.stadium.GetPtr(), JPH::Vec3::sZero(), JoltSurface::StadiumWall},
-        {(w.opt.funModes & 1) != 0, sh_.side.GetPtr(), JPH::Vec3::sZero(), JoltSurface::FunWall},
-        {(w.opt.funModes & 1) != 0 && b.stamp[6] == -1, sh_.end.GetPtr(), JPH::Vec3::sZero(), JoltSurface::FunWall},
+        {stadium, sh_.stadium.GetPtr(), JPH::Vec3::sZero(), JoltSurface::StadiumWall},
+        {funWalls, sh_.side.GetPtr(), JPH::Vec3::sZero(), JoltSurface::FunWall},
+        {funWalls && b.stamp[6] == -1, sh_.end.GetPtr(), JPH::Vec3::sZero(), JoltSurface::FunWall},
     };
     const JPH::Vec3 start(toM(from.x), toM(from.y + sh(b.radius)), toM(from.z));
     const JPH::Vec3 dir(toM(d.x), toM(d.y), toM(d.z));

@@ -1,5 +1,5 @@
 #pragma once
-// Jolt Physics gameplay ball contacts, opt-in through Options::ballPhysics (docs/PHYSICS.md "Gameplay ball").
+// Jolt Physics gameplay ball contacts, selected by Options::ballPhysics (docs/PHYSICS.md "Gameplay ball").
 // Ball_collideStep keeps the exe's air model, nets, goal line and event bookkeeping; this module replaces its
 // ground, post, crossbar and wall contacts: a Jolt sphere cast finds the contact, the response is fixed point.
 #include "f99/sim/world.hpp"
@@ -21,10 +21,8 @@ inline constexpr Fixed kSpinToOmega = 4;
 // Earliest contact the ball (bottom point from -> b.tpos, sphere centre radius above it) makes on that stretch of
 // the step with a surface it moves into; out->t is the fraction of the stretch. Ground only when b.tpos.y < 0,
 // posts/bar near a goal line outside net contact (the same gates as the exe), stadium walls outside the pitch,
-// fun-mode walls with DAT_0065EF55 & 1. `from` is b.tprev for the step's first contact, then the last contact point.
+// fun-mode walls with funModes bit 0 (0x65EF55). `from` is the start of the current segment.
 bool BallJolt_sweep(const World& w, const Vec3& from, JoltContact* out);
-// Contacts resolved per step: bar then ground, post then post, ground and post at a post's foot, wall and ground.
-inline constexpr int kJoltContacts = 4;
 // Impulse response of a hollow sphere (I = 2/3 m r^2) at normal n: restitution and Coulomb friction at the
 // contact point, which turns tangential slip into spin and spin into tangential velocity (b.tvel, b.tomega).
 void BallJolt_respond(BallState& b, const Vec3& n, Fixed restitution, Fixed friction);

@@ -341,7 +341,7 @@ void Ball_resolveCollision(World& w, BallEntry& e, int kind, const Vec3& p) { //
         b.tpos = p;
         break;
     }
-    case 3: // fun-mode side walls (DAT_0065EF55 & 1)
+    case 3: // fun-mode side walls (funModes at 0x65EF55, bit 0)
     case 4: {
         e.flags |= 0x8000;
         Fixed& v = kind == 3 ? b.tvel.x : b.tvel.z;
@@ -356,7 +356,8 @@ void Ball_resolveCollision(World& w, BallEntry& e, int kind, const Vec3& p) { //
     case 5: // inner roof
         b.netPrev = b.tprev;
         b.tvel.y = 0;
-        Ball_markGoal(w, e);
+        // Original also infers goals from inner net contact. Jolt checks the actual crossing on every segment.
+        if (w.opt.ballPhysics == BallPhysics::Original) Ball_markGoal(w, e);
         e.flags |= 0x01010000;
         b.netCase = 1;
         b.contactMode = 2;
@@ -365,7 +366,7 @@ void Ball_resolveCollision(World& w, BallEntry& e, int kind, const Vec3& p) { //
         break;
     case 6: { // inner side net
         b.netPrev = b.tprev;
-        if (b.absZ < b.net[2] && b.net[2] > b.absPrevZ) Ball_markGoal(w, e);
+        if (w.opt.ballPhysics == BallPhysics::Original && b.absZ < b.net[2] && b.net[2] > b.absPrevZ) Ball_markGoal(w, e);
         const bool same = (b.tpos.z > 0) == (b.tpos.x > 0);
         e.flags |= same ? 0x40000u : 0x20000u;
         e.flags |= 0x01000000;
@@ -380,7 +381,7 @@ void Ball_resolveCollision(World& w, BallEntry& e, int kind, const Vec3& p) { //
     }
     case 7: { // back net
         b.netPrev = b.tprev;
-        Ball_markGoal(w, e);
+        if (w.opt.ballPhysics == BallPhysics::Original) Ball_markGoal(w, e);
         e.flags |= 0x01080000;
         b.netCase = 4;
         b.contactMode = 2;
@@ -440,9 +441,23 @@ void Ball_collideGoalMouth(World& w, BallEntry& e, Fixed* best, int* kind) { // 
     if (g.innerX() <= b.absX && netSide(w, b.tprev, b.tpos, best, true)) *kind = 6;
     if (g.underBar() <= b.tpos.y && netRoof(w, b.tprev, b.tpos, best, true)) *kind = 5;
     const Fixed lz = sh(g.hl + g.r);
-    if (lz < b.absZ && lz >= b.absPrevZ) {
+    if (w.opt.ballPhysics == BallPhysics::Original && lz < b.absZ && lz >= b.absPrevZ) {
         Fixed t = *best;
         if (goalLineCrossing(w, b.tprev, b.tpos, &t)) Ball_markGoal(w, e);
+    }
+}
+
+void testNetSurfaces(World& w, BallEntry& e, Fixed& best, int& kind) {
+    const BallState& b = w.ball;
+    const Goal g(w);
+    if (g.innerX() + 0x200000 >= b.absPrevX && b.net[1] >= b.absPrevZ && g.underBar() >= b.tprev.y)
+        Ball_collideGoalMouth(w, e, &best, &kind);
+    const Fixed hl = sh(g.hl);
+    if (!(hl > b.absZ && hl > b.absPrevZ) && !(b.net[3] < b.absZ && b.net[3] < b.absPrevZ) &&
+        !(g.outerX() < b.absX && g.outerX() < b.absPrevX) && !(g.barTop() < b.tpos.y && g.barTop() < b.tprev.y)) {
+        if (hl <= b.absZ && g.outerX() >= b.absX && netOuterSide(w, b.tprev, b.tpos, &best, true)) kind = 9;
+        if (netOuterRoof(w, b.tprev, b.tpos, &best, true)) kind = 8;
+        if (b.net[3] >= b.absZ && netBack(w, b.tprev, b.tpos, &best, true)) kind = 10;
     }
 }
 
@@ -485,14 +500,13 @@ void groundMarks(BallState& b) {
     b.bounceAt[b.bounceCount++] = static_cast<std::int16_t>(b.step);
 }
 
-// Jolt contact at fraction c.t of the stretch from -> b.tpos, with `left` of the step (16.16) still to go at `from`:
+// Jolt contact at p, fraction c.t of the remaining step (16.16):
 // impulse response, the rest of the step along the new velocity, and the exe's bookkeeping for the surface (bounce
 // 0x40 + landing, post 0x1000 / bar 0x2000 + stamp 8 + event, fun wall 0x8000, stand wall stamp 7). Materials: the
 // surface's restitution with friction 1 - bounceRetain (the exe's horizontal retain) on the ground, the exe's
-// halving on the woodwork, its 0.6 / 0.75 on the walls. Returns the contact point; `left` becomes what is left there.
-Vec3 joltResolve(World& w, BallEntry& e, const Vec3& from, Fixed& left, const JoltContact& c) {
+// halving on the woodwork, its 0.6 / 0.75 on the walls.
+void joltResolve(World& w, BallEntry& e, Vec3 p, Fixed& left, const JoltContact& c) {
     BallState& b = w.ball;
-    Vec3 p{from.x + fx(c.t, b.tpos.x - from.x), from.y + fx(c.t, b.tpos.y - from.y), from.z + fx(c.t, b.tpos.z - from.z)};
     switch (c.surface) {
     case JoltSurface::Ground: p.y = 0; BallJolt_respond(b, c.n, b.restitution, 0x10000 - b.bounceRetain); break;
     case JoltSurface::Post:
@@ -501,6 +515,7 @@ Vec3 joltResolve(World& w, BallEntry& e, const Vec3& from, Fixed& left, const Jo
     case JoltSurface::FunWall: BallJolt_respond(b, c.n, 0xc000, 0x2000); break;
     }
     left = fx(left, 0x10000 - c.t);
+    b.tprev = p;
     b.tpos = {p.x + fx(left, b.tvel.x), p.y + fx(left, b.tvel.y), p.z + fx(left, b.tvel.z)};
     switch (c.surface) {
     case JoltSurface::Ground:
@@ -519,7 +534,57 @@ Vec3 joltResolve(World& w, BallEntry& e, const Vec3& from, Fixed& left, const Jo
     }
     b.tspin = b.tomega.y / kSpinToOmega; // contacts change the curve the air model applies
     absPos(b);
-    return p;
+}
+
+Vec3 contactPoint(const BallState& b, Fixed t) {
+    return {b.tprev.x + fx(t, b.tpos.x - b.tprev.x), b.tprev.y + fx(t, b.tpos.y - b.tprev.y),
+            b.tprev.z + fx(t, b.tpos.z - b.tprev.z)};
+}
+
+void joltCollideStep(World& w, BallEntry& e) {
+    BallState& b = w.ball;
+    const Goal g(w);
+    const Vec3 frameStart = b.tprev;
+    Fixed left = kOne;
+    if (b.contactMode == 2) netDamp(w);
+    for (int contacts = 0; left > 0; ++contacts) {
+        JoltContact solid;
+        const bool hit = BallJolt_sweep(w, b.tprev, &solid);
+        Fixed best = hit ? solid.t : kOne + 1;
+        int netKind = 0;
+        if (b.contactMode != 2) testNetSurfaces(w, e, best, netKind);
+
+        // The line doesn't stop the ball. Only the path up to the first blocking surface counts.
+        const Fixed line = sh(g.hl + g.r);
+        if (b.stamp[5] == -1 && b.absPrevZ <= line && b.absZ > line) {
+            Fixed crossing = best;
+            if (goalLineCrossing(w, b.tprev, b.tpos, &crossing)) Ball_markGoal(w, e);
+        }
+        if (!hit && !netKind) {
+            if (contacts == 0 && b.tpos.y >= 0) return;
+            break;
+        }
+        const Vec3 point = contactPoint(b, best);
+        if (netKind) {
+            Ball_resolveCollision(w, e, netKind, point);
+            break;
+        }
+        if (iabs(point.z) > line || iabs(point.x) > sh(g.hw + g.r)) {
+            stampOnce(b, 5);
+            e.flags |= kEntOut;
+        }
+        if (contacts == kJoltContacts) {
+            b.tpos = point; // Don't travel through a fifth solid. Resolve it from here next frame.
+            break;
+        }
+        joltResolve(w, e, point, left, solid);
+    }
+    if (b.tpos.y < 0) { // Net springs keep their end position, which may be below the pitch.
+        left = 0;
+        joltResolve(w, e, b.tpos, left, {0, {0, kOne, 0}, JoltSurface::Ground});
+    }
+    b.tprev = frameStart;
+    absPos(b);
 }
 
 void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
@@ -528,9 +593,6 @@ void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
     int kind = 0;
     Fixed best = 0x10001;
     const bool jolt = w.opt.ballPhysics == BallPhysics::Jolt;
-    JoltContact jc;
-    const bool jhit = jolt && BallJolt_sweep(w, b.tprev, &jc); // nets below still win when they come first
-    if (jhit) best = jc.t;
     heightMarker(b, e, 0x8e0000, 0x400, b.cross142Count, b.cross142At, b.cross142Pos, b.cross142Frame);
     heightMarker(b, e, 0x550000, 0x800, b.cross85Count, b.cross85At, b.cross85Pos, b.cross85Frame);
     if (!jolt && b.tpos.y < 0) { // ground bounce
@@ -562,13 +624,15 @@ void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
             }
         }
     }
-    if (b.contactMode == 2) {
+    if (jolt) {
+        joltCollideStep(w, e);
+    } else if (b.contactMode == 2) {
         netDamp(w);
     } else {
         const Fixed z0 = sh(g.hl - (w.pitch.postThickness + g.r) - 2);
         const Fixed z1 = sh(g.hl + g.r + 2);
         const bool nearLine = (z0 <= b.absZ || z0 <= b.absPrevZ) && !(z1 < b.absZ && z1 < b.absPrevZ);
-        if (nearLine && !jolt) {
+        if (nearLine) {
             const Fixed xo = sh(w.pitch.postThickness + g.r + g.ghw + 2);
             if (!(xo < b.absX && xo < b.absPrevX)) {
                 const Fixed xi = sh(g.ghw - g.r - 2);
@@ -583,31 +647,13 @@ void Ball_collideStep(World& w, BallEntry& e) { // 0x48407C
                 }
             }
         }
-        if (sh(g.post2 + g.ghw - g.r) + 0x200000 >= b.absPrevX && b.net[1] >= b.absPrevZ && g.underBar() >= b.tprev.y)
-            Ball_collideGoalMouth(w, e, &best, &kind);
-        const Fixed hl = sh(g.hl);
-        if (!(hl > b.absZ && hl > b.absPrevZ) && !(b.net[3] < b.absZ && b.net[3] < b.absPrevZ) &&
-            !(g.outerX() < b.absX && g.outerX() < b.absPrevX) && !(g.barTop() < b.tpos.y && g.barTop() < b.tprev.y)) {
-            if (hl <= b.absZ && g.outerX() >= b.absX && netOuterSide(w, b.tprev, b.tpos, &best, true)) kind = 9;
-            if (netOuterRoof(w, b.tprev, b.tpos, &best, true)) kind = 8;
-            if (b.net[3] >= b.absZ && netBack(w, b.tprev, b.tpos, &best, true)) kind = 10;
-        }
+        testNetSurfaces(w, e, best, kind);
     }
     if (kind != 0) {
-        const Vec3 p{b.tprev.x + fx(best, b.tpos.x - b.tprev.x), b.tprev.y + fx(best, b.tpos.y - b.tprev.y),
-                     b.tprev.z + fx(best, b.tpos.z - b.tprev.z)};
-        Ball_resolveCollision(w, e, kind, p);
+        Ball_resolveCollision(w, e, kind, contactPoint(b, best));
         b.absX = iabs(b.tpos.x);
         b.absZ = iabs(b.tpos.z);
-    } else if (jhit) {
-        // Each contact sends the ball on along its new velocity for what is left of the step, where it may meet the
-        // next surface (off the bar's underside onto the line, post to post, the ground at a post's foot).
-        Fixed left = 0x10000;
-        Vec3 at = joltResolve(w, e, b.tprev, left, jc);
-        for (int i = 1; i < kJoltContacts && left > 0 && BallJolt_sweep(w, at, &jc); ++i) at = joltResolve(w, e, at, left, jc);
     }
-    // Below the ground still (after a net hit, or the last of the contacts above sent it there): it bounces where it is.
-    if (Fixed left = 0; jolt && b.tpos.y < 0) joltResolve(w, e, Vec3(b.tpos), left, {0, {0, kOne, 0}, JoltSurface::Ground});
     if (sh(g.hl + g.r) < b.absZ || sh(g.hw + g.r) < b.absX) { // out of the pitch
         stampOnce(b, 5);
         e.flags |= 0x10;
@@ -766,7 +812,7 @@ void advance(BallState& b, int& idx, BallEntry*& e) {
     absPos(b);
 }
 
-// FUN_004766E4: steer the ball to dribbleTarget over n frames (no drag/gravity).
+// 0x4766E4: steer the ball to dribbleTarget over n frames (no drag/gravity).
 void Ball_moveToward(World& w, int n) {
     BallState& b = w.ball;
     b.trajFlags &= ~1u;
@@ -979,7 +1025,10 @@ void Ball_kick(World& w, Fixed vx, Fixed vy, Fixed vz, Fixed spin, int frames) {
     b.tpos = b.kickPos;
     b.vel = b.kickVel = b.tvel = {vx, vy, vz};
     b.spin = b.kickSpin = b.tspin = spin;
-    if (w.opt.ballPhysics == BallPhysics::Jolt) BallJolt_kickSpin(b);
+    if (w.opt.ballPhysics == BallPhysics::Jolt) {
+        BallJolt_kickSpin(b);
+        b.omega = b.tomega; // Playback starts at this kick's spin, not the previous shot's last frame.
+    }
     b.step = 0;
     b.netCase = 0;
     b.contactMode = 0;
@@ -1300,6 +1349,7 @@ bool Ball_forecast(const World& w, int frame, Vec3* pos16, int* rel, std::uint32
     if (frame == -1) return false;
     *rel = frame - w.ball.consumed;
     if (*rel < 0) return false;
+    if (w.opt.ballPhysics == BallPhysics::Jolt && frame >= w.ball.step) return false;
     const int i = frame % kRingSize;
     if (i < 0) return false;
     *pos16 = w.ball.ring[i].pos;

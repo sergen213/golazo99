@@ -1,8 +1,8 @@
 # Physics (Jolt)
 
 Golazo99 vendors Jolt Physics 5.6.0 (`third_party/JoltPhysics`, built by `physics/CMakeLists.txt` as target `Jolt`
-with cross-platform determinism; `f99::physics::ensureJolt()` registers it once). The original presentation and the
-original ball simulation never use it; everything below is enhanced-only or opt-in.
+with cross-platform determinism; `f99::physics::ensureJolt()` registers it once). The original ball simulation never
+uses it. Scene physics and gameplay ball physics are separate.
 
 ## Weather
 
@@ -64,13 +64,11 @@ nothing settles there.
 
 ## Gameplay ball
 
-Opt-in: `[game] ball_physics = jolt|original` in settings.ini (default `jolt`; launcher Graphics page, "Physics
-(enhanced)"), overridden by `fifa99 --ball-physics jolt|original`. It reaches the simulation as
-`sim::Options::ballPhysics` (`gameplay::MatchSetup::options`), set by `playMatch` / `runMatchOffscreen`
-(`app/match_play.cpp`) for every launch path (front end, `--scene match`, offscreen runs). It takes effect only with
-the enhanced presentation: the original presentation always simulates the exe's physics bit for bit, and so does
-every network game (the match recipe does not carry the mode, and lockstep machines must simulate alike). Replays and
-highlights play recorded snapshots and never re-simulate.
+Choose `[game] ball_physics = jolt|original` in settings.ini (default `jolt`) or override it with
+`fifa99 --ball-physics jolt|original`. Ball physics is independent of graphics in every mode: either presentation
+can use either physics profile. In network games both peers use the host's choice from the match recipe and
+validate it with a goalpost collision probe at kickoff. Replays and highlights play recorded snapshots and
+never re-simulate.
 
 **What changes.** `Ball_collideStep` (`simulation/src/ball.cpp`) keeps the exe's air model (drag 0xEB, Magnus from
 `tspin`, gravity 0x2F5C), so the kick solvers in `flight.cpp` still hit their targets, and keeps the exe's net
@@ -86,10 +84,12 @@ ground, posts, crossbars, stand walls (0x41DF38) and fun-mode walls become Jolt 
   contact point, so slip turns into spin and spin into tangential speed. Ground: the surface's restitution, friction
   1 - bounceRetain (the exe's tables per pitch); posts and bar: 0.5 restitution (the exe's halving), friction 0.25;
   stand walls 0.6, fun walls 0.75. The rest of the step continues along the new velocity.
-- That rest of the step is cast again from the contact point, up to `kJoltContacts` (4) contacts per step, so a ball
-  meets two surfaces in the same 1/60 s: post and bar in the angle, the turf and a post at the post's foot, a wall
-  and the turf. Every contact sets its own flags, stamps and events; the bounce list gets one entry per frame. A
-  ball still below the ground after that (or after a net hit) bounces where it is.
+- Each rebound starts a new sweep over the time left in that 1/60 s frame. The nearest solid and both sets
+  of net surfaces compete again. A goal counts only if the whole ball crosses the line between the posts and
+  under the bar **before** that contact. The crossing does not stop the ball. A rebound can score on that
+  same frame; hitting the net later cannot turn a miss into a goal or award a second goal. Each contact sets
+  its own flags, stamps and events; the bounce list gets one entry per frame. A ball below the pitch after
+  net contact bounces where it is.
 - On the ground the ball skids with sliding friction (friction x g per frame) until its contact point stops
   slipping, then rolls with the exe's rolling decay and stop threshold: topspin runs on after a bounce, backspin
   bites. Ground passes start rolling, so their roll distance matches the exe's solver.
@@ -116,9 +116,16 @@ those adds energy beyond gravity's or ends below the ground, that a ball rolled 
 with the post event, that a ground pass comes to rest with rolling spin, that a curled shot's vertical spin has the
 sign of its bend, that topspin skids further than backspin, and that two full matches with Jolt physics reach full time with equal state hashes.
 
-**Limits.** After a Jolt contact the rest of that step is not tested against the exe's net surfaces and goal line (the
-next step tests from where it ended), and a fifth surface in one step is met the step after. The goal frame is the exe's: posts and bar have the exe's 6-unit thickness, and the
-nets keep the exe's flat-surface behaviour (cloth nets are presentation only).
+**Timing and tests.** `Ball_integrateTrajectory` (0x4761A4) still applies forces and advances the forecast once
+per 60 Hz ball frame. `test_ball_jolt` compares a second of free flight with Original, checks the first impact
+on turf, post and crossbar against the geometric distance (within 1/16 unit) with 1, 2 and 4 equal sweep segments
+per frame, and compares position, flags and angular velocity during playback with a full 180-frame forecast.
+The 120 and 240 Hz experiments subdivide linear travel only. They are not alternate gameplay rates: replaying
+drag, gravity, spin decay or net springs at every subdivision would change kick distances and timing.
+
+**Limits.** After four solid impulses in a frame, a final sweep still checks the line and net and stops at
+any fifth solid rather than passing through it. Further response waits for the next frame. The posts and bar
+keep the exe's 6-unit thickness and the nets keep its flat-surface behaviour (cloth nets are presentation only).
 
 ## Scene physics
 
@@ -152,7 +159,7 @@ is there), and `trackBall` then sets exactly that on a free ball each step inste
 (the simulation's ball radius over the drawn one, so a rolling ball's skin keeps pace with the ground) and in the air
 limited to 50 rad/s with its axis kept: ground passes roll and skid, lofted balls carry their backspin, curled shots
 turn about the vertical the way they bend, and a post or the bar changes the spin as the simulation computed it. With
-the exe's physics, in network games and in replays and highlights (they play the exe's 0x2F4-byte records, which
+the exe's physics and in replays and highlights (they play the exe's 0x2F4-byte records, which
 have no room for a spin) `spun` is false and the rules apply.
 While a goalkeeper holds it (`BallView::held`) the body is kinematic and keeps its orientation in the keeper's yaw
 frame: no spin while he carries it or winds up a throw or kick. `held` comes from the simulation (possessor in slot 0 in

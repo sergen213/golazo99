@@ -3,6 +3,7 @@
 // posts, goals through the exe's net routines, spin-dependent skids, rest, and a full match.
 #include "check.hpp"
 #include "f99/sim/sim.hpp"
+#include "../simulation/src/ball_jolt.hpp"
 
 #include <array>
 #include <cmath>
@@ -91,7 +92,7 @@ Vec3 twoContacts(const World& base, const Vec3& pos, const Vec3& vel, std::uint3
     for (int f = 0; f < 40; ++f) {
         const double before = energy(w.ball);
         Ball_integrateTrajectory(w, 1);
-        const BallEntry& e = w.ball.ring[(w.ball.writeIdx + kRingSize - 1) % kRingSize];
+        const BallEntry& e = w.ball.ring[w.ball.writeIdx];
         const double vy = std::abs(w.ball.tvel.y / 65536.0), g = 0x2f5c / 65536.0;
         CHECK(energy(w.ball) <= before + 2 * g * vy + g * g + 1e-3);
         CHECK(e.pos.y >= 0);
@@ -99,6 +100,60 @@ Vec3 twoContacts(const World& base, const Vec3& pos, const Vec3& vel, std::uint3
     }
     CHECK(!"the two surfaces were not met in one step");
     return {};
+}
+
+// Compare 60/120/240 Hz subdivisions of one linear sweep, without reapplying the frame's forces.
+// Each path starts 15 units short of the surface and would travel 37 units unimpeded.
+void sweepAccuracy(World& w, Vec3 start, Vec3 travel, JoltSurface surface) {
+    for (int parts : {1, 2, 4}) {
+        Vec3 from = start;
+        Fixed distance = -1;
+        for (int step = 0; step < parts; ++step) {
+            const Fixed end = (step + 1) * U / parts;
+            w.ball.tpos = {start.x + fx(travel.x, end), start.y + fx(travel.y, end), start.z + fx(travel.z, end)};
+            JoltContact hit;
+            if (BallJolt_sweep(w, from, &hit)) {
+                CHECK(hit.surface == surface);
+                distance = 37 * (step * U + hit.t) / parts;
+                break;
+            }
+            from = w.ball.tpos;
+        }
+        CHECK(std::abs(distance - 15 * U) < U / 16);
+    }
+}
+
+void reboundForecast(const World& base, int side) {
+    World w = base;
+    const Fixed line = side * w.pitch.halfLength * U;
+    const Vec3 start{0, U, line - side * 5 * U}, velocity{0, -4 * U, side * 20 * U};
+    // Ground at 1/4, whole ball over the line on the rebound. Only one goal, even after hitting the back net.
+    const Traj full = kick(w, start, velocity, 6000);
+    CHECK((full.ring[0].flags & (kEntGoal | kEntGround)) == (kEntGoal | kEntGround));
+    CHECK(w.ball.stamp[5] == 0 && w.ball.stamp[6] == 0 && firstFlag(full, kEntInNet) > 0);
+    for (int i = 1; i < kRingSize; ++i) CHECK((full.ring[i].flags & kEntGoal) != kEntGoal);
+
+    // Request just one future frame at a time, then play it. Forecasting must not advance the visible spin.
+    Ball_placeAt(w, start, true, 0);
+    Ball_kick(w, velocity.x, velocity.y, velocity.z, 6000, 0);
+    CHECK(w.ball.omega == w.ball.tomega && w.ball.omega.y != 0);
+    for (int frame = 0; frame < kRingSize; ++frame) {
+        const Vec3 spin = w.ball.omega;
+        Vec3 prediction, forecast;
+        int relative;
+        std::uint32_t flags;
+        CHECK(!Ball_forecast(w, frame, &forecast, &relative, &flags)); // no stale entry from the previous kick
+        CHECK(Ball_predictPosRaw(w, 1, 1, &prediction) == 2);
+        CHECK(w.ball.omega == spin);
+        const BallEntry& expected = full.ring[frame];
+        CHECK(Ball_forecast(w, frame, &forecast, &relative, &flags));
+        CHECK(relative == 0 && forecast == expected.pos && flags == expected.flags);
+        CHECK((prediction == Vec3{expected.pos.x >> 16, expected.pos.y >> 16, expected.pos.z >> 16}));
+        Ball_consumeTrajectory(w, 1);
+        CHECK(w.ball.pos == expected.pos && w.ball.lastFlags == expected.flags && w.ball.omega == full.omega[frame]);
+    }
+    Ball_placeAt(w, {0, 0, 0});
+    CHECK(w.ball.omega == Vec3{});
 }
 
 } // namespace
@@ -131,6 +186,19 @@ int main() {
     std::thread([&] { World c = base; threaded = kick(c, shotPos, shotVel, 6000); }).join();
     CHECK(threaded == first);
 
+    // One second of uninterrupted flight must retain the kick solver's 60 Hz gravity, drag and curve.
+    {
+        World w = base;
+        const Vec3 start{0, 20 * U, 0}, velocity{U, 8 * U, 20 * U};
+        const Traj enhanced = kick(w, start, velocity, 6000);
+        w.opt.ballPhysics = BallPhysics::Original;
+        const Traj original = kick(w, start, velocity, 6000);
+        for (int i = 0; i < 60; ++i) {
+            CHECK(enhanced.ring[i].pos.y > 0 && enhanced.ring[i].pos == original.ring[i].pos);
+            CHECK(enhanced.omega[i].y > 0 && (!i || enhanced.omega[i].y < enhanced.omega[i - 1].y));
+        }
+    }
+
     // Round posts: the same shot either side of the post centre glances off to that side.
     const Fixed inside = postShot(base, -3 * U), outside = postShot(base, 3 * U);
     std::fprintf(stderr, "post: vx after hit %d (inside) / %d (outside)\n", inside, outside);
@@ -160,6 +228,36 @@ int main() {
         const int k = firstFlag(t, kEntPost);
         CHECK(k > 0 && k + 2 < kRingSize && hasEvent(w, EventType::PostHit) && w.ball.stamp[8] == k);
         CHECK(t.ring[k + 2].pos.z < t.ring[k + 1].pos.z && t.ring[k + 2].pos.x < t.ring[k + 1].pos.x); // back and inwards
+    }
+
+    for (int side : {-1, 1}) {
+        reboundForecast(base, side);
+        World w = base;
+        const Fixed postX = (p.goalHalfWidth + p.postThickness / 2) * U;
+        const Fixed postZ = side * (p.halfLength - p.postThickness / 2) * U;
+        const Fixed barY = (p.goalHeight + p.barThickness / 2 - w.ball.radius) * U;
+        const Vec3 forward{0, 0, side * 37 * U};
+        sweepAccuracy(w, {postX, 30 * U, postZ - side * 23 * U}, forward, JoltSurface::Post);
+        sweepAccuracy(w, {0, barY, postZ - side * 23 * U}, forward, JoltSurface::Bar);
+        sweepAccuracy(w, {0, 15 * U, 0}, {0, -37 * U, 0}, JoltSurface::Ground);
+
+        // A glancing hit on the inside scores on the rebound; outside goes wide; head-on stays in play.
+        for (int edge : {-1, 1, 0}) {
+            const Vec3 start{postX + edge * 15 * U / 2, 30 * U, postZ - side * 8 * U};
+            const Traj shot = kick(w, start, forward);
+            CHECK((shot.ring[0].flags & kEntPost) && hasEvent(w, EventType::PostHit));
+            CHECK((shot.ring[0].flags & kEntGoal) == (edge < 0 ? kEntGoal : edge > 0 ? kEntOut : 0u));
+            CHECK(w.ball.stamp[6] == (edge < 0 ? 0 : -1));
+        }
+
+        // Turf to side net in one step, already beyond the line: net contact alone cannot award a goal.
+        const Vec3 behind{postX - (w.ball.radius + 10) * U, U, side * (p.halfLength + 20) * U};
+        Ball_placeAt(w, behind, true, 0);
+        Ball_kick(w, 20 * U, -4 * U, 0, 0, 1);
+        const auto flags = w.ball.ring[0].flags;
+        CHECK((flags & (kEntInNet | kEntGround | kEntGoal)) == (kEntInNet | kEntGround | kEntOut));
+        CHECK(w.ball.netPrev.y == 0 && w.ball.netPrev.x > behind.x && w.ball.tprev == behind);
+        CHECK(w.ball.stamp[6] == -1);
     }
 
     // Goals still go through the exe's goal line and net routines.
