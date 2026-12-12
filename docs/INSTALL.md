@@ -6,7 +6,7 @@ and match artwork, not original disc files. The original executable is never run
 
 ## 1. Install
 
-[Golazo99 0.12.3 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.12.3)
+[Golazo99 0.12.4 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.12.4)
 includes the Linux AppImage and portable `.tar.gz`, the Windows installer (`setup.exe`)
 and portable `.zip`, and `SHA256SUMS`.
 

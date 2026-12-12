@@ -9,6 +9,8 @@
 #include <cstddef>
 #include <cstdint>
 
+namespace f99::sim { struct World; }
+
 namespace f99::gameplay {
 
 struct Game;
@@ -22,6 +24,8 @@ class TmEditor {
 public:
     // 0x52507C: block via 0x52168C, line sets (0x525390 normalised), mentalities (R0), snapshot for dirty().
     void load(const Game& g, std::size_t teamIndex, int formation);
+    // 0x4A079C: the paused world must outlive this session. Slots and takers expose DB ids, not squad tags.
+    void loadMatch(sim::World& w, int side);
     // 0x525374: current IGM preset (block +4).
     void setFormation(int f);
     // 0x525A80: corrects `lines` in place (range 0x524F90/0x524FA0, neighbour compensation 0x524FB0, 0x525390),
@@ -39,10 +43,10 @@ public:
     void refresh(const Game& g);
     // 0x5256A8: block differs from the loaded snapshot (formation byte +4 ignored).
     [[nodiscard]] bool dirty() const;
-    // 0x525668: 0x525408 then 0x523460. False when tmmng.db is full.
+    // 0x525668: save to tmmng.db (false when full), or apply only to the paused match.
     bool save(Game& g);
-    // 0x52576C: reload from the stored record / defaults.
-    void revert(const Game& g) { load(g, team_, formation_); }
+    // 0x52576C: discard edits, including unconfirmed lineup requests.
+    void revert(const Game& g);
 
     [[nodiscard]] std::size_t team() const { return team_; }
     [[nodiscard]] int formation() const { return formation_; }
@@ -52,6 +56,12 @@ public:
     [[nodiscard]] int players() const { return players_; } // +0x368: R1..R5 sum of formation 2 (0x52507C)
 
 private:
+    void readUi();
+    void matchSlots(std::uint8_t* record) const;
+    int squadIndex(std::uint16_t id) const;
+    void saveMatch();
+    sim::World* match_ = nullptr;
+    std::uint8_t lineup_[0x2c]{}; // 0x66E564: stage requests and quota separately from the paused match
     void applyUi(TacticsBlock& b) const; // 0x525408 (descriptor + R0; positions are kept in block units)
     std::size_t team_ = 0;
     int formation_ = 0;

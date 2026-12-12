@@ -91,7 +91,7 @@ struct Chain {
     std::vector<std::string> comments;
 };
 
-Chain walk(std::span<const std::uint8_t> data, std::size_t offset, std::size_t end) {
+Chain walk(std::span<const std::uint8_t> data, std::size_t offset, std::size_t end, bool button = false) {
     if (end > data.size() || offset >= end) throw FormatError(std::format("FSH record at {} out of range", offset));
     Chain c;
     std::optional<Palette> pal;
@@ -160,6 +160,9 @@ Chain walk(std::span<const std::uint8_t> data, std::size_t offset, std::size_t e
     }
     if (c.hasBitmap) {
         bool indexed = c.bitmap.type == 0x7A || c.bitmap.type == 0x7B;
+        // RGB menu buttons key index 255 even when declared in the palette (PMOPTION Matchfr, all three states).
+        if (button && c.bitmap.type == 0x7B && pal && pal->type == 0x24 && pal->rgba.size() == 256)
+            pal->rgba[255][3] = 0;
         if (indexed && pal) c.bitmap.paletteType = pal->type, c.bitmap.palette = pal->rgba;
         if (indexed) {
             std::size_t n = std::size_t(c.bitmap.width) * c.bitmap.height;
@@ -226,7 +229,7 @@ FshFile FshFile::parse(std::span<const std::uint8_t> data) {
     for (auto& e : f.entries) {
         auto it = std::ranges::upper_bound(starts, e.offset);
         std::size_t end = it == starts.end() ? data.size() : *it;
-        auto c = walk(data, e.offset, end);
+        auto c = walk(data, e.offset, end, e.tag.starts_with("BTN"));
         e.firstType = c.firstType;
         e.comments = std::move(c.comments);
         if (c.hasBitmap) e.bitmap = std::move(c.bitmap);

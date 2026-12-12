@@ -9,10 +9,10 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 
 | | functions | bytes |
 |---|---|---|
-| known (confirmed) | 547 | 193510 |
-| partial (strong 174, unverified 19) | 194 | 66001 |
-| unknown | 4245 | 848992 |
-| total (excluding 41 thunks) | 4986 | 1108503 |
+| known (confirmed) | 585 | 208389 |
+| partial (strong 193, unverified 19) | 213 | 70353 |
+| unknown | 4199 | 832719 |
+| total (excluding 41 thunks) | 4997 | 1111461 |
 
 ## Action
 
@@ -426,6 +426,8 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0044F2EC | `Input_isKeyDown` | confirmed | 8 | 2 |
 | 0x004554C0 | `Input_assignController` | confirmed | 243 | 1 |
 | 0x004658EC | `Input_invokeAssignment` | strong | 31 | 1 |
+| 0x0046590C | `Input_collectControllerSide` | strong | 43 | 0 |
+| 0x00466410 | `Input_machineSide` | confirmed | 53 | 1 |
 | 0x004664F8 | `Input_readPadBits` | confirmed | 262 | 0 |
 | 0x00466600 | `Input_rebuildControllerMap` | confirmed | 203 | 3 |
 | 0x00466860 | `Input_dirToVector` | confirmed | 39 | 1 |
@@ -669,7 +671,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 |---|---|---|---|---|
 | 0x004583C4 | `NetGame_submitLocalPadRecord` | strong | 189 | 1 |
 | 0x00458D34 | `NetGame_waitForBarrier` | strong | 286 | 2 |
-| 0x00459B84 | `NetGame_dispatch` | confirmed | 1199 | 71 |
+| 0x00459B84 | `NetGame_dispatch` | confirmed | 1199 | 72 |
 | 0x00477988 | `NetGame_syncInputSeed` | confirmed | 44 | 1 |
 | 0x00477AAC | `NetGame_compareVersions` | confirmed | 369 | 1 |
 | 0x00477C20 | `NetGame_syncOptions` | confirmed | 224 | 1 |
@@ -708,7 +710,20 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x00426588 | `Pause_handleMatchMenu` | confirmed | 1019 | 0 |
+| 0x0042B300 | `Pause_prepareTeamFlags` | strong | 479 | 7 |
+| 0x0042B4E0 | `Pause_finishScreenPalette` | strong | 138 | 8 |
+| 0x0042B56C | `Pause_prepareMatchBackdrop` | strong | 36 | 7 |
+| 0x0042B5F0 | `Pause_handleTeamManagement` | confirmed | 302 | 0 |
+| 0x0042B720 | `Pause_handleKickTakers` | confirmed | 102 | 0 |
+| 0x0042B788 | `Pause_handlePositioning` | confirmed | 102 | 0 |
+| 0x0042B7F0 | `Pause_handleFormation` | confirmed | 102 | 0 |
+| 0x0042B858 | `Pause_handleStrategy` | confirmed | 102 | 0 |
+| 0x0042B8C0 | `Pause_handleSubstitutions` | confirmed | 102 | 0 |
 | 0x0042B928 | `Pause_handleControls` | confirmed | 340 | 0 |
+| 0x0042BA7C | `Pause_handleOptions` | confirmed | 315 | 0 |
+| 0x0042BBB8 | `Pause_handleSettingsDialog` | confirmed | 44 | 0 |
+| 0x0042BBE4 | `Pause_registerTeamAndOptionsScreens` | confirmed | 213 | 1 |
 
 ## Pitch
 
@@ -749,6 +764,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00416D34 | `Player_hairGroupFromStyle` | confirmed | 30 | 2 |
 | 0x00416D54 | `Player_selectParts` | confirmed | 152 | 2 |
 | 0x00417050 | `Player_headingTurns` | confirmed | 117 | 1 |
+| 0x00478FF8 | `Player_fatiguePercent` | confirmed | 45 | 2 |
 | 0x004BBA2C | `Player_reset` | confirmed | 271 | 3 |
 | 0x004BBB84 | `Player_setSpeedScale` | confirmed | 116 | 2 |
 | 0x004BBBF8 | `Player_initMoveParams` | confirmed | 383 | 4 |
@@ -1005,6 +1021,17 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00421184 | `Sprite_drawScreenQuad` | confirmed | 276 | 4 |
 | 0x0042132C | `Sprite_drawProjectedQuad` | confirmed | 291 | 2 |
 
+## Squad
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0049ED4C | `Squad_substitutionsAvailable` | confirmed | 54 | 3 |
+| 0x0049ED84 | `Squad_checkSwap` | confirmed | 693 | 2 |
+| 0x0049F03C | `Squad_requestSwap` | confirmed | 260 | 2 |
+| 0x0049F140 | `Squad_confirmLineup` | confirmed | 723 | 2 |
+| 0x0049F414 | `Squad_discardLineup` | confirmed | 64 | 1 |
+| 0x0049F684 | `Squad_applyPendingSubstitution` | confirmed | 351 | 0 |
+
 ## Stadium
 
 | Address | Name | Confidence | Size | Callers |
@@ -1026,7 +1053,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
-| 0x0043E8BE | `Str_sprintf` | strong | 33 | 143 |
+| 0x0043E8BE | `Str_sprintf` | strong | 33 | 144 |
 
 ## Sys
 
@@ -1044,6 +1071,24 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004E89E8 | `TableCam_update` | strong | 1479 | 0 |
 | 0x004E8FB0 | `TableCam_yawToBall` | strong | 257 | 1 |
 
+## TacticsEditor
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0052507C | `TacticsEditor_load` | confirmed | 759 | 2 |
+| 0x00525374 | `TacticsEditor_selectPreset` | strong | 26 | 1 |
+| 0x00525408 | `TacticsEditor_writeFormationEdits` | strong | 482 | 3 |
+| 0x005255EC | `TacticsEditor_refreshPreview` | confirmed | 91 | 1 |
+| 0x00525668 | `TacticsEditor_applyChanges` | confirmed | 62 | 5 |
+| 0x005256A8 | `TacticsEditor_hasChanges` | strong | 194 | 2 |
+| 0x0052576C | `TacticsEditor_revertChanges` | strong | 67 | 5 |
+| 0x00525A80 | `TacticsEditor_balanceFormationLines` | strong | 1041 | 1 |
+| 0x00525EC0 | `TacticsEditor_setPositionOffset` | strong | 81 | 1 |
+| 0x00525FA8 | `TacticsEditor_setMentality` | strong | 27 | 1 |
+| 0x00525FD8 | `TacticsEditor_swapPlayers` | strong | 143 | 1 |
+| 0x00526094 | `TacticsEditor_setKickTaker` | strong | 137 | 1 |
+| 0x00526120 | `TacticsEditor_playerCount` | confirmed | 12 | 1 |
+
 ## Team
 
 | Address | Name | Confidence | Size | Callers |
@@ -1058,6 +1103,38 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00453B5C | `Team_updateSupportTargets` | unverified | 762 | 1 |
 | 0x00478B08 | `Team_buildMatchPlayerAttrs` | confirmed | 344 | 2 |
 | 0x0049E970 | `Team_convertTacticsIds` | strong | 413 | 2 |
+| 0x004A0134 | `Team_reassignFormationSlots` | strong | 298 | 4 |
+| 0x004A0730 | `Team_activateFormation` | confirmed | 106 | 1 |
+| 0x004A079C | `Team_copyRequestedTactics` | confirmed | 234 | 4 |
+| 0x004A08FC | `Team_applyMatchTactics` | confirmed | 403 | 4 |
+| 0x004A0AA0 | `Team_allocateKickTakers` | strong | 816 | 4 |
+
+## TeamMenu
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0048DEB4 | `TeamMenu_initTeamSelector` | confirmed | 749 | 1 |
+| 0x0048E3F4 | `TeamMenu_loadSelectedTeam` | strong | 90 | 1 |
+| 0x0048E4B4 | `TeamMenu_handleMain` | confirmed | 1554 | 1 |
+| 0x0048EAC8 | `TeamMenu_updateEditButtons` | confirmed | 229 | 1 |
+| 0x0048EC00 | `TeamMenu_setLoadingCover` | confirmed | 109 | 6 |
+| 0x0048F054 | `TeamMenu_handleKickTakers` | confirmed | 506 | 1 |
+| 0x0048F8C4 | `TeamMenu_handlePositioning` | confirmed | 748 | 1 |
+| 0x004900EC | `TeamMenu_leaveEditor` | confirmed | 63 | 5 |
+| 0x0049012C | `TeamMenu_handleFormation` | confirmed | 1135 | 1 |
+| 0x00490618 | `TeamMenu_confirmDiscard` | strong | 81 | 1 |
+| 0x0049066C | `TeamMenu_confirmApply` | strong | 131 | 1 |
+| 0x00490980 | `TeamMenu_handleStrategy` | confirmed | 741 | 1 |
+| 0x00490D0C | `TeamMenu_handleLineup` | confirmed | 806 | 1 |
+| 0x00491154 | `TeamMenu_formatLineupRow` | confirmed | 725 | 0 |
+| 0x00491994 | `TeamMenu_findSquadIndex` | strong | 42 | 2 |
+| 0x00491ECC | `TeamMenu_swapSelectedPlayers` | confirmed | 390 | 1 |
+
+## TeamSelector
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0051F564 | `TeamSelector_fillTeams` | confirmed | 811 | 3 |
 
 ## TexPage
 

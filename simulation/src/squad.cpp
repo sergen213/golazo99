@@ -92,8 +92,12 @@ void markSubstituted(World& w, int t, int squad) {
     attrRec(w, t, squad).at(0x40) |= 0x10;
 }
 
+int subsLeft(const std::uint8_t* S) {
+    return static_cast<int>(static_cast<u32>(get16(S, 0x24)) - get16(S, 0x22) - get16(S, 0x26));
+}
+
 // 0x49F454 (EAX team, EDX squad, EBX cur index, ECX req index, stack sel index, flag, out; ret 0xC).
-int classify(const World& w, int t, int squad, int curIdx, int reqIdx, int selIdx, int flag, int* out) {
+int classify(const World& w, int t, const std::uint8_t* S, int squad, int curIdx, int reqIdx, int selIdx, int flag, int* out) {
     const bool c = curIdx != 0xff, r = reqIdx != 0xff, s = selIdx != 0xff;
     *out = 1;
     if (c && r && c != s) return 0;
@@ -112,7 +116,7 @@ int classify(const World& w, int t, int squad, int curIdx, int reqIdx, int selId
     } else if (!c && !r && !s) {
         if (flag == 0) return 2;
         if (eligible(w, t, squad)) {
-            if (Squad_subsLeft_49ED4C(w, t) == 0) {
+            if (subsLeft(S) == 0) {
                 *out = 4;
                 return 0;
             }
@@ -131,12 +135,11 @@ int classify(const World& w, int t, int squad, int curIdx, int reqIdx, int selId
 }
 
 // 0x49ED84 (EAX team, EDX a, EBX b, ECX out kind): nonzero = refused (code), else *kind 1..5.
-int checkSwap(const World& w, int t, int a, int b, int* kind) {
+int checkSwap(const World& w, int t, const std::uint8_t* S, int a, int b, int* kind) {
     *kind = 0;
     const int nSquad = squadCount(w, t);
     if (a == b || static_cast<u32>(nSquad) <= static_cast<u32>(a) || static_cast<u32>(nSquad) <= static_cast<u32>(b))
         return 1;
-    const std::uint8_t* S = sheet(w, t);
     int aCur = 0xff, bCur = 0xff, aReq = 0xff, bReq = 0xff, aSel = 0xff, bSel = 0xff;
     const int n = w.teams[t].playerCount;
     for (int i = 0; i < n; ++i) {
@@ -155,8 +158,8 @@ int checkSwap(const World& w, int t, int a, int b, int* kind) {
         fb = bReq == 0xff ? 1 : 0;
     }
     int r1, r2;
-    const int i1 = classify(w, t, a, aCur, aReq, aSel, fa, &r1);
-    const int i2 = classify(w, t, b, bCur, bReq, bSel, fb, &r2);
+    const int i1 = classify(w, t, S, a, aCur, aReq, aSel, fa, &r1);
+    const int i2 = classify(w, t, S, b, bCur, bReq, bSel, fb, &r2);
     if (i1 == 0) return r1;
     if (i2 == 0) return r2;
     if (i1 == 1) {
@@ -252,27 +255,24 @@ int fillFromSquad(World& w, int pass, int t, int k, std::int32_t* slotUsed, std:
 
 // 0x49FF44 (EAX pass, EDX team, EBX k, ECX slotUsed[17], stack playerUsed[22]; ret 4): re-assign
 // the players on the pitch to the active record's slots.
-int fillFromPitch(World& w, int pass, int t, int k, std::int32_t* slotUsed, std::int32_t* playerUsed) {
-    TeamState& T = w.teams[t];
-    if (static_cast<u32>(k) >= static_cast<u32>(T.playerCount)) return k;
-    for (int r = 0; r < kSlots; ++r) {
-        const std::int32_t* row = fillRow(r);
-        const int s = row[0];
-        if (slotUsed[s] != 0 || slotRec(w, t, w.formation.selRec[t], s)[0] == 0) continue;
-        const std::int32_t mask = pass >= 5 ? -1 : row[6 + pass];
-        const int idx = pickOnPitch(w, t, mask, playerUsed);
-        if (idx == 0xff) continue;
-        const int pid = T.players[idx];
-        PlayerState& p = w.players[pid];
-        setSlot(p, s);
-        if (s == 0) T.f1e4 = pid;
-        slotUsed[s] = 1;
-        playerUsed[idx] = 1;
-        set16(slotRec(w, t, T.formIdx(), s), 4, static_cast<std::uint16_t>(w.attrs[p.attr].squadIndex));
-        ++k;
-        if (static_cast<u32>(k) >= static_cast<u32>(T.playerCount)) return k;
+template <class Bind>
+void fillFromPitch(const World& w, int t, const std::uint8_t* slots, Bind bind) {
+    const int n = w.teams[t].playerCount;
+    std::int32_t slotUsed[kSlots] = {}, playerUsed[kSquadMax] = {};
+    int k = 0;
+    for (int pass = 0; pass <= 5 && k < n; ++pass) {
+        for (int r = 0; r < kSlots && k < n; ++r) {
+            const std::int32_t* row = fillRow(r);
+            const int s = row[0];
+            if (slotUsed[s] || !slots[s * 6]) continue;
+            const std::int32_t mask = pass >= 5 ? -1 : row[6 + pass];
+            const int idx = pickOnPitch(w, t, mask, playerUsed);
+            if (idx == 0xff) continue;
+            bind(s, w.teams[t].players[idx]);
+            slotUsed[s] = playerUsed[idx] = 1;
+            ++k;
+        }
     }
-    return k;
 }
 
 // 0x4CF0AC (EAX slot, EDX record descriptor, EBX record slot table): remove a slot from its line and
@@ -367,20 +367,20 @@ void dropTaker(World& w, int t, int squad) {
 } // namespace
 
 // 0x49ED4C (EAX team): substitutions still available = left - pending - queued.
-int Squad_subsLeft_49ED4C(const World& w, int t) {
-    const std::uint8_t* S = sheet(w, t);
-    return static_cast<int>(static_cast<u32>(get16(S, 0x24)) - get16(S, 0x22) - get16(S, 0x26));
-}
+int Squad_subsLeft_49ED4C(const World& w, int t) { return subsLeft(sheet(w, t)); }
 
 // 0x49FA9C (EAX team, EDX pitch index, EBX squad).
 void Squad_bindPlayer_49FA9C(World& w, int t, int k, int squad) { Player_bindSquadMember(w, t, k, squad); }
 
 // 0x49F03C (EAX team, EDX squad a, EBX squad b): request swapping a for b in the requested line-up.
 void Squad_substitute_49F03C(World& w, int t, int a, int b) {
+    Squad_substitute_49F03C(w, t, a, b, w.pl.lineup[t]);
+}
+
+// Team Management edits a private copy of the same sheet until the user confirms.
+bool Squad_substitute_49F03C(const World& w, int t, int a, int b, std::uint8_t (&S)[0x2c]) {
     int kind;
-    if (checkSwap(w, t, a, b, &kind) != 0) return;
-    if (kind == 5) return;
-    std::uint8_t* S = sheet(w, t);
+    if (checkSwap(w, t, S, a, b, &kind) != 0 || kind == 5) return false;
     int ai = 0xff, bi = 0xff;
     for (int i = 0; i < w.teams[t].playerCount; ++i) {
         if (S[0x16 + i] == a) ai = i;
@@ -388,12 +388,13 @@ void Squad_substitute_49F03C(World& w, int t, int a, int b) {
     }
     if (kind == 4) {
         std::swap(S[0x16 + ai], S[0x16 + bi]);
-        return;
+        return true;
     }
     if (ai == 0xff) S[0x16 + bi] = static_cast<std::uint8_t>(a);
     else S[0x16 + ai] = static_cast<std::uint8_t>(b);
     if (kind == 2) set16(S, 0x26, static_cast<std::uint16_t>(get16(S, 0x26) + 1));
     else if (kind == 3) set16(S, 0x26, static_cast<std::uint16_t>(get16(S, 0x26) - 1));
+    return true;
 }
 
 // 0x49F140 (EAX team): apply the requested line-up: on-pitch swaps rebind at once, bench entries
@@ -674,23 +675,33 @@ void Team_sendOff(World& w, int t, int idx) {
     if (pid == T.f1e4) T.f1e4 = -1;
 }
 
+void Team_previewRecord(const World& w, int t, std::uint8_t* record) {
+    Formation_deriveUsed(record);
+    fillFromPitch(w, t, record + 8, [&](int s, int pid) {
+        set16(record + 8 + s * 6, 4, static_cast<std::uint16_t>(w.attrs[w.players[pid].attr].squadIndex));
+    });
+}
+
 // 0x4A0134 (EAX team, EDX 1 = refill from the bench / 0 = re-assign the players on the pitch).
 void Team_humanAfterSendOff(World& w, int t, int fromBench) {
     TeamState& T = w.teams[t];
-    const int n = T.playerCount;
-    std::int32_t slotUsed[kSlots] = {};
-    std::int32_t used[kSquadMax];
-    int k = 0;
     if (fromBench == 1) {
+        const int n = T.playerCount;
+        std::int32_t slotUsed[kSlots] = {};
+        std::int32_t used[kSquadMax];
+        int k = 0;
         for (std::int32_t& u : used) u = 1;
         const std::uint8_t* S = sheet(w, t);
         for (int i = 0; i < n; ++i) used[S[i]] = 0;
         for (int pass = 0; pass <= 5; ++pass)
             if (static_cast<u32>(k) < static_cast<u32>(T.playerCount)) k = fillFromSquad(w, pass, t, k, slotUsed, used);
     } else {
-        for (int i = 0; i < kSquadMax; ++i) used[i] = i < n ? 0 : 1;
-        for (int pass = 0; pass <= 5; ++pass)
-            if (k < n) k = fillFromPitch(w, pass, t, k, slotUsed, used);
+        fillFromPitch(w, t, slotRec(w, t, w.formation.selRec[t], 0), [&](int s, int pid) {
+            PlayerState& p = w.players[pid];
+            setSlot(p, s);
+            if (s == 0) T.f1e4 = pid;
+            set16(slotRec(w, t, T.formIdx(), s), 4, static_cast<std::uint16_t>(w.attrs[p.attr].squadIndex));
+        });
     }
     Team_buildSupportLinks(w, t);
 }

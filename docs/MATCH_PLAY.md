@@ -125,18 +125,16 @@ hidden while the match plays.
   0x62BA78..0x62BA90, objectives wrapped by 0x42880C) → `SimRunner::startTrainingDrill` (0x46D420 + 0x46D570);
   PMTIE 0x42C650 (GOLD extra time, PENT next period 4, TIEG draw); PMSAVE 0x428F04 (slots 0..99, name edit,
   highlight header +4 name) from PMREPLAY.
-- Team management PMTEAM1 / PMKICKRS / PMPOSIT / PMFORM1 / PMSTRAT / PMSUBS run the TM controllers; their
-  `gotoScreen` targets go through the pm half of table 0x58654C (TMMENU → PMTEAM1 …).
+- Team Management opens the match squad. Pick two players to swap them, or edit the kick takers, formations,
+  positions and strategy. The forward arrow accepts changes for this match only; the back arrow lets you
+  discard them. Bench substitutions take place at the next eligible stoppage.
 - PMREPLAY (0x42A240) stays the app's `ReplayMenu`: speed buttons, play/stop, camera cycle, 1..9 cameras, BUT2 →
   PMSAVE, Esc / Back to the pause menu. Not reproduced: its gauge / camera-name widget updates (0x42A456), the
   orbit camera's mouse steering (0x42A6A0) and the gate 0x5B3758 on cameras 1, 3, 5.
 - Differences: the exe freezes the last 3D frame into the BACK object (0x426F04 / 0x41AC2C / 0x42B4E0); the port
   keeps drawing the paused match under the overlay, composited with a transparent backdrop (`composite(…,
   transparent)`) so the screens' translucent boxes (PMPAUSG DRK1 / DRK2 colour 0x80000000) darken the match by half.
-  The in-match TM screens edit the FE's team-management tables
-  only: the ~40 in-game branches of the TM module (flag 0x586548: managed team = the side's record 0x65EF58 +
-  side*0x134 via 0x48D562, live substitutions / tactics reload, pm*mes pop-ups 0x5865FC) need a sim API for human
-  substitutions and tactics reload that does not exist yet. Chat / commentary screens PMCHAT / PMCOMM1-3
+  Chat / commentary screens PMCHAT / PMCOMM1-3
   (0x42AEF0 / 0x42AF90) are not wired (chat lines go to the log).
   Unused layouts (no exe reference): PMODSKER, PMODSKFL, PMORPLYS, PMOSURE, PMTMMES, PMVIEW; the second pmmatch
   registration (stub 0x4299CF → 0x4299F4) is dead (lookup 0x485F80 takes the last one, 0x4279B0 is live).

@@ -149,6 +149,7 @@ void Formation_callPos(World& w, std::int32_t fn, int pid, Vec3& out, int zone, 
 void Formation_slotPosition(World& w, int pid, Vec3& out, int zone, int val); // 0x4CF678
 Fixed Formation_lineAdjust(const World& w, int pid);                          // 0x4CE7C8
 void Formation_flushSlotCache(World& w, int base);                            // 0x4CE0D0
+void Formation_deriveUsed(std::uint8_t* record); // used flags from a formation descriptor, without touching live caches
 void Formation_applyDescriptor(World& w, int team, const std::uint8_t desc[7]); // 0x4CEE60
 void Formation_adaptToPlayers(World& w, int team);                            // 0x4CEDAC
 
@@ -222,6 +223,7 @@ void Player_resetIdle_4BD308(World& w, int pid);    // 0x4BD308 default state wh
 int Squad_subsLeft_49ED4C(const World& w, int team);            // left - pending - queued
 void Squad_bindPlayer_49FA9C(World& w, int team, int k, int squad);
 void Squad_substitute_49F03C(World& w, int team, int squadA, int squadB); // request a <-> b
+bool Squad_substitute_49F03C(const World& w, int team, int squadA, int squadB, std::uint8_t (&lineup)[0x2c]);
 void Squad_applyLineup_49F140(World& w, int team);
 bool Squad_nextSub_49F630(World& w, int* team, int* idx);      // next pending substitution
 int Squad_firstPending_49FA48(const World& w, int team);
@@ -233,6 +235,7 @@ void Team_aiSubstitutions_453E58(World& w);                    // Sim_frame 0x45
 void Team_assignPositions_49EB10(World& w, int team);          // player +0x04 = slot of his tag
 void Team_allocateTakers_4A0AA0(World& w, int team);           // set-piece takers team+0x160
 void Team_fillFromSquad_4A0074(World& w, int team);            // slots from the squad, skipping sent-off members
+void Team_previewRecord(const World& w, int team, std::uint8_t* record); // assign pitch tags without rebinding players
 void Team_reapplyRecords_4A08FC(World& w, int team);           // tail of 0x49EBCC
 
 } // namespace f99::sim

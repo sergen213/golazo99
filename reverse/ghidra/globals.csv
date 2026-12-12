@@ -1,5 +1,23 @@
 address,name,confidence,evidence
 # FIFA99.EXE v1.1 rip. Addresses are virtual addresses; these are data labels, not functions.
+0048dea8,teamLoadingCoverObjects,confirmed,Three four-character IDs WPIC WAIT WREC copied by TeamMenu_setLoadingCover at 0x48EC0C
+0057d890,leavingTeamManagement,strong,Pause_handleTeamManagement sets on IC03 at 0x42B670 and consumes on purge at 0x42B6C3
+00586540,managedTeamSelector,strong,Team widget created by 0x51EFB0 in TeamMenu_initTeamSelector and reused across pages
+00586548,teamMenuInMatch,confirmed,0x48E00D stores the screen context from 0x45C224; selects live lineup and in-match screen routes
+0058654c,teamMenuScreenTable,confirmed,Two groups of seven screen pointers indexed by teamMenuInMatch in TeamMenu_leaveEditor
+00586568,matchTeamMenuScreens,confirmed,Second group of teamMenuScreenTable with pmteam1 pmform1 pmposit pmstrat pmkickrs and pmsubs
+00592fb0,tacticsEditor,confirmed,Working state pointer used by TacticsEditor_load; +0x364 distinguishes match edits and +0x368 holds player count
+0065a2dc,matchTeamTactics,confirmed,First team's live tactics block at team +0x0C; 0x4A08FC uses team stride 0x3C8
+0065f044,matchSquadSize,confirmed,Player count at stride 0x134 used by Team_copyRequestedTactics and Squad_checkSwap
+0066c6e8,editorFormationLines,strong,Three sets of eight line values passed to 0x52507C by TeamMenu_loadSelectedTeam
+0066c748,teamMenuLastTab,strong,Last formation positioning or strategy page selected by the IGMS branch at 0x48E6C3
+0066c760,editorSelectedPreset,confirmed,IGMT selection written at 0x48FC8D and read at 0x48E422 to load the working formation
+0066e564,currentLineup,confirmed,Eleven on-pitch squad indices per side at stride 0x2C compared to requestedLineup in 0x4A079C
+0066e56f,confirmedLineup,confirmed,Eleven accepted indices copied back to requestedLineup by 0x49F414
+0066e57a,requestedLineup,confirmed,Editable squad indices consumed by 0x49F140 and translated into slot tags by 0x4A079C
+0066e586,pendingSubstitutions,confirmed,Confirmed replacements awaiting a stoppage; incremented by 0x49F140 and drained by 0x49F684
+0066e588,substitutionsRemaining,confirmed,Match quota before subtracting pending and draft substitutions in 0x49ED4C
+0066e58a,draftSubstitutions,confirmed,Unconfirmed substitution count adjusted by 0x49F03C and cleared by 0x49F414
 00459aec,netGameCommandTable,confirmed,NetGame_dispatch 0x459B84 indexes by EAX through 0x25
 00460dfc,padFrameCommandTable,confirmed,PadFrame_dispatch 0x460E44 indexes by EAX through 0x11
 0057c5fc,gameTicksPerSecond,confirmed,Initial value 30 added at 100 Hz in MatchLoop_tickTimerCallback and used as divisor by MatchLoop_runPendingTicks

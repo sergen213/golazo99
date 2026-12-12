@@ -3,7 +3,9 @@
 // the training chain pmscene -> pmnumber -> pmobjec2 (0x428AE8 / 0x42A96C / 0x428464) and pmtie (0x42C650).
 #include "check.hpp"
 #include "f99/gameplay/match_setup.hpp"
+#include "f99/sim/sim.hpp"
 #include "f99/ui/frontend.hpp"
+#include "f99/ui/hires.hpp"
 #include "f99/ui/pause.hpp"
 #include "f99/formats/png.hpp"
 
@@ -16,7 +18,8 @@ using namespace f99;
 namespace {
 
 struct Host : ui::MatchHost {
-    sim::World w;
+    explicit Host(sim::World& world) : w(world) {}
+    sim::World& w;
     int closed = 0, code = 0, cam = 0, gold = 0, drills = 0;
     ui::TrainingBlock drill;
     sim::World& world() override { return w; }
@@ -92,8 +95,17 @@ int main() {
     }
     ui::Resources res(root, ui::Language::English);
     ui::FrontEnd fe(res, game, nullptr, true);
-    Host h;
+    game.mode = gameplay::GameMode::Friendly;
+    gameplay::startOneOffMatch(game);
+    auto setup = gameplay::makeMatchSetup(game);
+    sim::MatchData data;
+    for (int side = 0; side < 2; ++side) data.sheets[side] = std::move(setup.sheets[side]);
+    CHECK(sim::loadFormationTables(data, root));
+    CHECK(sim::loadMatchAnimData(data, root));
+    sim::SimRunner run(data, setup.options, 7);
+    Host h(run.world());
     fe.match = &h;
+    game.selection.controllers.reset();
 
     // Pause during a friendly: pmpausg with the score, camera select, resume, quit confirm.
     h.w.match.score[0] = 2, h.w.match.score[1] = 1;
@@ -111,18 +123,124 @@ int main() {
     CHECK(h.cam == 2);
     click(fe, "BUT1");
     CHECK(fe.currentName() == "PMPAUSG");
+    auto ready = [&](const char* screen) {
+        CHECK(fe.currentName() == screen);
+        for (auto layer : {"WREC", "WPIC", "WAIT"}) CHECK(!fe.screen().visible(fe.screen().find(layer)));
+        CHECK(fe.screen().list("TEAM").items.at(0).at(0) == game.data.teamName(0));
+        shot(fe, screen);
+    };
+    const auto saved = game.teamManagement.tmmng;
     click(fe, "TMAN");
-    CHECK(fe.currentName() == "PMTEAM1");
-    click(fe, "KICK"); // TMMENU's goto TMKICKRS maps to pmkickrs in game (table 0x58654C)
-    CHECK(fe.currentName() == "PMKICKRS");
+    ready("PMTEAM1");
+    CHECK(fe.screen().field("FELD").players.size() == 11);
+    CHECK(!fe.screen().interactive(fe.screen().find("BTL4")));
+    click(fe, "KICK");
+    ready("PMKICKRS");
+    CHECK(fe.screen().list("LST1").size() == 11 && fe.screen().list("BRS2").size() == 5);
     click(fe, "IC03");
-    CHECK(fe.currentName() == "PMTEAM1");
+    ready("PMTEAM1");
+    click(fe, "IGMS");
+    ready("PMFORM1");
+    const int def = fe.screen().list("TXT6").selected;
+    click(fe, "BTN2");
+    const int changed = fe.screen().list("TXT6").selected;
+    CHECK(changed == (def < 5 ? def + 1 : 1));
+    click(fe, "BTR1");
+    ready("PMPOSIT");
+    CHECK(fe.screen().list("LST1").size() == 10);
+    click(fe, "BTR1");
+    ready("PMSTRAT");
+    click(fe, "IC03");
+    ready("PMTEAM1");
+    const auto* formation = h.w.teams[0].rec(h.w.teams[0].formIdx());
+    CHECK(formation[2] + formation[3] == changed);
+
+    // Pick an outfield player and the first substitute with the pointer. Cancel, then confirm.
+    const int left = sim::Squad_subsLeft_49ED4C(h.w, 0);
+    CHECK(left > 0);
+    for (bool cancel : {true, false}) {
+        click(fe, "STRT");
+        ready("PMSUBS");
+        auto& list = fe.screen().list("LST1");
+        CHECK(list.size() == int(data.sheets[0].squad.size()) && list.size() > 11);
+        const auto incoming = list.items[11][1];
+        const auto b = fe.screen().bounds(fe.screen().find("LST1"));
+        for (int row : {1, 11}) {
+            const int x = b.x + 60, y = b.y + row * 19 + 9;
+            fe.pointerMove(x, y);
+            fe.pointerDown(x, y);
+            fe.tick(20);
+            fe.pointerUp(x, y);
+            fe.tick(20);
+        }
+        CHECK(list.items[1][1] == incoming);
+        if (cancel) {
+            click(fe, "IC02");
+            CHECK(fe.currentName() == "PMSUBMES");
+            click(fe, "BTN1");
+        } else click(fe, "IC03");
+        ready("PMTEAM1");
+        CHECK(sim::Squad_subsLeft_49ED4C(h.w, 0) == left - !cancel);
+        CHECK(sim::Squad_pendingCount_66E586(h.w, 0) == !cancel);
+    }
+    const auto pending = sim::Squad_firstPending_49FA48(h.w, 0);
+    CHECK(pending >= 0 && pending < 11);
+    const auto replacement = h.w.pl.lineup[0][0xb + pending];
+    CHECK(replacement != h.w.pl.lineup[0][pending]);
     click(fe, "IC03");
     CHECK(fe.currentName() == "PMPAUSG");
+
+    // With both sides assigned, changing the away kick taker must not modify the home team.
+    auto& controllers = game.selection.controllers;
+    controllers.place(0, 0, 1, 0);
+    controllers.place(0, 1, 1, 1);
+    const auto homeTaker = h.w.teams[0].blk[0x154], awayTaker = h.w.teams[1].blk[0x154];
+    click(fe, "TMAN");
+    click(fe, "BTL4");
+    click(fe, "KICK");
+    CHECK(fe.screen().list("TEAM").items.at(0).at(0) == game.data.teamName(1));
+    auto select = [&](const char* name, int row) {
+        fe.screen().list(name).selected = row;
+        fe.send({.id = ui::SM_PROCESS_SELECTION, .senderName = name});
+    };
+    select("BARS", 0);
+    const auto& rows = fe.screen().list("LST1").items;
+    const int choice = rows[1][1] == fe.screen().list("BARS").items[0][0] ? 2 : 1;
+    select("LST1", choice);
+    CHECK(fe.screen().list("BARS").items[0][0] == rows[choice][1]);
+    click(fe, "IC03");
+    CHECK(h.w.teams[1].blk[0x154] != awayTaker && h.w.teams[0].blk[0x154] == homeTaker);
+    CHECK(game.teamManagement.tmmng == saved);
+    click(fe, "IC03");
+    CHECK(fe.currentName() == "PMPAUSG");
+    controllers.reset();
     for (const char* scr : {"MATC", "CTRL", "OPTN"}) { // statistics / controllers / options and back
         click(fe, scr);
         CHECK(fe.currentName() != "PMPAUSG");
         const std::string at = fe.currentName();
+        if (std::string_view(scr) == "OPTN") {
+            CHECK(at == "PMOPTION");
+            shot(fe, "pause_options");
+            // The selected football tab must leave its corners clear, including with the bundled 4x art installed.
+            const int tab = fe.screen().find("MACH");
+            CHECK(tab >= 0);
+            bool drawn = false;
+            for (auto& c : fe.draw()) {
+                auto* image = std::get_if<ui::DrawImage>(&c.cmd);
+                if (!image || c.object != tab) continue;
+                drawn = true;
+                for (const auto& state : image->file->entries)
+                    CHECK(state.bitmap && state.bitmap->rgba[3] == 0 && state.bitmap->rgba.back() == 0);
+                const int w = image->dst.w, h = image->dst.h;
+                image->dst = {0, 0, w, h};
+                ui::HiResCompositor hires;
+                const auto* px = hires.compose({c}, 4, true, w, h);
+                CHECK(px && (*px)[3] == 0 && px->back() == 0);
+                const auto center = std::size_t(2 * h) * std::size_t(4 * w) + std::size_t(2 * w);
+                CHECK((*px)[center * 4 + 3] == 255);
+            }
+            CHECK(drawn);
+        }
         click(fe, at == "PMMATCH" ? "BUT1" : "IC03");
         if (fe.currentName() != "PMPAUSG") std::fprintf(stderr, "%s -> %s\n", at.c_str(), fe.currentName().c_str());
         CHECK(fe.currentName() == "PMPAUSG");
@@ -154,6 +272,9 @@ int main() {
     table.reset();
     click(fe, "RESM");
     CHECK(h.closed == 1);
+    CHECK(run.tick());
+    sim::Team_removeInjured_49F684(h.w, 0); // the restart sequence takes the confirmed substitute
+    CHECK(h.w.pl.lineup[0][pending] == replacement);
     open(fe, h, 1);
     click(fe, "QUIT");
     CHECK(fe.currentName() == "PMOVER2");

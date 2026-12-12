@@ -71,9 +71,11 @@ level (`w·h·bpp/8`); attachments after it are uncompressed.
 | 0x2E | 4 bytes: two varying bytes, a zero byte, alpha | 8 (4 on indexed bitmaps: `PRAC___F.FSH` crowd, `MANC___F.FSH` `ftun`) | **hypothesis**: per-texel weights for runtime team-colour tinting; exported naively as B,G,R,A |
 | 0x2D / 0x29 | 16-bit palettes | not present | — |
 
-FE menu palettes (PM*.BIG, 0x24) declare **255** entries in a 768-byte record and their bitmaps use
-index 255 for the area around titles/buttons. The parser reads the stored 256th entry and makes it
-fully transparent — hypothesis (colour key), consistent with the rendered menus.
+Most pause-menu palettes (PM*.BIG, 0x24) declare **255** entries in a 768-byte record and use
+index 255 for the transparent area around titles/buttons. The parser also treats index 255 as
+transparent for 8-bit `BTN*` shapes with a full 256-entry RGB palette: `PMOPTION.BIG`'s `Matchfr.fsh`
+uses it outside the curved tab in all three button states. Other full RGB palettes can use index 255
+as a visible colour.
 
 ### Text attachments
 

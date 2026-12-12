@@ -645,12 +645,19 @@ bool teamScreen(FrontEnd& fe, const ScreenMsg& m, const char* feScreen) {
     static std::map<std::string, ScreenHandler> cache;
     auto& h = cache[feScreen];
     if (!h) h = feHandler(feScreen);
-    if (std::string_view(feScreen) == "TMMENU" && m.id == SM_GOTO_SCREEN && (m.from("IC03") || m.from("IC02"))) {
-        if (host(fe).direct) host(fe).closeMenu();
-        else back(fe);
+    const bool menu = std::string_view(feScreen) == "TMMENU";
+    const bool escape = m.id == SM_HOTKEY && m.param1 == 1;
+    if (menu && (escape || m.id == SM_FORWARD || m.id == SM_BACKWARD ||
+                 (m.id == SM_GOTO_SCREEN && (m.from("IC03") || m.from("IC02"))))) {
+        back(fe);
         return true;
     }
-    return h(fe, m);
+    if (escape) return h(fe, {.id = SM_BACKWARD});
+    const bool handled = h(fe, m);
+    // 0x48EC00, table 0x48DEA8: remove the loading cover once the team widgets are ready.
+    if (m.id == SM_INIT)
+        for (const char* layer : {"WPIC", "WAIT", "WREC"}) fe.screen().show(layer, false);
+    return handled;
 }
 
 } // namespace

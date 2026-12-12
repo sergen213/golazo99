@@ -2,6 +2,16 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.12.4 — 2026-12-12
+
+### Fixed
+
+- **Team Management** no longer stays on “Loading” when opened from the pause menu.
+  Substitutions, kick takers, formations, positioning and strategy now use the current match
+  squad without overwriting your saved team settings. Bench substitutions take effect at
+  the next eligible stoppage.
+- **Options** no longer shows a black rectangle around the Match tab during play.
+
 ## 0.12.3 — 2026-12-12
 
 ### Added

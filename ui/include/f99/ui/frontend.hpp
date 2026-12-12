@@ -223,6 +223,7 @@ public:
     // The frame SM_CONTROLLER_SELECT reads (0x460E44(5)): one net::Record per machine; ownMachine() = 0x459B84(9).
     [[nodiscard]] const net::Frame& inputFrame() const { return frame_; }
     [[nodiscard]] int ownMachine() const { return ownMachine_; }
+    [[nodiscard]] int inputOwner() const { return inputOwner_; } // 0x460E44(4): machine controlling the shared menu
     // Local devices (registry 0x66B8FC; key = index): 0 the keyboard (type 1), fed by this front end's own key input;
     // the app passes the gamepads' pad words (keys 2.., type 6; null when disconnected) every frame.
     void setGamepadPads(const std::vector<std::optional<std::uint32_t>>& pads);

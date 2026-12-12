@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.12.4" date="2026-12-12">
+      <description><p>Team Management now opens from the pause menu and applies substitutions and tactics to the current match. The Match tab in Options no longer has a black rectangle around it.</p></description>
+    </release>
     <release version="0.12.3" date="2026-12-12">
       <description><p>Enhanced mode adds restored photos and controls across the menus, including team selection and Options, plus stadium advertising boards and match HUD graphics. Original mode is unchanged.</p></description>
     </release>

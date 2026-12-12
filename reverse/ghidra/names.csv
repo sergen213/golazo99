@@ -2,6 +2,64 @@ address,name,confidence,evidence
 # FIFA99.EXE v1.1 (rip, MD5 e1fb7b98c937293a22bc7e8966625616) function names applied by reverse/ghidra/ApplyNames.java.
 # confidence: confirmed = several independent evidence sources; strong = one solid source; unverified = plausible only.
 # Original EA library names recovered from assertion strings are kept verbatim (lower case, e.g. inittimer).
+# In-match team management: Zword instruction/decompiler traces checked against the Ghidra references and BEART layouts.
+00426588,Pause_handleMatchMenu,confirmed,Registered six times by 0x426510; TMAN branch loads pmteam1 at +0x21C and queues it at +0x223
+0042bbe4,Pause_registerTeamAndOptionsScreens,confirmed,Pairs the six PM team layouts with handlers followed by pmcntrl pmoption and six message layouts
+0042b5f0,Pause_handleTeamManagement,confirmed,pmteam1 registration 0x42BBE5; wraps TeamMenu_handleMain and marks IC03 exit for cleanup on purge
+0042b720,Pause_handleKickTakers,confirmed,pmkickrs registration 0x42BBF4; delegates to TeamMenu_handleKickTakers
+0042b788,Pause_handlePositioning,confirmed,pmposit registration 0x42BC03; delegates to TeamMenu_handlePositioning
+0042b7f0,Pause_handleFormation,confirmed,pmform1 registration 0x42BC12; delegates to TeamMenu_handleFormation
+0042b858,Pause_handleStrategy,confirmed,pmstrat registration 0x42BC21; delegates to TeamMenu_handleStrategy
+0042b8c0,Pause_handleSubstitutions,confirmed,pmsubs registration 0x42BC30; delegates to TeamMenu_handleLineup
+0042ba7c,Pause_handleOptions,confirmed,pmoption registration 0x42BC4E; wraps 0x491F28 and applies match settings through 0x43AE68 and 0x45564C
+0042bbb8,Pause_handleSettingsDialog,confirmed,Registered for pmformes through pmopmess at 0x42BC5D..0x42BCB2; forwards to message handler 0x487D44
+0042b300,Pause_prepareTeamFlags,strong,Reads both match teams and patches the three palette entries of the club flag or copies national colours
+0042b56c,Pause_prepareMatchBackdrop,strong,Looks up BACK before 0x41AB18 and 0x426F04 in the six pause team controllers
+0042b4e0,Pause_finishScreenPalette,strong,Installs a 256-entry palette and refreshes the background after the shared controller initializes
+0046590c,Input_collectControllerSide,strong,Callback of 0x466410 reads side byte +9 and returns side 2 on disagreement
+00466410,Input_machineSide,confirmed,Scans 0x68-byte machine tables at 0x6648CC using 0x46590C; result selects available match teams in 0x48DEB4
+00478ff8,Player_fatiguePercent,confirmed,Returns 100 times attribute +0x3E divided by +0x3D; 0x4912C6 divides capped percentage into five FR icons
+0048deb4,TeamMenu_initTeamSelector,confirmed,Builds TEAM widget; in match maps controller side to modes 4..6 and dismisses the loading cover
+0048e3f4,TeamMenu_loadSelectedTeam,strong,Passes team and selected preset to 0x52507C then updates the formation widget
+0048e4b4,TeamMenu_handleMain,confirmed,Called by PMTEAM1; routes KICK IGMS STRT and TRAN from TMMENU via the screen table
+0048eac8,TeamMenu_updateEditButtons,confirmed,Compares 0x526120 against seven players then sends disable or enable to IGMS STRT and KICK
+0048ec00,TeamMenu_setLoadingCover,confirmed,Iterates WPIC WAIT WREC at 0x48DEA8; EDX zero sends OM_HIDE 0x36 after initialization of all six team screens
+0048f054,TeamMenu_handleKickTakers,confirmed,PMKICKRS delegates here; uses 0x48EDA4 to populate BARS and BRS2
+0048f8c4,TeamMenu_handlePositioning,confirmed,PMPOSIT delegates here; position edits use 0x525EC0 and 0x5255EC
+004900ec,TeamMenu_leaveEditor,confirmed,Five editor controllers check discard or apply before returning through the match-specific screen table
+0049012c,TeamMenu_handleFormation,confirmed,PMFORM1 delegates here; formation counts and line options handled by 0x48FF3C
+00490618,TeamMenu_confirmDiscard,strong,Checks 0x5256A8 before opening the cancel changes prompt via 0x487710
+0049066c,TeamMenu_confirmApply,strong,Checks dirty state and bypasses the tmmng.db capacity check in match mode
+00490980,TeamMenu_handleStrategy,confirmed,PMSTRAT delegates here; updates mentality using 0x4908C8
+00490d0c,TeamMenu_handleLineup,confirmed,PMSUBS delegates here; confirm calls 0x49F140 and cancel calls 0x49F414 instead of saving a club record
+00491154,TeamMenu_formatLineupRow,confirmed,Builds player name position and status with 0x570C2C; in-game adds FA row using 0x478FF8
+00491994,TeamMenu_findSquadIndex,strong,Searches player IDs in teamPlayerTables at stride 0x134 for the fatigue lookup
+00491ecc,TeamMenu_swapSelectedPlayers,confirmed,Uses 0x525FD8 for pre-match edits and the match swap validation at 0x49ED84 in play
+0049ed4c,Squad_substitutionsAvailable,confirmed,Remaining quota minus confirmed pending and draft changes on the 0x2C-byte lineup sheet
+0049ed84,Squad_checkSwap,confirmed,Classifies the two squad indices against current confirmed and requested lineups before 0x49F03C
+0049f03c,Squad_requestSwap,confirmed,Validates via 0x49ED84 and exchanges requested lineup slots or updates the draft substitution count
+0049f140,Squad_confirmLineup,confirmed,Rebinds on-field swaps and queues bench replacements in the confirmed lineup on PMSUBS acceptance
+0049f414,Squad_discardLineup,confirmed,Restores 11 confirmed indices to requested lineup and clears draft count on PMSUBS cancellation
+0049f684,Squad_applyPendingSubstitution,confirmed,At a restart replaces the first changed squad index and updates the three formation records and remaining quota
+004a0134,Team_reassignFormationSlots,strong,0x4A08FC calls with EDX zero to fill formation slots from players on the pitch rather than the bench
+004a0730,Team_activateFormation,confirmed,Sets the active preset then updates mentality descriptor and on-pitch positions
+004a079c,Team_copyRequestedTactics,confirmed,0x52507C match path copies live tactics and maps slot tags from current to requested squad indices
+004a08fc,Team_applyMatchTactics,confirmed,0x525668 match path updates three formation records and nine kick takers and restores the active preset via 0x4A0730
+004a0aa0,Team_allocateKickTakers,strong,Called after 0x4A08FC validates nine taker slots; chooses replacements from on-pitch ratings and slot order
+0051f564,TeamSelector_fillTeams,confirmed,In-game modes 4 5 and 6 populate home away or both sides instead of league teams
+0052507c,TacticsEditor_load,confirmed,Reads 0x4A079C in a match or 0x52168C before kick-off then extracts three line sets and mentalities
+00525374,TacticsEditor_selectPreset,strong,Writes the working preset index and tactics byte +4
+00525408,TacticsEditor_writeFormationEdits,strong,Converts editor line sets mentality and position offsets into the working tactics records
+005255ec,TacticsEditor_refreshPreview,confirmed,0x525408 then match apply and reload via 0x4A08FC and 0x4A079C or pre-match validation via 0x5230D0
+00525668,TacticsEditor_applyChanges,confirmed,0x525408 then 0x4A08FC for live edits or 0x523460 for saved team records
+005256a8,TacticsEditor_hasChanges,strong,Compares edited tactics against the snapshot ignoring the preset selector; called by both exit checks
+0052576c,TacticsEditor_revertChanges,strong,Cancel path restores saved match tactics through 0x4A08FC and reloads via 0x52507C
+00525a80,TacticsEditor_balanceFormationLines,strong,Adjusts neighbouring line counts to preserve the player total using 0x524FB0
+00525ec0,TacticsEditor_setPositionOffset,strong,Updates the selected formation slot offset after dragging a field marker
+00525fa8,TacticsEditor_setMentality,strong,Updates the working mentality of the selected preset from the strategy page
+00525fd8,TacticsEditor_swapPlayers,strong,Swaps formation and substitute IDs then revalidates pre-match tactics through 0x5230D0
+00526094,TacticsEditor_setKickTaker,strong,Assigns a taker and rejects duplicate players in penalty order entries 4..8
+00526120,TacticsEditor_playerCount,confirmed,Reads editor +0x368 populated by 0x52507C and tested by 0x48EAC8
 0042b928,Pause_handleControls,confirmed,PMCNTRL exit loads Input_assignController at 0x42BA66 and calls Input_rebuildControllerMap at 0x42BA6B
 004522b0,Team_nearestPlayer,strong,selects eligible team player for controller assignment with an excluded slot
 004554c0,Input_assignController,confirmed,binds controller and player or unbinds side 2; updates team human count

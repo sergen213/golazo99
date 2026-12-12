@@ -491,15 +491,9 @@ void Formation_drainQueue(World& w) {
     Formation_flushSlotCache(w, 1);
 }
 
-// 0x4CEE60 (EAX = team, EDX = descriptor): installs a descriptor into the bound record, derives the
-// used flags of the 17 slot records, the player total (team+0x0F) and the wide-formation offsets.
-void Formation_applyDescriptor(World& w, int team, const std::uint8_t src[7]) {
-    TeamState& t = w.teams[team];
-    std::uint8_t* d = t.rec(w.formation.selRec[team]) + 1;
-    std::uint8_t tmp[7];
-    std::memcpy(tmp, src, 7); // src may alias d
-    std::memcpy(d, tmp, 7);
-    std::uint8_t* s = d + 7; // slot records (rec + 8)
+void Formation_deriveUsed(std::uint8_t* record) {
+    const std::uint8_t* d = record + 1;
+    std::uint8_t* s = record + 8;
     s[0] = d[0] > 0;
     s[6] = d[1] > 0;
     for (int i = 0; i < 3; ++i) {
@@ -511,6 +505,16 @@ void Formation_applyDescriptor(World& w, int team, const std::uint8_t src[7]) {
         l[18] = n >= 2;
         l[24] = n >= 4;
     }
+}
+
+// 0x4CEE60 (EAX = team, EDX = descriptor): installs a descriptor into the bound record, derives the
+// used flags of the 17 slot records, the player total (team+0x0F) and the wide-formation offsets.
+void Formation_applyDescriptor(World& w, int team, const std::uint8_t src[7]) {
+    TeamState& t = w.teams[team];
+    std::uint8_t* record = t.rec(w.formation.selRec[team]);
+    std::uint8_t* d = record + 1;
+    std::memmove(d, src, 7); // src may alias d
+    Formation_deriveUsed(record);
     t.blk[0x0f - 0x0c] = static_cast<std::uint8_t>(d[0] + d[1] + d[2] + d[3] + d[4]);
     std::int32_t(*off)[2] = w.formation.slotOff[team];
     std::memset(off, 0, sizeof(w.formation.slotOff[team]));

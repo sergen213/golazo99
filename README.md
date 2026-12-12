@@ -12,7 +12,7 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   later** ([LICENSE](LICENSE)). This does not cover EA's game files or the restored menu and
   match artwork included in the packages. See [docs/LEGAL.md](docs/LEGAL.md).
 
-## Features (0.12.3)
+## Features (0.12.4)
 
 * **Built-in HD artwork**: select **Enhanced** for restored menu photos and controls, including
   team selection, Options and the pause menu, plus stadium advertising boards and the match HUD.
@@ -62,7 +62,7 @@ What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Install and play
 
-Download [Golazo99 0.12.3](https://github.com/sergen213/golazo99/releases/tag/v0.12.3)
+Download [Golazo99 0.12.4](https://github.com/sergen213/golazo99/releases/tag/v0.12.4)
 for Linux (AppImage or portable `.tar.gz`) or Windows (`setup.exe` or portable `.zip`).
 Check your download against `SHA256SUMS` from the same release before running it.
 

@@ -8,6 +8,7 @@
 #include "f99/gameplay/team_select.hpp"
 #include "f99/gameplay/tm_editor.hpp"
 #include "f99/ui/frontend.hpp"
+#include "f99/ui/pause.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -69,12 +70,15 @@ void quit(FrontEnd& fe) { g_dialog = 100, fe.messageBox(fe.game().data.string(0x
 // the line sets, 0x66C748 last IGM tab (0 tmforma, 1 tmpositn, 2 tmstratg; screen table 0x58654C).
 gameplay::TmEditor g_tm;
 bool g_tmLoaded = false;
-int g_preset = 0, g_tab = 0;
+int g_preset = 0, g_tab = 0, g_matchSide = 0;
 std::array<gameplay::TmLines, 3> g_lines{};
 constexpr const char* kTabs[3] = {"TMFORMA", "TMPOSITN", "TMSTRATG"};
 
 void loadTm(FrontEnd& fe) { // 0x48E3F4: 0x52507C(team, preset, 0x66C6E8, 0x66C750)
-    g_tm.load(fe.game(), g_tmTeam, g_preset);
+    if (fe.inGame()) {
+        g_tm.loadMatch(fe.match->world(), g_matchSide);
+        g_preset = g_tm.formation();
+    } else g_tm.load(fe.game(), g_tmTeam, g_preset);
     g_lines = g_tm.lines();
     g_tmLoaded = true;
 }
@@ -100,6 +104,41 @@ int saveUserTablesResult(FrontEnd& fe, unsigned mask) {
     return 0x1F9;
 }
 
+// 0x466410 / 0x51F564: the pause owner's controllers select home, away or both, never the league browser.
+void matchTeam(FrontEnd& fe, bool menu) {
+    auto& s = fe.screen();
+    auto& list = s.list("TEAM");
+    const auto teams = fe.match->teams();
+    if (menu) {
+        bool controls[2]{};
+        for (const auto& c : fe.game().selection.controllers.entries.at(fe.inputOwner()))
+            if (c.side < 2) controls[c.side] = true;
+        if (!controls[0] && !controls[1]) {
+            controls[0] = fe.match->humans(0) > 0;
+            controls[1] = fe.match->humans(1) > 0;
+        }
+        const bool both = controls[0] == controls[1];
+        if (list.size() == 0) {
+            if (fe.previousName() == "PMPAUSG" || fe.previousName() == "PMPAUST") g_matchSide = g_tab = 0;
+            if (!both) g_matchSide = controls[1] ? 1 : 0;
+            for (int side = 0; side < 2; ++side)
+                if (both || controls[side]) list.add({fe.game().data.teamName(teams[side])});
+            for (auto arrow : {"BTL3", "BTL4"}) s.show(arrow, both);
+            list.selected = both ? g_matchSide : 0;
+        }
+        if (both) g_matchSide = list.selected;
+        list.top = list.selected;
+        loadTm(fe);
+        for (auto button : {"IGMS", "STRT", "KICK"}) s.enable(button, g_tm.players() >= 7); // 0x48EAC8
+        paintField(fe);
+    } else list.add({fe.game().data.teamName(teams[g_matchSide])});
+    s.show("LEAG", false);
+    const auto sw = gameplay::teamSwatch(fe.game().data, teams[g_matchSide]);
+    s.setShapeName("FLG1", sw.club ? "0000" : std::format("{:04d}", sw.teamId));
+    if (sw.club)
+        for (int i = 0; i < 3; ++i) s.setPaletteEntry("FLG1", i, sw.palette[i]);
+}
+
 // ---- TMMENU 0x48E4B4 --------------------------------------------------------------------------------------
 bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
     Game& g = fe.game();
@@ -111,6 +150,10 @@ bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
     };
     switch (m.id) {
     case SM_INIT:
+        if (fe.inGame()) {
+            matchTeam(fe, true);
+            return false;
+        }
         if (!isTm(fe.previousName()) && !fe.previousName().empty() && fe.previousName() != "MESSAGE") g_tmExit = fe.previousName();
         g_tmLoaded = false; // SM_INIT runs 0x48E3F4: the module reloads the managed team
         if (g.competition.active() && !g.competition.humanTeams().empty() && !isTm(fe.previousName()))
@@ -118,7 +161,8 @@ bool tmMenu(FrontEnd& fe, const ScreenMsg& m) {
         team();
         return false;
     case SM_PROCESS_SELECTION:
-        team();
+        if (!fe.inGame()) team();
+        else if (m.from("BTL3") || m.from("BTL4")) matchTeam(fe, true);
         if (m.from("TRAN")) fe.gotoScreen("TMTRANFR");
         else if (m.from("KICK")) fe.gotoScreen("TMKICKRS");
         else if (m.from("IGMS")) fe.gotoScreen(kTabs[g_tab]);
@@ -316,14 +360,31 @@ struct TmPlayer {
     std::uint16_t id = 0;
     int status = 0, slot = -1;
     std::uint32_t flags = 0;
+    bool booked = false;
+    int fatigue = 0;
 };
-std::vector<TmPlayer> tmPlayers(const Game& g) {
+std::vector<TmPlayer> tmPlayers(FrontEnd& fe) {
+    const auto& g = fe.game();
     const auto& b = g_tm.block();
     auto rd16 = [&](std::size_t o) { return std::uint16_t(b[o] | b[o + 1] << 8); };
     std::vector<TmPlayer> out;
     const std::size_t rec = 0xA + std::size_t(g_preset) * 0x6E + 8;
     for (int s = 0; s < 17; ++s)
         if (b[rec + std::size_t(s) * 6]) out.push_back({rd16(rec + std::size_t(s) * 6 + 4), 0, s});
+    if (fe.inGame()) {
+        const auto& w = fe.match->world();
+        const auto& squad = w.data->sheets[g_matchSide].squad;
+        for (std::size_t i = 0; i < squad.size() && i < sim::kSquadMax; ++i) {
+            auto it = std::ranges::find(out, squad[i].id, &TmPlayer::id);
+            auto& p = it == out.end() ? out.emplace_back(TmPlayer{squad[i].id, 1}) : *it;
+            const auto& attr = w.attrs[g_matchSide * sim::kSquadMax + i];
+            const auto status = attr.at(0x40);
+            p.flags = (status & 0x20 ? 1u : 0u) | (status & 1 ? 2u : 0u) | (status & 0x10 ? 4u : 0u);
+            p.booked = status & 2;
+            p.fatigue = std::min(4, 5 * attr.at(0x3e) / std::max(1, int(attr.at(0x3d)))); // 0x478FF8 / 0x4912C6
+        }
+        return out;
+    }
     auto taken = [&](std::uint16_t id) {
         if (std::ranges::any_of(out, [&](const TmPlayer& p) { return p.id == id; })) return true;
         for (std::size_t o = 0x166; o < 0x178; o += 2)
@@ -389,7 +450,7 @@ void paintField(FrontEnd& fe, int arrow) { // OMFIELD_UPDATE 0xBB
     if (s.find("FELD") < 0) return;
     auto& fm = s.field("FELD");
     fm.players.clear();
-    for (const auto& p : tmPlayers(fe.game())) {
+    for (const auto& p : tmPlayers(fe)) {
         if (p.status != 0) break;
         auto [x, y] = slotPixel(fe, p.slot, true);
         auto pi = fe.game().data.playerIndex(p.id);
@@ -453,13 +514,33 @@ void formaRead(FrontEnd& fe) { // 0x48FF3C(EDX 1) -> 0x525A80
 }
 
 bool g_pitch = false; // 0x586630
-void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 header (0x49142C) and LST3 grid (0x4914B4)
+int g_iconTop = -1;
+
+// PMSUBS places its card and fatigue pictures in LST1's three %o columns, moving with the list.
+void matchRowIcons(Screen& s) {
+    auto& l = s.list("LST1");
+    if (l.top == g_iconTop) return;
+    g_iconTop = l.top;
+    const auto& list = s.object("LST1");
+    const int lines = list.intProp("NUMLINES", 1), height = list.intProp("ITEMHEIGHT", 1);
+    for (int i = 0; i < l.size(); ++i) {
+        for (int col : {4, 5, 6}) {
+            const auto& icon = l.items[i][col];
+            if (icon == "NULL") continue;
+            const int row = i - l.top;
+            s.show(icon, row >= 0 && row < lines);
+            s.object(icon).y = list.y + row * height - (col == 6 ? 3 : 2);
+        }
+    }
+}
+
+void fillPlayers(FrontEnd& fe, std::string_view page) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 header (0x49142C) and LST3 grid (0x4914B4)
     Screen& s = fe.screen();
     Game& g = fe.game();
-    auto ps = tmPlayers(g);
+    auto ps = tmPlayers(fe);
     // Position names: FCLG ids by runtime position (0x48F600, 17 entries); club teams use +0x11, national +0x12.
     static constexpr int kPosName[17] = {0x3EF, 0x81A, 0x760, 0x761, 0x1B1, 0x501, 0x500, 0x772, 0x763, 0x1BE, 0x503, 0x50C, 0x771, 0x762, 0x1B2, 0x502, 0x509};
-    const bool club = g.data.db.teams[g_tmTeam].isClub;
+    const bool club = fe.inGame() ? fe.match->world().data->sheets[g_matchSide].team.isClub : g.data.db.teams[g_tmTeam].isClub;
     auto& l = s.list("LST1");
     int keep = l.selected;
     l.reset();
@@ -470,7 +551,7 @@ void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 hea
         int pos = p.status == 0 ? p.slot : club ? info.clubPosition : info.natPosition;
         std::string shirt = pi == std::size_t(-1) ? std::string() : std::to_string(g.data.db.players[pi].shirtNumber);
         std::string posName = pos >= 0 && pos < 17 ? g.data.string(std::size_t(kPosName[pos])) : std::string();
-        if (fe.currentName() == "TMSTART") {
+        if (page == "TMSTART") {
             // Row callback 0x491154: "%d;%s%s;%s;%s;%s;%s%s" (0x570C2C) = shirt, initial + name, position, status text
             // (flags & 2 Injured 0x4B6, & 5 Suspended 0x90E, else table 0x5866C4[status]: Playing 0x6F9 / Substitute
             // 0x900 / Reserve 0x78F), the card object names "YE%.2d" / "RE%.2d" (0x570C18) or "NULL" for the %o
@@ -480,14 +561,22 @@ void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 hea
             static constexpr int kStatus[3] = {0x6F9, 0x900, 0x78F};
             const int row = l.size();
             const int st = (p.flags & 2) ? 0x4B6 : (p.flags & 5) ? 0x90E : kStatus[std::clamp(p.status, 0, 2)];
-            const auto ss = g.competition.playerStats(p.id);
-            const std::uint8_t ct = g.competition.active() ? g.competition.type() : 0;
-            const bool ye = ct >= 0x11 && ct <= 0x14 && ss.yellow % 2, re = ss.suspended != 0;
+            bool ye = p.booked, re = p.flags & 1;
+            if (!fe.inGame()) {
+                const auto ss = g.competition.playerStats(p.id);
+                const std::uint8_t ct = g.competition.active() ? g.competition.type() : 0;
+                ye = ct >= 0x11 && ct <= 0x14 && ss.yellow % 2;
+                re = ss.suspended != 0;
+            }
             const std::string yn = std::format("YE{:02}", row), rn = std::format("RE{:02}", row);
             if (s.find(yn) >= 0) s.show(yn, ye);
             if (s.find(rn) >= 0) s.show(rn, re);
             l.add({shirt, tmInitialName(g, p.id), posName, g.data.string(std::size_t(st)), ye ? yn : "NULL", re ? rn : "NULL"});
-        } else if (fe.currentName() == "TMPOSITN") {
+            if (fe.inGame()) {
+                auto& icon = l.items.back().emplace_back(std::format("FA{:02}", row));
+                s.setShapeName(icon, std::format("FR{:02}", p.fatigue));
+            }
+        } else if (page == "TMPOSITN") {
             // Row callback 0x48F670: only starters (+0x44 0) off slot 0 (+0x40 != 0) get a row, "%d;%s%s;%s"
             // (0x570B8C) = shirt, initial + name, slot position name.
             if (p.status != 0 || p.slot == 0) continue;
@@ -497,7 +586,7 @@ void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 hea
             if (p.status != 0) continue;
             l.add({shirt, tmInitialName(g, p.id), posName, g.data.string(0x6F9)});
         }
-        if (fe.currentName() == "TMSTART" && (p.flags & 7)) l.status.back() |= 4; // 0x4919C0 -> 0x4915C4(status 4)
+        if (page == "TMSTART" && (p.flags & 7)) l.status.back() |= 4; // 0x4919C0 -> 0x4915C4(status 4)
     }
     l.selected = std::clamp(keep, 0, std::max(0, l.size() - 1));
     // OMLIST_RESETITEMS (0x513EB4) keeps the scroll position and cursor of the NUMITEMSH 11 grids, which only
@@ -506,16 +595,18 @@ void fillPlayers(FrontEnd& fe) { // 0x51FE68 -> LST1 rows; TMSTART also LST2 hea
         auto& v = s.list(name);
         const int top = v.top, sel = v.selected;
         v.reset();
-        for (const auto& p : ps) attrRow(g, v, p.id);
+        for (const auto& p : ps)
+            if (!fe.inGame() || page == "TMSTART" || !p.status) attrRow(g, v, p.id);
         v.top = std::clamp(top, 0, std::max(0, v.size() - 1)), v.selected = std::clamp(sel, 0, std::max(0, v.size() - 1));
     };
-    if (fe.currentName() == "TMKICKRS") { // ATTR column names, LAT1 the 11-value grid (0x4914B4)
+    if (page == "TMKICKRS") { // ATTR column names, LAT1 the 11-value grid (0x4914B4)
         auto& at = s.list("ATTR");
         if (at.size() == 0)
             for (const auto& c : kAttrCols) at.add({g.data.string(std::size_t(c[1]))});
         grid("LAT1");
     }
-    if (fe.currentName() != "TMSTART") return;
+    if (page != "TMSTART") return;
+    if (fe.inGame()) g_iconTop = -1, matchRowIcons(s);
     // 0x49142C: LST2 = the 11 short attribute names, LST3 the 11-value grid (NUMITEMSH 11, NumColumns 3).
     auto& h = s.list("LST2");
     if (h.size() == 0)
@@ -534,16 +625,19 @@ void startView(FrontEnd& fe, bool pitch) {
 int g_pick = -1;
 void startPick(FrontEnd& fe, int row) {
     Game& g = fe.game();
-    auto ps = tmPlayers(g);
+    auto ps = tmPlayers(fe);
     if (row < 0 || row >= int(ps.size())) return;
-    if (g_pick < 0) { g_pick = row; return; }
+    auto& status = fe.screen().list("LST1").status;
+    if (g_pick < 0) { g_pick = row; status[row] |= 2; return; }
     int a = std::exchange(g_pick, -1);
+    status[a] &= ~2u;
     if (a == row) return;
     const auto &x = ps[std::size_t(a)], &y = ps[std::size_t(row)];
-    if ((x.flags & 5) || (y.flags & 5)) return;
-    if (x.status != 0 && x.status == y.status) return;
+    // The match's substitution rules also account for pending changes and the remaining quota.
+    if (!fe.inGame() && ((x.flags & 5) || (y.flags & 5) || (x.status != 0 && x.status == y.status))) return;
     g_tm.swap(g, x.id, y.id);
-    fillPlayers(fe);
+    fillPlayers(fe, "TMSTART");
+    if (g_pitch) paintField(fe);
 }
 
 // TMKICKRS: BARS rows 0..3 / BRS2 rows 0..4 -> takers 0..3 / 4..8 (0x586584); rows read "%c.%s" (0x570B60/0x570B74).
@@ -570,21 +664,21 @@ void kickPick(FrontEnd& fe, const ScreenMsg& m) { // 0x48F4F4 / 0x48F3E0 / 0x48F
     else if (m.from("LST1")) g_takerPlayer = s.list("LST1").selected;
     else return;
     if (g_takerRow < 0 || g_takerPlayer < 0) return;
-    auto ps = tmPlayers(fe.game());
+    auto ps = tmPlayers(fe);
     if (g_takerPlayer < int(ps.size())) g_tm.setTaker(g_takerList ? 4 + g_takerRow : g_takerRow, ps[std::size_t(g_takerPlayer)].id);
     g_takerRow = g_takerPlayer = -1;
     paintTakers(fe);
 }
 
-void leaveTm(FrontEnd& fe, bool forward) { // 0x4900EC
+void leaveTm(FrontEnd& fe, bool forward, std::string_view popup) { // 0x4900EC
     Game& g = fe.game();
     if (g_tm.dirty()) {
         if (!forward) { // 0x490618: "Cancel Changes?" -> Yes reverts (dialog 1)
-            g_dialog = 1, fe.messageBox(g.data.string(5), 1);
+            g_dialog = 1, fe.messageBox(g.data.string(5), 1, 0, {}, fe.inGame() ? popup : "MESSAGE");
             return;
         }
         // 0x49066C: with room in tmmng.db the change is saved (SM_DIALOG_RETURN 2 -> 0x525668), else 0xA1F (dialog 8)
-        if (!gameplay::findTmmng(g, g.data.db.teams[g_tmTeam].id) && g.teamManagement.tmmng.size() >= gameplay::kTmmngCapacity) {
+        if (!fe.inGame() && !gameplay::findTmmng(g, g.data.db.teams[g_tmTeam].id) && g.teamManagement.tmmng.size() >= gameplay::kTmmngCapacity) {
             g_dialog = 8, fe.messageBox(g.data.string(0xA1F), 0);
             return;
         }
@@ -598,10 +692,9 @@ void setPreset(FrontEnd& fe) { // 0x48FC68
     g_fieldHilite = -1;
 }
 
-bool tmSub(FrontEnd& fe, const ScreenMsg& m) {
+bool tmSub(FrontEnd& fe, const ScreenMsg& m, std::string_view name, std::string_view popup) {
     Game& g = fe.game();
     Screen& s = fe.screen();
-    const std::string name = fe.currentName();
     const int tab = name == "TMFORMA" ? 0 : name == "TMPOSITN" ? 1 : name == "TMSTRATG" ? 2 : -1;
     auto repaint = [&] {
         if (tab == 0) formaShow(fe);
@@ -615,6 +708,7 @@ bool tmSub(FrontEnd& fe, const ScreenMsg& m) {
     switch (m.id) {
     case SM_INIT:
         if (!g_tmLoaded) loadTm(fe);
+        if (fe.inGame()) matchTeam(fe, false);
         if (tab >= 0) g_tab = tab, tabHeader(fe, tab == 0 ? 0x3C1 : tab == 1 ? 0x706 : 0x8FA);
         if (tab == 0) { // 0x48FCFC
             for (int l = 0; l < 3; ++l) {
@@ -629,38 +723,46 @@ bool tmSub(FrontEnd& fe, const ScreenMsg& m) {
         if (name == "TMSTART") { // card objects YE<n> / RE<n> start hidden; the row callback 0x491154 shows booked rows
             g_pitch = false, startView(fe, false);
             for (const auto& o : s.layout().objects)
-                if ((o.name.starts_with("YE") || o.name.starts_with("RE")) && o.name.size() == 4) s.show(o.name, false);
+                if ((o.name.starts_with("YE") || o.name.starts_with("RE") || o.name.starts_with("FA")) && o.name.size() == 4 &&
+                    o.name[2] >= '0' && o.name[2] <= '9') s.show(o.name, false);
         }
-        if (name == "TMSTART" || name == "TMPOSITN" || name == "TMKICKRS") fillPlayers(fe);
+        if (name == "TMSTART" || name == "TMPOSITN" || name == "TMKICKRS") fillPlayers(fe, name);
         if (name == "TMKICKRS") paintTakers(fe);
         g_fieldHilite = -1, g_dragging = false, g_pick = -1, g_takerRow = g_takerPlayer = -1;
         repaint();
         return false;
-    case SM_FORWARD: leaveTm(fe, true); return true;
-    case SM_BACKWARD: leaveTm(fe, false); return true;
+    case SM_TICK:
+        if (fe.inGame() && name == "TMSTART") matchRowIcons(s);
+        return false;
+    case SM_FORWARD: leaveTm(fe, true, popup); return true;
+    case SM_BACKWARD: leaveTm(fe, false, popup); return true;
     case SM_GOTO_SCREEN:
-        if (m.from("IC03")) leaveTm(fe, true);
-        else if (m.from("IC02")) leaveTm(fe, false);
+        if (m.from("IC03")) leaveTm(fe, true, popup);
+        else if (m.from("IC02")) leaveTm(fe, false, popup);
         else if (m.from("IC01")) quit(fe);
         else if (tab >= 0 && (m.from("BTL1") || m.from("BTR1"))) fe.gotoScreen(kTabs[(tab + (m.from("BTR1") ? 1 : 2)) % 3]);
         return true;
     case SM_PROCESS_SELECTION:
-        if (m.from("BTL2") || m.from("BTR2") || m.from("IGMT")) setPreset(fe), repaint();
+        if (m.from("BTL2") || m.from("BTR2") || m.from("IGMT")) {
+            setPreset(fe);
+            if (tab == 1) fillPlayers(fe, name);
+            repaint();
+        }
         else if (tab == 0 && (m.senderName.starts_with("BTN") || m.senderName.starts_with("BAR"))) formaRead(fe), formaShow(fe);
         else if (tab == 2 && (m.from("BUT1") || m.from("BUT2"))) { // 0x4908C8
             g_tm.setMentality(g_tm.mentality(g_preset) + (m.from("BUT1") ? 1 : -1));
             repaint();
         } else if (name == "TMSTART" && (m.from("LST1") || m.from("LST3"))) startPick(fe, m.from("LST3") ? s.list("LST3").selected / 11 : s.list("LST1").selected);
         else if (name == "TMPOSITN" && m.from("LST1")) { // 0x48FBB0: the selected row's entry (rows skip non-starters / slot 0)
-            auto ps = tmPlayers(fe.game());
+            auto ps = tmPlayers(fe);
             int row = s.list("LST1").selected;
             g_fieldHilite = -1;
             for (int i = 0; i < int(ps.size()); ++i)
                 if (ps[std::size_t(i)].status == 0 && ps[std::size_t(i)].slot != 0 && row-- == 0) { g_fieldHilite = i; break; }
             repaint();
         }
-        else if (name == "TMSTART" && m.from("ICON")) g_pitch = !g_pitch, startView(fe, g_pitch);
-        else if (name == "TMKICKRS" && (m.from("ARR1") || m.from("ARR2") || m.from("ATTR"))) fillPlayers(fe);
+        else if (name == "TMSTART" && m.from("ICON")) g_pitch = !g_pitch, startView(fe, g_pitch), repaint();
+        else if (name == "TMKICKRS" && (m.from("ARR1") || m.from("ARR2") || m.from("ATTR"))) fillPlayers(fe, name);
         else if (name == "TMKICKRS") kickPick(fe, m);
         return true;
     case SM_BUTTON_DOWN:
@@ -676,7 +778,7 @@ bool tmSub(FrontEnd& fe, const ScreenMsg& m) {
     case SM_BUTTON_UP:
         if (g_dragging && g_fieldHilite >= 0) { // positioning drag end: 0x525EC0 offset, then 0x5255EC
             g_dragging = false;
-            auto ps = tmPlayers(g);
+            auto ps = tmPlayers(fe);
             if (g_fieldHilite < int(ps.size()) && ps[std::size_t(g_fieldHilite)].status == 0) {
                 int slot = ps[std::size_t(g_fieldHilite)].slot;
                 auto [x0, y0] = slotPixel(fe, slot, false);
@@ -1227,11 +1329,15 @@ bool playerEditScreen(FrontEnd& fe, const ScreenMsg& m) {
 void registerTeamManagementScreens(Registry& r) {
     add(r, "TMMENU", 0x48E4B4, tmMenu);
     add(r, "TMTRANFR", 0x4EE12C, tmTransfer);
-    add(r, "TMSTART", 0x490D0C, tmSub);
-    add(r, "TMFORMA", 0x49012C, tmSub);
-    add(r, "TMSTRATG", 0x490980, tmSub);
-    add(r, "TMPOSITN", 0x48F8C4, tmSub);
-    add(r, "TMKICKRS", 0x48F054, tmSub);
+    // The pause wrappers call these same handlers under different layout names (table 0x58654C).
+    auto sub = [&](std::string_view name, std::uint32_t address, std::string_view popup) {
+        add(r, name, address, [name, popup](FrontEnd& fe, const ScreenMsg& m) { return tmSub(fe, m, name, popup); });
+    };
+    sub("TMSTART", 0x490D0C, "PMSUBMES");
+    sub("TMFORMA", 0x49012C, "PMFORMES");
+    sub("TMSTRATG", 0x490980, "PMSTRMES");
+    sub("TMPOSITN", 0x48F8C4, "PMPOSMES");
+    sub("TMKICKRS", 0x48F054, "PMKICMES");
     add(r, "PLYREDIT", 0x4F4E7C, playerEditScreen);
     add(r, "TEAMEDIT", 0x4F437C, teamEditScreen);
 }
