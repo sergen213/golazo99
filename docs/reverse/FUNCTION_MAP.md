@@ -9,10 +9,10 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 
 | | functions | bytes |
 |---|---|---|
-| known (confirmed) | 314 | 110969 |
-| partial (strong 112, unverified 19) | 131 | 34322 |
-| unknown | 4527 | 953590 |
-| total (excluding 41 thunks) | 4972 | 1098881 |
+| known (confirmed) | 547 | 193510 |
+| partial (strong 174, unverified 19) | 194 | 66001 |
+| unknown | 4245 | 848992 |
+| total (excluding 41 thunks) | 4986 | 1108503 |
 
 ## Action
 
@@ -58,6 +58,48 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 |---|---|---|---|---|
 | 0x0046A3AC | `AiAud_tableName` | strong | 96 | 1 |
 
+## Angle16
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004C2F80 | `Angle16_absDiff` | confirmed | 65 | 1 |
+| 0x004C2FC4 | `Angle16_follow` | confirmed | 254 | 1 |
+| 0x004C351C | `Angle16_clampPitch` | confirmed | 43 | 3 |
+| 0x004C3548 | `Angle16_clampYaw` | confirmed | 36 | 3 |
+
+## Anim
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0045FC30 | `Anim_selectKeys` | confirmed | 105 | 8 |
+| 0x0045FC9C | `Anim_lerpFacing` | confirmed | 136 | 2 |
+| 0x0045FD24 | `Anim_updateRoot` | confirmed | 408 | 7 |
+| 0x0045FEBC | `Anim_updateContactPoint` | strong | 404 | 1 |
+| 0x00460050 | `Anim_update` | confirmed | 969 | 1 |
+| 0x0046041C | `Anim_updateChain` | strong | 36 | 3 |
+| 0x00460440 | `Anim_startClip` | strong | 340 | 2 |
+| 0x00460674 | `Anim_startWithBlend` | strong | 258 | 2 |
+| 0x004607A0 | `Anim_getRootXZ` | confirmed | 44 | 2 |
+| 0x004607CC | `Anim_getHeight` | confirmed | 30 | 2 |
+| 0x004607EC | `Anim_getFacing` | confirmed | 43 | 4 |
+| 0x00460854 | `Anim_evalPose` | strong | 156 | 2 |
+| 0x004CC6B0 | `Anim_initSystem` | confirmed | 130 | 1 |
+| 0x004CC8F4 | `Anim_advanceClock` | confirmed | 36 | 2 |
+| 0x004CC918 | `Anim_resetToIdle` | confirmed | 106 | 4 |
+| 0x004CC984 | `Anim_resolveId` | strong | 54 | 15 |
+| 0x004CC9BC | `Anim_play` | strong | 830 | 3 |
+| 0x004CDB70 | `Anim_playScriptSequence` | strong | 483 | 3 |
+| 0x00500650 | `Anim_mirrorFootFlags` | confirmed | 93 | 2 |
+| 0x00501B58 | `Anim_poseFromKeys` | confirmed | 2016 | 2 |
+| 0x00502338 | `Anim_poseBlend` | strong | 2978 | 2 |
+
+## AnimSeq
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004CBD9C | `AnimSeq_fixupTable` | confirmed | 56 | 1 |
+| 0x004CBDD4 | `AnimSeq_initClipLimits` | strong | 201 | 1 |
+
 ## Asset
 
 | Address | Name | Confidence | Size | Callers |
@@ -70,13 +112,23 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x004023D0 | `Ball_selectPatternFsh` | confirmed | 69 | 1 |
+| 0x00402418 | `Ball_loadSprites` | confirmed | 324 | 1 |
+| 0x004025FC | `Ball_setRenderPos` | confirmed | 64 | 1 |
+| 0x0040265C | `Ball_projectCentre` | confirmed | 192 | 2 |
+| 0x00402740 | `Ball_submitSprite` | confirmed | 237 | 1 |
+| 0x00402830 | `Ball_drawSprite3D` | confirmed | 159 | 2 |
+| 0x004028D0 | `Ball_draw` | confirmed | 117 | 3 |
+| 0x00402948 | `Ball_drawShadow` | confirmed | 673 | 1 |
+| 0x0046F3EC | `Ball_placeRestart` | strong | 577 | 3 |
 | 0x00474DC0 | `Ball_setSurface` | confirmed | 149 | 1 |
 | 0x00474E58 | `Ball_init` | confirmed | 89 | 1 |
 | 0x00474EB4 | `Ball_resetForPeriod` | strong | 196 | 1 |
 | 0x00474F78 | `Ball_placeAt` | confirmed | 505 | 17 |
-| 0x0047533C | `Ball_releaseFromPossessor` | strong | 158 | 10 |
+| 0x0047533C | `Ball_releaseFromPossessor` | strong | 158 | 11 |
 | 0x004753DC | `Ball_setDribblePosition` | strong | 81 | 3 |
 | 0x00475430 | `Ball_kick` | confirmed | 440 | 13 |
+| 0x004755E8 | `Ball_spriteFrame` | confirmed | 52 | 1 |
 | 0x0047576C | `Ball_consumeTrajectory` | confirmed | 2326 | 1 |
 | 0x004761A4 | `Ball_integrateTrajectory` | confirmed | 1342 | 5 |
 | 0x00476A80 | `Ball_update` | confirmed | 335 | 1 |
@@ -88,7 +140,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004832EC | `Ball_resolveCollision` | strong | 2359 | 1 |
 | 0x00483EF0 | `Ball_collideGoalMouth` | strong | 396 | 1 |
 | 0x0048407C | `Ball_collideStep` | confirmed | 2957 | 2 |
-| 0x004B95E8 | `Ball_kickGroundPass` | confirmed | 215 | 3 |
+| 0x004B95E8 | `Ball_kickGroundPass` | confirmed | 215 | 4 |
 | 0x004B96C0 | `Ball_kickTimed` | confirmed | 193 | 2 |
 | 0x004B9784 | `Ball_kickLofted` | confirmed | 205 | 1 |
 | 0x004B9918 | `Ball_kickDriven` | confirmed | 260 | 1 |
@@ -96,7 +148,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004B9BC0 | `Ball_kickLob` | confirmed | 569 | 2 |
 | 0x004B9DFC | `Ball_kickWithVelocity` | confirmed | 151 | 4 |
 | 0x004B9E94 | `Ball_reflectOffPlayer` | strong | 528 | 1 |
-| 0x004BA0A4 | `Ball_pushInDirection` | strong | 326 | 1 |
+| 0x004BA0A4 | `Ball_pushInDirection` | strong | 326 | 2 |
 | 0x004BA21C | `Ball_solveTimedFlight` | confirmed | 362 | 1 |
 | 0x004BA388 | `Ball_solveFlightLowArc` | confirmed | 409 | 2 |
 | 0x004BA524 | `Ball_solveFlightToTarget` | confirmed | 723 | 2 |
@@ -106,17 +158,107 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004BAB90 | `Ball_findFlightTime` | strong | 201 | 1 |
 | 0x004BAC5C | `Ball_buildLobTable` | confirmed | 272 | 1 |
 
+## BallCam
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004E90B4 | `BallCam_update` | confirmed | 1274 | 0 |
+
+## Cam
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040A2EC | `Cam_setUserMode` | confirmed | 103 | 2 |
+| 0x0045A0A8 | `Cam_modeFov` | confirmed | 128 | 2 |
+| 0x0045A128 | `Cam_init` | confirmed | 243 | 2 |
+| 0x0045A21C | `Cam_create` | confirmed | 80 | 1 |
+| 0x0045A400 | `Cam_getView` | confirmed | 48 | 2 |
+| 0x0045A4C4 | `Cam_queueMode` | confirmed | 33 | 5 |
+| 0x0045A4E8 | `Cam_requestMode` | strong | 33 | 2 |
+| 0x0045A52C | `Cam_modeInitFov` | confirmed | 75 | 0 |
+| 0x0045A578 | `Cam_applyPendingMode` | confirmed | 209 | 1 |
+| 0x0045A64C | `Cam_tickAll` | confirmed | 141 | 2 |
+| 0x004C2E50 | `Cam_getPossessor` | confirmed | 18 | 5 |
+| 0x004C2E64 | `Cam_getBallPos` | confirmed | 320 | 6 |
+| 0x004C2E90 | `Cam_getFrames16` | confirmed | 112 | 1 |
+| 0x004C2EA8 | `Cam_anglesToRaw` | confirmed | 91 | 1 |
+| 0x004C2F04 | `Cam_anglesTo` | confirmed | 121 | 5 |
+| 0x004E8880 | `Cam_publishWork` | confirmed | 30 | 1 |
+| 0x004E8984 | `Cam_clampToPitch` | confirmed | 97 | 2 |
+| 0x004E9A98 | `Cam_startPosGlide` | strong | 238 | 2 |
+| 0x004E9B88 | `Cam_startAngleGlide` | strong | 353 | 2 |
+| 0x004E9CEC | `Cam_startFovGlide` | confirmed | 142 | 3 |
+| 0x004E9E8C | `Cam_fovGlideStep` | confirmed | 120 | 3 |
+| 0x004E9FCC | `Cam_startOrbit` | strong | 232 | 1 |
+| 0x004EA0B4 | `Cam_orbitStep` | strong | 143 | 1 |
+
+## CamDirector
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00467128 | `CamDirector_registerEvents` | strong | 290 | 1 |
+
+## CamPos
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00544574 | `CamPos_smoothBall` | confirmed | 155 | 2 |
+| 0x00544610 | `CamPos_getSmoothBall` | confirmed | 29 | 2 |
+| 0x005446D0 | `CamPos_possessionLead` | strong | 391 | 1 |
+| 0x00544858 | `CamPos_update` | confirmed | 93 | 1 |
+| 0x005448B8 | `CamPos_follow` | confirmed | 1762 | 1 |
+| 0x00544FAC | `CamPos_initTele` | confirmed | 169 | 0 |
+| 0x00545058 | `CamPos_initTower` | confirmed | 120 | 0 |
+| 0x005450D0 | `CamPos_initSideline` | confirmed | 169 | 0 |
+| 0x0054517C | `CamPos_initAction` | confirmed | 151 | 0 |
+| 0x00545214 | `CamPos_initGoal` | confirmed | 163 | 0 |
+| 0x005452B8 | `CamPos_initStadium` | confirmed | 125 | 0 |
+| 0x00545338 | `CamPos_initShoulder` | confirmed | 125 | 0 |
+
+## CamRot
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004C3BAC | `CamRot_initTele` | confirmed | 817 | 0 |
+| 0x004C3EE0 | `CamRot_initTower` | confirmed | 604 | 0 |
+| 0x004C413C | `CamRot_initSideline` | confirmed | 638 | 0 |
+| 0x004C43BC | `CamRot_initAction` | confirmed | 474 | 0 |
+| 0x004C4598 | `CamRot_initGoal` | confirmed | 477 | 0 |
+| 0x004C4778 | `CamRot_initStadium` | confirmed | 752 | 0 |
+| 0x004C4A68 | `CamRot_initShoulder` | confirmed | 335 | 0 |
+
 ## Cd
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
 | 0x0042E71C | `Cd_checkPresent` | strong | 35 | 1 |
 
+## Competition
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004A9E10 | `Competition_rebuild` | strong | 438 | 2 |
+| 0x004AA4C4 | `Competition_setLane` | strong | 85 | 3 |
+| 0x0052E600 | `Competition_storeScore` | confirmed | 59 | 2 |
+
 ## CONN
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
 | 0x004E5450 | `CONN_restore` | confirmed | 137 | 1 |
+
+## ControllerSelect
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00465E48 | `ControllerSelect_handleScreen` | confirmed | 1364 | 1 |
+
+## CornerFlag
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00406F70 | `CornerFlag_load` | confirmed | 471 | 1 |
+| 0x00407344 | `CornerFlag_drawShadows` | confirmed | 216 | 1 |
 
 ## CutScene
 
@@ -130,6 +272,15 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
 | 0x004B5730 | `DDraw_create` | confirmed | 82 | 1 |
+
+## Face
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00413E98 | `Face_loadPart` | confirmed | 114 | 1 |
+| 0x00413F0C | `Face_composite` | confirmed | 184 | 2 |
+| 0x00413FDC | `Face_initSingle` | strong | 292 | 0 |
+| 0x004143EC | `Face_updateMatchFaces` | confirmed | 251 | 2 |
 
 ## FCDB
 
@@ -161,6 +312,24 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x005060E8 | `Flight_groundSpeedForDistance` | strong | 95 | 1 |
 | 0x0050621C | `Flight_vyForTime` | strong | 137 | 2 |
 
+## Fog
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00401C50 | `Fog_setTable` | confirmed | 193 | 1 |
+| 0x00401D24 | `Fog_disable` | confirmed | 67 | 6 |
+| 0x00401D78 | `Fog_apply` | confirmed | 72 | 4 |
+
+## FollowCam
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004C30D8 | `FollowCam_computeLookat` | confirmed | 884 | 1 |
+| 0x004C344C | `FollowCam_selectTargetType` | confirmed | 175 | 1 |
+| 0x004C356C | `FollowCam_gridClamp` | strong | 200 | 1 |
+| 0x004C3634 | `FollowCam_looseBallOverride` | confirmed | 362 | 1 |
+| 0x004C37A0 | `FollowCam_update` | confirmed | 1035 | 0 |
+
 ## FONT
 
 | Address | Name | Confidence | Size | Callers |
@@ -181,13 +350,16 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004CE2E0 | `Formation_selectTeamFormation` | confirmed | 147 | 3 |
 | 0x004CE374 | `Formation_loadTables` | confirmed | 343 | 1 |
 | 0x004CE5EC | `Formation_initZoneScales` | confirmed | 363 | 1 |
-| 0x004CE7C8 | `Formation_lineAdjust` | strong | 519 | 1 |
+| 0x004CE758 | `Formation_spread` | confirmed | 110 | 2 |
+| 0x004CE7C8 | `Formation_lineAdjust` | strong | 519 | 2 |
 | 0x004CE9D0 | `Formation_bindSlot` | confirmed | 84 | 1 |
+| 0x004CEE60 | `Formation_applyDescriptor` | strong | 546 | 7 |
 | 0x004CF230 | `Formation_ballZone` | confirmed | 286 | 4 |
 | 0x004CF358 | `Formation_evalSlotCallback` | strong | 247 | 2 |
 | 0x004CF450 | `Formation_attackParticipation` | strong | 422 | 8 |
 | 0x004CF5F8 | `Formation_lerpByMentality` | confirmed | 128 | 1 |
 | 0x004CF678 | `Formation_slotPosition` | confirmed | 926 | 0 |
+| 0x004CFA18 | `Formation_kickoffSlotPosition` | confirmed | 456 | 0 |
 
 ## Game
 
@@ -201,6 +373,48 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 |---|---|---|---|---|
 | 0x0044B840 | `Gfx_initThrash` | strong | 286 | 0 |
 
+## Goal
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040B88C | `Goal_load` | confirmed | 955 | 1 |
+| 0x0040CA70 | `Goal_drawShadows` | confirmed | 371 | 1 |
+| 0x0041D9E0 | `Goal_drawForeground` | strong | 316 | 1 |
+
+## Hermite
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004E9974 | `Hermite_coeffs` | confirmed | 72 | 3 |
+| 0x004E99BC | `Hermite_eval16` | confirmed | 73 | 3 |
+
+## Highlight
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00402FEC | `Highlight_captureMatch` | confirmed | 588 | 4 |
+
+## Hsv
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040DB28 | `Hsv_toRgb` | confirmed | 227 | 1 |
+
+## HUD
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004375E0 | `HUD_loadPopups` | confirmed | 235 | 1 |
+| 0x004376DC | `HUD_scoreClockText` | confirmed | 719 | 0 |
+| 0x004379FC | `HUD_drawScoreClock` | confirmed | 467 | 1 |
+
+## Indicator
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00412D34 | `Indicator_drawGroundMarker` | confirmed | 1169 | 1 |
+| 0x004131C8 | `Indicator_drawOffscreen` | strong | 522 | 1 |
+
 ## Input
 
 | Address | Name | Confidence | Size | Callers |
@@ -210,17 +424,28 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0042E3E4 | `Input_readMouse` | strong | 207 | 0 |
 | 0x0042E4B4 | `Input_readJoystick` | confirmed | 321 | 0 |
 | 0x0044F2EC | `Input_isKeyDown` | confirmed | 8 | 2 |
+| 0x004554C0 | `Input_assignController` | confirmed | 243 | 1 |
+| 0x004658EC | `Input_invokeAssignment` | strong | 31 | 1 |
 | 0x004664F8 | `Input_readPadBits` | confirmed | 262 | 0 |
+| 0x00466600 | `Input_rebuildControllerMap` | confirmed | 203 | 3 |
 | 0x00466860 | `Input_dirToVector` | confirmed | 39 | 1 |
 | 0x004668AC | `Input_processController` | confirmed | 1066 | 1 |
 | 0x00466D40 | `Input_updateControllers` | confirmed | 65 | 1 |
 | 0x00466F4C | `Input_setDigitalReader` | confirmed | 11 | 1 |
 | 0x00466F58 | `Input_setAnalogReader` | confirmed | 11 | 1 |
+| 0x00480A40 | `Input_latchButton` | confirmed | 148 | 1 |
+| 0x00480AD4 | `Input_latchSide` | confirmed | 105 | 1 |
 | 0x004813D0 | `Input_addDevice` | strong | 133 | 1 |
 | 0x004E0DAC | `Input_bindGestureTables` | confirmed | 119 | 2 |
 | 0x004E1598 | `Input_setGestureContext` | confirmed | 194 | 1 |
 | 0x004E1690 | `Input_buttonGesture` | confirmed | 870 | 1 |
 | 0x004E330C | `Input_dispatchAction` | confirmed | 82 | 2 |
+
+## JBack
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00407838 | `JBack_create` | confirmed | 965 | 1 |
 
 ## Joy
 
@@ -242,31 +467,102 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004D0C68 | `Kick_setRequestParams` | strong | 81 | 2 |
 | 0x004D0CFC | `Kick_plan` | confirmed | 2569 | 3 |
 
+## Kit
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00410D08 | `Kit_selectAll` | confirmed | 172 | 1 |
+| 0x00410E24 | `Kit_get` | confirmed | 44 | 2 |
+| 0x00413508 | `Kit_formatFshName` | confirmed | 60 | 2 |
+| 0x00413544 | `Kit_setKitArchiveNames` | confirmed | 157 | 1 |
+| 0x00413628 | `Kit_allocPlayerCluts` | confirmed | 185 | 1 |
+| 0x004136E4 | `Kit_loadPaljer` | confirmed | 47 | 1 |
+| 0x00413724 | `Kit_buildColourRamp` | confirmed | 567 | 4 |
+| 0x00413A9C | `Kit_applyPlayerPalette` | confirmed | 495 | 3 |
+| 0x00413CA0 | `Kit_applyPaletteToFsh` | confirmed | 142 | 0 |
+| 0x00413D30 | `Kit_buildPlayerClut` | confirmed | 336 | 2 |
+| 0x00415BDC | `Kit_buildKitPages` | confirmed | 1200 | 1 |
+| 0x00474230 | `Kit_coloursClash` | confirmed | 92 | 2 |
+| 0x0047428C | `Kit_numberContrast` | confirmed | 21 | 3 |
+| 0x004742D4 | `Kit_fromTeam` | confirmed | 484 | 1 |
+| 0x004744B8 | `Kit_selectHomeAway` | confirmed | 617 | 1 |
+| 0x00474724 | `Kit_setGoalkeeper` | confirmed | 99 | 1 |
+| 0x00474788 | `Kit_selectGoalkeepers` | confirmed | 164 | 1 |
+| 0x00474880 | `Kit_selectReferee` | confirmed | 193 | 1 |
+| 0x00474944 | `Kit_selectMatchKits` | confirmed | 71 | 1 |
+
+## Lights
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00414798 | `Lights_isNight` | confirmed | 25 | 1 |
+
+## Lm
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040D890 | `Lm_setHueShift` | confirmed | 66 | 2 |
+| 0x0040D8D4 | `Lm_buildCurve` | strong | 185 | 2 |
+| 0x0040D990 | `Lm_setSatCurve` | confirmed | 38 | 2 |
+| 0x0040D9B8 | `Lm_setValCurve` | confirmed | 38 | 2 |
+| 0x0040DC0C | `Lm_adjustColourHsv` | confirmed | 325 | 2 |
+| 0x0040DF3C | `Lm_convertColours` | confirmed | 65 | 1 |
+
+## Lod
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004256D0 | `Lod_init` | confirmed | 464 | 1 |
+| 0x004258A0 | `Lod_updateMultiplier` | confirmed | 79 | 0 |
+| 0x004258F0 | `Lod_setMetric` | confirmed | 122 | 1 |
+| 0x0042596C | `Lod_assignLevels` | confirmed | 397 | 1 |
+
+## Mat
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00417F5C | `Mat_setTranslation` | confirmed | 27 | 9 |
+| 0x0046DE60 | `Mat_rotX16` | confirmed | 93 | 1 |
+| 0x0046DEC0 | `Mat_rotY16` | confirmed | 93 | 1 |
+| 0x0046DF20 | `Mat_rotZ16` | confirmed | 93 | 1 |
+| 0x0046DF80 | `Mat_mul3x3_16` | confirmed | 164 | 2 |
+
 ## Match
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
 | 0x0040A354 | `Match_loadAIData` | confirmed | 159 | 1 |
+| 0x0040A414 | `Match_setupPeriodCamera` | strong | 306 | 1 |
 | 0x0040A548 | `Match_shutdownScripts` | strong | 111 | 1 |
 | 0x0040A664 | `Match_run` | confirmed | 667 | 1 |
+| 0x0041AF54 | `Match_handleKeys` | strong | 1238 | 1 |
 | 0x004544D0 | `Match_setupOptions` | strong | 512 | 1 |
 | 0x004546F8 | `Match_init` | strong | 373 | 2 |
 | 0x00454888 | `Match_buildPeriodTable` | confirmed | 650 | 2 |
 | 0x00454B14 | `Match_startPeriod` | confirmed | 488 | 2 |
 | 0x00454CFC | `Match_resetPhase` | strong | 253 | 2 |
 | 0x00455418 | `Match_setPhase` | confirmed | 168 | 14 |
+| 0x0046D2C8 | `Match_winnerFromScore` | confirmed | 74 | 8 |
 | 0x0046F630 | `Match_selectEventDispatcher` | confirmed | 260 | 1 |
 | 0x0046F878 | `Match_updateRules` | confirmed | 564 | 1 |
 | 0x0046FDE4 | `Match_decidePeriodOutcome` | strong | 377 | 3 |
+| 0x00470224 | `Match_recordShootoutKick` | confirmed | 910 | 0 |
 | 0x00470EFC | `Match_endPeriodSuddenDeath` | strong | 85 | 1 |
 | 0x00470F98 | `Match_onEvent` | confirmed | 1563 | 11 |
 | 0x00471F30 | `Match_requestPeriodEnd` | strong | 31 | 4 |
+| 0x0052D530 | `Match_prepareFixture` | confirmed | 3044 | 1 |
+
+## MatchCam
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00403C94 | `MatchCam_applyView` | confirmed | 307 | 1 |
 
 ## MatchClock
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
-| 0x00437BF8 | `MatchClock_toGameSeconds` | confirmed | 267 | 0 |
+| 0x00437BF8 | `MatchClock_toGameSeconds` | confirmed | 267 | 1 |
 | 0x0046FB70 | `MatchClock_canEndPeriod` | strong | 436 | 1 |
 | 0x0046FF60 | `MatchClock_update` | confirmed | 506 | 1 |
 | 0x00473A00 | `MatchClock_updateAlt` | strong | 204 | 1 |
@@ -282,6 +578,13 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0041B8AC | `MatchLoop_stepTick` | confirmed | 120 | 2 |
 | 0x0041BA40 | `MatchLoop_selectMode` | strong | 484 | 1 |
 | 0x00422148 | `MatchLoop_setFrameDeltaMs` | strong | 19 | 1 |
+
+## MatchRender
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00468220 | `MatchRender_evaluatePlayerPose` | strong | 334 | 1 |
+| 0x00468370 | `MatchRender_buildDrawList` | strong | 1291 | 1 |
 
 ## MatchSeq
 
@@ -312,7 +615,32 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
 | 0x004BADD4 | `Math_octDistance` | confirmed | 75 | 38 |
-| 0x004BB8F8 | `Math_atan2_1024` | strong | 73 | 74 |
+| 0x004BB8F8 | `Math_atan2_1024` | strong | 73 | 75 |
+
+## Misc
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040336C | `Misc_selectFsh` | confirmed | 145 | 1 |
+
+## Model
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040DEFC | `Model_attachCornerColourSet` | confirmed | 64 | 1 |
+| 0x0040DF80 | `Model_gradeVertexColours` | confirmed | 173 | 2 |
+| 0x0040E030 | `Model_selectColourSet` | confirmed | 25 | 1 |
+| 0x0040E04C | `Model_setTint` | confirmed | 124 | 9 |
+| 0x0040E0C8 | `Model_blendCornerColours` | confirmed | 554 | 2 |
+| 0x0040FB98 | `Model_scale` | confirmed | 65 | 7 |
+| 0x0040FBDC | `Model_normalizeNodeName` | confirmed | 82 | 4 |
+| 0x00410040 | `Model_scaleRefereeBody` | strong | 114 | 1 |
+| 0x00415A10 | `Model_findPartNodes` | strong | 438 | 1 |
+| 0x00417FF8 | `Model_composeNodeMatrices` | strong | 116 | 4 |
+| 0x0041858C | `Model_draw` | confirmed | 337 | 10 |
+| 0x0041A008 | `Model_drawMultiplyPass` | confirmed | 591 | 1 |
+| 0x0041BE60 | `Model_moveNodesFirst` | confirmed | 108 | 1 |
+| 0x0041BECC | `Model_sortNodesByCentroid` | strong | 460 | 1 |
 
 ## Motion
 
@@ -321,7 +649,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004CB1E8 | `Motion_applyTurnAndRootPos` | strong | 658 | 1 |
 | 0x004CB47C | `Motion_init` | confirmed | 146 | 1 |
 | 0x004CB510 | `Motion_update` | strong | 614 | 1 |
-| 0x004CB778 | `Motion_setTarget` | confirmed | 129 | 7 |
+| 0x004CB778 | `Motion_setTarget` | confirmed | 129 | 8 |
 | 0x004CB904 | `Motion_warpTo` | confirmed | 243 | 13 |
 | 0x004CBA60 | `Motion_predictDistance` | confirmed | 523 | 6 |
 | 0x004CD00C | `Motion_updateHeadAim` | unverified | 737 | 3 |
@@ -330,8 +658,28 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x0040BF88 | `Net_buildDynamicMeshes` | hypothesis | 238 | 1 |
+| 0x0040C0C8 | `Net_drawPart` | strong | 91 | 2 |
 | 0x00548010 | `Net_wsaStartup` | strong | 190 | 1 |
 | 0x00548330 | `Net_ipxBind` | strong | 226 | 1 |
+
+## NetGame
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004583C4 | `NetGame_submitLocalPadRecord` | strong | 189 | 1 |
+| 0x00458D34 | `NetGame_waitForBarrier` | strong | 286 | 2 |
+| 0x00459B84 | `NetGame_dispatch` | confirmed | 1199 | 71 |
+| 0x00477988 | `NetGame_syncInputSeed` | confirmed | 44 | 1 |
+| 0x00477AAC | `NetGame_compareVersions` | confirmed | 369 | 1 |
+| 0x00477C20 | `NetGame_syncOptions` | confirmed | 224 | 1 |
+| 0x00477D00 | `NetGame_syncStart` | confirmed | 186 | 1 |
+
+## NetShadow
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040BC48 | `NetShadow_load` | confirmed | 235 | 1 |
 
 ## Options
 
@@ -344,22 +692,70 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0044E330 | `Options_applyHalfLength` | confirmed | 369 | 2 |
 | 0x0044E4A4 | `Options_applyMatchSettings` | strong | 248 | 2 |
 
+## OrbitCam
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0048D18C | `OrbitCam_update` | strong | 547 | 0 |
+
+## PadFrame
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00460E44 | `PadFrame_dispatch` | confirmed | 457 | 39 |
+
+## Pause
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0042B928 | `Pause_handleControls` | confirmed | 340 | 0 |
+
 ## Pitch
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x00405ED0 | `Pitch_init` | confirmed | 140 | 1 |
+| 0x004060C0 | `Pitch_buildBrightnessGrid` | confirmed | 464 | 1 |
+| 0x00406488 | `Pitch_sampleColour` | confirmed | 379 | 1 |
+| 0x00406604 | `Pitch_sampleBrightness` | confirmed | 79 | 4 |
+| 0x00406654 | `Pitch_load` | confirmed | 338 | 1 |
+| 0x004067A8 | `Pitch_draw3D` | confirmed | 192 | 0 |
 | 0x00455930 | `Pitch_setDimensions` | confirmed | 945 | 1 |
+
+## PitchLines
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040803C | `PitchLines_buildPoints` | confirmed | 3133 | 1 |
+| 0x00408C7C | `PitchLines_setColour` | confirmed | 245 | 2 |
+| 0x00408E40 | `PitchLines_init` | confirmed | 269 | 1 |
+| 0x0040906C | `PitchLines_segmentWidth` | confirmed | 181 | 1 |
+| 0x004097E0 | `PitchLines_draw` | confirmed | 459 | 1 |
+| 0x00409A14 | `PitchLines_beginStates` | confirmed | 96 | 0 |
+| 0x00409A74 | `PitchLines_endStates` | confirmed | 86 | 0 |
+| 0x00409ACC | `PitchLines_drawSegment3D` | confirmed | 999 | 0 |
 
 ## Player
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x00411760 | `Player_setMaterialPalettes` | strong | 196 | 1 |
+| 0x00411824 | `Player_prepareDraw` | confirmed | 1665 | 1 |
+| 0x00415024 | `Player_drawShadow` | confirmed | 615 | 1 |
+| 0x00416184 | `Player_setModelArchiveNames` | confirmed | 121 | 1 |
+| 0x0041621C | `Player_loadModels` | confirmed | 1304 | 1 |
+| 0x004167B8 | `Player_bindPartVariants` | confirmed | 1264 | 1 |
+| 0x00416CA8 | `Player_setHeadScale` | confirmed | 129 | 1 |
+| 0x00416D34 | `Player_hairGroupFromStyle` | confirmed | 30 | 2 |
+| 0x00416D54 | `Player_selectParts` | confirmed | 152 | 2 |
+| 0x00417050 | `Player_headingTurns` | confirmed | 117 | 1 |
 | 0x004BBA2C | `Player_reset` | confirmed | 271 | 3 |
 | 0x004BBB84 | `Player_setSpeedScale` | confirmed | 116 | 2 |
 | 0x004BBBF8 | `Player_initMoveParams` | confirmed | 383 | 4 |
 | 0x004BD754 | `Player_switchControl` | strong | 577 | 4 |
 | 0x004BD998 | `Player_injure` | strong | 20 | 1 |
-| 0x004BDCD8 | `Player_setState` | strong | 503 | 35 |
+| 0x004BDCAC | `Player_dribbleVector` | strong | 43 | 2 |
+| 0x004BDCD8 | `Player_setState` | strong | 503 | 36 |
 | 0x004BE048 | `Player_isKeeperInOwnBox` | strong | 56 | 2 |
 | 0x004D19C8 | `Player_tryTackle` | strong | 157 | 3 |
 | 0x004D9FFC | `Player_cachedDistance` | confirmed | 149 | 22 |
@@ -368,7 +764,9 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x004E2244 | `Player_queueOneTouch` | confirmed | 250 | 4 |
 | 0x004E26D4 | `Player_setKickPowerFromHold` | confirmed | 96 | 1 |
 | 0x004E28CC | `Player_requestKick` | confirmed | 142 | 5 |
-| 0x004E3478 | `Player_executeKick` | confirmed | 2183 | 5 |
+| 0x004E3478 | `Player_executeKick` | confirmed | 2183 | 6 |
+| 0x005202B0 | `Player_expandFcdb` | strong | 1103 | 13 |
+| 0x00540658 | `Player_dribble` | strong | 3146 | 0 |
 
 ## PlayerAttr
 
@@ -379,11 +777,59 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00479268 | `PlayerAttr_setInjured` | confirmed | 20 | 1 |
 | 0x0047927C | `PlayerAttr_runSpeed` | confirmed | 28 | 1 |
 
+## PlayerGfx
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00410588 | `PlayerGfx_load` | strong | 819 | 1 |
+
 ## Players
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x00411F64 | `Players_draw` | confirmed | 3491 | 1 |
 | 0x004511D0 | `Players_initArrays` | confirmed | 64 | 1 |
+
+## Popup
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0042D2C4 | `Popup_draw` | strong | 595 | 2 |
+
+## PopupFonts
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00436E18 | `PopupFonts_load` | confirmed | 511 | 1 |
+
+## Proj
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00408F9C | `Proj_projectPointInt` | confirmed | 136 | 2 |
+| 0x0040AFFC | `Proj_transformProject` | confirmed | 238 | 9 |
+| 0x0040B0EC | `Proj_screenHeight` | confirmed | 182 | 1 |
+| 0x0040B270 | `Proj_projectPoints` | confirmed | 93 | 1 |
+| 0x0047F8B0 | `Proj_setFocal` | confirmed | 201 | 1 |
+
+## R3DJBACK
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00407C50 | `R3DJBACK_updateJerseyBacksAI` | confirmed | 811 | 2 |
+
+## Radar
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004173B0 | `Radar_load` | confirmed | 791 | 1 |
+| 0x00417720 | `Radar_draw` | confirmed | 674 | 1 |
+
+## Referee
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004179F0 | `Referee_selectLookSource` | confirmed | 31 | 1 |
 
 ## RefPack
 
@@ -399,19 +845,42 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00401168 | `Registry_readSetting` | confirmed | 125 | 5 |
 | 0x0042E834 | `Registry_readLanguageCdDrive` | confirmed | 334 | 1 |
 
+## Render
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00410FB4 | `Render_refreshPlayerTextures` | strong | 608 | 1 |
+| 0x00411214 | `Render_syncRoster` | confirmed | 713 | 2 |
+| 0x0041A7A0 | `Render_setPerspective` | confirmed | 144 | 4 |
+| 0x0041A830 | `Render_setFov` | confirmed | 36 | 1 |
+| 0x0041A854 | `Render_centerViewport` | confirmed | 143 | 3 |
+
 ## RenderParams
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x00402ED4 | `RenderParams_select` | confirmed | 185 | 1 |
 | 0x0041A474 | `RenderParams_getRecord` | confirmed | 37 | 1 |
 | 0x0041A49C | `RenderParams_lerpColor` | strong | 178 | 4 |
+| 0x0041A550 | `RenderParams_applyColourGrade` | confirmed | 52 | 2 |
+| 0x0041A584 | `RenderParams_applyFog` | confirmed | 88 | 4 |
 
 ## Replay
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x0042A1C0 | `Replay_setCamera` | strong | 86 | 0 |
+| 0x00436578 | `Replay_advance` | strong | 126 | 0 |
 | 0x00454E3C | `Replay_requestSkip` | unverified | 53 | 8 |
 | 0x00454E74 | `Replay_clearSkip` | unverified | 29 | 5 |
+| 0x004688CC | `Replay_writeRecord` | confirmed | 877 | 1 |
+| 0x00468DB0 | `Replay_readInterpolatedFrame` | confirmed | 99 | 1 |
+
+## Rgb
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040D9E0 | `Rgb_toHsv` | confirmed | 301 | 1 |
 
 ## Rules
 
@@ -438,12 +907,54 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00464344 | `Script_initEngine` | confirmed | 108 | 1 |
 | 0x00464CD4 | `Script_start` | strong | 1335 | 1 |
 
+## ScriptCam
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004E7E94 | `ScriptCam_init` | confirmed | 22 | 0 |
+| 0x004E7EAC | `ScriptCam_startTargetGlide` | strong | 361 | 1 |
+| 0x004E8018 | `ScriptCam_startEyeGlide` | confirmed | 140 | 1 |
+| 0x004E821C | `ScriptCam_update` | confirmed | 1591 | 0 |
+
 ## SeqTrigger
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
 | 0x00474A44 | `SeqTrigger_poll` | unverified | 190 | 8 |
 | 0x00474D40 | `SeqTrigger_arm` | unverified | 44 | 25 |
+
+## SetPiece
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004021E8 | `SetPiece_drawAimArrow` | strong | 350 | 1 |
+| 0x0044C3E0 | `SetPiece_initAim` | strong | 384 | 1 |
+
+## SetPieceArrow
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00402070 | `SetPieceArrow_load` | confirmed | 264 | 1 |
+
+## Shadow
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004145B4 | `Shadow_init` | confirmed | 388 | 1 |
+| 0x0041476C | `Shadow_setLights` | confirmed | 42 | 1 |
+| 0x004147F0 | `Shadow_buildProjMatrix` | confirmed | 253 | 5 |
+| 0x004148F0 | `Shadow_drawMesh` | confirmed | 103 | 1 |
+| 0x00414958 | `Shadow_drawFeet` | strong | 1440 | 1 |
+| 0x00414EF8 | `Shadow_drawQuad` | confirmed | 278 | 1 |
+
+## Shape
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x00407F7C | `Shape_mirrorX` | confirmed | 173 | 5 |
+| 0x00461150 | `Shape_blitCopy` | strong | 74 | 8 |
+| 0x00461220 | `Shape_blitScaled` | strong | 1007 | 2 |
+| 0x004618A0 | `Shape_blitTransparent` | confirmed | 174 | 6 |
 
 ## Sim
 
@@ -453,6 +964,14 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00454ED8 | `Sim_advance` | confirmed | 485 | 0 |
 | 0x004550C0 | `Sim_frame` | confirmed | 855 | 1 |
 | 0x004DFED4 | `Sim_dispatchTimeSlice` | strong | 228 | 1 |
+
+## Sky
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0041C314 | `Sky_setColours` | confirmed | 116 | 1 |
+| 0x0041DB1C | `Sky_drawGradient` | confirmed | 212 | 1 |
+| 0x0041DCA4 | `Sky_draw` | confirmed | 555 | 1 |
 
 ## SNDPKTPLAY
 
@@ -476,18 +995,38 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00433E34 | `Speech_init` | confirmed | 605 | 1 |
 | 0x00434980 | `Speech_playGroup` | strong | 132 | 0 |
 | 0x00435D20 | `Speech_readLanguageIndex` | strong | 89 | 1 |
+| 0x005044CC | `Speech_checkGroup` | confirmed | 205 | 2 |
+
+## Sprite
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0042116C | `Sprite_setDiffuse` | confirmed | 23 | 3 |
+| 0x00421184 | `Sprite_drawScreenQuad` | confirmed | 276 | 4 |
+| 0x0042132C | `Sprite_drawProjectedQuad` | confirmed | 291 | 2 |
+
+## Stadium
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0041C3C8 | `Stadium_selectFiles` | confirmed | 803 | 3 |
+| 0x0041C818 | `Stadium_getSelection` | confirmed | 40 | 4 |
+| 0x0041C89C | `Stadium_getPitchScale` | confirmed | 29 | 1 |
+| 0x0041C988 | `Stadium_load` | confirmed | 1615 | 1 |
+| 0x0041D604 | `Stadium_drawScene` | confirmed | 987 | 1 |
 
 ## Stats
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x004D00A0 | `Stats_recordGoal` | confirmed | 387 | 2 |
 | 0x004D0274 | `Stats_countOffside` | strong | 56 | 1 |
 
 ## Str
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
-| 0x0043E8BE | `Str_sprintf` | strong | 33 | 142 |
+| 0x0043E8BE | `Str_sprintf` | strong | 33 | 143 |
 
 ## Sys
 
@@ -497,17 +1036,43 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00485970 | `Sys_fatalError` | confirmed | 533 | 166 |
 | 0x004B80E0 | `Sys_debugLog` | strong | 179 | 34 |
 
+## TableCam
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004E88E8 | `TableCam_initPitchScale` | strong | 156 | 1 |
+| 0x004E89E8 | `TableCam_update` | strong | 1479 | 0 |
+| 0x004E8FB0 | `TableCam_yawToBall` | strong | 257 | 1 |
+
 ## Team
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
+| 0x00407724 | `Team_playerCount` | confirmed | 22 | 3 |
 | 0x00451210 | `Team_initPlayers` | confirmed | 411 | 1 |
 | 0x00451750 | `Team_setMentality` | confirmed | 64 | 3 |
 | 0x00451860 | `Team_autoMentality` | strong | 696 | 2 |
 | 0x00451BB4 | `Team_applyFatigue` | confirmed | 119 | 1 |
+| 0x004522B0 | `Team_nearestPlayer` | strong | 37 | 4 |
 | 0x004536A8 | `Team_updateTactics` | strong | 906 | 1 |
 | 0x00453B5C | `Team_updateSupportTargets` | unverified | 762 | 1 |
 | 0x00478B08 | `Team_buildMatchPlayerAttrs` | confirmed | 344 | 2 |
+| 0x0049E970 | `Team_convertTacticsIds` | strong | 413 | 2 |
+
+## TexPage
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0041EAAC | `TexPage_create` | confirmed | 298 | 8 |
+| 0x0041EC98 | `TexPage_addShape` | confirmed | 170 | 9 |
+| 0x0041F004 | `TexPage_upload` | confirmed | 2288 | 16 |
+| 0x0041F924 | `TexPage_allocTiles` | confirmed | 804 | 10 |
+
+## TextureAnim
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0041E954 | `TextureAnim_update` | strong | 268 | 1 |
 
 ## Thrash
 
@@ -516,6 +1081,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0040135C | `Thrash_probeDriver` | confirmed | 82 | 1 |
 | 0x004013B0 | `Thrash_findMode` | confirmed | 237 | 1 |
 | 0x004014A0 | `Thrash_selectDriver` | confirmed | 1120 | 1 |
+| 0x0047F980 | `Thrash_setPerspective` | strong | 538 | 1 |
 
 ## THRASH
 
@@ -535,11 +1101,30 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0045D470 | `Timer_shutdown` | strong | 146 | 1 |
 | 0x0047FD90 | `Timer_removeCallback` | strong | 45 | 1 |
 
+## Trig
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0046DDB0 | `Trig_sinCosQuarter` | confirmed | 165 | 22 |
+
 ## Unpack
 
 | Address | Name | Confidence | Size | Callers |
 |---|---|---|---|---|
 | 0x004792A0 | `Unpack_decode` | confirmed | 187 | 4 |
+
+## Vec
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040B39C | `Vec_transformAffine` | confirmed | 237 | 11 |
+| 0x00479570 | `Vec_hdist` | confirmed | 168 | 14 |
+
+## View
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x0040ACA4 | `View_buildRotation` | confirmed | 128 | 2 |
 
 ## Watcom
 
@@ -548,6 +1133,12 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0050BC40 | `Watcom_winMainInit` | strong | 82 | 1 |
 | 0x0052CAB0 | `Watcom_cstart` | confirmed | 81 | 0 |
 | 0x00554115 | `Watcom_CMain` | confirmed | 93 | 1 |
+
+## Weather
+
+| Address | Name | Confidence | Size | Callers |
+|---|---|---|---|---|
+| 0x004221A4 | `Weather_drawParticles` | strong | 1933 | 1 |
 
 ## Win
 
@@ -570,6 +1161,8 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0044B9C0 | `createwindowadra` | confirmed | 850 | 2 |
 | 0x0044BD70 | `writepixel` | confirmed | 243 | 5 |
 | 0x0044E980 | `locateshape` | confirmed | 143 | 12 |
+| 0x0044F300 | `Sin16` | confirmed | 109 | 11 |
+| 0x0044F370 | `Cos16` | confirmed | 111 | 9 |
 | 0x00456440 | `creatememclass` | confirmed | 632 | 4 |
 | 0x00456710 | `getfreememclass` | confirmed | 116 | 3 |
 | 0x00456830 | `reservememadr` | confirmed | 629 | 81 |
@@ -591,6 +1184,8 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x0045EAB0 | `getclut16ptr` | confirmed | 302 | 4 |
 | 0x0045EBE0 | `getclut16aptr` | confirmed | 302 | 3 |
 | 0x0045EE80 | `convertshapetypex` | confirmed | 1356 | 9 |
+| 0x00460BD0 | `SinCos16` | confirmed | 87 | 12 |
+| 0x00461A10 | `Atan2_16` | confirmed | 227 | 19 |
 | 0x00461B00 | `typeofbigfile` | confirmed | 221 | 3 |
 | 0x00461E90 | `locatebigentry` | confirmed | 147 | 3 |
 | 0x0046F010 | `getshapeclut` | confirmed | 178 | 8 |
@@ -605,6 +1200,7 @@ named only by their exports (see THRASH.md and EXECUTABLE.md).
 | 0x00485390 | `drawline` | confirmed | 861 | 2 |
 | 0x004856F0 | `readpixel` | confirmed | 269 | 3 |
 | 0x00485BA0 | `createshapeadr` | confirmed | 482 | 1 |
+| 0x0048C028 | `Polar16` | confirmed | 61 | 1 |
 | 0x00496000 | `openmainwindow` | confirmed | 1149 | 2 |
 | 0x00496480 | `closemainwindow` | confirmed | 308 | 5 |
 | 0x00496AA0 | `createthread` | confirmed | 263 | 6 |

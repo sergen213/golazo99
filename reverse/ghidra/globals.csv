@@ -1,0 +1,64 @@
+address,name,confidence,evidence
+# FIFA99.EXE v1.1 rip. Addresses are virtual addresses; these are data labels, not functions.
+00459aec,netGameCommandTable,confirmed,NetGame_dispatch 0x459B84 indexes by EAX through 0x25
+00460dfc,padFrameCommandTable,confirmed,PadFrame_dispatch 0x460E44 indexes by EAX through 0x11
+0057c5fc,gameTicksPerSecond,confirmed,Initial value 30 added at 100 Hz in MatchLoop_tickTimerCallback and used as divisor by MatchLoop_runPendingTicks
+0057c604,periodResult,confirmed,MatchLoop_runPeriod 0x41B4D0..FA sets 2 for matchStatus bit 0x10 or 1 for bit 8
+0057c608,pendingGameTicks,confirmed,Incremented at 0x41B704 and decremented by ticks consumed at 0x41B859
+0057c60c,lastGameTickMs,confirmed,Sys_getTickCount after queuing a tick; used for interpolation at 0x41B764
+0057c610,tickAccumulator,confirmed,Adds gameTicksPerSecond and subtracts 100 on crossing the threshold
+0057c614,tickTimerPaused,confirmed,Early exit in MatchLoop_tickTimerCallback; cleared at timer installation
+0057c620,framesSinceLastTick,confirmed,MatchLoop_runPendingTicks stores elapsed milliseconds converted to 16.16 frames
+0057ba64,playerMarkerGate,confirmed,Indicator_drawGroundMarker and off-screen arrow gate checked in player draw pass at 0x411F7C
+0057ba70,refereeNodeScale,strong,Referee scale used during matrix composition at 0x410040
+0057ca48,selectedStadium,confirmed,Stadium_getSelection returns stadium index
+0057ca4c,selectedTimeOfDay,confirmed,Stadium_getSelection returns time; Player_loadModels checks night lighting
+0057ca50,selectedWeather,confirmed,Player_loadModels selects darker prelighting for rain and sleet
+0057f5e4,replayFraction16,confirmed,Replay_readInterpolatedFrame blends absolute record frame numbers with this fraction
+0057f5e8,replayFlags,strong,Replay_writeRecord uses bit 0 to control the signed frame marker
+005a3328,highlightMatch,confirmed,Highlight_captureMatch copies teams at stride 0x530 and player data at stride 0x44
+005a3db0,highlightHomeGoals,confirmed,Highlight_captureMatch stores homeGoals at highlightMatch +0xA88
+005a3db4,highlightAwayGoals,confirmed,Highlight_captureMatch stores awayGoals at highlightMatch +0xA8C
+005a3db8,highlightElapsedSeconds,strong,Highlight_captureMatch copies match clock to highlightMatch +0xA90
+0062c752,replayStatus,strong,Replay_advance end state
+0062c758,replaySpeed,strong,Replay_advance playback increment
+0062c760,replayLength,strong,Replay_advance forward bound
+0062c764,replayPosition,strong,Replay_advance current position
+00632f4c,currentReplayRecord,strong,Replay_readInterpolatedFrame reads the frame stamp at record +0x2EC
+00632f58,nextReplayRecord,strong,Replay_readInterpolatedFrame reads the following frame stamp
+0065e050,homeGoals,confirmed,Match_recordShootoutKick increments the winner; Competition_storeScore writes the low byte
+0065e054,awayGoals,confirmed,Second team score read by Competition_storeScore and Highlight_captureMatch
+0065e058,goalCount,strong,Stats_recordGoal count of scored goals
+0065e06c,goalLog,strong,Stats_recordGoal per-goal records
+0065ee3c,shootoutTakerNames,strong,Match_recordShootoutKick copies name from expandedPlayer +0x28 at 0x4702EE..300
+0065ee64,shootoutGoals,confirmed,Two scores read by Match_winnerFromScore in period type 3
+0065ee84,shootoutFlags,confirmed,Match_recordShootoutKick uses bit 0x20 for a decided shootout
+0065eeec,matchTieBreak,confirmed,Match_prepareFixture selects match decider from fixture and stage rules
+0065ef60,teamPlayerTables,strong,Team_convertTacticsIds reads expanded player identifiers through the team tables
+0065f04c,homeFirstLegGoals,confirmed,Match_prepareFixture decider 0x22 takes previous away goals
+0065f180,awayFirstLegGoals,confirmed,Match_prepareFixture decider 0x22 takes previous home goals
+0065f1d4,totalFrames,confirmed,Sim_frame advances this clock before Speech_checkGroup reads it
+0065f1e0,simFrames,confirmed,Whole frames accumulated this step by Sim_frame
+0065f228,matchStatus,confirmed,MatchLoop_runPeriod checks bits 0x10 and 8 before returning periodResult
+0065f22c,matchPhase,confirmed,Player_dribble checks phase 9 at 0x5406BE..D9
+006605e9,inputMode,strong,Controls side latch interpretation during controller assignment
+006605ea,inputOwnerMachine,confirmed,PadFrame_dispatch command 0xA selects front-end input owner
+006605eb,hotkeyMachine,strong,Originating machine for merged hotkey input
+006605f4,localPadRecord,strong,Pad words submitted to NetGame_submitLocalPadRecord
+006632ec,scriptCamera,confirmed,Script_execCameraEvent reads event glide at +0xA
+00663394,horizontalHalfFov16,confirmed,Zero-glide branch at 0x46323E sets current start and target fields together
+00663398,startHalfFov16,strong,Start of scripted field-of-view glide
+0066339c,targetHalfFov16,strong,End of scripted field-of-view glide
+006633a4,cameraGlideDuration,confirmed,Zero at a cut or set by glide branch 0x463559..5A5
+006648cc,machineControllerSlots,confirmed,Eight machine records at stride 0x68 with four slots from +0x38; side at slot +9 and device type at +0xB
+00664c0c,controllerSlotMap,confirmed,Input_rebuildControllerMap stores pointers to the selected machine slots
+00664c5c,controllerStates,confirmed,Twenty records at stride 0x1A4 with device type +0xC and player +0x19C
+00667358,lastSpeechFrame,strong,Speech_checkGroup checks elapsed simulation frames
+006673f4,lastNameFrame,strong,Speech_checkGroup checks name cooldown
+00668494,ballTrajectory,confirmed,Ball_integrateTrajectory forecast ring at ball +0x64
+00668fd4,trajectoryReadIndex,confirmed,Ball_consumeTrajectory reads the next playback slot at trajectory +0xB40
+00668fd8,trajectoryWriteIndex,confirmed,Ball_integrateTrajectory most recently written forecast slot at trajectory +0xB44
+0066906e,firstOutFrame,strong,First out stamp at trajectory +0xBDA
+00669070,firstGoalFrame,strong,First goal stamp at trajectory +0xBDC
+00669254,ballPossessor,confirmed,Player_dribble checks possession before computing pad offsets
+006731f8,dribbleVector,strong,Player_dribble produces a vector from padOffsetX and padOffsetZ at player +0x38 and +0x40

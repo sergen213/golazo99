@@ -441,7 +441,7 @@ address,name,confidence,description
 0x0041BE60,Model_moveNodesFirst,confirmed,moves nodes matching pattern (*drawf*) to list front
 0x0041E954,TextureAnim_update,strong,cycles animated material frames
 0x004221A4,Weather_drawParticles,strong,rain/sleet streaks and snow sprites
-0x00402FEC,MatchRender_copyPitchDims,confirmed,copies pitch dims to render globals 0x5A3D94..AC
+0x00402FEC,Highlight_captureMatch,confirmed,copies team and player records plus pitch dims (0x5A3D94..AC) and the scoreboard to highlightMatch
 ```
 
 ## 8. Open items / caveats

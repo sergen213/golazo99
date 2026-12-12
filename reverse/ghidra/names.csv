@@ -2,6 +2,41 @@ address,name,confidence,evidence
 # FIFA99.EXE v1.1 (rip, MD5 e1fb7b98c937293a22bc7e8966625616) function names applied by reverse/ghidra/ApplyNames.java.
 # confidence: confirmed = several independent evidence sources; strong = one solid source; unverified = plausible only.
 # Original EA library names recovered from assertion strings are kept verbatim (lower case, e.g. inittimer).
+0042b928,Pause_handleControls,confirmed,PMCNTRL exit loads Input_assignController at 0x42BA66 and calls Input_rebuildControllerMap at 0x42BA6B
+004522b0,Team_nearestPlayer,strong,selects eligible team player for controller assignment with an excluded slot
+004554c0,Input_assignController,confirmed,binds controller and player or unbinds side 2; updates team human count
+004658ec,Input_invokeAssignment,strong,adapts controller number side and type registers to the assignment callback
+00466600,Input_rebuildControllerMap,confirmed,unbinds 20 controllers and walks machine slots at stride 0x68 to rebuild controllerSlotMap
+004583c4,NetGame_submitLocalPadRecord,strong,queues localPadRecord for input synchronization under the session critical section
+00458d34,NetGame_waitForBarrier,strong,broadcasts slot +0x7C counter and waits for every machine to match it
+00465e48,ControllerSelect_handleScreen,confirmed,SM 0x20 branch at 0x465EDA processes per-machine controller slot words from PadFrame_dispatch
+004688cc,Replay_writeRecord,confirmed,copies totalFrames to record +0x2EC at 0x468BE8; replayFlags controls signed frame marker
+00468db0,Replay_readInterpolatedFrame,confirmed,0x468DD6..E01 interpolates absolute record frames at +0x2EC using replayFraction16
+00477988,NetGame_syncInputSeed,confirmed,host draws seed via 0x466FD0 and all peers seed via 0x466FA0
+00477aac,NetGame_compareVersions,confirmed,compares FIFA version string and build before network start
+00477c20,NetGame_syncOptions,confirmed,transfers match option fields during network start
+00477d00,NetGame_syncStart,confirmed,orders input seed names version selections and options with barriers
+00480a40,Input_latchButton,confirmed,returns held action once on release via 0x480B40
+00480ad4,Input_latchSide,confirmed,returns left or right once on release during controller assignment
+004bdcac,Player_dribbleVector,strong,consumes dribbleVector from state 308
+004d00a0,Stats_recordGoal,confirmed,0x4D01F3..20E flips own goal credit before incrementing team score; checks mode and period type
+00540658,Player_dribble,strong,state 308 prologue verified with zword; checks ballPossessor and matchPhase then builds dribbleVector from pad offsets
+00410040,Model_scaleRefereeBody,strong,0x41287F applies refereeNodeScale to the third draw group after node matrix composition
+00417ff8,Model_composeNodeMatrices,strong,composes local axes into world space for player and referee drawing
+00468220,MatchRender_evaluatePlayerPose,strong,evaluates the pose buffer at 0x6757FC for objects 0..22 including the referee
+00468370,MatchRender_buildDrawList,strong,collects two teams and their counts at +0x2EA plus referee at +0x2D8 and ball
+00436578,Replay_advance,strong,applies replaySpeed to replayPosition with bounds from replayLength and sets replayStatus at the ends
+00459b84,NetGame_dispatch,confirmed,EAX command through 0x25 indexes table 0x459AEC; tick timer uses 0x10 to gate pad sampling; 0x25 reports link changes (docs/reverse/NETWORK.md)
+00460e44,PadFrame_dispatch,confirmed,EAX command through 0x11 indexes table 0x460DFC; command 2 samples input from the timer; command 4 reads a record in the frontend
+0046d2c8,Match_winnerFromScore,confirmed,returns 0 home or 1 away or 2 draw; compares shootoutGoals in period type 3
+00470224,Match_recordShootoutKick,confirmed,updates shootoutTakerNames at 0x4702EE; updates shootoutGoals and flags; 0x4705A2 awards the deciding goal to the winning team
+0049e970,Team_convertTacticsIds,strong,looks up IDs in the per-team expanded player arrays at 0x65EF60 to translate tactics entries
+004a9e10,Competition_rebuild,strong,abandonment path sets matchAbandoned at +0x11458 and calls Competition_setLane instead of storing a score
+004aa4c4,Competition_setLane,strong,selects competition lane during rebuild including abandonment path at 0x4A9E10
+005044cc,Speech_checkGroup,confirmed,0x50451F..585 compares simulation frame with lastNameFrame and lastSpeechFrame and group cooldown using unsigned elapsed frames
+005202b0,Player_expandFcdb,strong,expands player record for Highlight_captureMatch; shirtNumber +0x26 at 0x520612 and skinTone +0x0B at 0x52061E
+0052d530,Match_prepareFixture,confirmed,0x52D7F9..8B1 and 0x52DDC9 set matchTieBreak by stageKind +0x34E and deciderCode +0x2C4; 0x22 reverses the previous leg goals
+0052e600,Competition_storeScore,confirmed,stores the two score bytes at result buffer +0x16A + 2*resultCount then increments resultCount at +0x166
 00401168,Registry_readSetting,confirmed,RegOpenKeyExA(HKLM 'SOFTWARE\EA SPORTS\FIFA 99') + RegQueryValueExA with value name from table 0x401010 indexed by EDX: '3D Card' 'Thrash Driver' 'Triple Buffer' 'Hardware Acceleration' 'Group' 'Thrash Resolution'
 0040135c,Thrash_probeDriver,confirmed,sprintf '!thrash\%s.dll' (0x56c0bc) then THRASH_setdriver 0x43ed20 then calls THRASH_is pointer DAT_006300f0
 004013b0,Thrash_findMode,confirmed,Debug string 'THRASH_findmode: w=%d h=%d bpp=%d p=%d db=%d'; walks THRASH_about()->mode table (+0x3c count +0x40 array stride 0x28: w h bpp .. +0x14 +0x18)
@@ -667,7 +702,7 @@ address,name,confidence,evidence
 0041be60,Model_moveNodesFirst,confirmed,moves nodes matching pattern (*drawf*) to list front
 0041e954,TextureAnim_update,strong,cycles animated material frames
 004221a4,Weather_drawParticles,strong,rain/sleet streaks and snow sprites
-00402fec,MatchRender_copyPitchDims,confirmed,copies pitch dims to render globals 0x5A3D94..AC
+00402fec,Highlight_captureMatch,confirmed,copies both team sheets to highlightMatch (stride 0x530); keeper at +0xCC and expanded player at +0xD0 (stride 0x44); pitch dimensions at 0x5A3D94..AC then both scores and elapsed seconds
 004cbd9c,AnimSeq_fixupTable,confirmed,AISEQS.TBI: DAT_0058ad84=file+8 (452 x 0x14 entries) DAT_0058ad88=name table; relocates entry+8
 004cbdd4,AnimSeq_initClipLimits,strong,per sequence: load clip; clamp entry +0xC/+0xE to clip marks (even ticks); sets flag 0x40
 004cc6b0,Anim_initSystem,confirmed,anim engine init: 0x45 controllers; clock=0; load MOAI names/clips; seq tables; 0x4CBEA0 tables

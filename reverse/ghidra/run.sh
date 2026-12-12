@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Reproducible Ghidra headless workflow for FIFA 99 (see docs/reverse/FUNCTION_MAP.md).
 #   run.sh import     create project and auto-analyse FIFA99.EXE, EACSND.DLL, THRASH DLLs
-#   run.sh names      apply names.csv to FIFA99.EXE
+#   run.sh names      apply function and global names to FIFA99.EXE
 #   run.sh export     function list, string xrefs, decompiled named functions (+ all.c)
 # Environment: GHIDRA_HOME (default /opt/ghidra), F99_ROOT (default /mnt/2nd4TB/FIFA99).
 set -euo pipefail
@@ -21,7 +21,7 @@ import)
         -max-cpu 16 -analysisTimeoutPerFile 7200
     ;;
 names)
-    "$H" "$PROJ_DIR" fifa99 -process FIFA99.EXE -noanalysis -scriptPath "$HERE" -postScript ApplyNames.java "$HERE/names.csv"
+    "$H" "$PROJ_DIR" fifa99 -process FIFA99.EXE -noanalysis -scriptPath "$HERE" -postScript ApplyNames.java "$HERE/names.csv" "$HERE/globals.csv"
     ;;
 export)
     mkdir -p "$OUT/ghidra" "$OUT/decomp"

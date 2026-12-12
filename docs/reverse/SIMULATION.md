@@ -34,17 +34,21 @@ Match_run 0x40A664
           then render once (0x403F90)
 ```
 
-`MatchLoop_tickTimerCallback` (disassembly 0x41B704–0x41B762):
+`MatchLoop_tickTimerCallback` (disassembly 0x41B704–0x41B762; addresses in
+[globals.csv](../../reverse/ghidra/globals.csv)). The names describe observed roles, not debug symbols.
+Zword and Ghidra agree on the pause gate, accumulator and pending counter. For Zword only, the
+analysis copy uses the raw size of the Watcom `AUTO` section as its virtual size (the original
+header has zero). No code or data bytes changed; use the unmodified executable for oracle runs.
 
 ```c
-void tick_cb(void) {                       // 100 Hz, timer thread
-  if (DAT_0057c614) return;                // paused
-  DAT_0057c610 += DAT_0057c5fc;            // += 30 (DGROUP constant)
-  if (DAT_0057c610 >= 100) {
-    DAT_0057c610 -= 100;
-    if (!FUN_00459b84(0x10, 0)) FUN_00460e44(2, 0, 0);   // input/network poll
-    DAT_0057c608++;                        // pending game ticks
-    DAT_0057c60c = Sys_getTickCount();
+void MatchLoop_tickTimerCallback(void) {  // 100 Hz, timer thread
+  if (tickTimerPaused) return;
+  tickAccumulator += gameTicksPerSecond;
+  if (tickAccumulator >= 100) {
+    tickAccumulator -= 100;
+    if (!NetGame_dispatch(0x10, 0)) PadFrame_dispatch(2, 0, 0);
+    pendingGameTicks++;
+    lastGameTickMs = Sys_getTickCount();
   }
 }
 ```
