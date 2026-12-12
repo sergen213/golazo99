@@ -64,12 +64,20 @@ int main() {
     ScriptCam script;
     script.begin(0, 0, {}, 3200);
     ScriptCamEvent fov{};
-    fov.raw[0] = 20, fov.raw[0xC] = 0xD, fov.raw[0xA] = 15;
-    script.apply(fov);
-    CHECK(!script.takeCut());
-    fov.raw[0xA] = 0;
+    fov.raw[0] = 30, fov.raw[0xC] = 0xD;
     script.apply(fov);
     CHECK(script.takeCut() && !script.takeCut());
+    // Walkouts can snap and start a glide on the same tick. Only the first sample bypasses averaging.
+    fov.raw[0] = 15, fov.raw[0xA] = 15;
+    script.apply(fov);
+    CHECK(!script.takeCut());
+    const glm::ivec3 pos[23]{};
+    script.update(0, pos);
+    CHECK(script.fovHalf16() == 5461);
+    script.update(0x8000, pos);
+    CHECK(script.fovHalf16() == 4778);
+    script.update(0x10000, pos);
+    CHECK(script.fovHalf16() == 3754);
 
     // --- camera state machine ---
     MatchSnapshot s; // ball at the centre spot, nobody in possession

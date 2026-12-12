@@ -1288,6 +1288,8 @@ bool Script_animEntry(const World& w, int animId, std::int32_t& clip, std::uint3
     return true;
 }
 
+std::uint32_t Script_introSlot(const World& w) { return r32(w, kCats); }
+void Script_setIntroSlot(World& w, std::uint32_t slot) { w32(w, kCats, slot); }
 std::uint32_t Script_current(const World& w) { return cur(w); }
 std::string Script_currentName(const World& w) {
     const u32 s = cur(w);

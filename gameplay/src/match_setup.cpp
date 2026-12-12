@@ -59,6 +59,14 @@ MatchSetup makeMatchSetup(Game& g) {
             if (inMatchSquad(g, block, id))
                 if (auto p = playerRecord(g, id)) sh.squad.push_back(*p); // 0x5202B0: cusplyr.db overrides
     }
+    if (g.mode == GameMode::Friendly && g.highlightSlot < 0) {
+        s.friendlyTitle = g.data.string(0x37a); // 0x4391E5
+        for (std::size_t t = 0; t < 2; ++t) {
+            const auto idx = std::size_t(s.teams[t]);
+            s.popupNames[t] = g.data.teamNames.teams.at(idx);
+            s.popupFlags[t] = teamSwatch(g.data, idx);
+        }
+    }
     s.stadium = g.selection.stadium;
     s.timeOfDay = g.selection.timeOfDay;
     s.weather = g.selection.weather;

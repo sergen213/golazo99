@@ -347,6 +347,8 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
                      std::optional<audio::Rand49715c::State> rand)
     : gameDir_(gameDir), setup_(setup), humans_(std::move(humans)) {
     data_ = std::make_unique<sim::MatchData>(gameplay::makeMatchData(setup_, gameDir_));
+    // 0x41C6EC: the selected stadium, not the game mode, determines the entrance.
+    data_->stadiumEntry = presentationSetup(setup_).sideTunnel() ? sim::Vec3{2364, 0, 0} : sim::Vec3{2103, 0, -3169};
     if (!sim::loadMatchAnimData(*data_, gameDir_)) throw std::runtime_error("AISEQS.TBI / MOAI.VIV not found under " + gameDir_.string());
     sim::Options opt = setup_.options;
     opt.rules |= 0x10; // match loader 0x41085F
@@ -386,6 +388,7 @@ MatchPlay::MatchPlay(const std::filesystem::path& gameDir, const gameplay::Match
     rand2.s = director_->randState();
     timedSink_ = std::make_unique<TimedSink>(*sink_, perf);
     runner_ = std::make_unique<sim::SimRunner>(*data_, opt, setup_.seed, humans_, timedSink_.get(), rand2);
+    sim::Script_setIntroSlot(world(), setup_.previousIntro);
     for (int pid = 0; pid < sim::kPlayers; ++pid) teams.player[std::size_t(pid)] = std::uint32_t(std::max(0, fcdbId(world(), pid)));
     director_->setTeams(teams);
     director_->setSession(audioSession());
@@ -413,13 +416,37 @@ void MatchPlay::rebindControllers(std::vector<sim::HumanBinding> humans) {
     if (scene_) cur_ = prev_ = snapshotOf(world(), clips_, base_, humans_);
 }
 
+void MatchPlay::loadScene(const pr::MatchSetup& ps) {
+    scene_ = std::make_unique<pr::MatchScene>(*renderer_, *gameData_, ps);
+    clips_ = makeClipMap(data_->anim, *scene_);
+    if (setup_.friendlyTitle.empty() || world().opt.gameMode != 0 || steps_ >= 170) return;
+
+    // Compose the original layout once. All dynamic strings come from the match's language.
+    ui::Resources res(gameDir_, ui::Language::English);
+    auto panel = ui::Screen::load(res, {"PUTEAMS", ui::ScreenKind::Popup, findCaseInsensitive(gameDir_, "DATA/POPUPS")});
+    panel.setText("TTL1", setup_.friendlyTitle);
+    panel.show("SUB1", false);
+    panel.show("SUB2", false);
+    const auto font = res.font(ui::ScreenKind::Popup, 1);
+    for (std::size_t t = 0; t < 2; ++t) {
+        const auto& n = setup_.popupNames[t];
+        const auto fits = [&](const std::string& text) { return font && ui::textWidth(*font, text) <= 86; }; // 0x426A0C
+        panel.setText(t ? "TMAW" : "TMHM", fits(n.fullName) ? n.fullName : fits(n.shortName) ? n.shortName : n.abbreviation);
+        const auto& sw = setup_.popupFlags[t];
+        const char* flag = t ? "FLGA" : "FLGH";
+        panel.setShapeFile(flag, "../BE/SMALFLAG.FSH", std::format("{:04}", sw.club ? t : sw.teamId));
+        if (sw.club)
+            for (int i = 0; i < 3; ++i) panel.setPaletteEntry(flag, i, sw.palette[i]);
+    }
+    scene_->setFriendlyPanel({330, 92, ui::composite(panel.draw(), 330, 92, true)});
+}
+
 void MatchPlay::attachRenderer(render::Renderer& r, pr::CameraMode mode, bool radar, bool numbers, bool indicators) {
     renderer_ = &r;
     gameData_ = std::make_unique<pr::GameData>(gameDir_);
     pr::MatchSetup ps = presentationSetup(setup_);
     ps.refereeModel = refereeModel;
-    scene_ = std::make_unique<pr::MatchScene>(r, *gameData_, ps);
-    clips_ = makeClipMap(data_->anim, *scene_);
+    loadScene(ps);
     base_ = {};
     base_.time = ps.time;
     base_.pitch = ps.pitch;
@@ -445,8 +472,7 @@ void MatchPlay::setSurface(int column) {
     pr::MatchSetup ps = presentationSetup(setup_);
     ps.refereeModel = refereeModel;
     scene_.reset(); // its textures and meshes go before the replacement loads
-    scene_ = std::make_unique<pr::MatchScene>(*renderer_, *gameData_, ps);
-    clips_ = makeClipMap(data_->anim, *scene_);
+    loadScene(ps);
     base_.pitch = cur_.pitch = prev_.pitch = ps.pitch;
     prewarmSquads(*scene_, world(), cur_);
     log::info("match: weather changed to surface {} at tick {}", column, ticks_);
@@ -613,6 +639,7 @@ MatchPlay::Step MatchPlay::stepTick(bool hidden) {
         prev_ = cur_, prevCam_ = viewCamera();
         base_.camera.mode = camera.mode();
         cur_ = snapshotOf(w, clips_, base_, humans_);
+        if (steps_ <= 169 && w.match.periodIndex == 0) cur_.hud.openingTick = int(steps_ - 1);
         liveHud_ = cur_.hud;
         if (replayEnabled_) identity_ = recordIdentity(w, cur_);
         const int before = camera.exeMode();
@@ -1608,7 +1635,8 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         // MatchLoop result 0x57C604 (0x41B480): 2 leave, 3 quit match, 4 exit to Windows, 7 restart.
         if (const int c = std::exchange(pause.code, 0); c != 0) {
             if (c == 7) {
-                log::info("match: restart");
+                setup.restart(match->world());
+                log::info("match: restart, seed {:#x}", setup.seed);
                 start(), pause.drillStarted = 0, pause.closeMenu(), inReplay = false, periodMenuShown = false;
                 continue;
             }

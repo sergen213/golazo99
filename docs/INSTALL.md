@@ -6,13 +6,9 @@ executed.
 
 ## 1. Install
 
-**0.11.0 GitHub downloads:** source and a native Arch Linux / CachyOS x86-64 package.
-The AppImage, bundled archives and Windows installer below describe local builds; they are
-not published for 0.11.0. The launcher will not automatically install this release.
-
-On Arch, download the `.pkg.tar.zst` and `SHA256SUMS` to an empty directory. Run
-`sha256sum --check SHA256SUMS` and, if it passes, `sudo pacman -U ./fifa99-native-git-0.11.0*.pkg.tar.zst`.
-Launch `/usr/bin/fifa99-launcher` to avoid opening an older per-user installation.
+[Golazo99 0.11.1 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.11.1)
+includes the Linux AppImage and portable `.tar.gz`, the Windows installer (`setup.exe`)
+and portable `.zip`, and `SHA256SUMS`.
 
 For a release download, check the exact filename against `SHA256SUMS` from the same trusted release
 before running it. On Linux, use `sha256sum golazo99-<ver>-x86_64.AppImage`; on Windows use

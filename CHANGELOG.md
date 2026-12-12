@@ -2,6 +2,17 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.11.1 — 2026-12-12
+
+### Added
+
+- The Friendly overlay shows both team names and flags as the players walk onto the pitch.
+
+### Fixed
+
+- Teams enter through the stadium's actual opening. Quick Start no longer inherits the previous
+  Friendly's stadium. Restart draws a new walk-out shot, and scripted camera zooms now play.
+
 ## 0.11.0 — 2026-12-12
 
 The GitHub release provides source and a native Arch Linux / CachyOS x86-64 package.

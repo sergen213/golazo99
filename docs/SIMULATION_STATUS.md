@@ -23,7 +23,7 @@ listed; **untraced** = isolated behind a named `untraced_*` function (or absent)
 | 0x4BB8F8 atan2 (table 0x59F104) | `atan2i` | exact |
 | 0x4BAD9C / 0x4BADD4 octagonal distance | `octLength`, `octDistance` | exact |
 | 0x4BB0D0 / 0x4BB11C offset by angle | `offsetInDirection` | exact |
-| 0x4BB000 RNG, 0x4BAFD8 seed ("ArCaDe" + seed<<25) | `Rng::next/seed` | exact (the exe's match seed comes from the input module's generator 0x466FD0; replays re-seed with seed+12) |
+| 0x4BB000 RNG, 0x4BAFD8 seed ("ArCaDe" + seed<<25) | `Rng::next/seed` | exact (the exe's match seed comes from the input module's generator 0x466FD0; restarts re-seed with seed+12) |
 | 0x455930 pitch sizes + derived globals | `Pitch::make` | exact |
 | 0x4550C0 Sim_frame | `Sim_frame` | exact; the commentary service 0x46A7DC runs as `Commentary_frame` (section below); the cut-scene engine (Script_tick 0x463DD4, Script_runActors 0x462824 when 0x6633D8 & 8) runs (aiscript.cpp, docs/formats/AISCRIPT.md) |
 | 0x4DFED4 time-slice dispatch + 0x4DFE80/0x4DFFB8 split list | `Sim_dispatchTimeSlice`, `Sim_initSplitList`, `Sim_scheduleSplit` | exact |

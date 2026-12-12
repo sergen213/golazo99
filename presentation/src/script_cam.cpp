@@ -261,6 +261,13 @@ void ScriptCam::update(std::int32_t clock, std::span<const glm::ivec3, 23> pos) 
         hi() &= 0xFD;
     }
     if (!(hi() & 8)) return;
+    if (hi() & 0x20) { // FOV glide (0x4E8292, 0x4E84E5)
+        const i32 t = progress(r32(kClock), r32(kFovT0), r32(kFovRate));
+        const i32 v = r32(kFovFrom) + (fmul(r32(kFovDelta), t) >> 16);
+        fovI_ = (smooth_ & 4) ? v : half(fovI_ + v);
+        out_[5] = fovI_;
+        w32(kFov, fovI_);
+    }
     // Eye.
     if (lo() & 8) {
         const i32 t = progress(r32(kClock), r32(kEyeT0), r32(kEyeRate));

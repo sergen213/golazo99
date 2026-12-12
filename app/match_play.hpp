@@ -180,6 +180,7 @@ private:
     // presentation
     std::unique_ptr<presentation::GameData> gameData_;
     std::unique_ptr<presentation::MatchScene> scene_;
+    void loadScene(const presentation::MatchSetup& ps);
     render::Renderer* renderer_ = nullptr; // attachRenderer's (setSurface rebuilds the scene)
     ClipMap clips_;
     presentation::MatchSnapshot base_, prev_, cur_;

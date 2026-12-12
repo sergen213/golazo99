@@ -48,9 +48,9 @@
   supplies the GNU Library GPL v2 text; the local MSYS2 package instead declares GPL-2.0-or-later.
   Resolve that discrepancy before distribution. Windows FFmpeg is built from source with a limited
   decoder selection (LGPL-2.1-or-later), not the host Arch FFmpeg build.
-* **External distribution of bundled dependencies remains on hold.** The 0.11.0 GitHub release
-  contains source and a native Arch package that depends on system libraries instead of shipping
-  those libraries. This inventory is not legal clearance or a source offer. Before distributing
+* **Bundled dependency review remains open.** The 0.11.0 GitHub release includes Linux and
+  Windows bundles as well as a native Arch package that depends on system libraries.
+  This inventory is not legal clearance or a source offer. Before distributing
   bundles, secure and archive reproducible, authenticated build inputs, provide corresponding
   source and build instructions for the shipped versions, and review licence compatibility including
   the AppImage runtime's static dependencies and the Linux distribution's FFmpeg codec closure.

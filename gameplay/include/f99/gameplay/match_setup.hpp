@@ -1,5 +1,6 @@
 #pragma once
 // What the front end hands to the match (MatchSetup) and what it takes back (MatchResult).
+#include "f99/gameplay/team_select.hpp"
 #include "f99/sim/data.hpp"
 #include "f99/sim/pitch.hpp"
 
@@ -27,6 +28,10 @@ struct MatchSetup {
     // FCDB league id per side (db.leagues[SideSelection::league].id; exe 0x48D610 / 0x66C646, team select 0x4AE2E4)
     std::array<std::int32_t, 2> leagues{-1, -1};
     std::array<std::int32_t, 2> kits{0, 0};    // 0 home kit, 1 away kit
+    // PUTEAMS uses the active front-end language and the teams' original strip colours.
+    std::string friendlyTitle;
+    std::array<formats::FcdbTeamName, 2> popupNames;
+    std::array<TeamSwatch, 2> popupFlags;
     std::int32_t stadium = 0, timeOfDay = 0, weather = 0;
     // Human controllers from the Controller Select table (0x466600): machine-major, entry (slot) order; `key` is the
     // device on that machine (app: index into input::Input::devices()), its pad word is record word 4 + slot.
@@ -34,6 +39,11 @@ struct MatchSetup {
     sim::Options options;                // match options derived from the options block + mode
     std::array<sim::TeamSheet, 2> sheets; // squads in line-up order (team management applied)
     std::uint32_t seed = 0;
+    std::uint32_t previousIntro = 0;
+    void restart(const sim::World& previous) {
+        seed += 12; // Match_run result 7 -> 0x40A85C -> 0x40A46E, not a new front-end draw
+        previousIntro = sim::Script_introSlot(previous);
+    }
     std::int32_t competitionFixture = -1; // fixture index the result belongs to (-1 = friendly)
     // >= 0: play back highlight reel <dataDir>/user/replay%02d.sav instead of a match (LOADHIGH 0x4FE648 ->
     // 0x436788, type-3 replay); the match player loads it with MatchPlay::loadHighlight / playHighlight.

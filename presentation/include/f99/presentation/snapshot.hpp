@@ -125,6 +125,7 @@ struct HudView {
     std::array<int, 2> controlled{-1, -1}; // player index controlled by user 1 / 2 (indicator arrows)
     // Options defaults 0x44E294: Radar (+0x2A, 0x633014) and Player Numbers (+0x2B, 0x633015) off.
     bool radar = false, scoreboard = true, numbers = false;
+    int openingTick = -1; // PUTEAMS: 30 Hz ticks since the opening kick-off trigger
     // Visual Indicators option (+0x29, 0x633013, default on, 0x44E294): enables the off-ball runner marker.
     bool indicators = true;
     // DAT_0057BA64 (0x411F7C..0x411FA1 / 0x412B1D): ground markers and off-screen arrows are drawn. Cleared by the

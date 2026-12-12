@@ -339,6 +339,15 @@ void Match_buildPeriodTable(World& w, int index, int mode) {
 
 void Match_init(World& w, std::uint32_t seed) {
     Match_setupOptions(w);
+    // Match_loadAIData 0x40A39D -> 0x4558E0 replaces all four pitch defaults before Team_initPlayers.
+    if (w.data && w.data->stadiumEntry) {
+        const auto& spot = *w.data->stadiumEntry;
+        for (auto& entry : w.pitch.entryPos) {
+            entry[0] = spot.x;
+            entry[1] = spot.y;
+            entry[2] = spot.z;
+        }
+    }
     // Match_init 0x4546F8
     MatchState& m = w.match;
     w.rng.seed(seed);

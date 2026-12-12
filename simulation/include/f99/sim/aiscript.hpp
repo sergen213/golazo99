@@ -80,6 +80,9 @@ struct ScriptCamEvent {
 // Engine entry points (exe addresses).
 void Script_initEngine(World& w);            // 0x464344 (Match_setupOptions 0x45464D)
 void Script_loadAll(World& w);               // 0x40A240 (end of Match_loadAIData 0x40A354)
+// Restart re-enters Match_init without clearing the intro category's last selection (0x663B84).
+[[nodiscard]] std::uint32_t Script_introSlot(const World& w);
+void Script_setIntroSlot(World& w, std::uint32_t slot);
 void Script_tick(World& w);                  // 0x463DD4 (Sim_frame 0x4551BF)
 void Script_runActors(World& w, std::int32_t simDt); // 0x462824 (Sim_frame 0x455378 while state & 8)
 int CutScene_playForEvent(World& w, int id); // 0x4643F0

@@ -62,6 +62,10 @@ docs/MATCH_RENDERING.md. Linesmen are not part of the record and the exe draws n
   `FUN_0041C3C8`, EAX = code): GEN1 MANC GEN6 MILA GEN5 GEN3 MUNI GEN1 GEN1 GEN5 GEN4 PARI GEN3 GEN4
   GEN1 GEN2 GEN3 GEN2 GEN2 PRAC. Training (sim mode 1) forces record 0x13; the FE's Training mode (5)
   is mapped to it.
+- With Cinemas enabled, Quick Start uses the default corner entrance. Friendly uses the selected
+  stadium: Turin, Kiev, Trondheim and Copenhagen have a tunnel near halfway; the others use a corner.
+  Each entrance has two Friendly walk-outs with three camera tracks each. Restart advances the match
+  seed by 12 and keeps the last walk-out selection. The camera draw can repeat.
 - Time of day: loader string "ddnn"[0x65EF10] -> 2/3 = night (FE value 1 day, 2 night).
 - Pitch surface: "chrsw"[0x65EED4] = `options.surfaceColumn`.
 - Kits: `presentation` selects them with `selectMatchKits` (0x4744B8) from the two teams; the FE's

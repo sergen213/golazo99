@@ -1,8 +1,9 @@
 # Packaging and releases
 
-**0.11.0 public release: source and native Arch package only.** The Arch package uses system
-libraries. Do not publish the self-contained bundles or put this release on the automatic
-update channel until the [source, signing and licence checks](LEGAL.md) are resolved.
+The public release includes the Linux AppImage and portable archive, Windows setup and ZIP,
+and `SHA256SUMS`. The Arch recipe uses system libraries. The bundled dependencies still have
+open [source, signing and licence checks](LEGAL.md). The publication of 0.11.0 was a maintainer
+exception, not clearance for automatic releases.
 Never redistribute older local 0.10.0 archives that included FIFA 2001 files.
 
 The shared CMake install stages `fifa99`, `fifa99-launcher` (Qt 6 Widgets), `golazo99-setup`,
@@ -96,7 +97,7 @@ Tools: cmake, ninja, Python 3.11+, bsdtar for ZIP inspection, `linuxdeploy` and 
 2. `.github/scripts/package.sh` locally (validates the desktop entries, metainfo and PKGBUILD, runs
    `packaging/release.sh`, then `packaging/smoke.sh`); with `F99_GAME_DIR` the original-data tests and the
    game-file part of the smoke test run too.
-3. Before publishing bundled binaries, resolve the hold above, verify all target packages and obtain explicit
+3. Before publishing bundled binaries, resolve the outstanding checks above, verify all target packages and obtain explicit
    approval. A tag push alone does not publish. The manual GitHub workflow can publish tagged
    builds; CI's `package` job uploads artifacts, not a GitHub release. If a CI machine lacks
    MinGW-w64 or Wine the script skips Windows; a Linux-only run does not verify Windows.

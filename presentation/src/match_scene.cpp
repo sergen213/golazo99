@@ -232,6 +232,7 @@ struct MatchScene::Impl {
     std::array<std::string, 2> names;
     std::string halfLabel[2];
     std::array<TextureId, 2> radarDot{};
+    TextureId friendlyPanel = 0, friendlyBadge = 0;
 
     // Set-piece aiming arrow (SetPiece_loadAimArrow 0x402070): 3darrow.pc / arroshad.pc from MODELS2.PAK
     // scaled 100x; node = the skeleton root (model+0xC) and its 5 chained joints (+0x1C).
@@ -736,7 +737,7 @@ void MatchScene::Impl::loadStadium() {
                 }
             }
     }
-    const char board = (stad == "GEN6" || stad == "GEN2") ? 'S' : '_'; // table +0x24 == 4
+    const char board = setup.sideTunnel() ? 'S' : '_';
     addModel(std::format("DATA/STADIUM/ADBD__{}{}.PC", board, t), nullptr);
     addModel(std::format("DATA/STADIUM/{0}/{0}___{1}.PC", stad, t), &glows);
     for (auto& g : glows) g.material.blend = render::Blend::Alpha;
@@ -1878,6 +1879,25 @@ void MatchScene::Impl::drawHud(const MatchSnapshot& s, const render::Camera& cam
         drawText(name(1), 201, 6, kWhite);
         drawText(std::to_string(hud.score[1]), 282, 6, kWhite);
     }
+    if (friendlyPanel && hud.openingTick >= 0 && !hud.replay) {
+        // 0x438174: +3 timer units per tick. Rise, uncover the names, hold, then reverse.
+        const int tick = hud.openingTick;
+        const auto cube = [](float x) { return x * x * x; };
+        const auto offset = [&](int start, int end) {
+            if (tick < start + 17) return cube(std::clamp(1.0f - (tick - start) * 0.06f, 0.0f, 1.0f));
+            return cube(std::clamp((tick - end) * 0.06f, 0.0f, 1.0f));
+        };
+        const float y = 375 + std::round(105 * offset(0, 152));
+        const float badgeX = tick < 17 ? float(tick * 3 * 52 / 50 - 52) : -float(std::max(0, tick - 152) * 3 * 52 / 50);
+        ui.setAnchor(render::SpriteBatch::Anchor::Left, {0, 480}, true);
+        ui.draw(friendlyBadge, {badgeX, 343, 52, 66});
+        // 0x43812D / 0x438BC4: the DARK region slides behind the fixed flag column.
+        ui.draw(friendlyPanel, {39, y, 330, 37}, {0, 0, 1, 37.f / 92});
+        ui.draw(friendlyPanel, {39, y + 37, 52, 55}, {0, 37.f / 92, 52.f / 330, 1});
+        const float shift = std::round(276 * offset(17, 135));
+        if (shift < 276)
+            ui.draw(friendlyPanel, {91, y + 37, 276 - shift, 50}, {(52 + shift) / 330, 37.f / 92, 328.f / 330, 87.f / 92});
+    }
     ui.setAnchor(render::SpriteBatch::Anchor::Right, {640, 0}, true);
     // 0x4172F0(1) for this frame's player pass (markers), read before Radar_draw runs the countdown down.
     if (hud.cutEnds != cutEndsSeen) cutEndsSeen = hud.cutEnds, cutDelay = 2; // 0x4172D8
@@ -2292,6 +2312,13 @@ void MatchScene::prewarm(const MatchSnapshot& s, bool litOnly) {
     };
     for (std::size_t i = 0; i < s.players.size(); ++i) warm(s.players[i], int(i));
     for (std::size_t i = 0; i < s.officialCount && i < s.officials.size(); ++i) warm(s.officials[i], int(22 + i));
+}
+
+void MatchScene::setFriendlyPanel(const Image& panel) {
+    const auto badge = fshImage(FshFile::parse(impl_->data.file("DATA/BE/MODES.FSH")), "FRND");
+    if (!badge) throw std::runtime_error("MODES.FSH: missing FRND badge");
+    impl_->friendlyBadge = impl_->uploadTexture(*badge, render::Wrap::Clamp);
+    impl_->friendlyPanel = impl_->uploadTexture(panel, render::Wrap::Clamp);
 }
 
 void MatchScene::setFrameMs(int ms) { impl_->weatherFx.setFrameMs(ms); }

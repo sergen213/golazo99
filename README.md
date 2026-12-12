@@ -12,7 +12,9 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.11.0)
+## Features (0.11.1)
+
+* **Friendly walk-out**: both team names and flags appear as the players enter the stadium.
 
 * **The game**: the original front end (148 screens) with friendlies, Golden Goal, Training drills,
   leagues, cups, custom competitions and the European Dream League; team management, tactics,
@@ -54,18 +56,11 @@ What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Install and play
 
-[Golazo99 0.11.0](https://github.com/sergen213/golazo99/releases/tag/v0.11.0) provides source
-and an x86-64 package for Arch Linux and CachyOS. Download the `.pkg.tar.zst` and `SHA256SUMS`
-into an empty directory, then run:
+Download [Golazo99 0.11.1](https://github.com/sergen213/golazo99/releases/tag/v0.11.1)
+for Linux (AppImage or portable `.tar.gz`) or Windows (`setup.exe` or portable `.zip`).
+Check your download against `SHA256SUMS` from the same release before running it.
 
-```sh
-sha256sum --check SHA256SUMS &&
-sudo pacman -U ./fifa99-native-git-0.11.0*.pkg.tar.zst
-/usr/bin/fifa99-launcher
-```
-
-Add your own files on **Game files** and press **Play**. For other systems, build from source.
-This version is not delivered by the bundled launcher's updater. See [Installation](docs/INSTALL.md)
+Add your own files on **Game files** and press **Play**. See [Installation](docs/INSTALL.md)
 and [Compatibility](docs/COMPATIBILITY.md).
 
 ### Supplying your own game files

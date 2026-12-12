@@ -33,6 +33,7 @@ struct MatchData {
     AnimData anim;
     // --- AISCRIPT.VIV cut-scene scripts (loadScriptData, aiscript.hpp; loaded by loadMatchAnimData) ---
     ScriptData script;
+    std::optional<Vec3> stadiumEntry; // absent for a bare simulation without the stadium loader
 };
 
 formats::FcdbDatabase loadFcdb(const std::filesystem::path& gameDir); // DATA/CMN/FE/FCDB.DBI

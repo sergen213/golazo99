@@ -112,6 +112,11 @@ void matchSelGo(FrontEnd& fe, const Choice& c) {
     if (c.mode >= 0) fe.game().mode = GameMode(c.mode);
     if (c.object == std::string_view("QKBN")) { // 0x4EC313: default teams 0x4AE39C + one-off 0x4AE6C4(1)
         auto& g = fe.game();
+        // 0x44E8F2 clears the per-match block's validity. Quick Start skips FSTADIUM (0x44E908, 0x43AF23).
+        g.useMatchOptions = false;
+        g.selection.stadium = g.options[gameplay::opt::Stadium];
+        g.selection.timeOfDay = g.options[gameplay::opt::TimeOfDay];
+        g.selection.weather = g.options[gameplay::opt::Weather];
         if (g.selection.sides[1].team < 0) {
             auto d = gameplay::defaultFriendlyTeams(0);
             for (int side = 0; side < 2; ++side)

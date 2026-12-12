@@ -187,6 +187,10 @@ players back on screen every tick, which showed as stutter. Snaps are not interp
 a cut-scene is not interpolated either, since its shots may cut.
 
 ## HUD (C)
+Friendly and Quick Start show the original PUTEAMS panel at first kick-off, with the FRND badge,
+localized title, fitted team names and national flags or club colours. It slides in and out over
+169 ticks, independently of the camera track and the score clock.
+
 PUCONSCR layout rectangles/colours with TRIP8B.FFN (period "%d" / ET (1)(2), mm:ss, names, scores), every text
 left-aligned at its layout x/y (the popup loader 0x42DF60 discards `align`); radar
 `rpit` at (447,11) 180×120 with kit-ramp recoloured `rpl0/1` dots and `rsp` controller dots; shirt number above

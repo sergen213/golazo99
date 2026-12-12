@@ -201,6 +201,20 @@ int main() {
     CHECK(m->options.halfLengthMinutes == 4); // default options: half length index 0 (0x44E294)
     fe.tick(20);
     CHECK(fe.currentName() == "MATCHSEL");
+    { // Quick Start keeps the teams but skips FSTADIUM and uses global conditions.
+        game.options[gameplay::opt::Stadium] = 15;
+        game.options[gameplay::opt::TimeOfDay] = 2;
+        game.options[gameplay::opt::Weather] = 1;
+        click(fe, "QKBN");
+        CHECK(fe.currentName() == "FCONTROL");
+        click(fe, "IC03");
+        auto quick = fe.takeMatchRequest();
+        CHECK(quick && quick->teams == m->teams);
+        CHECK(quick->stadium == 15 && quick->timeOfDay == 2 && quick->weather == 1);
+        CHECK(quick->options.surfaceColumn == 1);
+        fe.tick(20);
+        CHECK(fe.currentName() == "MATCHSEL");
+    }
     { // Controller Select table (0x465F9B): same side stays, other side removes, 11 per side and 20 in total
         using C = gameplay::ControllerTable::Change;
         gameplay::ControllerTable t;

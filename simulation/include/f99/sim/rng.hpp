@@ -14,7 +14,7 @@ struct Rng {
 
     // Rng_seed 0x4BAFD8 (called from Match_init 0x4546F8 with EAX = seed): word i = (signed char)
     // "ArCaDe"[i] (string 0x5748D0, "ArCaDe_CoInOp") + seed << 25. The match seed comes from the
-    // input module's generator 0x466FD0 and replays re-seed with seed + 12 (0x40A46E).
+    // input module's generator 0x466FD0 and restarts re-seed with seed + 12 (0x40A46E).
     void seed(std::uint32_t seedValue) {
         static constexpr char kKey[6] = {'A', 'r', 'C', 'a', 'D', 'e'};
         for (int i = 0; i < 6; ++i) s[i] = static_cast<std::uint32_t>(static_cast<int>(kKey[i])) + (seedValue << 25);

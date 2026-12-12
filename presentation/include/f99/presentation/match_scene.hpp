@@ -23,6 +23,9 @@ struct MatchSetup {
     std::uint8_t pitchSize = 2;
     std::array<int, 2> teamIndex{110, 69}; // FCDB team table indices: Manchester Utd v AC Milan
     std::string refereeModel; // model pack id for the referee ([graphics] referee_model, docs/MODELS.md); empty = FIFA 99
+
+    // Stadium record +0x24 == 4 selects both the board opening and the walk-out (0x41C49A / 0x41C706).
+    [[nodiscard]] bool sideTunnel() const { return stadium == "GEN6" || stadium == "GEN2"; }
 };
 
 class MatchScene {
@@ -40,6 +43,7 @@ public:
                                bool redraw = false, double* physicsMs = nullptr);
     // Frame milliseconds for the per-frame effects (0x422148 -> 0x57D4E0); kept until set again.
     void setFrameMs(int ms);
+    void setFriendlyPanel(const render::Image& panel);
     // Output width / height; enhanced widescreen (Hor+) culls and clamps the off-screen arrows to the
     // wider view instead of the 640x480 viewport. Kept until set again (default 4:3).
     void setViewAspect(float aspect);

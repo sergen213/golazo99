@@ -6,6 +6,8 @@
 
 #include "f99/gameplay/competition.hpp"
 #include "f99/gameplay/game.hpp"
+#include "f99/gameplay/team_select.hpp"
+#include "f99/formats/png.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -243,6 +245,70 @@ void pauseRebind(const std::filesystem::path& root) {
     for (const auto& player : world.players) CHECK(player.ctrl == 0);
 }
 
+// Quick Start uses the default ground; a Friendly at Auxerre uses the midfield tunnel.
+void walkouts(const std::filesystem::path& root) {
+    auto g = gameplay::Game::load(root);
+    g.mode = gameplay::GameMode::Friendly;
+    const auto home = g.data.teamIndex(194);
+    g.selection.sides[0].team = int(home), g.selection.sides[1].team = int(g.data.teamIndex(203));
+    g.seed = 0x4242;
+    VkTest t;
+    for (bool side : {false, true}) {
+        g.selection.stadium = side ? gameplay::homeStadiumCode(g.data, home) : 0;
+        gameplay::startOneOffMatch(g);
+        auto setup = gameplay::makeMatchSetup(g);
+        glm::ivec3 firstEye{};
+        bool variedRestart = false, variedStart = false;
+        for (int i = 0; i < 7; ++i) {
+            if (i >= 4) {
+                gameplay::startOneOffMatch(g);
+                setup = gameplay::makeMatchSetup(g);
+            }
+            MatchPlay m(root, setup, {{0, 0, 1}});
+            m.attachRenderer(*t.r, presentation::CameraMode::Tele);
+            const auto& w = m.world();
+            CHECK(sim::Script_introSlot(w) == setup.previousIntro);
+            for (const auto& entry : w.pitch.entryPos) {
+                CHECK(entry[0] == (side ? 2364 : 2103));
+                CHECK(entry[1] == 0 && entry[2] == (side ? 0 : -3169));
+            }
+            for (int tick = 0; tick < 40; ++tick) m.tick();
+            CHECK(m.scriptView());
+            const auto name = sim::Script_currentName(w);
+            CHECK(name.starts_with(side ? "infrsid" : "infrcrn"));
+            const auto eye = m.scriptCam().eye();
+            if (i == 0) firstEye = eye;
+            else if (i < 4) variedRestart |= eye != firstEye;
+            else variedStart |= eye != firstEye;
+            std::printf("%s seed %u eye %d %d %d\n", name.c_str(), setup.seed, eye.x, eye.y, eye.z);
+            const char* dir = std::getenv("F99_SHOT_DIR");
+            const auto shot = t.r->renderOffscreen(m.frame(1.0f, false), 640, 480);
+            // PUTEAMS: khaki title bar, Auxerre blue over Arsenal red, both with white outer stripes.
+            CHECK(near(pixel(shot, 242, 386), 164, 161, 135, 9));
+            CHECK(near(pixel(shot, 64, 423), 37, 36, 110, 9));
+            CHECK(near(pixel(shot, 64, 447), 184, 33, 46, 9));
+            CHECK(near(pixel(shot, 53, 423), 255, 255, 255, 9));
+            if (dir) {
+                const auto png = formats::encodePng(shot.width, shot.height, shot.rgba);
+                std::ofstream(std::filesystem::path(dir) / ((side ? "side" : "corner") + std::to_string(i) + ".png"), std::ios::binary)
+                    .write(reinterpret_cast<const char*>(png.data()), std::streamsize(png.size()));
+            }
+            if (i == 0) {
+                while (m.ticks() < 170) m.tick();
+                const auto after = t.r->renderOffscreen(m.frame(1.0f, false), 640, 480);
+                CHECK(pixel(after, 64, 423) != pixel(shot, 64, 423));
+            }
+            if (i < 3) {
+                const auto seed = setup.seed;
+                setup.restart(w);
+                CHECK(setup.seed == seed + 12 && setup.previousIntro != 0);
+            }
+        }
+        CHECK(variedRestart && variedStart);
+    }
+    t.finish();
+}
+
 // Render-rate independence: the same pad script fed per tick gives the same sim state whatever the
 // frame period driving the TickClock.
 void determinism(const std::filesystem::path& root) {
@@ -356,7 +422,11 @@ void oneTwoKeys(const std::filesystem::path& root) {
         audio::match::SessionStatics session;
         m.setAudioSession(session);
         const sim::World& w = m.world();
-        auto onBall = [&] { return w.match.phase == 9 && w.ball.possessor >= 0 && w.ball.possessor == w.controllers[0].player - 1; };
+        auto onBall = [&] {
+            const int pid = w.ball.possessor;
+            // The keeper can win the first possession, but uses distribution controls instead of 1-2.
+            return w.match.phase == 9 && pid >= 0 && pid == w.controllers[0].player - 1 && w.players[pid].slot != 0;
+        };
         for (long t = 0; t < 30 * 60 * 10 && !onBall(); ++t) m.setPad(0, t % 60 < 2 ? 0x20 : 0), m.tick();
         CHECK(onBall());
         const int pid = w.controllers[0].player - 1;
@@ -564,6 +634,7 @@ int main() {
     audioIndependence(root);
     fullMatch(root);
     trophyMatch(root);
+    walkouts(root);
     weatherChange(root);
     return 0;
 }
