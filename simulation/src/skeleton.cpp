@@ -7,6 +7,9 @@
 
 #include "f99/sim/ball.hpp" // Math_isqrt 0x485800
 
+#include <bit>
+#include <utility>
+
 namespace f99::sim {
 
 namespace {
@@ -59,32 +62,40 @@ std::uint16_t u16at(std::span<const std::uint8_t> d, std::size_t o) {
 } // namespace
 
 bool Skel_decodeClip(AnimClip& c, std::span<const std::uint8_t> d) {
-    if (d.size() < 0x24) return false;
+    c.pose.clear();
+    if (d.size() < 0x24 || u16at(d, 0) != 0x0b01 || !c.keyCount || c.keyCount != u16at(d, 6) || c.flags != u16at(d, 0xe)) return false;
+    const std::size_t header = u16at(d, 2);
+    if (header < 0x24 || header > d.size() || c.keyCount > (d.size() - header) / 0x14) return false;
     c.channels = u16at(d, 0x10);
     c.tripletMask = u16at(d, 0x1c) | (static_cast<u32>(u16at(d, 0x1e)) << 16);
     c.quatMask = u16at(d, 0x20) | (static_cast<u32>(u16at(d, 0x22)) << 16);
-    c.pose.clear();
-    if (c.channels < 9) return false;
+    // Pose_sample consumes one triplet or quaternion for each set slot, not for each declared channel.
+    const int triplets = std::popcount(c.tripletMask), rotations = std::popcount(c.quatMask);
+    if ((c.tripletMask | c.quatMask) > 0xffff || triplets != u16at(d, 0x14) || rotations != u16at(d, 0x16) ||
+        c.channels <= 9 || c.channels != 9 + 3 * triplets + 4 * rotations) return false;
     const std::size_t n = c.channels - 9u;
-    c.pose.resize(static_cast<std::size_t>(c.keyCount) * n);
+    std::vector<std::int16_t> pose(static_cast<std::size_t>(c.keyCount) * n);
     // 0x54CEB4 step indices (instance +0x2E4): 0x5034F0 sets them to 0xF when it restarts at key 0
     // only if the clip has flag 0x4000. untraced: without it the exe keeps the instance's stale
     // indices; 0 here. No MOAI.VIV key uses this codec (all 623 compressed clips use 0x54CDE4).
     std::vector<std::int16_t> state(n, (c.flags & 0x4000) ? 0xf : 0);
-    std::size_t o = u16at(d, 2);
+    std::size_t o = header;
+    std::size_t deltaBytes = 0;
     for (std::size_t k = 0; k < c.keyCount; ++k) {
         const std::size_t size = u16at(d, o);
-        if (size == 0 || o + size > d.size()) return false;
-        std::int16_t* row = &c.pose[k * n];
+        if (size < 0x14 || size > d.size() - o) return false;
+        std::int16_t* row = &pose[k * n];
         const std::int16_t* prev = k ? row - n : nullptr;
-        const std::size_t src = o + 0x14; // channel 9 / delta stream
+        const auto payload = d.subspan(o + 0x14, size - 0x14); // channel 9 / delta stream
         if (k == 0 || (c.flags & 0x8000)) { // 0x5006B0 / 0x5006FC raw blocks
-            for (std::size_t i = 0; i < n; ++i) row[i] = static_cast<std::int16_t>(u16at(d, src + 2 * i));
+            if (payload.size() < 2 * n) return false;
+            for (std::size_t i = 0; i < n; ++i) row[i] = static_cast<std::int16_t>(u16at(payload, 2 * i));
         } else if (u16at(d, o + 2) & 0x2000) { // 0x54CEB4: 4-bit ADPCM per channel, low nibble first
+            if (payload.size() < 2 * ((n + 3) / 4)) return false;
             u32 bits = 0;
-            for (std::size_t i = 0, p = src; i < n; ++i) {
+            for (std::size_t i = 0, p = 0; i < n; ++i) {
                 if (!(i & 3)) {
-                    bits = static_cast<u32>(static_cast<std::int16_t>(u16at(d, p))); // movsx
+                    bits = static_cast<u32>(static_cast<std::int16_t>(u16at(payload, p))); // movsx
                     p += 2;
                 }
                 const std::int32_t step = kAdpcmStep[state[i]];
@@ -100,17 +111,27 @@ bool Skel_decodeClip(AnimClip& c, std::span<const std::uint8_t> d) {
                 state[i] = s < 0 ? 0 : (s > 0x58 ? 0x58 : s);
             }
         } else { // 0x54CDE4: per-channel bit widths (header +0x24 + 9), MSB-first over LE words
-            u32 buf = (static_cast<u32>(u16at(d, src)) << 16) | u16at(d, src + 2);
-            std::size_t p = src + 4;
+            if (!deltaBytes) {
+                if (header < 0x24u + c.channels) return false;
+                std::size_t bits = 0;
+                for (auto width : d.subspan(0x24 + 9, n)) {
+                    if (width > 16) return false;
+                    bits += width;
+                }
+                deltaBytes = 2 * ((bits + 15) / 16);
+            }
+            if (payload.size() < deltaBytes) return false;
+            u32 buf = (static_cast<u32>(u16at(payload, 0)) << 16) | u16at(payload, 2);
+            std::size_t p = 4;
             u32 pos = 0;
             for (std::size_t i = 0; i < n; ++i) {
-                const u32 width = 0x24 + 9 + i < d.size() ? d[0x24 + 9 + i] : 0;
+                const u32 width = d[0x24 + 9 + i];
                 std::int32_t v = prev[i];
                 if (width) {
                     v += static_cast<std::int32_t>(buf << pos) >> (32 - width);
                     pos += width;
                     if (pos >= 16) {
-                        buf = (buf << 16) | u16at(d, p);
+                        buf = (buf << 16) | u16at(payload, p);
                         p += 2;
                         pos -= 16;
                     }
@@ -120,6 +141,8 @@ bool Skel_decodeClip(AnimClip& c, std::span<const std::uint8_t> d) {
         }
         o += size;
     }
+    if (o != d.size()) return false;
+    c.pose = std::move(pose);
     return true;
 }
 

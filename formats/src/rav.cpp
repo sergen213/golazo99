@@ -1,6 +1,7 @@
 #include "f99/formats/rav.hpp"
 #include "f99/bytes.hpp"
 
+#include <cmath>
 #include <format>
 
 namespace f99::formats {
@@ -12,9 +13,15 @@ std::string cStringAt(std::span<const std::uint8_t> d, std::uint32_t at) {
     return r.cString();
 }
 
+float component(ByteReader& r) {
+    const auto value = r.f32le();
+    if (!std::isfinite(value)) throw FormatError("RAV: non-finite model component");
+    return value;
+}
+
 Vec3 vec3(ByteReader& r) {
     Vec3 v;
-    for (float& x : v) x = r.f32le();
+    for (float& x : v) x = component(r);
     return v;
 }
 
@@ -37,8 +44,7 @@ RavMesh parseMesh(std::span<const std::uint8_t> d, std::uint32_t at, const std::
     if (ul.u32le() != nc) throw FormatError("RAV: texture coordinate count differs from the corner count");
     ByteReader uv(d, ul.u32le());
     for (std::uint32_t c = 0; c < nc; ++c) {
-        const float u = uv.f32le();
-        m.uvs.push_back({u, uv.f32le()});
+        m.uvs.push_back({component(uv), component(uv)});
     }
 
     // Skin stream: {influences, sections: {groups, bones, groups: {vertices, corner histogram}}} until 0 influences.
@@ -55,7 +61,7 @@ RavMesh parseMesh(std::span<const std::uint8_t> d, std::uint32_t at, const std::
                 std::array<RavMesh::Influence, 4> in{};
                 float rest = 1;
                 for (std::uint8_t i = 0; i < inf; ++i) {
-                    const float wt = i + 1 < inf ? w.f32le() : rest;
+                    const float wt = i + 1 < inf ? component(w) : rest;
                     rest -= wt;
                     in[i] = {bone[i], wt};
                 }
@@ -64,6 +70,8 @@ RavMesh parseMesh(std::span<const std::uint8_t> d, std::uint32_t at, const std::
                     const std::uint8_t c = s.u8();
                     placed += c;
                     if (placed > count) throw FormatError("RAV: corner histogram exceeds the group");
+                    if (c > nv - m.skin.size() || c > (nc - m.cornerVertex.size()) / k)
+                        throw FormatError("RAV: corner histogram exceeds the mesh");
                     for (std::uint8_t i = 0; i < c; ++i) {
                         for (unsigned j = 0; j < k; ++j) m.cornerVertex.push_back(std::uint32_t(m.skin.size()));
                         m.skin.push_back(in);
@@ -76,10 +84,10 @@ RavMesh parseMesh(std::span<const std::uint8_t> d, std::uint32_t at, const std::
         throw FormatError(std::format("RAV: skin covers {} vertices / {} corners of {} / {}", m.skin.size(), m.cornerVertex.size(), nv, nc));
 
     for (std::uint32_t i = 0; i < groupCount; ++i) {
-        ByteReader gr(d, groups + 16 * i);
+        ByteReader gr(d, groups + 16 * std::size_t(i));
         gr.skip(4);
         const std::uint32_t count = gr.u32le(), idx = gr.u32le(), mat = gr.u32le();
-        ByteReader layer(d, ByteReader(d, mat + 4).u32le() + 4);
+        ByteReader layer(d, std::size_t(ByteReader(d, std::size_t(mat) + 4).u32le()) + 4);
         const std::uint32_t tex = layer.u32le();
         if (tex >= textures.size() || count % 3) throw FormatError("RAV: bad triangle group");
         RavMesh::Group grp{textures[tex], {}};
@@ -118,12 +126,12 @@ RavModel RavModel::parse(std::span<const std::uint8_t> d) {
         ByteReader s(d, at);
         const std::uint32_t bones = s.u32le(), inv = s.u32le();
         for (std::uint32_t b = 0; b < bones; ++b) {
-            ByteReader e(d, inv + 52 * b);
+            ByteReader e(d, inv + 52 * std::size_t(b));
             const std::int32_t delta = e.i32le();
             if (delta > 0 || std::int64_t(b) + delta < 0) throw FormatError("RAV: bad bone parent");
             m.parent.push_back(delta ? int(b) + delta : -1);
             float rot[9];
-            for (float& x : rot) x = e.f32le();
+            for (float& x : rot) x = component(e);
             const Vec3 t = vec3(e);
             // bone = model * R + t (row vectors), so the bone's origin is -R t.
             Vec3 o{};

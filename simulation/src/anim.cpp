@@ -463,7 +463,7 @@ bool parseAnimSeqTable(AnimData& a, const std::vector<std::uint8_t>& tbi) {
     auto u16at = [&](std::size_t o) { return static_cast<std::uint16_t>(tbi[o] | (tbi[o + 1] << 8)); };
     if (tbi.size() < 8) return false;
     const u32 count = u32at(0), namesOff = u32at(4);
-    if (8 + static_cast<std::size_t>(count) * 0x14 > tbi.size() || namesOff > tbi.size()) return false;
+    if (namesOff < 8 || namesOff > tbi.size() || count > (namesOff - 8) / 0x14) return false;
     a.clips.clear();
     for (std::size_t o = namesOff; o + 0x18 <= tbi.size() && tbi[o]; o += 0x18) {
         AnimClip c;
@@ -477,6 +477,7 @@ bool parseAnimSeqTable(AnimData& a, const std::vector<std::uint8_t>& tbi) {
         s.id = u16at(o);
         s.next = u16at(o + 2);
         s.fallback = u16at(o + 4);
+        if (s.id >= count || s.next >= count || s.fallback >= count) return false;
         s.angle = static_cast<std::int16_t>(u16at(o + 6));
         const u32 nameOff = u32at(o + 8); // fixed up to a pointer by 0x4CBD9C
         s.clip = nameOff >= namesOff && (nameOff - namesOff) % 0x18 == 0 &&
@@ -502,24 +503,20 @@ int seqResolve(const AnimData& a, int id) { // 0x4CC984 on loaded data
 bool parseClip(AnimClip& c, const std::vector<std::uint8_t>& d) {
     auto u16at = [&](std::size_t o) { return static_cast<std::uint16_t>(d[o] | (d[o + 1] << 8)); };
     if (d.size() < 0x12) return false;
-    const std::size_t header = u16at(2);
     c.keyCount = u16at(6);
     c.marks[0] = static_cast<std::int16_t>(u16at(8));
     c.marks[1] = static_cast<std::int16_t>(u16at(10));
     c.marks[2] = static_cast<std::int16_t>(u16at(12));
     c.flags = u16at(0xe);
-    c.keys.clear();
-    std::size_t o = header;
-    for (int k = 0; k < c.keyCount; ++k) { // key blocks: u16 size, then raw ch0..ch8
-        if (o + 20 > d.size()) return false;
-        std::array<std::int16_t, 9> ch{};
-        for (int i = 0; i < 9; ++i) ch[static_cast<std::size_t>(i)] = static_cast<std::int16_t>(u16at(o + 2 + 2 * static_cast<std::size_t>(i)));
-        c.keys.push_back(ch);
-        const std::size_t sz = u16at(o);
-        if (sz == 0) return false;
-        o += sz;
+    // Decode channels 9.. first: this also checks every block covers its raw channels 0..8.
+    if (!Skel_decodeClip(c, d)) return false;
+    c.keys.resize(c.keyCount);
+    std::size_t offset = u16at(2);
+    for (auto& key : c.keys) {
+        for (std::size_t i = 0; i < key.size(); ++i) key[i] = static_cast<std::int16_t>(u16at(offset + 2 + 2 * i));
+        offset += u16at(offset);
     }
-    return Skel_decodeClip(c, d); // channels 9.. for the skeleton (0x5034F0)
+    return true;
 }
 
 bool sameName(const std::string& a, std::string_view b) {
@@ -598,7 +595,8 @@ bool loadMatchAnimData(MatchData& d, const std::filesystem::path& gameDir) {
     const auto vivPath = findCaseInsensitive(gameDir, "DATA/CMN/AI/MOAI.VIV");
     if (tbiPath.empty() || vivPath.empty()) return false;
     AnimData& a = d.anim;
-    if (!parseAnimSeqTable(a, readFile(tbiPath))) return false;
+    // The executable's locomotion and action tables index the 0x1C4 sequence records directly.
+    if (!parseAnimSeqTable(a, readFile(tbiPath)) || a.seqs.size() < 0x1c4) return false;
     const auto viv = readFile(vivPath);
     const auto big = formats::BigArchive::parse(viv);
     // 0x45F8C0: every MOAI member whose name matches a name entry loads that clip.
@@ -609,7 +607,8 @@ bool loadMatchAnimData(MatchData& d, const std::filesystem::path& gameDir) {
         for (AnimClip& c : a.clips)
             if (!c.loaded && sameName(c.name, n)) {
                 const auto raw = formats::BigArchive::payload(viv, e);
-                if (parseClip(c, formats::refpack::decompressIfNeeded(raw))) c.loaded = true;
+                if (!parseClip(c, formats::refpack::decompressIfNeeded(raw))) return false;
+                c.loaded = true;
                 break;
             }
     }

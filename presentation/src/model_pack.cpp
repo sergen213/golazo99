@@ -10,9 +10,11 @@
 #include <algorithm>
 #include <cctype>
 #include <charconv>
+#include <cmath>
 #include <cstring>
 #include <format>
 #include <glm/gtc/quaternion.hpp>
+#include <limits>
 #include <sstream>
 #include <stdexcept>
 
@@ -48,8 +50,17 @@ struct Json {
     const Json& operator[](std::size_t i) const { return kind == Arr && i < arr.size() ? arr[i] : none(); }
     [[nodiscard]] bool has(std::string_view key) const { return (*this)[key].kind != Null; }
     [[nodiscard]] std::size_t size() const { return kind == Arr ? arr.size() : 0; }
-    [[nodiscard]] double number(double fallback = 0) const { return kind == Num ? num : fallback; }
-    [[nodiscard]] int index(int fallback = -1) const { return kind == Num ? int(num) : fallback; }
+    [[nodiscard]] double number(double fallback = 0) const {
+        if (kind == Null) return fallback;
+        if (kind != Num || std::abs(num) > std::numeric_limits<float>::max()) throw std::runtime_error("glTF: invalid node transform");
+        return num;
+    }
+    [[nodiscard]] int index(int fallback = -1) const {
+        if (kind == Null) return fallback;
+        if (kind != Num || num < 0 || num > std::numeric_limits<int>::max() || std::trunc(num) != num)
+            throw std::runtime_error("glTF: expected a nonnegative integer index or size");
+        return int(num);
+    }
     static const Json& none() {
         static const Json n;
         return n;
@@ -61,7 +72,8 @@ class JsonReader {
     explicit JsonReader(std::string_view s) : s_(s) {}
     Json document() {
         Json v = value();
-        if (skip() != '\0') fail("trailing text");
+        skip();
+        if (i_ != s_.size()) fail("trailing text");
         return v;
     }
 
@@ -78,7 +90,8 @@ class JsonReader {
         if (skip() != c) fail("unexpected character");
         ++i_;
     }
-    Json value() {
+    Json value(unsigned depth = 0) {
+        if (depth > 128) fail("excessive nesting");
         Json v;
         switch (skip()) {
         case '{':
@@ -88,7 +101,7 @@ class JsonReader {
                 std::string k = string();
                 expect(':');
                 v.keys.push_back(std::move(k));
-                v.arr.push_back(value());
+                v.arr.push_back(value(depth + 1));
                 if (skip() == ',') { ++i_; continue; }
                 expect('}');
                 return v;
@@ -97,7 +110,7 @@ class JsonReader {
             v.kind = Json::Arr, ++i_;
             if (skip() == ']') return ++i_, v;
             for (;;) {
-                v.arr.push_back(value());
+                v.arr.push_back(value(depth + 1));
                 if (skip() == ',') { ++i_; continue; }
                 expect(']');
                 return v;
@@ -110,7 +123,7 @@ class JsonReader {
             v.kind = Json::Num;
             const char* b = s_.data() + i_;
             auto [p, ec] = std::from_chars(b, s_.data() + s_.size(), v.num);
-            if (ec != std::errc{}) fail("bad value");
+            if (ec != std::errc{} || !std::isfinite(v.num)) fail("bad value");
             i_ += std::size_t(p - b);
             return v;
         }
@@ -124,8 +137,9 @@ class JsonReader {
         if (i_ + 4 > s_.size()) fail("bad \\u escape");
         unsigned v = 0;
         for (int k = 0; k < 4; ++k) {
-            const char c = s_[i_++];
-            v = v * 16 + unsigned(std::isdigit(static_cast<unsigned char>(c)) ? c - '0' : (std::tolower(c) - 'a' + 10));
+            const auto c = static_cast<unsigned char>(s_[i_++]);
+            if (!std::isxdigit(c)) fail("bad \\u escape");
+            v = v * 16 + unsigned(std::isdigit(c) ? c - '0' : (std::tolower(c) - 'a' + 10));
         }
         return v;
     }
@@ -195,39 +209,60 @@ struct Gltf {
     std::vector<std::vector<std::uint8_t>> buffers;
     fs::path file;
 
-    // Accessor `a` as `count` x `comps` floats; normalized integers scaled to 0..1, other integers as their value.
-    std::vector<float> read(int a, int comps) const {
+    template<class Component = float>
+    std::vector<Component> read(int a, std::string_view attribute, std::size_t expected = 0) const {
         const Json& acc = j["accessors"][std::size_t(a)];
         if (acc.kind != Json::Obj) throw std::runtime_error(std::format("{}: no accessor {}", file.string(), a));
         if (acc.has("sparse")) throw std::runtime_error(std::format("{}: sparse accessors are not supported", file.string()));
-        const auto count = std::size_t(acc["count"].number());
-        std::vector<float> out(count * std::size_t(comps), 0.0f);
-        if (!acc.has("bufferView")) return out;
-        const Json& view = j["bufferViews"][std::size_t(acc["bufferView"].index())];
-        const auto buf = std::size_t(view["buffer"].index(0));
-        if (buf >= buffers.size()) throw std::runtime_error(std::format("{}: bad buffer", file.string()));
+        const bool matrix = attribute == "inverseBindMatrices", indices = attribute == "indices";
+        const int comps = matrix ? 16 : indices ? 1 : attribute == "TEXCOORD_0" ? 2 : attribute == "JOINTS_0" || attribute == "WEIGHTS_0" ? 4 : 3;
+        const char* shape = matrix ? "MAT4" : indices ? "SCALAR" : comps == 2 ? "VEC2" : comps == 4 ? "VEC4" : "VEC3";
+        const auto count = std::size_t(acc["count"].index(0));
+        if (acc["type"].str != shape || !count || (expected && (matrix ? count < expected : count != expected)))
+            throw std::runtime_error(std::format("{}: invalid {} shape or count (accessor {})", file.string(), attribute, a));
         const int type = acc["componentType"].index();
-        const std::size_t csize = type == 5126 || type == 5125 ? 4 : type == 5123 || type == 5122 ? 2 : 1;
-        const std::size_t stride = view.has("byteStride") ? std::size_t(view["byteStride"].number()) : csize * std::size_t(comps);
-        const std::size_t base = std::size_t(view["byteOffset"].number()) + std::size_t(acc["byteOffset"].number());
+        if (acc.has("normalized") && acc["normalized"].kind != Json::Bool) throw std::runtime_error("glTF: normalized must be boolean");
+        const bool norm = acc["normalized"].num != 0;
+        const bool weights = attribute == "WEIGHTS_0";
+        const bool smallUnsigned = type == 5121 || type == 5123;
+        const bool valid = indices ? !norm && (smallUnsigned || type == 5125)
+                         : matrix ? !norm && type == 5126
+                         : attribute == "JOINTS_0" ? !norm && smallUnsigned
+                         : weights ? (norm ? smallUnsigned : type == 5126)
+                         : (type == 5126 && !norm) || smallUnsigned || type == 5120 || type == 5122;
+        if (!valid) throw std::runtime_error(std::format("{}: invalid {} component type or normalization", file.string(), attribute));
+        // glTF permits implicit zero attributes. Only expand them for a known, backed vertex count.
+        if (!acc.has("bufferView") && expected && !matrix) return std::vector<Component>(count * std::size_t(comps));
+        const Json& view = j["bufferViews"][std::size_t(acc["bufferView"].index())];
+        const auto buf = std::size_t(view["buffer"].index());
+        if (buf >= buffers.size()) throw std::runtime_error(std::format("{}: bad buffer view for {}", file.string(), attribute));
         const auto& b = buffers[buf];
-        if (count && base + (count - 1) * stride + csize * std::size_t(comps) > b.size())
-            throw std::runtime_error(std::format("{}: accessor {} runs past its buffer", file.string(), a));
-        const bool norm = acc["normalized"].kind == Json::Bool && acc["normalized"].num != 0;
+        const std::size_t csize = type == 5126 || type == 5125 ? 4 : type == 5123 || type == 5122 ? 2 : 1;
+        const std::size_t element = csize * std::size_t(comps);
+        const std::size_t stride = std::size_t(view["byteStride"].index(int(element)));
+        const std::size_t start = std::size_t(view["byteOffset"].index(0)), length = std::size_t(view["byteLength"].index(0));
+        const std::size_t offset = std::size_t(acc["byteOffset"].index(0));
+        if (stride < element || stride > 252 || stride % csize || start > b.size() || length > b.size() - start ||
+            offset > length || element > length - offset || count - 1 > (length - offset - element) / stride)
+            throw std::runtime_error(std::format("{}: {} accessor {} outside its buffer view", file.string(), attribute, a));
+        const std::size_t base = start + offset;
+        std::vector<Component> out(count * std::size_t(comps));
         for (std::size_t i = 0; i < count; ++i)
             for (int c = 0; c < comps; ++c) {
                 const std::uint8_t* p = b.data() + base + i * stride + std::size_t(c) * csize;
                 float v = 0;
                 switch (type) {
                 case 5126: std::memcpy(&v, p, 4); break;
-                case 5125: v = float(u32({p, 4}, 0)); break;
+                case 5125: out[i] = Component(u32({p, 4}, 0)); continue; // exact 32-bit triangle indices
                 case 5123: { std::uint16_t x; std::memcpy(&x, p, 2); v = norm ? float(x) / 65535.0f : float(x); break; }
                 case 5122: { std::int16_t x; std::memcpy(&x, p, 2); v = norm ? std::max(float(x) / 32767.0f, -1.0f) : float(x); break; }
                 case 5121: v = norm ? float(*p) / 255.0f : float(*p); break;
                 case 5120: v = norm ? std::max(float(std::int8_t(*p)) / 127.0f, -1.0f) : float(std::int8_t(*p)); break;
                 default: throw std::runtime_error(std::format("{}: bad component type {}", file.string(), type));
                 }
-                out[i * std::size_t(comps) + std::size_t(c)] = v;
+                if (!std::isfinite(v) || (weights && (v < 0 || v > 1)))
+                    throw std::runtime_error(std::format("{}: invalid {} component", file.string(), attribute));
+                out[i * std::size_t(comps) + std::size_t(c)] = Component(v);
             }
         return out;
     }
@@ -241,24 +276,41 @@ Gltf openGltf(const fs::path& file) {
     std::string_view text(reinterpret_cast<const char*>(bytes.data()), bytes.size());
     if (bytes.size() >= 12 && std::memcmp(bytes.data(), "glTF", 4) == 0) {
         if (u32(bytes, 4) != 2) throw std::runtime_error(std::format("{}: glTF version {} (2 needed)", file.string(), u32(bytes, 4)));
+        if (u32(bytes, 8) != bytes.size()) throw std::runtime_error(std::format("{}: invalid GLB length", file.string()));
         text = {};
-        for (std::size_t o = 12; o + 8 <= bytes.size();) {
+        for (std::size_t o = 12; o < bytes.size();) {
+            if (bytes.size() - o < 8) throw std::runtime_error(std::format("{}: truncated GLB chunk", file.string()));
             const std::uint32_t len = u32(bytes, o), type = u32(bytes, o + 4);
-            if (o + 8 + len > bytes.size()) throw std::runtime_error(std::format("{}: truncated GLB", file.string()));
+            if (len % 4 || len > bytes.size() - o - 8) throw std::runtime_error(std::format("{}: invalid GLB chunk length", file.string()));
             if (type == 0x4E4F534A) text = {reinterpret_cast<const char*>(bytes.data() + o + 8), len};
             else if (type == 0x004E4942) bin = {bytes.data() + o + 8, len};
-            o += 8 + ((len + 3) & ~3u);
+            o += 8 + std::size_t(len);
         }
     }
+    if (text.empty()) throw std::runtime_error(std::format("{}: missing glTF JSON", file.string()));
     g.j = JsonReader(text).document();
     if (g.j["asset"]["version"].str.rfind("2", 0) != 0) throw std::runtime_error(std::format("{}: not a glTF 2.0 file", file.string()));
     for (const Json& b : g.j["buffers"].arr) {
         const Json& uri = b["uri"];
-        if (uri.kind != Json::Str) g.buffers.emplace_back(bin.begin(), bin.end());
-        else if (uri.str.rfind("data:", 0) == 0) g.buffers.push_back(base64(uri.str.substr(uri.str.find(',') + 1)));
-        else g.buffers.push_back(readFile(file.parent_path() / fs::path(percentDecode(uri.str))));
+        const auto length = std::size_t(b["byteLength"].index(0));
+        if (!length) throw std::runtime_error(std::format("{}: missing buffer length", file.string()));
+        if (uri.kind != Json::Str) {
+            if (!g.buffers.empty() || bin.size() < length) throw std::runtime_error(std::format("{}: missing GLB buffer", file.string()));
+            g.buffers.emplace_back(bin.begin(), bin.begin() + length);
+        } else if (uri.str.rfind("data:", 0) == 0) {
+            g.buffers.push_back(base64(std::string_view(uri.str).substr(uri.str.find(',') + 1)));
+        } else {
+            g.buffers.push_back(readFile(file.parent_path() / fs::path(percentDecode(uri.str))));
+        }
+        auto& buffer = g.buffers.back();
+        if (buffer.size() < length) throw std::runtime_error(std::format("{}: truncated glTF buffer", file.string()));
+        buffer.resize(length); // padding does not belong to a buffer view
     }
     return g;
+}
+
+bool finite(glm::vec3 v) {
+    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
 }
 
 glm::mat4 nodeMatrix(const Json& n) {
@@ -361,11 +413,16 @@ void addTextures(std::map<std::string, render::Image>& out, const fs::path& dir,
 
 // ---- fitting -------------------------------------------------------------------------------------------------------
 
-// Rotation taking unit vector a onto unit vector b along the shortest arc (a and b never opposite here).
+// Rotation taking unit vector a onto unit vector b along the shortest arc.
 glm::mat3 arc(glm::vec3 a, glm::vec3 b) {
     const glm::vec3 v = glm::cross(a, b);
     const float c = glm::dot(a, b);
-    if (c < -0.999f) return glm::mat3(1.0f);
+    if (c < -0.999f) {
+        // Split near half turns to avoid division by 1 + c. At exactly 180 degrees choose a stable perpendicular.
+        const auto middle = glm::normalize(glm::length(v) > 1e-6f ? glm::cross(v, a) :
+                                            glm::cross(a, std::abs(a.x) < 0.9f ? glm::vec3(1, 0, 0) : glm::vec3(0, 1, 0)));
+        return arc(middle, b) * arc(a, middle);
+    }
     const glm::mat3 k(0, v.z, -v.y, -v.z, 0, v.x, v.y, -v.x, 0); // [v]x
     return glm::mat3(1.0f) + k + k * k / (1.0f + c);
 }
@@ -374,6 +431,7 @@ glm::mat3 arc(glm::vec3 a, glm::vec3 b) {
 glm::mat3 bodyFrame(glm::vec3 up, glm::vec3 left) {
     up = glm::normalize(up);
     left = glm::normalize(left - up * glm::dot(left, up));
+    if (!finite(up) || !finite(left)) throw std::runtime_error("the mapped shoulders and hips do not define a body frame");
     return {left, up, glm::cross(left, up)};
 }
 
@@ -387,16 +445,21 @@ BoneName classify(std::string_view raw) {
     BoneName out;
     std::string tok;
     auto flush = [&] {
+        if (tok.starts_with("mixamorig")) {
+            tok.erase(0, 9);
+            tok.erase(0, tok.find_first_not_of("0123456789"));
+        }
         if (tok.empty()) return;
         static constexpr std::array kDrop = {"bip", "bip01", "bip001", "j", "c", "def", "org", "cc", "base", "armature", "valvebiped", "biped", "rig"};
         if (tok == "l" || tok == "left") out.side = 1;
         else if (tok == "r" || tok == "right") out.side = 2;
-        else if (tok.rfind("mixamorig", 0) == 0 || std::ranges::find(kDrop, tok) != kDrop.end()) {
+        else if (std::ranges::find(kDrop, tok) != kDrop.end()) {
         } else if (tok.rfind("left", 0) == 0) out.side = 1, out.core += tok.substr(4);
         else if (tok.rfind("right", 0) == 0) out.side = 2, out.core += tok.substr(5);
         else out.core += tok;
         tok.clear();
     };
+    if (const auto separator = raw.find_last_of(":|"); separator != std::string_view::npos) raw.remove_prefix(separator + 1);
     for (char c : lower(raw)) {
         if (std::isalnum(static_cast<unsigned char>(c))) tok += c;
         else flush();
@@ -419,84 +482,104 @@ RiggedModel loadGltf(const fs::path& file) {
     const std::size_t n = nodes.size();
     std::vector<int> parent(n, -1);
     for (std::size_t i = 0; i < n; ++i)
-        for (const Json& c : nodes[i]["children"].arr)
-            if (std::size_t(c.index()) < n) parent[std::size_t(c.index())] = int(i);
+        for (const Json& c : nodes[i]["children"].arr) {
+            const auto child = std::size_t(c.index());
+            if (child >= n || parent[child] >= 0) throw std::runtime_error(std::format("{}: invalid or repeated child node", file.string()));
+            parent[child] = int(i);
+        }
+    // Visit parents before their children, without recursing on an imported hierarchy.
+    std::vector<std::size_t> order;
+    order.reserve(n);
+    for (std::size_t i = 0; i < n; ++i)
+        if (parent[i] < 0) order.push_back(i);
     std::vector<glm::mat4> world(n);
-    std::vector<bool> done(n, false);
-    auto worldOf = [&](auto&& self, std::size_t i) -> const glm::mat4& {
-        if (!done[i]) world[i] = (parent[i] >= 0 ? self(self, std::size_t(parent[i])) : glm::mat4(1.0f)) * nodeMatrix(nodes[i]), done[i] = true;
-        return world[i];
-    };
+    for (std::size_t k = 0; k < order.size(); ++k) {
+        const auto i = order[k];
+        world[i] = nodeMatrix(nodes[i]);
+        if (parent[i] >= 0) world[i] = world[std::size_t(parent[i])] * world[i];
+        for (const Json& c : nodes[i]["children"].arr) order.push_back(std::size_t(c.index()));
+    }
+    if (order.size() != n) throw std::runtime_error(std::format("{}: cycle in node hierarchy", file.string()));
 
     // Bones: the joints of every skin, in skin order; a bone's origin from its first inverse bind matrix.
     RiggedModel out;
     std::vector<int> boneOf(n, -1);
+    std::vector<bool> inSkin(n, false);
     for (const Json& skin : g.j["skins"].arr) {
-        const std::vector<float> ibm = skin.has("inverseBindMatrices") ? g.read(skin["inverseBindMatrices"].index(), 16) : std::vector<float>{};
-        for (std::size_t k = 0; k < skin["joints"].size(); ++k) {
+        const auto jointCount = skin["joints"].size();
+        if (!jointCount || jointCount > n) throw std::runtime_error(std::format("{}: invalid skin joint count", file.string()));
+        const auto ibm = skin.has("inverseBindMatrices") ? g.read(skin["inverseBindMatrices"].index(), "inverseBindMatrices", jointCount) : std::vector<float>{};
+        for (std::size_t k = 0; k < jointCount; ++k) {
             const auto node = std::size_t(skin["joints"][k].index());
-            if (node >= n || boneOf[node] >= 0) continue;
+            if (node >= n) throw std::runtime_error(std::format("{}: joint node out of range", file.string()));
+            if (inSkin[node]) throw std::runtime_error(std::format("{}: duplicate joint in skin", file.string()));
+            inSkin[node] = true;
+            if (boneOf[node] >= 0) continue; // separate skins can share joints
+            if (out.bones.size() > std::numeric_limits<std::uint16_t>::max()) throw std::runtime_error("glTF: too many skin joints");
             boneOf[node] = int(out.bones.size());
             RiggedModel::Bone& b = out.bones.emplace_back();
             b.name = nodes[node]["name"].kind == Json::Str ? nodes[node]["name"].str : std::format("node{}", node);
-            if (ibm.size() >= (k + 1) * 16) {
+            if (!ibm.empty()) {
                 glm::mat4 m;
                 std::memcpy(&m[0][0], &ibm[k * 16], sizeof m);
                 b.origin = glm::vec3(glm::inverse(m)[3]);
             } else {
-                b.origin = glm::vec3(worldOf(worldOf, node)[3]);
+                b.origin = glm::vec3(world[node][3]);
             }
+            if (!finite(b.origin)) throw std::runtime_error(std::format("{}: invalid bind transform for {}", file.string(), b.name));
         }
+        for (const auto& joint : skin["joints"].arr) inSkin[std::size_t(joint.index())] = false;
     }
     if (out.bones.empty()) throw std::runtime_error(std::format("{}: no skin (the model is not rigged)", file.string()));
-    for (std::size_t i = 0; i < n; ++i) {
-        if (boneOf[i] < 0) continue;
-        int p = parent[i];
-        while (p >= 0 && boneOf[std::size_t(p)] < 0) p = parent[std::size_t(p)];
-        out.bones[std::size_t(boneOf[i])].parent = p < 0 ? -1 : boneOf[std::size_t(p)];
+    for (auto i : order) {
+        const int ancestor = parent[i] < 0 ? -1 : boneOf[std::size_t(parent[i])];
+        if (boneOf[i] < 0) boneOf[i] = ancestor; // rigid attachments inherit the nearest bone
+        else out.bones[std::size_t(boneOf[i])].parent = ancestor;
     }
 
     for (std::size_t i = 0; i < n; ++i) {
         const Json& node = nodes[i];
         if (!node.has("mesh")) continue;
         const Json* skin = node.has("skin") ? &g.j["skins"][std::size_t(node["skin"].index())] : nullptr;
-        int rigid = -1; // unskinned: the bone it hangs from
-        if (!skin) {
-            for (int p = int(i); p >= 0 && rigid < 0; p = parent[std::size_t(p)]) rigid = boneOf[std::size_t(p)];
-            if (rigid < 0) continue; // scenery under no bone
-        }
-        for (const Json& prim : g.j["meshes"][std::size_t(node["mesh"].index())]["primitives"].arr) {
+        if (skin && skin->kind != Json::Obj) throw std::runtime_error(std::format("{}: invalid skin", file.string()));
+        const int rigid = boneOf[i];
+        if (!skin && rigid < 0) continue; // scenery under no bone
+        const Json& primitives = g.j["meshes"][std::size_t(node["mesh"].index())]["primitives"];
+        if (!primitives.size()) throw std::runtime_error(std::format("{}: invalid mesh", file.string()));
+        for (const Json& prim : primitives.arr) {
             if (prim["mode"].index(4) != 4) continue; // points and lines
             const Json& attr = prim["attributes"];
             if (!attr.has("POSITION")) continue;
             RiggedModel::Mesh& m = out.meshes.emplace_back();
             if (prim.has("material")) m.texture = std::format("mat{}", prim["material"].index());
-            const auto pos = g.read(attr["POSITION"].index(), 3);
+            const auto pos = g.read(attr["POSITION"].index(), "POSITION");
             const std::size_t count = pos.size() / 3;
-            const glm::mat4 place = skin ? glm::mat4(1.0f) : worldOf(worldOf, i);
+            const glm::mat4 place = skin ? glm::mat4(1.0f) : world[i];
             const glm::mat3 turn = glm::inverse(glm::transpose(glm::mat3(place)));
             m.positions.resize(count);
             for (std::size_t v = 0; v < count; ++v) m.positions[v] = glm::vec3(place * glm::vec4(pos[v * 3], pos[v * 3 + 1], pos[v * 3 + 2], 1));
             if (prim.has("indices")) {
-                const auto idx = g.read(prim["indices"].index(), 1);
-                m.indices.reserve(idx.size());
-                for (float f : idx) {
-                    if (std::size_t(f) >= count) throw std::runtime_error(std::format("{}: index past the vertices", file.string()));
-                    m.indices.push_back(std::uint32_t(f));
-                }
+                m.indices = g.read<std::uint32_t>(prim["indices"].index(), "indices");
+                for (auto index : m.indices)
+                    if (index >= count) throw std::runtime_error(std::format("{}: index past the vertices", file.string()));
             } else {
+                m.indices.reserve(count);
                 for (std::uint32_t v = 0; v < count; ++v) m.indices.push_back(v);
             }
+            if (m.indices.size() % 3) throw std::runtime_error(std::format("{}: incomplete triangle", file.string()));
             if (attr.has("NORMAL")) {
-                const auto nr = g.read(attr["NORMAL"].index(), 3);
+                const auto nr = g.read(attr["NORMAL"].index(), "NORMAL", count);
                 m.normals.resize(count);
-                for (std::size_t v = 0; v < count; ++v) m.normals[v] = glm::normalize(turn * glm::vec3(nr[v * 3], nr[v * 3 + 1], nr[v * 3 + 2]));
+                for (std::size_t v = 0; v < count; ++v) {
+                    m.normals[v] = glm::normalize(turn * glm::vec3(nr[v * 3], nr[v * 3 + 1], nr[v * 3 + 2]));
+                    if (!finite(m.normals[v])) throw std::runtime_error(std::format("{}: invalid normal", file.string()));
+                }
             } else {
                 smoothNormals(m);
             }
             m.uvs.assign(count, glm::vec2(0.0f));
             if (attr.has("TEXCOORD_0")) {
-                const auto uv = g.read(attr["TEXCOORD_0"].index(), 2);
+                const auto uv = g.read(attr["TEXCOORD_0"].index(), "TEXCOORD_0", count);
                 for (std::size_t v = 0; v < count; ++v) m.uvs[v] = {uv[v * 2], uv[v * 2 + 1]};
             }
             m.skin.assign(count, {});
@@ -505,7 +588,8 @@ RiggedModel loadGltf(const fs::path& file) {
                 continue;
             }
             if (!attr.has("JOINTS_0") || !attr.has("WEIGHTS_0")) throw std::runtime_error(std::format("{}: skinned mesh without JOINTS_0/WEIGHTS_0", file.string()));
-            const auto jt = g.read(attr["JOINTS_0"].index(), 4), wt = g.read(attr["WEIGHTS_0"].index(), 4);
+            const auto jt = g.read(attr["JOINTS_0"].index(), "JOINTS_0", count);
+            const auto wt = g.read(attr["WEIGHTS_0"].index(), "WEIGHTS_0", count);
             for (std::size_t v = 0; v < count; ++v)
                 for (int k = 0; k < 4; ++k) {
                     const auto jn = std::size_t((*skin)["joints"][std::size_t(jt[v * 4 + std::size_t(k)])].index());
@@ -593,6 +677,8 @@ FittedModel fitToRig(const RiggedModel& m, const JointMap& joints, std::span<con
     for (std::size_t j = 0; j < kRigJoints; ++j) {
         if (joints[j] >= int(m.bones.size())) throw std::runtime_error(std::format("joint {}: no bone {}", PlayerRig::kNames[j], joints[j]));
         if (jointRequired(j) && joints[j] < 0) throw std::runtime_error(std::format("no bone for the FIFA 99 joint {}", PlayerRig::kNames[j]));
+        if (joints[j] >= 0 && std::ranges::find(joints, joints[j]) != joints.begin() + j)
+            throw std::runtime_error(std::format("joint {}: bone {} already mapped", PlayerRig::kNames[j], joints[j]));
     }
     // Source bone -> rig joint: its own, else the nearest mapped bone above it, else LowerTorso.
     std::vector<std::uint8_t> jointOf(m.bones.size(), 1);
@@ -650,6 +736,7 @@ FittedModel fitToRig(const RiggedModel& m, const JointMap& joints, std::span<con
         part.mesh.indices = mesh.indices;
         for (std::size_t v = 0; v < mesh.positions.size(); ++v) {
             const glm::vec3 p = place(mesh.positions[v]), n = glm::normalize(turnNormal * mesh.normals[v]);
+            if (!finite(p) || !finite(n)) throw std::runtime_error("invalid fitted vertex or normal");
             part.mesh.vertices.push_back({p, n, mesh.uvs[v], 0xFFFFFFFFu});
             // Weight per rig joint; the renderer takes 3 influences, so the 3 heaviest joints, renormalised.
             std::array<float, kRigJoints> wj{};
@@ -747,8 +834,9 @@ ModelPack ModelPack::load(const fs::path& dir, std::span<const glm::mat4, kRigJo
         const std::string ext = lower(fs::path(f).extension().string());
         RiggedModel part = ext == ".rav" ? loadRav(dir / f, meshesOf[f]) : ext == ".glb" || ext == ".gltf" ? loadGltf(dir / f)
                                                                                                             : throw std::runtime_error(std::format("{}: unknown model format {}", ini.string(), f));
-        if (src.bones.empty()) src.bones = part.bones;
-        else if (part.bones.size() != src.bones.size()) throw std::runtime_error(std::format("{}: {} has another skeleton", ini.string(), f));
+        if (src.bones.empty()) src.bones = std::move(part.bones);
+        else if (!std::ranges::equal(src.bones, part.bones, [](const auto& a, const auto& b) { return a.name == b.name && a.parent == b.parent; }))
+            throw std::runtime_error(std::format("{}: {} has another skeleton", ini.string(), f));
         for (auto& mesh : part.meshes) src.meshes.push_back(std::move(mesh));
     }
 

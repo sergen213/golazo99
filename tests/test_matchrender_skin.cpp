@@ -6,12 +6,15 @@
 //    the source vertices survive, every new vertex is the PN-triangle point of its welded corners in the
 //    reference stance, the surface is as closed as its source and stays closed in animation poses.
 #include "check.hpp"
+#include "rigged_fixture.hpp"
 #include "vk_test.hpp"
 
 #include "f99/formats/anim.hpp"
 #include "f99/formats/big.hpp"
 #include "f99/presentation/data.hpp"
 #include "f99/presentation/model.hpp"
+#include "f99/presentation/model_pack.hpp"
+#include "f99/presentation/model_preview.hpp"
 #include "f99/sim/data.hpp"
 
 #include <glm/gtc/quaternion.hpp>
@@ -87,6 +90,55 @@ std::size_t boundaryEdges(const std::vector<std::uint32_t>& id, const std::vecto
         for (std::size_t k = 0; k < 3; ++k) ++faces[std::minmax(g[k], g[(k + 1) % 3])];
     }
     return std::size_t(std::ranges::count_if(faces, [](const auto& f) { return f.second == 1; }));
+}
+
+// The launcher poses the imported referee on the CPU. Both GPU profiles must put the same triangles on screen.
+void checkCustomReferee(VkTest& t, const GameData& data) {
+    namespace fs = std::filesystem;
+    const auto dir = fs::temp_directory_path() / "f99-test-skin-referee";
+    fs::create_directories(dir);
+    test::writeRiggedFixture(dir / "model.gltf");
+    std::ofstream(dir / "model.ini") << "[model]\nslot = referee\nsource = model.gltf\n";
+    auto palette = stancePalette(data);
+    const auto pack = ModelPack::load(dir, palette);
+    const auto preview = refereePreview(data, dir);
+    fs::remove(dir / "model.ini");
+    fs::remove(dir / "model.gltf");
+    fs::remove(dir);
+    CHECK(pack.model.parts.size() == 1 && preview.parts.size() == 1);
+    scaleRefereeBody(palette);
+    for (int i = 0; i < 3; ++i) palette[4][i] *= 1.03f;
+    const auto& cpu = preview.parts.front();
+    const auto& gpu = pack.model.parts.front().mesh;
+    CHECK(gpu.skin.size() == cpu.vertices.size());
+    for (std::size_t i = 0; i < gpu.skin.size(); ++i)
+        CHECK(glm::distance(skinCpu(gpu.skin[i], palette), cpu.vertices[i].pos) < 1e-3f);
+    Material material;
+    material.doubleSided = true;
+    const DrawItem skinned{t.r->createMesh(gpu), material};
+    const DrawItem rigid{t.r->createMesh({cpu.vertices, cpu.indices, {}}), material};
+    Frame frame{};
+    frame.camera.eye = {0, 650, 720};
+    frame.camera.target = {0, 220, 0};
+    frame.camera.verticalFovDeg = 35;
+    frame.camera.nearZ = 10, frame.camera.farZ = 5000;
+    for (auto mode : {PresentMode::Original, PresentMode::Enhanced}) {
+        t.r->setSettings({mode, Aspect::Pillarbox4x3, false});
+        frame.draws = {&skinned, 1};
+        frame.joints = palette;
+        const auto actual = t.r->renderOffscreen(frame, 640, 480);
+        frame.draws = {&rigid, 1};
+        frame.joints = {};
+        const auto expected = t.r->renderOffscreen(frame, 640, 480);
+        std::size_t visible = 0, different = 0;
+        for (std::size_t p = 0; p < actual.rgba.size(); p += 4) {
+            visible += expected.rgba[p] > 127;
+            different += (actual.rgba[p] > 127) != (expected.rgba[p] > 127);
+        }
+        CHECK(visible > 30 && different <= 2 + visible / 100);
+    }
+    t.r->destroyMesh(skinned.mesh);
+    t.r->destroyMesh(rigid.mesh);
 }
 
 void checkRefinement(const GameData& gd, const std::filesystem::path& dir) {
@@ -235,6 +287,7 @@ int main() {
     auto dir = BigArchive::parse(viv);
 
     VkTest t;
+    checkCustomReferee(t, gd);
     std::size_t clips = 0;
     for (const char* name : {"FSTNDA1", "LLRUNA3", "ARCRYA3"}) {
         const BigEntry* e = dir.find(name);

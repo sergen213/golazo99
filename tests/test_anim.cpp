@@ -71,6 +71,22 @@ void syntheticTests() {
     bad = syntheticClip(true);
     bad[0] = 0;
     CHECK_THROWS(AnimClip::parse(bad));
+    bad = syntheticClip(false);
+    bad.resize(36);
+    bad[6] = 0; // no pose to sample
+    CHECK_THROWS(AnimClip::parse(bad));
+    bad = syntheticClip(false);
+    bad.erase(bad.begin() + 32, bad.begin() + 36);
+    bad[2] = 32; // keys overlap the fixed header
+    CHECK_THROWS(AnimClip::parse(bad));
+    bad = syntheticClip(true);
+    bad[36 + 10] = 17;
+    CHECK_THROWS(AnimClip::parse(bad));
+    bad = syntheticClip(false);
+    bad[20] = 33, bad[16] = 112; // one triplet more than the joint mask can address
+    bad[6] = 1, bad[36] = 228;
+    bad.resize(36 + 228);
+    CHECK_THROWS(AnimClip::parse(bad));
 }
 
 using V = std::array<double, 3>;

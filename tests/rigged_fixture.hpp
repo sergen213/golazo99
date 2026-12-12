@@ -39,7 +39,7 @@ inline std::string base64(const std::vector<std::uint8_t>& d) {
 }
 
 // Writes the fixture to `file` (.gltf). Vertex 3*b..3*b+2 is bone b's triangle around the bone's origin.
-inline void writeRiggedFixture(const std::filesystem::path& file) {
+inline void writeRiggedFixture(const std::filesystem::path& file, bool byteWeights = false) {
     std::vector<std::uint8_t> buf;
     auto put = [&](const void* p, std::size_t n) { buf.insert(buf.end(), static_cast<const std::uint8_t*>(p), static_cast<const std::uint8_t*>(p) + n); };
     const std::size_t nb = kFixtureBones.size(), nv = nb * 3;
@@ -56,8 +56,13 @@ inline void writeRiggedFixture(const std::filesystem::path& file) {
         }
     const std::size_t weights = buf.size();
     for (std::size_t v = 0; v < nv; ++v) {
-        const float w[4] = {1, 0, 0, 0};
-        put(w, sizeof w);
+        if (byteWeights) {
+            const std::uint8_t w[4] = {255, 0, 0, 0};
+            put(w, sizeof w);
+        } else {
+            const float w[4] = {1, 0, 0, 0};
+            put(w, sizeof w);
+        }
     }
     const std::size_t ibm = buf.size();
     for (const auto& b : kFixtureBones) { // inverse bind = translate(-origin), column-major
@@ -87,7 +92,8 @@ inline void writeRiggedFixture(const std::filesystem::path& file) {
                              "{\"buffer\":0,\"byteOffset\":" + std::to_string(ibm) + ",\"byteLength\":" + std::to_string(buf.size() - ibm) + "}],"
                              "\"accessors\":[{\"bufferView\":0,\"componentType\":5126,\"count\":" + std::to_string(nv) + ",\"type\":\"VEC3\"},"
                              "{\"bufferView\":1,\"componentType\":5121,\"count\":" + std::to_string(nv) + ",\"type\":\"VEC4\"},"
-                             "{\"bufferView\":2,\"componentType\":5126,\"count\":" + std::to_string(nv) + ",\"type\":\"VEC4\"},"
+                             "{\"bufferView\":2,\"componentType\":" + (byteWeights ? "5121,\"normalized\":true" : "5126") +
+                             ",\"count\":" + std::to_string(nv) + ",\"type\":\"VEC4\"},"
                              "{\"bufferView\":3,\"componentType\":5126,\"count\":" + std::to_string(nb) + ",\"type\":\"MAT4\"}]}";
     std::ofstream(file, std::ios::binary) << json;
 }

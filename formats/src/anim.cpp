@@ -53,6 +53,9 @@ AnimClip AnimClip::parse(std::span<const std::uint8_t> data) {
     c.tripletCount = r.u16le();
     c.quatCount = r.u16le();
     const std::size_t nch = c.channelCount;
+    if (c.headerSize < 36 || c.headerSize > data.size()) throw FormatError("ANIM: invalid key data offset");
+    if (!c.keyCount) throw FormatError("ANIM: no keys");
+    if (c.tripletCount > 32 || c.quatCount > 32) throw FormatError("ANIM: pose exceeds the 32-bit joint masks");
     if (nch != AnimClip::kFirstTriplet + 3u * c.tripletCount + 4u * c.quatCount)
         throw FormatError(std::format("ANIM: {} channels != 9 + 3*{} + 4*{}", nch, c.tripletCount, c.quatCount));
     if (c.compressed()) {
@@ -65,6 +68,7 @@ AnimClip AnimClip::parse(std::span<const std::uint8_t> data) {
     }
     r.seek(c.headerSize);
     while (r.remaining() > 0) {
+        if (c.keys.size() == c.keyCount) throw FormatError("ANIM: extra data after last key");
         std::size_t start = r.pos();
         std::uint16_t size = r.u16le();
         if (size < 4 || size > r.remaining() + 2) throw FormatError(std::format("ANIM: bad key block size {} at {}", size, start));

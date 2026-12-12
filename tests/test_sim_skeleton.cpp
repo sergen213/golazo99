@@ -19,6 +19,7 @@
 #include "f99/formats/big.hpp"
 #include "f99/formats/refpack.hpp"
 #include "f99/sim/data.hpp"
+#include "f99/sim/skeleton.hpp"
 #include "f99/sim/world.hpp"
 
 using namespace f99::sim;
@@ -136,6 +137,39 @@ void forward(DBone out[16], const DPose& pose, double rx, double rz) {
     }
 }
 
+void checkClipBounds() {
+    // Two keys, one root triplet: a full key then three positive 2-bit deltas.
+    std::vector<std::uint8_t> data(48 + 28 + 24);
+    data[0] = 1, data[1] = 0x0b, data[2] = 48, data[6] = 2;
+    data[16] = 12, data[20] = 1, data[28] = 1;
+    data[45] = data[46] = data[47] = 2;
+    data[48] = 28, data[68] = 3, data[76] = 24, data[97] = 0x54;
+    AnimClip clip;
+    clip.keyCount = 2;
+    CHECK(Skel_decodeClip(clip, data));
+    CHECK(clip.pose == std::vector<std::int16_t>({3, 0, 0, 4, 1, 1}));
+    AnimPose p{};
+    Pose_sample(p, clip, -1, 5, 0x8000, false, 0, nullptr);
+    CHECK(p[0].pos.x == (3 << 12) + (1 << 11) && p[0].pos.y == (1 << 11));
+
+    auto rejects = [&](std::size_t offset, std::uint8_t value) {
+        auto corrupt = data;
+        corrupt[offset] = value;
+        CHECK(!Skel_decodeClip(clip, corrupt));
+        CHECK(clip.pose.empty()); // no stale or partially decoded pose for the renderer to sample
+    };
+    rejects(28, 3);  // mask requests two triplets, storage only has one
+    rejects(45, 33); // invalid bit shift
+    rejects(16, 9);  // no pose channels
+    data.resize(96);
+    rejects(76, 20); // truncated 2-bit delta stream
+    data[79] = 0x20;
+    rejects(76, 20); // truncated ADPCM delta stream
+    data.resize(72);
+    data[48] = 24, data[6] = 1, clip.keyCount = 1; // full key short one component
+    CHECK(!Skel_decodeClip(clip, data));
+}
+
 AnimInstance plainInstance(int clip, std::int32_t time, std::int32_t angle, std::uint32_t flags, Vec3 root) {
     AnimInstance a{};
     a.clip = clip;
@@ -153,7 +187,13 @@ AnimInstance plainInstance(int clip, std::int32_t time, std::int32_t angle, std:
 } // namespace
 
 int main() {
+    checkClipBounds();
     const auto dir = gameDirOrSkip();
+    auto table = f99::readFile(f99::findCaseInsensitive(dir, "DATA/CMN/AI/AISEQS.TBI"));
+    AnimData malformed;
+    CHECK(table.size() >= 8 + 0x14);
+    table[8 + 4] = table[8 + 5] = 0xff; // invalid fallback sequence
+    CHECK(!parseAnimSeqTable(malformed, table));
     auto data = std::make_unique<MatchData>();
     CHECK(loadMatchAnimData(*data, dir));
     const AnimData& ad = data->anim;
