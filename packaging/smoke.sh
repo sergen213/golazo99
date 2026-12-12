@@ -6,32 +6,47 @@
 # With F99_GAME_DIR (your own game files): the launcher must auto-detect them (linked as ~/Games/FIFA 99),
 # validate them as playable, and both packages render the front end and a match offscreen.
 set -euo pipefail
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 DIST="$(realpath "${1:-dist}")"
 export APPIMAGE_EXTRACT_AND_RUN=1 QT_QPA_PLATFORM=offscreen
 cd "$DIST"
-sha256sum -c SHA256SUMS
-appimage="$(realpath "$(awk '/AppImage$/ {print $2}' SHA256SUMS)")"
-tarball="$(realpath "$(awk '/tar.gz$/ {print $2}' SHA256SUMS)")"
+# Accept exactly one Linux pair and optionally the Windows pair for the same version.
+version=$(sed -nE 's/^[0-9a-f]{64}  golazo99-([0-9]+\.[0-9]+\.[0-9]+)-x86_64\.AppImage$/\1/p' SHA256SUMS)
+[[ $version =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo 'invalid release version in SHA256SUMS' >&2; exit 1; }
+name="golazo99-$version-x86_64"
+win="golazo99-$version-windows-x64"
+assets=("$name.AppImage" "$name.tar.gz")
+if grep -q -- '-windows-' SHA256SUMS; then assets+=("$win.zip" "$win-setup.exe"); fi
+diff -u <(printf '%s\n' "${assets[@]}" | sort) <(cut -c67- SHA256SUMS | sort)
+sha256sum --strict -c SHA256SUMS
+appimage="$DIST/$name.AppImage"
+tarball="$DIST/$name.tar.gz"
 
-T="$(mktemp -d /tmp/f99-smoke.XXXXXX)"
+T="$(mktemp -d "${TMPDIR:-/tmp}/f99-smoke.XXXXXX")"
 trap 'rm -rf "$T"' EXIT
 export HOME="$T/home"
 GAME="${F99_GAME_DIR:-}" # used only through the launcher/settings below, as a user would
-unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME F99_CONFIG F99_GAME_DIR
+unset XDG_CONFIG_HOME XDG_DATA_HOME XDG_STATE_HOME XDG_CACHE_HOME F99_CONFIG F99_GAME_DIR F99_INSTALL_ROOT
 mkdir -p "$HOME" "$T/portable"
 cd "$T"
 tar -C "$T/portable" -xzf "$tarball"
-P="$(echo "$T"/portable/golazo99-*)"
+P="$T/portable/$name"
+python3 "$ROOT/packaging/check-payload.py" "$P" linux --bundled
+env -u APPIMAGE_EXTRACT_AND_RUN "$appimage" --appimage-extract >/dev/null
+python3 "$ROOT/packaging/check-payload.py" "$T/squashfs-root" linux --bundled
+if (( ${#assets[@]} == 4 )); then
+    bsdtar -xf "$DIST/$win.zip"
+    python3 "$ROOT/packaging/check-payload.py" "$T/$win" windows --bundled
+fi
 
 echo "== bundled libraries"
-if ldd "$P/usr/bin/fifa99" "$P/usr/bin/fifa99-launcher" | grep -E 'not found'; then exit 1; fi
-for lib in libSDL3 libopenal libarchive libavcodec; do # resolved inside the package, not from the host
-    ldd "$P/usr/bin/fifa99" "$P/usr/bin/fifa99-launcher" | grep "$lib[^ ]* => $P/" >/dev/null || { echo "$lib not bundled" >&2; exit 1; }
+for tree in "$P" "$T/squashfs-root"; do
+    ldd "$tree"/usr/bin/{fifa99,fifa99-launcher,golazo99-setup} "$tree"/usr/plugins/*/*.so > "$T/dependencies"
+    if grep 'not found' "$T/dependencies"; then exit 1; fi
+    for lib in libSDL3 libopenal libarchive libavcodec libQt6Widgets; do
+        grep "$lib[^ ]* => " "$T/dependencies" | grep -F "=> $tree/" >/dev/null || { echo "$lib not bundled" >&2; exit 1; }
+    done
 done
-if [ -n "$(find "$P" -name 'libvulkan.so*')" ]; then echo "Vulkan loader bundled" >&2; exit 1; fi
-if [ -n "$(find "$P" -path '*/share/fifa99-native/models' -prune -o \( -iname '*.big' -o -iname '*.fsh' -o -iname '*.dbi' -o -iname 'fifa99.exe' \) -print)" ]; then
-    echo "game data in the package" >&2; exit 1
-fi
 
 echo "== launcher"
 "$P/fifa99-launcher" --version
@@ -48,7 +63,7 @@ R="$HOME/.local/share/golazo99"
 grep -F "data = $T/media" "$HOME/.config/fifa99-native/settings.ini"
 grep -F "$R/current/usr/bin/fifa99-launcher" "$HOME/.local/share/applications/golazo99.desktop"
 "$R/current/usr/bin/golazo99-setup" --uninstall
-[ ! -e "$R" ] && [ ! -e "$HOME/.local/share/applications/golazo99.desktop" ]
+[[ ! -e $R && ! -e $HOME/.local/share/applications/golazo99.desktop && -d $T/media/DATA/BE ]]
 rm -rf "$HOME/.config/fifa99-native" # back to a new user for the checks below
 
 if [ -n "$GAME" ]; then

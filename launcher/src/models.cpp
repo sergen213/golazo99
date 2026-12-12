@@ -77,6 +77,7 @@ class ModelView : public QWidget {
         // Orthographic view of the bounding box, turned about the vertical axis through its centre.
         const glm::vec3 c = (lo_ + hi_) * 0.5f;
         const float size = std::max(hi_.y - lo_.y, std::max(hi_.x - lo_.x, hi_.z - lo_.z)) * 1.1f / zoom_;
+        if (!(size > 0) || !std::isfinite(size)) return;
         const float px = float(std::min(w, h)) / size, cy = std::cos(pitch_), sy = std::sin(pitch_);
         const float ca = std::cos(yaw_), sa = std::sin(yaw_);
         auto turn = [&](glm::vec3 p) {
@@ -115,8 +116,9 @@ class ModelView : public QWidget {
                         std::uint8_t r = 128, g = 128, bl = 128;
                         if (!tex.rgba.empty()) {
                             const glm::vec2 uv = l0 * u0 + l1 * u1 + l2 * u2;
-                            const auto tx = std::uint32_t(int(std::floor(uv.x * float(tex.width))) % int(tex.width) + int(tex.width)) % tex.width;
-                            const auto ty = std::uint32_t(int(std::floor(uv.y * float(tex.height))) % int(tex.height) + int(tex.height)) % tex.height;
+                            if (!std::isfinite(uv.x) || !std::isfinite(uv.y)) continue;
+                            const auto tx = std::uint32_t((uv.x - std::floor(uv.x)) * float(tex.width)) % tex.width;
+                            const auto ty = std::uint32_t((uv.y - std::floor(uv.y)) * float(tex.height)) % tex.height;
                             const std::uint8_t* px4 = &tex.rgba[(std::size_t(ty) * tex.width + tx) * 4];
                             if (px4[3] < 128) continue; // alpha test, as the match's kAlphaTest cutouts
                             r = px4[0], g = px4[1], bl = px4[2];
@@ -222,13 +224,25 @@ std::string importModel(const fs::path& src, QString& note) {
             const QJsonObject pbr = materials[m].toObject()["pbrMetallicRoughness"].toObject();
             QImage img;
             if (pbr.contains("baseColorTexture")) {
-                const int t = pbr["baseColorTexture"].toObject()["index"].toInt();
-                const QJsonObject image = j["images"].toArray()[j["textures"].toArray()[t].toObject()["source"].toInt()].toObject();
+                const auto entry = [](const QJsonArray& array, int index) {
+                    if (index < 0 || index >= array.size()) throw std::runtime_error("glTF: invalid base colour texture reference");
+                    return array[index].toObject();
+                };
+                const auto texture = entry(j["textures"].toArray(), pbr["baseColorTexture"].toObject()["index"].toInt(-1));
+                const auto image = entry(j["images"].toArray(), texture["source"].toInt(-1));
                 QByteArray data;
                 if (image.contains("uri")) data = uriBytes(image["uri"].toString());
                 else {
-                    const QJsonObject view = j["bufferViews"].toArray()[image["bufferView"].toInt()].toObject();
-                    data = buffers.at(std::size_t(view["buffer"].toInt())).mid(view["byteOffset"].toInteger(), view["byteLength"].toInteger());
+                    const auto view = entry(j["bufferViews"].toArray(), image["bufferView"].toInt(-1));
+                    const auto index = view["buffer"].toInt(-1);
+                    const auto buffer = entry(j["buffers"].toArray(), index);
+                    const auto offset = view.contains("byteOffset") ? view["byteOffset"].toInteger(-1) : 0;
+                    const auto length = view["byteLength"].toInteger();
+                    const auto& imageBuffer = buffers.at(std::size_t(index));
+                    const auto limit = buffer["byteLength"].toInteger();
+                    if (offset < 0 || length <= 0 || limit > imageBuffer.size() || offset > limit || length > limit - offset)
+                        throw std::runtime_error("glTF: base colour image outside its buffer");
+                    data = imageBuffer.mid(offset, length);
                 }
                 img = QImage::fromData(data);
                 if (img.isNull()) note += QString("Material %1: its image could not be read (KTX2/Basis is not supported).\n").arg(m);
@@ -289,7 +303,7 @@ QWidget* makeModelsPage(Context& c) {
     auto* row = new QHBoxLayout;
     v->addLayout(row, 1);
 
-    auto* box = new QGroupBox("Referee and linesmen");
+    auto* box = new QGroupBox("Referee");
     auto* bv = new QVBoxLayout(box);
     auto* list = new QListWidget;
     bv->addWidget(list, 1);

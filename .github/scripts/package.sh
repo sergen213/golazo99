@@ -34,3 +34,7 @@ if ! command -v x86_64-w64-mingw32-g++ >/dev/null || ! command -v wine >/dev/nul
 fi
 [ "${SKIP_RELEASE:-0}" = 1 ] || packaging/release.sh
 "$ROOT/packaging/smoke.sh" "$OUT_DIR"
+# Both workflows upload globs. A reused dist/ must not publish unreviewed older artifacts.
+cd "$OUT_DIR"
+shopt -s nullglob
+diff -u <(cut -c67- SHA256SUMS | sort) <(printf '%s\n' *.AppImage *.tar.gz *-windows-x64.zip *-windows-x64-setup.exe | sort)

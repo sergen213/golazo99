@@ -12,19 +12,44 @@ if(NOT WIN32) # freedesktop integration; Windows shortcuts come from golazo99-se
   install(FILES linux/io.github.fifa99native.Launcher.desktop linux/io.github.fifa99native.Game.desktop
     DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
   install(FILES linux/io.github.fifa99native.Launcher.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
-  install(DIRECTORY icons/hicolor DESTINATION ${CMAKE_INSTALL_DATADIR}/icons)
 endif()
-# Default lighting rigs (docs/LIGHTING.md), found next to bin/ as ../share/fifa99-native/lighting.
-install(DIRECTORY ${PROJECT_SOURCE_DIR}/assets/lighting/ DESTINATION ${CMAKE_INSTALL_DATADIR}/fifa99-native/lighting FILES_MATCHING PATTERN "*.ini")
-# Model packs (docs/MODELS.md), e.g. the FIFA 2001 referee built locally by tools/models/fifa2001-referee.py; never committed.
-if(EXISTS ${PROJECT_SOURCE_DIR}/assets/models)
-  install(DIRECTORY ${PROJECT_SOURCE_DIR}/assets/models/ DESTINATION ${CMAKE_INSTALL_DATADIR}/fifa99-native/models)
-endif()
+# Only reviewed project assets, never local models, custom rigs or extra artwork.
+set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS ${CMAKE_CURRENT_SOURCE_DIR}/assets.sha256)
+file(STRINGS assets.sha256 release_assets)
+foreach(entry IN LISTS release_assets)
+  if(NOT entry MATCHES "^([a-f0-9]+)  (.+)$")
+    message(FATAL_ERROR "Invalid release asset: ${entry}")
+  endif()
+  set(digest "${CMAKE_MATCH_1}")
+  set(path "${CMAKE_MATCH_2}")
+  if(path MATCHES "^assets/lighting/[^/]+\\.ini$")
+    set(destination fifa99-native/lighting)
+  elseif(path MATCHES "^packaging/(icons/hicolor/[^/]+/apps)/[^/]+\\.(png|svg)$")
+    if(WIN32)
+      continue()
+    endif()
+    set(destination "${CMAKE_MATCH_1}")
+  elseif(path STREQUAL "packaging/windows/golazo99.ico")
+    if(NOT WIN32)
+      continue()
+    endif()
+  else()
+    message(FATAL_ERROR "Unexpected release asset: ${path}")
+  endif()
+  set(asset "${PROJECT_SOURCE_DIR}/${path}")
+  install(CODE "
+    file(SHA256 \"${asset}\" actual)
+    if(IS_SYMLINK \"${asset}\" OR NOT actual STREQUAL \"${digest}\")
+      message(FATAL_ERROR \"Unreviewed release asset: ${path}\")
+    endif()")
+  if(NOT path STREQUAL "packaging/windows/golazo99.ico") # embedded by the Windows resource compiler
+    install(FILES "${asset}" DESTINATION "${CMAKE_INSTALL_DATADIR}/${destination}")
+  endif()
+endforeach()
 install(FILES ${PROJECT_SOURCE_DIR}/docs/LEGAL.md ${PROJECT_SOURCE_DIR}/docs/INSTALL.md
+  ${PROJECT_SOURCE_DIR}/docs/MODELS.md ${PROJECT_SOURCE_DIR}/LICENSE assets.sha256
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native)
-if(EXISTS ${PROJECT_SOURCE_DIR}/LICENSE)
-  install(FILES ${PROJECT_SOURCE_DIR}/LICENSE DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native)
-endif()
+install(FILES notices/GLM.txt DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native/GLM)
 # AMD FidelityFX SDK (FSR 3.1.4 upscaling / frame generation), statically linked: MIT.
 install(FILES ${PROJECT_SOURCE_DIR}/third_party/FidelityFX-SDK/LICENSE.txt
   DESTINATION ${CMAKE_INSTALL_DATADIR}/licenses/fifa99-native/FidelityFX-SDK)

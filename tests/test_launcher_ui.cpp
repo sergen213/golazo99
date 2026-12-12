@@ -297,7 +297,7 @@ int main(int argc, char** argv) {
         if (cb->itemText(0).startsWith("Jolt")) cb->setCurrentIndex(1); // ball physics -> original
     }
     shot("graphics");
-    // --- Models: FIFA 99's referee, the shipped packs and an imported glTF model, which becomes the choice.
+    // --- Models: FIFA 99's referee, any local packs and an imported glTF model, which becomes the choice.
     w.showPage(2);
     {
         auto* models = page(2)->findChild<QListWidget*>();
@@ -315,6 +315,16 @@ int main(int argc, char** argv) {
         const fs::path pack = tmp / "data/fifa99-native/models/stick-ref";
         CHECK(fs::exists(pack / "model.gltf") && fs::exists(pack / "mat0.png"));
         CHECK(slurp(pack / "model.ini").find("LLowArm = mixamorig:LeftForeArm") != std::string::npos);
+
+        // An out-of-range embedded texture must fail the import, not leave a blank kit in a new pack.
+        auto broken = slurp(pack / "model.gltf");
+        broken.insert(1, R"("textures":[{"source":0}],"images":[{"bufferView":4}],)");
+        broken.insert(broken.find(R"("baseColorFactor")"), R"("baseColorTexture":{"index":0},)");
+        broken.insert(broken.find(R"(],"accessors")"), R"(,{"buffer":0,"byteOffset":1024,"byteLength":999999})");
+        std::ofstream(tmp / "Broken.gltf") << broken;
+        QString note;
+        CHECK_THROWS(launcher::importModel(tmp / "Broken.gltf", note));
+        CHECK(!fs::exists(pack.parent_path() / "broken"));
     }
     shot("models");
 
@@ -561,6 +571,9 @@ int main(int argc, char** argv) {
                                       << "  " << archiveName << "\n";
     unsetenv("APPIMAGE");
     setenv("F99_INSTALL_ROOT", inst.c_str(), 1);
+    const auto installedSettings = slurp(settingsFile);
+    const auto importedPack = dataDir / "models/stick-ref/model.ini";
+    const auto importedModel = slurp(importedPack);
     {
         launcher::MainWindow w2;
         window = &w2;
@@ -568,6 +581,18 @@ int main(int argc, char** argv) {
         w2.showPage(9);
         auto* update2 = button(page(9), "&Update and restart");
         CHECK(waitFor([&] { return update2->isEnabled(); }, 10000));
+        // The server changes the archive after the launcher fetches SHA256SUMS.
+        auto originalSize = fs::file_size(rel / archiveName);
+        std::ofstream(rel / archiveName, std::ios::binary | std::ios::app) << "corrupt";
+        update2->click();
+        CHECK(waitFor([&] {
+            for (auto* label : page(9)->findChildren<QLabel*>())
+                if (label->text().startsWith("Checksum mismatch")) return true;
+            return false;
+        }, 10000));
+        CHECK(launcher::install::currentVersion(inst) == F99_VERSION && !fs::exists(restarted2));
+        CHECK(!fs::exists(inst / "versions/.download.part") && !fs::exists(inst / "versions/99.0.0"));
+        fs::resize_file(rel / archiveName, originalSize);
         update2->click();
         bool restartedOk = waitFor([&] { return fs::exists(restarted2); }, 20000);
         if (!restartedOk)
@@ -585,8 +610,12 @@ int main(int argc, char** argv) {
     launcher::install::activate(inst, F99_VERSION); // rollback
     CHECK(launcher::install::currentVersion(inst) == F99_VERSION && launcher::install::versions(inst).size() == 2);
 
+    CHECK(slurp(inst / "game/DATA/BE/TEST.BIN") == "match data");
     launcher::install::uninstall(inst);
     CHECK(!fs::exists(inst) && !fs::exists(menu) && fs::exists(iso) && launcher::install::recordedRoot().empty());
+    CHECK(!installedSettings.empty() && slurp(settingsFile) == installedSettings);
+    CHECK(!importedModel.empty() && slurp(importedPack) == importedModel);
+    CHECK(slurp(dataDir / "user/replay03.sav") == "highlight" && slurp(dataDir / "user/custom.db") == "custom");
 
     w.close();
     fs::remove_all(tmp);

@@ -27,12 +27,14 @@ if [ "${SKIP_BUILD:-0}" != 1 ]; then
   cmake --build "$BUILD_DIR"
 fi
 if [ "${TESTS:-0}" = 1 ]; then
+  export CTEST_PARALLEL_LEVEL="${CTEST_PARALLEL_LEVEL:-2}"
+  [[ $CTEST_PARALLEL_LEVEL =~ ^[1-9][0-9]*$ ]] || { echo 'expected a positive CTEST_PARALLEL_LEVEL' >&2; exit 1; }
   # Own Wine prefix without winebus (the host's gamepads would show up as extra devices); the test executables find
   # the prefix's DLLs and Qt plugins through WINEPATH. Wine's Vulkan has no layers: no validation (tests/CMakeLists.txt).
   export WINEPREFIX="$BUILD_DIR/wine/test" WINEDEBUG=-all WINEDLLOVERRIDES='mscoree,mshtml=;winemenubuilder.exe=d;winebus.sys=d'
   mkdir -p "$WINEPREFIX"; wineserver -k 2>/dev/null || true; wineboot -i >/dev/null 2>&1
   WINEPATH="$(winepath -w "$W64/bin")" QT_QPA_PLATFORM=offscreen \
-    ctest --test-dir "$BUILD_DIR" --output-on-failure -j"$(nproc)" --timeout 900
+    ctest --test-dir "$BUILD_DIR" --output-on-failure --timeout 900
   wineserver -k 2>/dev/null || true; unset WINEPREFIX
 fi
 
@@ -63,27 +65,15 @@ while ((${#pending[@]})); do
   done
 done
 
-# Licences: ours and the statically linked ones (cmake --install), and each bundled MSYS2 package's.
-LIC="$STAGE/usr/share/licenses"
-for dll in "$BIN"/*.dll "$BIN"/*/*.dll; do
-  grep -l "^ucrt64/\(bin\|share/qt6/plugins\)/.*$(basename "$dll")\$" "$SYSROOT"/var/lib/pacman/local/*/files 2>/dev/null |
-    xargs -r -n1 dirname | xargs -r -n1 basename || true
-done | sort -u > "$LIC/bundled-msys2-packages.txt"
-while read -r p; do
-  n=${p%-*-*}; n=${n#mingw-w64-ucrt-x86_64-}
-  find "$W64/share/licenses" -mindepth 1 -maxdepth 1 -iname "$n" -exec cp -r {} "$LIC/" \;
-done < "$LIC/bundled-msys2-packages.txt"
 cp "$ROOT/docs/INSTALL.md" "$STAGE/INSTALL.md"
 cp "$ROOT/packaging/windows/README-windows.txt" "$STAGE/README.txt"
+python3 "$ROOT/packaging/bundle-notices.py" "$STAGE" windows "$SYSROOT"
+# Both ZIP and the NSIS File /r command consume this exact, fresh staging tree.
+python3 "$ROOT/packaging/check-payload.py" "$STAGE" windows --bundled
 
 mkdir -p "$OUT_DIR"
 rm -f "$OUT_DIR/$NAME.zip" "$OUT_DIR/$NAME-setup.exe"
 (cd "$BUILD_DIR/stage" && zip -qr9 "$OUT_DIR/$NAME.zip" "$NAME")
-# Original data by extension (any case); the original's FIFA99.EXE is upper case (ours: usr/bin/fifa99.exe).
-if unzip -Z1 "$OUT_DIR/$NAME.zip" | grep -v '/share/fifa99-native/models/' | grep -iE '\.(big|fsh|bnk|asf|mad|viv)$|/data/' ||
-   unzip -Z1 "$OUT_DIR/$NAME.zip" | grep -E '/FIFA99\.EXE$'; then
-  echo "original game file in the zip" >&2; exit 1
-fi
 
 # Installer: makensis.exe from the prefix under Wine (paths as Z:\...).
 winpath() { echo "Z:$(realpath "$1" | tr / '\\')"; }

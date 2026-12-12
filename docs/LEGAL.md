@@ -18,24 +18,39 @@
 * The CD executable is protected (Petite-packed + CD check). This project does **not** unpack or
   circumvent that protection. Static analysis uses an already-unpacked installed executable supplied
   by the user; the native engine never needs or reads any executable at run time.
-* Releases ship the engine, the launcher and their libraries; users point them at their own FIFA 99 game
-  files (`packaging/linux/deploy.sh` refuses to package FIFA 99 files). One exception, by the maintainer's
-  decision: the release packages carry eleven unchanged files of **FIFA 2001** (© 2000 Electronic Arts) for the
-  FIFA 2001 referee model pack (`share/fifa99-native/models/fifa2001-referee/`, docs/MODELS.md). They are built
-  locally with `tools/models/fifa2001-referee.py` and are never committed to this repository. Models users import
-  stay on their machine.
+* **No game files are authorised for redistribution.** In particular, the eleven meshes and textures
+  extracted from FIFA 2001 (© 2000 Electronic Arts) are not project artwork. Older local 0.10.0
+  archives included them; do not redistribute those archives. Generating the pack locally does not
+  establish redistribution rights. Where permitted, users can import their own `model.ini` or glTF
+  through the launcher ([MODELS.md](MODELS.md)). A third-party pack needs its own permission.
+* The only project artwork and rigs installed from the source asset directories are the project
+  icon (including its Windows rendering) and the ten project lighting presets. Their reviewed
+  SHA-256 hashes are in `packaging/assets.sha256`. Do not add imports to that manifest.
 
 ## Licences of the release packages
 
 * The project's own code — engine, launcher, tools, scripts and documentation — is licensed under the
   **GNU General Public License, version 3 or later** (`SPDX-License-Identifier: GPL-3.0-or-later`; full
   text in `LICENSE`, installed to `usr/share/licenses/fifa99-native/LICENSE`). The original FIFA 99
-  game assets and executable are © Electronic Arts, are not covered by this licence and are never
-  distributed by the project; neither are the bundled FIFA 2001 referee files (see above).
-* The AppImage and the portable archive bundle third-party libraries, listed with their licence texts
-  in `usr/share/licenses/fifa99-native/third-party/` (SDL3 zlib, OpenAL Soft LGPL-2.1+, libarchive
-  BSD-2, OpenSSL Apache-2.0, Qt 6 LGPL-3.0, FFmpeg). All are compatible with GPL-3.0-or-later; the
-  FFmpeg libraries bundled from the build distribution (Arch Linux) are a GPL-3.0 build
-  (`--enable-gpl`), which is compatible with distributing them linked to the GPL-3.0-or-later `fifa99`.
-  Corresponding source: this repository plus the upstream/distribution sources named in the
-  third-party README.
+  game assets and executable are © Electronic Arts and are not covered by this licence.
+* Statically linked AMD FidelityFX SDK and Jolt Physics, and the GLM headers, use MIT terms. Their
+  notices are installed under `FidelityFX-SDK/`, `JoltPhysics/` and `GLM/` alongside `LICENSE`.
+* Bundled libraries (including Qt plugins) are replaceable files under `usr/lib`, `usr/plugins`
+  or Windows `usr/bin`. The adjacent `third-party/libraries.json` maps paths and SHA-256 hashes
+  to package versions, package licence declarations, upstream references and notice directories.
+  Use the build distribution's matching source packages and build recipes, not just upstream HEAD:
+  [Arch](https://gitlab.archlinux.org/archlinux/packaging/packages),
+  [CachyOS](https://github.com/CachyOS/CachyOS-PKGBUILDS) or
+  [MSYS2](https://github.com/msys2/MINGW-packages). The Windows setup wrapper uses NSIS (including
+  its LZMA module); see `third-party/nsis/`. For the AppImage runtime see `third-party/AppImage.txt`.
+* Package declarations can cover more than the shipped library. The [LZ4 library](https://github.com/lz4/lz4/blob/v1.11.1/lib/LICENSE)
+  uses BSD-2-Clause, distinct from the CLI. [OpenAL Soft](https://github.com/kcat/openal-soft/blob/1.25.2/COPYING)
+  supplies the GNU Library GPL v2 text; the local MSYS2 package instead declares GPL-2.0-or-later.
+  Resolve that discrepancy before distribution. Windows FFmpeg is built from source with a limited
+  decoder selection (LGPL-2.1-or-later), not the host Arch FFmpeg build.
+* **External release on hold.** This inventory is not legal clearance or a source offer. Before
+  distribution, secure and archive reproducible, authenticated build inputs, provide corresponding
+  source and build instructions for the shipped versions, and review licence compatibility including
+  the AppImage runtime's static dependencies and the Linux distribution's FFmpeg codec closure.
+  The audited Arch-family metadata listed FFmpeg as GPL-3.0-only but x264 and Xvid as GPL-2.0-only.
+  Do not infer compatibility from a successful build or a matching checksum.

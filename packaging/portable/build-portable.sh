@@ -19,6 +19,7 @@ rm -f "$STAGE/AppRun" "$STAGE/.DirIcon" "$STAGE"/*.desktop "$STAGE"/*.png "$STAG
 install -m 755 "$ROOT/packaging/portable/run.sh" "$STAGE/fifa99-launcher"
 ln -sf fifa99-launcher "$STAGE/fifa99"
 cp "$ROOT/docs/INSTALL.md" "$STAGE/INSTALL.md"
+python3 "$ROOT/packaging/check-payload.py" "$STAGE" linux --bundled
 
 mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/$NAME.tar.gz"

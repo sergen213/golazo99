@@ -26,38 +26,6 @@ f99_build() { # f99_build <source> <build-dir>: Release build of the shipped tar
     cmake --build "$2" --target fifa99 fifa99-launcher golazo99-setup
 }
 
-f99_licenses() { # third-party licence texts of the bundled libraries
-    local dest=$1/usr/share/licenses/fifa99-native/third-party pkg
-    mkdir -p "$dest"
-    for pkg in sdl3 libsdl3-0 openal libopenal1 libarchive libarchive13 qt6-base libqt6core6 zstd openssl; do
-        if [ -d "/usr/share/licenses/$pkg" ]; then
-            cp -r "/usr/share/licenses/$pkg" "$dest/"
-        elif [ -f "/usr/share/doc/$pkg/copyright" ]; then
-            mkdir -p "$dest/$pkg" && cp "/usr/share/doc/$pkg/copyright" "$dest/$pkg/"
-        fi
-    done
-    # FFmpeg as built by the distribution (Arch: GPL-3.0-only build); the licence text comes from SPDX.
-    if ls "$1"/usr/lib/libavcodec.so* >/dev/null 2>&1; then
-        mkdir -p "$dest/ffmpeg"
-        for f in /usr/share/licenses/spdx/GPL-3.0-only.txt /usr/share/licenses/spdx/LGPL-2.1-or-later.txt; do
-            [ -f "$f" ] && cp "$f" "$dest/ffmpeg/"
-        done
-    fi
-    cat > "$dest/README.txt" <<'EOF'
-FIFA 99 Native (fifa99, fifa99-launcher) is licensed under GPL-3.0-or-later: ../LICENSE.
-Bundled libraries and their licences (all compatible with it):
-  SDL3 (zlib), OpenAL Soft (LGPL-2.1-or-later), libarchive (BSD-2-Clause), OpenSSL libcrypto
-  (Apache-2.0), Qt 6 (LGPL-3.0-only; dynamically linked, replaceable in usr/lib), FFmpeg libavcodec/
-  libavutil/libswscale (LGPL-2.1-or-later; the distribution build bundled here is configured with
-  --enable-gpl and is therefore GPL-3.0-only), and their dependencies as copied by linuxdeploy.
-  Source code: https://www.libsdl.org, https://openal-soft.org, https://libarchive.org,
-  https://www.openssl.org, https://download.qt.io/official_releases/qt/, https://ffmpeg.org/download.html
-  (and the distribution's source packages for the exact builds).
-Statically linked into fifa99: AMD FidelityFX SDK 1.1.4 / FSR 3.1.4 (MIT; share/licenses/fifa99-native/FidelityFX-SDK/LICENSE.txt).
-No FIFA 99 game data, executable, logo or other Electronic Arts material is included.
-EOF
-}
-
 f99_deploy() {
     local build=$1 appdir=$2 qtplugins plugin args=()
     rm -rf "$appdir"
@@ -85,15 +53,5 @@ f99_deploy() {
         -d "$appdir/usr/share/applications/io.github.fifa99native.Launcher.desktop" \
         -i "$appdir/usr/share/icons/hicolor/256x256/apps/io.github.fifa99native.Launcher.png" \
         --exclude-library 'libvulkan.so*' "${args[@]}" "${@:3}"
-    f99_licenses "$appdir"
-
-    # Never ship FIFA 99 content. The one exception is the model packs (docs/MODELS.md).
-    if find "$appdir" -path '*/share/fifa99-native/models' -prune -o \( -iname '*.big' -o -iname '*.fsh' -o -iname '*.dbi' -o -iname 'fifa99.exe' -o -iname 'fifa99.ico' \) -print | grep -q .; then
-        echo "refusing to package: original game files found in $appdir" >&2
-        return 1
-    fi
-    if find "$appdir" -name 'libvulkan.so*' | grep -q .; then
-        echo "refusing to package: the Vulkan loader must come from the host" >&2
-        return 1
-    fi
+    python3 "$ROOT/packaging/bundle-notices.py" "$appdir" linux "$qtplugins"
 }

@@ -6,6 +6,11 @@ executed.
 
 ## 1. Install
 
+For a release download, check the exact filename against `SHA256SUMS` from the same trusted release
+before running it. On Linux, use `sha256sum golazo99-<ver>-x86_64.AppImage`; on Windows use
+`Get-FileHash .\golazo99-<ver>-windows-x64-setup.exe -Algorithm SHA256` with the real version.
+The checksum detects a damaged download, not a compromised release source.
+
 | Package | How |
 |---|---|
 | AppImage (recommended) | download `golazo99-<ver>-x86_64.AppImage`, `chmod +x` it, run it: **Golazo99 Setup** opens. Choose your game files (CD or a copy, Windows installation, ISO or ZIP) and a folder (default `~/.local/share/golazo99`); Setup installs the game and launcher there, copies an image's DATA files into `game/` (folders are used in place), sets the game files in the settings and adds **Golazo99** to the application menu (optionally to the desktop). The installed launcher updates itself from the **Updates** page (previous version kept: **Roll back**). Once installed, running the AppImage again just opens the installed launcher; `./…AppImage --setup` opens Setup anyway (repair, **Run without installing**), and **Uninstall…** is on the launcher's **Updates** page. `./…AppImage --launcher` opens the launcher, `./…AppImage fifa99 [flags]` the game. Without FUSE: add `--appimage-extract-and-run`. Headless: `./…AppImage --install SOURCE [--dest DIR] [--no-desktop-shortcut]`, `--uninstall [DIR]`. |
@@ -24,6 +29,23 @@ Intel drivers); the packages bundle the same libraries and use the driver's `vul
 `%APPDATA%\fifa99-native`, saves, logs and extracted game files in `%LOCALAPPDATA%\fifa99-native`; allow
 `fifa99.exe` through Windows Firewall to host network games. Hardware and distribution notes:
 [COMPATIBILITY.md](COMPATIBILITY.md).
+
+### Updating an installed copy
+
+Use **Updates → Update and restart**. Quit the game first. The launcher checks the download's
+SHA-256 before installing and keeps the previous program version for **Roll back**. This changes
+the program, not the contents of your save files. Use **Saves → Back up now** before upgrading.
+A portable archive is not a managed installation: keep the old directory and unpack the new
+version separately. An AppImage used without installing replaces itself and has no managed rollback.
+
+**Models are local imports.** Releases from 0.11.0 do not include the optional FIFA 2001 pack.
+An existing user import stays in `~/.local/share/fifa99-native/models/` or
+`%LOCALAPPDATA%\fifa99-native\models\`. To use a pack from your own files, import `model.ini`
+on **Models** ([MODELS.md](MODELS.md)); otherwise the game uses FIFA 99's officials. Do not
+store personal files in `versions/`: updates replace old program versions. Keep custom lighting
+under `~/.config/fifa99-native/lighting/` or the equivalent Windows settings directory.
+Uninstall removes Setup's extracted `game/` copy and program files, not referenced source
+folders, imported models, settings or saves.
 
 ## 2. Supply the game files
 
@@ -54,16 +76,16 @@ The first folder in the list that exists is the one the game uses (**Move up** t
 | Page | What it does |
 |---|---|
 | Graphics | presentation (*original*: 640×480 3D, pixel-exact 4:3; *enhanced*: native resolution, widescreen), resolution, aspect (auto, 4:3, 16:9, 16:10, 21:9), windowed/borderless/fullscreen, vsync, frame limit (off, 30–240 fps); original only: scaling filter (nearest, integer, sharp bilinear, CRT); enhanced only: MSAA (off/2×/4×/8×), render scale 50–200 % (> 100 % = supersampling), FXAA, texture filtering (nearest/bilinear/trilinear/anisotropic 2–16×), soft player and ball shadows with shadow-map resolution, HUD scale 50–200 %, HUD in the widescreen corners, high-resolution menus and text; Vulkan device (by name; listed with driver), validation layers |
-| Models | the model of the referee and linesmen: FIFA 99's or a model pack, with a 3D viewer (drag to turn, wheel to zoom) and kit variants; **Import model…** turns any rigged glTF model (`.glb`/`.gltf`) into a pack, **Remove** deletes an imported one. See [MODELS.md](MODELS.md) |
+| Models | the referee model: FIFA 99's or a model pack, with a 3D viewer (drag to turn, wheel to zoom) and kit variants; **Import model…** turns a rigged glTF model (`.glb`/`.gltf`) into a pack, **Remove** deletes an imported one. See [MODELS.md](MODELS.md) |
 | Audio | master, music, sound effects, commentary and crowd volumes; OpenAL output device |
 | Controls | per device: keyboard, "Gamepad (any)" and each connected pad (by SDL GUID; hot-plug is detected live). Select an action, **Bind…** (replace) or **Add input…**, then press the key / button / stick direction. **Clear** unbinds, **Reset** restores the defaults below. Several devices may play on the same side (local multiplayer: choose the sides on the game's controller screen) |
-| Network | what **Play** starts: *Off* (the game's menus), *Host a network match* (UDP port, number of machines 2–8, home and away team) or *Join a network match* (`lan` = find a host by broadcast, or an address/name with optional `:port`); sides of this machine's controllers (`h`/`a`, comma-separated, keyboard first) and machine name. See [NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md) |
+| Network | **Start network match**: host (UDP port, number of machines 2–8, home and away team) or join (`lan` = find a host by broadcast, or an address/name with optional `:port`); sides of this machine's controllers (`h`/`a`, comma-separated, keyboard first) and machine name. See [NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md) |
 | Saves | lists the game's files in `~/.local/share/fifa99-native`: `saves/game####.f99s` (saved games), `options.sav`, `user/` (highlights `replay##.sav`, `default.sav`, edited teams/transfers `*.db`, multiplayer `mltset.dat`/`mltdir.dat`). **Import original saves…** reads an original installation's `USER` folder: `OPTIONS.SAV` goes through the original options loader, `GAME####.SAV` is converted into the native slot of the same number (needs the game files), highlights, default teams, the team-management tables and the multiplayer settings are copied (their format is unchanged); the originals are only read. **Back up now** / **Restore** keep timestamped copies in `~/.local/share/fifa99-native/save-backups` (the current files are backed up before every import or restore) |
 | Logs | the game's logs in `~/.local/state/fifa99-native/logs` (one per **Play**), with Copy / Open folder |
 | Troubleshooting | launcher, SDL, Qt and Vulkan versions, every GPU with driver name/version, OpenAL devices, settings problems, configured game paths and the features missing at the last validation; **Copy diagnostics** for bug reports |
 
-**Play** saves the settings and starts `fifa99` (next to the launcher, else from `PATH`): the front end
-(`--scene frontend`), or with network play on `fifa99 --scene match --net-host|--net-join …`. Its
+**Play** saves the settings and starts `fifa99` (next to the launcher, else from `PATH`) at the front end
+(`--scene frontend`). For a direct match use **Start network match** on the Network page. Its
 output goes to a new log file and the exit status appears in the status bar. All game modes
 (friendly, Golden Goal, Training, seasons, Dream League) and the network lobby (Multiplayer) are
 chosen in the game's menus.

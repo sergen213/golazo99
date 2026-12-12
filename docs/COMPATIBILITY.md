@@ -4,16 +4,17 @@
 
 | | |
 |---|---|
-| CPU | x86-64. The engine is light (≈0.15 ms CPU per frame on the reference machine, `docs/PERFORMANCE.md`) |
+| CPU | x86-64. Distribution libraries may require newer CPU features than the engine itself; locally built CachyOS packages can target x86-64-v3. |
 | GPU | Vulkan **1.3** with `VK_KHR_dynamic_rendering`/synchronization2 (core 1.3). Mesa RADV (AMD GCN and newer), ANV (Intel Gen 9+), NVIDIA proprietary 525+ and NVK are 1.3 drivers; lavapipe (CPU) works for tests and offscreen rendering, too slow for play |
 | Vulkan loader | from the host (`vulkan-icd-loader` / `libvulkan1`); never bundled |
 | Display | Wayland or X11 through SDL3 (the bundled launcher has the Qt Wayland, X11 and offscreen platforms) |
 | Audio | OpenAL Soft over PipeWire, PulseAudio or ALSA (SDL3/OpenAL pick the host backend at run time) |
 | Input | keyboard, mouse; any gamepad SDL3 knows (XInput/DualShock/DualSense/Switch/generic with SDL mappings), hot-plug |
-| glibc | the release binaries are built on Arch Linux (glibc 2.44, GCC 16) and need **glibc ≥ 2.44** (the bundled FFmpeg `libavutil` imports `sinh`/`cosh`@GLIBC_2.44; the project's own binaries need 2.43). Older distributions (Debian 12/13, Ubuntu 24.04, RHEL 9): build from source with GCC ≥ 15 or Clang ≥ 20 that supports `-std=c++26` |
+| Linux runtime | The AppImage and portable archive use host glibc. The 0.3.0 Arch packages required glibc 2.44 via FFmpeg; this is not a verified minimum for newer builds. On older distributions build locally with a compiler supporting `-std=c++26`. |
+| Windows runtime | x64 Windows 10 (1903+) or 11, with the system `vulkan-1.dll` and a Vulkan 1.3 driver. A Windows cross-build or Wine run does not establish native driver compatibility. |
 | Game data | your FIFA 99 **Europe** CD (1.0), optionally patch 1.1; other editions are reported as unknown variants by Validate and are untested |
 
-## Tested configurations
+## Tested configurations (historical, not 0.11.0 validation)
 
 | Configuration | Result (0.3.0, 2026-11-27) |
 |---|---|
@@ -39,8 +40,11 @@ welcome.
   `--appimage-extract-and-run` or use the portable archive.
 * **Headless / CI** — `fifa99 … --screenshot` renders offscreen without a display (any Vulkan device,
   lavapipe included); `SDL_VIDEODRIVER=offscreen` drives the window path without a window.
-* **Network play** — UDP port 1106 by default; open it on the host's firewall. No NAT traversal: on the
-  Internet the host needs a reachable address (port forwarding or a VPN).
+* **Network play** — UDP port 1106 by default. Internet hosting tries UPnP, PCP or NAT-PMP and
+  uses STUN for address discovery. If automatic mapping fails, a reachable address and manual
+  forwarding or a VPN may be needed; see [NETWORK_PROTOCOL.md](NETWORK_PROTOCOL.md).
+* **Optional models** — 0.11.0 does not package replacement models. User imports are independent
+  of the installed version. See [INSTALL.md](INSTALL.md#updating-an-installed-copy) before upgrading.
 * **Front-end video** needs FFmpeg's `eamad` decoder (bundled in the packages; from-source builds
   without FFmpeg skip the videos).
 * **No OpenGL backend** — the goal lists OpenGL as optional. Every Linux GPU driver that can run the game

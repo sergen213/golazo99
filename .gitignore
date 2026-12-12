@@ -14,7 +14,7 @@ build*/
 *.exe
 *.DLL
 *.dll
-# Model packs from other games (tools/models/fifa2001-referee.py; shipped in release packages only, docs/MODELS.md)
+# Private model packs (tools/models/fifa2001-referee.py; never committed or packaged, docs/MODELS.md)
 /assets/models/
 /ghidra/
 /dist/

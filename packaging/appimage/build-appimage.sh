@@ -16,6 +16,7 @@ export PATH="$PATH:$HOME/.local/bin"
 
 [ "${SKIP_BUILD:-0}" = 1 ] || f99_build "$ROOT" "$BUILD_DIR"
 f99_deploy "$BUILD_DIR" "$APPDIR" --custom-apprun "$ROOT/packaging/appimage/AppRun"
+python3 "$ROOT/packaging/check-payload.py" "$APPDIR" linux --bundled
 
 mkdir -p "$OUT_DIR"
 OUT="$OUT_DIR/golazo99-$VER-x86_64.AppImage"

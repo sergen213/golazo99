@@ -5,8 +5,8 @@
 usage: fifa2001-referee.py <disc> [out-dir]
 
 <disc>: the disc-image zip, a raw CloneCD .img (2352-byte sectors), an .iso, or an extracted disc
-directory. out-dir defaults to assets/models/fifa2001-referee (gitignored; CMake installs assets/models when
-present, so release packages ship it). Only the files the referee needs are copied, unchanged, out of the disc's
+directory. out-dir defaults to assets/models/fifa2001-referee (gitignored, never packaged). For personal use,
+import model.ini in the launcher. Only the files the referee needs are copied, unchanged, out of the disc's
 BIG archives, next to a model.ini that tells the game how to use them.
 """
 import os
