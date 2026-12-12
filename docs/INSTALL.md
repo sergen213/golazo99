@@ -6,7 +6,7 @@ artwork, not original disc files. The original executable is never run.
 
 ## 1. Install
 
-[Golazo99 0.12.1 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.12.1)
+[Golazo99 0.12.2 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.12.2)
 includes the Linux AppImage and portable `.tar.gz`, the Windows installer (`setup.exe`)
 and portable `.zip`, and `SHA256SUMS`.
 
@@ -79,7 +79,8 @@ The first folder in the list that exists is the one the game uses (**Move up** t
 
 Select **Enhanced** on the Graphics page. The restored licensing, title and Match Select
 screens are built in at every resolution, even with **High-resolution menus and text** off.
-That setting still controls scaling for other menus and text. **Original** mode uses the
+The backgrounds extend to fill the selected aspect ratio while the artwork and controls
+stay centred. The high-resolution setting still controls other menus and text. **Original** mode uses the
 game's own artwork. No separate pack or in-game download is needed.
 
 To override individual layers, keep the PNG names and subfolders (`LEGALSCR`, `TITLE`,

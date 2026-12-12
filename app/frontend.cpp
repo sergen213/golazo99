@@ -39,15 +39,14 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
     const ui::PlayerPreview* p = ui::playerPreview();
     if (!p && preview_) preview_->close(r);
     const int s = render::uiSupersample(r.settings(), outSize_.first, outSize_.second);
-    const float aspect = r.settings().aspect == render::Aspect::Widescreen && outSize_.second
-                             ? float(outSize_.first) / float(outSize_.second)
-                             : 4.0f / 3;
-    const bool layered = !p && r.settings().mode == render::PresentMode::Enhanced && art_.draw(r, batch_, *fe_, aspect);
+    std::optional<glm::vec4> layered;
+    if (!p && r.settings().mode == render::PresentMode::Enhanced)
+        layered = art_.draw(r, batch_, *fe_, outSize_.first, outSize_.second);
     if (layered && !fe_->below()) return frame;
     if (s > 1 || layered) {
         // Pop-ups remain live, drawn transparently over the restored menu.
         if (!hires_) hires_ = std::make_unique<ui::HiResCompositor>();
-        const auto* px = hires_->compose(layered ? fe_->screen().draw() : fe_->draw(), s, layered);
+        const auto* px = hires_->compose(layered ? fe_->screen().draw() : fe_->draw(), s, layered.has_value());
         if (px) hiImg_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
         if (px || p || !tex_) { // unchanged static screens keep their texture
             if (tex_) r.destroyTexture(tex_);
@@ -70,7 +69,7 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
         }
         tex_ = r.createTexture(img, render::Wrap::Clamp);
     }
-    batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
+    batch_.draw(tex_, layered.value_or(glm::vec4{0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight}));
     return frame;
 }
 
@@ -274,6 +273,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             scene.setOutputSize(w, h);
             if (window.minimized() || !renderer->present(scene.frame(*renderer))) SDL_Delay(16);
         }
+        scene.setOutputSize(run.width, run.height);
         render::Image img = renderer->renderOffscreen(scene.frame(*renderer), run.width, run.height);
         writeFile(path, formats::encodePng(img.width, img.height, img.rgba));
         log::info("wrote {} (screen {})", path, scene.fe().currentName());

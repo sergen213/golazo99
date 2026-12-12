@@ -55,8 +55,9 @@ render::Image loadLayer(const std::filesystem::path& path, const Layer& layer) {
 
 } // namespace
 
-bool FrontEndArt::draw(render::Renderer& renderer, render::SpriteBatch& batch, ui::FrontEnd& fe, float aspect) {
-    if (!fe.hasScreen()) return false;
+std::optional<glm::vec4> FrontEndArt::draw(render::Renderer& renderer, render::SpriteBatch& batch, ui::FrontEnd& fe,
+                                           std::uint32_t width, std::uint32_t height) {
+    if (!fe.hasScreen() || !width || !height) return {};
     auto* base = fe.below();
     auto& screen = base ? *base : fe.screen();
     const auto& name = screen.ref().name;
@@ -76,12 +77,11 @@ bool FrontEndArt::draw(render::Renderer& renderer, render::SpriteBatch& batch, u
             if (std::filesystem::is_directory(dir, ec)) overrides_ = std::move(dir);
         }
     }
-    if ((directory_.empty() && overrides_.empty()) || fe.resources().language() != ui::Language::English) return false;
+    if ((directory_.empty() && overrides_.empty()) || fe.resources().language() != ui::Language::English) return {};
+    const auto commands = screen.draw();
+    if (commands.empty()) return {};
 
-    for (const auto& command : screen.draw()) {
-        auto layer = layerFor(screen, command);
-        auto& p = layer.pixels;
-        if (name == "LEGALSCR") p = {0, 0, 3840, 2160};
+    auto drawLayer = [&](const Layer& layer, glm::vec4 dst, glm::vec4 uv = {0, 0, 1, 1}) {
         auto [it, inserted] = textures_.try_emplace(layer.key);
         if (inserted) {
             render::Image image;
@@ -114,14 +114,55 @@ bool FrontEndArt::draw(render::Renderer& renderer, render::SpriteBatch& batch, u
             }
             it->second = renderer.createTexture(image, render::Wrap::Clamp);
         }
-        if (name == "LEGALSCR") {
-            const float w = 480 * std::min(aspect, 16.0f / 9), h = w * 9 / 16;
-            batch.draw(it->second, {320 - w / 2, 240 - h / 2, w, h});
-        } else {
-            batch.draw(it->second, {p.x / 4.5f, p.y / 4.5f, p.w / 4.5f, p.h / 4.5f});
-        }
+        batch.draw(it->second, dst, uv);
+        return true;
+    };
+
+    // Match toVirtual's pixel boundaries in the renderer's height-480 coordinate system.
+    if (renderer.settings().aspect == render::Aspect::Pillarbox4x3) {
+        width = 640;
+        height = 480;
     }
-    return !batch.runs().empty();
+    const auto fit = render::fit4x3(width, height);
+    const auto units = [height](float px) { return px * 480 / float(height); };
+    const float viewWidth = units(float(width)), viewX = 320 - viewWidth / 2;
+    const glm::vec4 menu{320 + units(float(fit.x) - float(width) / 2), units(float(fit.y)), units(float(fit.w)),
+                         units(float(fit.h))};
+    const bool legal = name == "LEGALSCR";
+    glm::vec4 core = menu;
+    if (legal) {
+        const float w = std::min(viewWidth, 3840 / 4.5f), h = w * 9 / 16;
+        core = {320 - w / 2, 240 - h / 2, w, h};
+    }
+
+    // Crop from the edge touching the core. Only the extensions stretch beyond the painted area.
+    if (core.z < viewWidth) {
+        const ui::Rect side{0, 0, legal ? 1920 : 2400, 2160};
+        const float span = float(side.w) / 4.5f;
+        const float left = core.x - viewX, right = viewWidth - core.z - left;
+        if (!drawLayer({"EXT-LEFT", side}, {viewX, 0, left, 480}, {1 - std::min(left / span, 1.0f), 0, 1, 1}) ||
+            !drawLayer({"EXT-RIGHT", side}, {core.x + core.z, 0, right, 480}, {0, 0, std::min(right / span, 1.0f), 1}))
+            return {};
+    } else if (core.w < 480) {
+        const ui::Rect end{0, 0, legal ? 1920 : 1440, legal ? 1167 : 740};
+        const float span = core.z * float(end.h) / float(end.w);
+        const float top = core.y, bottom = 480 - core.w - top;
+        if (!drawLayer({"EXT-TOP", end}, {viewX, 0, viewWidth, top}, {0, 1 - std::min(top / span, 1.0f), 1, 1}) ||
+            !drawLayer({"EXT-BOTTOM", end}, {viewX, core.y + core.w, viewWidth, bottom},
+                       {0, 0, 1, std::min(bottom / span, 1.0f)}))
+            return {};
+    }
+
+    for (const auto& command : commands) {
+        auto layer = layerFor(screen, command);
+        auto& p = layer.pixels;
+        if (legal) p = {0, 0, 3840, 2160};
+        const auto dst = legal ? core
+                               : glm::vec4{core.x + p.x / 2880.0f * core.z, core.y + p.y / 2160.0f * core.w,
+                                           p.w / 2880.0f * core.z, p.h / 2160.0f * core.w};
+        if (!drawLayer(layer, dst)) return {};
+    }
+    return menu;
 }
 
 } // namespace f99::app

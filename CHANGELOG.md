@@ -2,6 +2,15 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.12.2 — 2026-12-12
+
+### Fixed
+
+- In **Enhanced** mode, the licensing, Press Any Button and main menu (Match Select)
+  backgrounds now fill the selected aspect ratio. GPT Image 2 extended the background edges
+  around the unchanged centre artwork. Buttons and click targets stay aligned. **Original**
+  mode is unchanged.
+
 ## 0.12.1 — 2026-12-12
 
 ### Changed

@@ -15,15 +15,15 @@ bundle `assets/models/`, extracted game data or local overrides. Personal packs 
 
 ## Menu artwork
 
-At configure time CMake fetches the pinned [golazo99-0.12.0-menus-4k.zip](https://github.com/sergen213/golazo99/releases/download/v0.12.0/golazo99-0.12.0-menus-4k.zip)
+At configure time CMake fetches the pinned [golazo99-0.12.2-menus-4k.zip](https://github.com/sergen213/golazo99/releases/download/v0.12.2/golazo99-0.12.2-menus-4k.zip)
 and caches it as `<build>/packaging/menus-4k.zip`. For an offline configure, supply the ZIP
 without unpacking it:
 
 ```sh
-cmake -S . -B build -G Ninja -DF99_MENU_ARCHIVE=/absolute/path/to/golazo99-0.12.0-menus-4k.zip
+cmake -S . -B build -G Ninja -DF99_MENU_ARCHIVE=/absolute/path/to/golazo99-0.12.2-menus-4k.zip
 ```
 
-The install includes only the 98 PNG layers verified against `packaging/menus.sha256` under
+Packages automatically include the 110 PNG layers verified against `packaging/menus.sha256` under
 `usr/share/fifa99-native/ui/{LEGALSCR,TITLE,MATCHSEL}`. There is no runtime download.
 The artwork is proprietary; checksums verify content, not [redistribution rights](LEGAL.md).
 

@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.12.2" date="2026-12-12">
+      <description><p>Enhanced mode extends the licensing, Press Any Button and main menu backgrounds to fill the selected aspect ratio without stretching the artwork or moving the controls.</p></description>
+    </release>
     <release version="0.12.1" date="2026-12-12">
       <description><p>Enhanced mode now includes restored licensing, title and Match Select artwork at every resolution, even with UI upscaling off. Local overrides still work. Original mode is unchanged.</p></description>
     </release>

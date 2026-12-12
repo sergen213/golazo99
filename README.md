@@ -12,10 +12,11 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   later** ([LICENSE](LICENSE)). This does not cover EA's game files or the restored menu artwork
   derived from them and included in the packages. See [docs/LEGAL.md](docs/LEGAL.md).
 
-## Features (0.12.1)
+## Features (0.12.2)
 
 * **Built-in HD menus**: select **Enhanced** for restored artwork on the licensing, title and
-  Match Select screens at any resolution. No separate pack is needed. [Local PNG overrides](docs/INSTALL.md#enhanced-menu-artwork)
+  Match Select screens. Extended backgrounds fill the selected aspect ratio without moving the
+  controls. No separate pack is needed. [Local PNG overrides](docs/INSTALL.md#enhanced-menu-artwork)
   still work. **Original** mode is unchanged.
 
 * **Friendly walk-out**: both team names and flags appear as the players enter the stadium.
@@ -60,7 +61,7 @@ What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Install and play
 
-Download [Golazo99 0.12.1](https://github.com/sergen213/golazo99/releases/tag/v0.12.1)
+Download [Golazo99 0.12.2](https://github.com/sergen213/golazo99/releases/tag/v0.12.2)
 for Linux (AppImage or portable `.tar.gz`) or Windows (`setup.exe` or portable `.zip`).
 Check your download against `SHA256SUMS` from the same release before running it.
 
@@ -83,7 +84,7 @@ glslang glm openal libpng zlib openssl libarchive ffmpeg qt6-base qt6-svg` (FFmp
 video; Qt 6 is optional: the launcher).
 
 CMake fetches the pinned menu artwork at configure time. To build offline, add
-`-DF99_MENU_ARCHIVE=/absolute/path/to/golazo99-0.12.0-menus-4k.zip` to the first command
+`-DF99_MENU_ARCHIVE=/absolute/path/to/golazo99-0.12.2-menus-4k.zip` to the first command
 ([archive details](docs/PACKAGING.md#menu-artwork)).
 
 ```sh

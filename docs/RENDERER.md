@@ -67,6 +67,12 @@ Enhanced mode uses the bundled English artwork for the licensing, title and Matc
 screens at any resolution, even with `ui_upscale` off. That setting controls scaling of
 other menus and text. Original mode ignores both bundled artwork and local overrides.
 
+The full centre image fits the selected viewport at its own aspect ratio (16:9 for licensing,
+4:3 for the title and main menu). Wider views reveal more of `EXT-LEFT.png` and `EXT-RIGHT.png`;
+taller views reveal `EXT-TOP.png` and `EXT-BOTTOM.png` in the same screen folder. Beyond 32:9
+or 9:16, only the extensions stretch. Buttons and click targets keep their original positions
+relative to the centre image.
+
 For [local overrides](INSTALL.md#enhanced-menu-artwork), put straight-alpha PNGs under `ui/`
 in the user data folder, not in the game files. A missing or invalid override falls back to
 the bundled PNG for that layer.
@@ -92,7 +98,7 @@ the bundled PNG for that layer.
 | Texture filter | nearest (exe) | nearest / bilinear / trilinear / anisotropic 2–16×, full mip chains | same |
 | Shadows | planar, per body part (Player_drawShadow 0x415024), ball blob `bsha` | shadow maps (below), or planar with `shadows = off` | same |
 | UI (640x480 virtual) | in the 640x480 target | output resolution | output resolution, HUD in the screen corners |
-| Front-end / pause menus | 640x480 software composite | composite at 640·s × 480·s (Lanczos-3 art, re-sharpened glyphs) | same, centred 4:3 |
+| Front-end / pause menus | 640x480 software composite | composite at 640·s × 480·s (Lanczos-3 art, re-sharpened glyphs) | centred 4:3 layout; restored backgrounds fill the viewport |
 
 Original mode never changes its 640x480 image: every option except `output_filter` applies to the enhanced
 presentation only, and nothing here touches the simulation. Original-mode shots and the visual goldens are

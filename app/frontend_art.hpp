@@ -5,13 +5,16 @@
 
 #include <filesystem>
 #include <map>
+#include <optional>
 
 namespace f99::app {
 
 // HD layers follow the live menu draw list, not a separate copy of the menu state.
 class FrontEndArt {
   public:
-    bool draw(render::Renderer& renderer, render::SpriteBatch& batch, ui::FrontEnd& fe, float aspect);
+    // On success, return the virtual 4:3 rectangle for any live pop-up.
+    std::optional<glm::vec4> draw(render::Renderer& renderer, render::SpriteBatch& batch, ui::FrontEnd& fe,
+                                  std::uint32_t width, std::uint32_t height);
 
   private:
     std::string screen_;

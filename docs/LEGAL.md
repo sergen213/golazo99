@@ -33,9 +33,9 @@
   **GNU General Public License, version 3 or later** (`SPDX-License-Identifier: GPL-3.0-or-later`; full
   text in `LICENSE`, installed to `usr/share/licenses/fifa99-native/LICENSE`). The original FIFA 99
   game assets and executable are © Electronic Arts and are not covered by this licence.
-* **Restored menu artwork is proprietary, not GPL.** Since 0.12.1, packages include 98 PNG layers
-  derived from FIFA 99 imagery for the licensing, title and Match Select screens. They come from
-  the separate 0.12.0 menu archive, not the source tree or a user's installation. Publication and
+* **Restored menu artwork is proprietary, not GPL.** Packages include 110 PNG layers from the
+  0.12.2 menu archive, derived from FIFA 99 imagery for the licensing, title and Match Select
+  screens. Twelve layers extend the backgrounds using GPT Image 2 outpainting. Publication and
   matching `packaging/menus.sha256` hashes do not establish redistribution rights. Obtain permission
   from the rights holders before redistributing this artwork or packages containing it.
 * Statically linked AMD FidelityFX SDK and Jolt Physics, and the GLM headers, use MIT terms. Their

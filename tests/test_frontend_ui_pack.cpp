@@ -47,6 +47,36 @@ int main() {
 
     fs::resize_file(layer, 48); // valid dimensions, truncated image data
     CHECK(shot(PresentMode::Enhanced, true).rgba == bundled.rgba);
+
+    // Resize a live screen, not just a fresh scene. Keep the same 768x576 play area in each capture.
+    app::FrontEndScene scene(game, "TITLE");
+    auto resize = [&](unsigned w, unsigned h) {
+        scene.setOutputSize(w, h);
+        return t.r->renderOffscreen(scene.frame(*t.r), w, h);
+    };
+    for (const char* screen : {"TITLE", "MATCHSEL"}) {
+        scene.fe().gotoScreen(screen);
+        scene.fe().tick(20);
+        const auto center = resize(768, 576);
+        for (const auto& [w, h] : {std::pair{1024u, 576u}, {2048u, 576u}, {768u, 1366u}, {1024u, 576u}}) {
+            const auto frame = resize(w, h);
+            const auto dx = (w - center.width) / 2, dy = (h - center.height) / 2;
+            for (unsigned side : {0u, 1u}) {
+                unsigned lit = 0;
+                for (unsigned i = 1; i < 16; ++i) {
+                    const auto c = pixel(frame, dx ? side * (w - 1) : i * w / 16, dy ? side * (h - 1) : i * h / 16);
+                    if (c[0] + c[1] + c[2] > 12) ++lit;
+                }
+                CHECK(lit > 10);
+            }
+            unsigned error = 0;
+            for (unsigned y = 0; y < center.height; y += 8)
+                for (unsigned x = 0; x < center.width; x += 8)
+                    for (unsigned c = 0; c < 3; ++c)
+                        error += std::abs(pixel(center, x, y)[c] - pixel(frame, x + dx, y + dy)[c]);
+            CHECK(error < 3 * (center.width / 8) * (center.height / 8));
+        }
+    }
     fs::remove_all(dir);
     t.finish();
     return 0;

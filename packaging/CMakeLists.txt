@@ -14,9 +14,9 @@ if(NOT WIN32) # freedesktop integration; Windows shortcuts come from golazo99-se
   install(FILES linux/io.github.fifa99native.Launcher.metainfo.xml DESTINATION ${CMAKE_INSTALL_DATADIR}/metainfo)
 endif()
 # Use the same verified layers in the build tree and every install. Never package the user's UI folder.
-set(F99_MENU_ARCHIVE "" CACHE FILEPATH "Offline copy of golazo99-0.12.0-menus-4k.zip")
+set(F99_MENU_ARCHIVE "" CACHE FILEPATH "Offline copy of golazo99-0.12.2-menus-4k.zip")
 set(menu_zip "${CMAKE_CURRENT_BINARY_DIR}/menus-4k.zip")
-set(menu_hash 275e1aba2e7a1b8aec7d878563ec1488831d2f18367c148f8628a8ce80305604)
+set(menu_hash b13891aa08adb5737a59dff85e60acd19cee814add5c2b6295f28021619d15ba)
 if(F99_MENU_ARCHIVE)
   file(COPY_FILE "${F99_MENU_ARCHIVE}" "${menu_zip}" ONLY_IF_DIFFERENT)
   file(SHA256 "${menu_zip}" actual)
@@ -24,7 +24,7 @@ if(F99_MENU_ARCHIVE)
     message(FATAL_ERROR "Unexpected SHA-256 for ${F99_MENU_ARCHIVE}")
   endif()
 else()
-  file(DOWNLOAD "https://github.com/sergen213/golazo99/releases/download/v0.12.0/golazo99-0.12.0-menus-4k.zip"
+  file(DOWNLOAD "https://github.com/sergen213/golazo99/releases/download/v0.12.2/golazo99-0.12.2-menus-4k.zip"
     "${menu_zip}" EXPECTED_HASH SHA256=${menu_hash} TLS_VERIFY ON)
 endif()
 set(menu_root "${CMAKE_BINARY_DIR}/share/fifa99-native")
