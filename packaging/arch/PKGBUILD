@@ -29,7 +29,12 @@ pkgver() {
 }
 
 build() {
-  cmake -S fifa99-native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+  # Host tuning (-march=native) can change skin refinement and cloth contacts.
+  # Use the release CPU baseline; Jolt adds its own SSE requirements.
+  CXXFLAGS+=" -march=x86-64 -mtune=generic -ffp-contract=off"
+  cmake -S fifa99-native -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr \
+    -DF99_GAME_DIR="${F99_GAME_DIR:-}" -DF99_ORIGINALS_DIR="${F99_ORIGINALS_DIR:-}" \
+    ${F99_ORACLE_PYTHON:+-DF99_ORACLE_PYTHON="$F99_ORACLE_PYTHON"}
   cmake --build build
 }
 
