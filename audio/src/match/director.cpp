@@ -1806,6 +1806,8 @@ void DirectorSink::drain() {
     if (!w_) return;
     d_.setLive(live());
     for (; seen_ < w_->events.size(); ++seen_) d_.onEvent(matchEvent(*w_, w_->events[seen_]));
+    // Sim_frame (0x455135) advances totalFrames before the speech cooldown check (0x504573).
+    d_.setFrame(std::uint32_t(w_->time.totalFrames));
 }
 
 void DirectorSink::attach(sim::World& w) {

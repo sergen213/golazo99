@@ -29,6 +29,13 @@ starts whose patches randomise pan / volume / pitch (tags 0x0D / 0x0F / 0x11 / 0
 from the same rand on the sound timer thread (timing-dependent in the original; no FIFA 99 crowd or chant
 patch sets them). A standalone match seeds `seed << 25`. Time is the sim frame counter `DAT_0065F1D4`.
 
+`Sim_frame` adds the whole simulation frames at 0x455122 and stores `totalFrames` (0x65F1D4) at
+0x455135, before the detectors. `Speech_checkGroup` (0x5044CC) reads that counter directly for
+name and speech gaps (0x50451F, 0x504543) and the group cooldown (0x504573, unsigned `>=` at
+0x504585). The sink handles pending events at their own timestamps, then advances to the current
+sim frame before each synchronous decision. An unrelated event is not needed to release a cooldown
+or timestamp a cue (`test_match_audio`).
+
 Callback wiring (traced, 0x4352C4): speech = `0x4A1030(EAX=0x434A04 name, EBX=0x434F18 variant
 count, ECX=0x434980 play, push 0x43493C play+tail)`; `0x4A12F8(EAX=0x433C18 SFX, EDX=0x433C30
 SFX ex, EBX=0x432F14 crowd event, p1=0x432FE0 crowd control, p2=0x4323B8 chant start, p3=0x432580

@@ -3,6 +3,7 @@
 // name stitching handlers (0x434A6C / 0x434C58), group remap (0x504648).
 #include "check.hpp"
 #include "f99/audio/match_audio.hpp"
+#include "f99/sim/world.hpp"
 #include <algorithm>
 
 using namespace f99::audio::match;
@@ -72,6 +73,29 @@ int main() {
         CHECK(d.say(g));
         CHECK(speech(d).size() == 2);
     }
+    // The group cooldown reads the sim clock before the commentary update, even on eventless frames.
+    auto cooldown = [&](bool event) {
+        Director d(data, teams());
+        f99::sim::World w{};
+        w.rand2.s = d.randState();
+        DirectorSink sink(d);
+        sink.attach(w);
+        w.time.totalFrames = 1000;
+        w.emit(f99::sim::EventType::Trigger);
+        sink.say(g, -1);
+        CHECK(d.lastPlayed(g) == 1000);
+        w.time.totalFrames += int(cd) - 1;
+        w.emit(f99::sim::EventType::Trigger);
+        sink.say(g, -1);
+        CHECK(d.playCount(g) == 1);
+        ++w.time.totalFrames;
+        if (event) w.emit(f99::sim::EventType::Trigger);
+        sink.say(g, -1);
+        const auto cues = speech(d);
+        CHECK(cues.size() == 2 && cues.back().frame == 1000 + cd && d.lastPlayed(g) == 1000 + cd);
+        return w.rand2.s;
+    };
+    CHECK(cooldown(false) == cooldown(true));
     // Class 0xE: once per match.
     int once = findGroup([](Rule r) { return r.cooldownClass == 0xE && r.percent == 100 && r.mode == 1; });
     CHECK(once >= 0);
