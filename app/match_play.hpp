@@ -246,7 +246,7 @@ std::vector<sim::HumanBinding> bindHumans(input::Input& in, std::span<const game
 struct MatchPlayOptions {
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
-    bool joltBall = false; // [game] ball_physics = jolt: Jolt ball contacts (enhanced only, never in network games)
+    bool joltBall = true; // local match only; network matches already carry the host's choice
     std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     bool audio = true;
@@ -280,7 +280,7 @@ struct MatchOffscreen {
     std::string audioWav;            // non-empty: offline mixdown of the audio timeline
     presentation::CameraMode camera = presentation::CameraMode::Tele;
     bool enhanced = false;
-    bool joltBall = false; // [game] ball_physics = jolt (enhanced only)
+    bool joltBall = true; // [game] ball_physics, independent of presentation
     std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     bool radar = false, numbers = false, indicators = true; // options +0x2A / +0x2B / +0x29
     perf::Report* perf = nullptr; // --perf-report: render every tick (renderOffscreen) and profile it
@@ -307,7 +307,7 @@ struct MatchSceneRun {
     std::string netSides;        // local devices' sides in device order, e.g. "h" or "a,h" (default host h, client a)
     std::string machineName = "Machine Name";
     std::string perfReport;      // non-empty: write the profile (Markdown, docs/PERFORMANCE.md) to this file
-    bool joltBall = false;       // [game] ball_physics = jolt / --ball-physics (enhanced, non-network matches)
+    bool joltBall = true;        // [game] ball_physics / --ball-physics: local games and games we host
     std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
     int surface = -1;            // --weather: options surface column 0..4 ("chrsw"); -1 = options value
 };
@@ -321,8 +321,8 @@ std::vector<sim::HumanBinding> netBindings(std::span<const gameplay::ControllerR
 // Roster devices with a side as controllers (machine-major, slot = device index, key = registry key; 0x466600 order).
 std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::RosterEntry>& roster);
 // Net barrier 0x459B84(0x14) (Match_run 0x40A75F, after the match is loaded): enters the session's next barrier and
-// polls until every machine has reached it. False when the session ended meanwhile.
-bool netBarrier(net::Session& s);
+// polls until every machine has reached it with the same state and physics probe.
+bool netBarrier(net::Session& s, const sim::World& world);
 // Keeps a session serviced (poll: acknowledgements, keep-alive repeats, time-outs) on its own thread while this
 // thread loads a match. The exe's game-loop timers (0x45D1A0, slots 0x65FA30) carry only the match tick 0x41B704,
 // installed after the load; its link is serviced by the transport outside the game loop [INFERENCE], so a long load

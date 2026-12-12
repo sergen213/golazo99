@@ -33,7 +33,7 @@ namespace {
 constexpr const char* kUsage =
     "usage: fifa99 [--scene frontend|match|match-demo|pitch|ui (default frontend: the game)] [--fe-script STEPS] [--fe-start SCREEN] [--camera tele|sideline|action|end|stadium|shoulder|ball|tower|replay]\n"
     "              [--home N --away N --seed N --half 0..6 --tie-break N --match-ticks N --match-shots T1,T2,.. --match-input FILE --match-audio out.wav --no-audio]\n"
-    "              [--ball-physics jolt|original (enhanced presentation only; network games always original)]\n"
+    "              [--ball-physics jolt|original (independent of --mode; network host decides)]\n"
     "              [--referee fifa99|PACK (referee model: FIFA 99's or a model pack id, docs/MODELS.md)]\n"
     "              [--stadium MANC|GEN1..GEN6|MILA|MUNI|PARI|PRAC] [--night] [--weather c|h|r|s|w]\n"
     "              [--mode original|enhanced] [--aspect 4:3|wide] [--no-msaa] [--msaa 1|2|4|8] [--render-scale F] [--aa off|fxaa]\n"

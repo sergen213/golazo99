@@ -919,14 +919,45 @@ std::vector<gameplay::ControllerRef> rosterControllers(const std::vector<net::Ro
     return out;
 }
 
-bool netBarrier(net::Session& s) {
-    s.enterBarrier();
+static bool waitBarrier(net::Session& s, std::uint64_t fingerprint) {
+    if (s.state() != net::State::Running) return false;
+    s.enterBarrier(fingerprint);
     while (!s.barrierPassed()) {
         if (s.state() == net::State::Ended || s.state() == net::State::Desynced) return false;
         s.poll(net::nowMs());
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
     s.poll(net::nowMs()); // the host's release goes out now
+    return true;
+}
+
+bool netBarrier(net::Session& s, const sim::World& world) {
+    auto fingerprint = sim::stateHash(world);
+    for (auto byte : s.setup()) fingerprint = (fingerprint ^ byte) * 0x100000001b3ull;
+    const bool jolt = world.opt.ballPhysics == sim::BallPhysics::Jolt;
+    if (jolt) {
+        // Compare a real glancing post hit and its forecast on every machine before admitting Jolt.
+        // A separate world keeps the live kick counter, random streams and event hooks untouched.
+        sim::World probe;
+        probe.opt = world.opt;
+        probe.pitch = world.pitch;
+        sim::Ball_init(probe);
+        sim::Ball_buildNetBounds(probe);
+        constexpr int unit = 0x10000;
+        const auto& pitch = probe.pitch;
+        probe.ball.pos = {(pitch.goalHalfWidth + pitch.postThickness / 2 - 3) * unit, 30 * unit,
+                          (pitch.halfLength - pitch.postThickness / 2 - 150) * unit};
+        sim::Ball_kick(probe, 0, unit / 2, 20 * unit, 0, 60);
+        if (probe.ball.stamp[8] < 0) {
+            log::error("net: Jolt did not register the test post contact; check the build or explicitly host with original physics");
+            s.rejectSetup();
+            return false;
+        }
+        fingerprint = (fingerprint ^ sim::stateHash(probe)) * 0x100000001b3ull;
+    }
+    if (!waitBarrier(s, fingerprint) || s.state() != net::State::Running) return false;
+    log::info("net: physics {}, surface {}, tie-break {}, kickoff fingerprint {:016x}",
+              jolt ? "jolt" : "original", world.opt.surfaceColumn, world.opt.tieBreak, fingerprint);
     return true;
 }
 
@@ -942,6 +973,14 @@ SessionService::SessionService(net::Session* s) {
 SessionService::~SessionService() = default; // jthread: stop + join
 
 namespace {
+void logDesync(const net::DesyncInfo& d) {
+    static constexpr const char* groups[] = {"options or pitch", "random stream, time or territory", "ball trajectory or contacts",
+        "ball angular velocity (tomega, omegaRing, omega)", "match, teams or formations", "players or controllers",
+        "animation, scripts or triggers", "commentary or audio random stream", "script arena or full state"};
+    log::error("net: first desync at tick {}: {} (machine {} hash {:016x}, host {:016x}); check builds and data",
+               d.tick, groups[d.group], d.machine, d.peerHash, d.hostHash);
+}
+
 // --perf-report: wall time each local record was submitted (by tick, ring deeper than the lead).
 std::array<std::pair<std::uint32_t, double>, 64> gSubmitAt{};
 
@@ -963,7 +1002,9 @@ void runNetFrame(MatchPlay& m, net::Session& s, std::span<const gameplay::Contro
         m.tick();
         if (after) after();
     }
-    s.reportHash(tick, sim::stateHash(m.world()));
+    sim::StateHashGroups groups;
+    const auto hash = sim::stateHash(m.world(), &groups);
+    s.reportHash(tick, hash, groups);
     if (m.perf) m.perf->set(perf::M::NetQueue, double(s.submitted() - s.executed()));
 }
 } // namespace
@@ -990,10 +1031,12 @@ std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay
                                                  const std::string& inputScript, perf::Report* perf) {
     auto now = [] { return net::nowMs(); }; // the session clock (the lobby and the front end use it too)
     std::optional<SessionService> loading(std::in_place, &s); // the link stays serviced while the match loads
+    audio::match::SessionStatics networkAudio; // a previous local score or shootout cannot affect this match's RNG
     MatchPlay match(gameDir, setup, netBindings(setup.controllers));
     loading.reset();
     match.perf = perf;
-    if (!netBarrier(s)) { // Match_run 0x40A75F: every machine has loaded before the first tick
+    match.setAudioSession(networkAudio);
+    if (!netBarrier(s, match.world())) { // Match_run 0x40A75F: every machine has loaded before the first tick
         log::error("net: {} before kick-off", s.endReason());
         return std::nullopt;
     }
@@ -1038,9 +1081,10 @@ std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
     }
-    if (!done()) {
-        if (const auto& d = s.desync())
-            log::error("net: desync at tick {} (machine {} hash {:016x}, host {:016x})", d->tick, d->machine, d->peerHash, d->hostHash);
+    const std::uint64_t h = sim::stateHash(match.world());
+    // Acknowledging the last input isn't proof the peer has executed or checked the last tick.
+    if (!done() || !waitBarrier(s, h)) {
+        if (const auto& d = s.desync()) logDesync(*d);
         else log::error("net: {} at tick {}", s.endReason(), s.executed());
         return std::nullopt;
     }
@@ -1048,7 +1092,6 @@ std::optional<std::uint64_t> runNetMatchHeadless(net::Session& s, const gameplay
         s.poll(now());
         std::this_thread::sleep_for(std::chrono::milliseconds(1));
     }
-    const std::uint64_t h = sim::stateHash(match.world());
     log::info("net: machine {} ran {} ticks, state hash {:016x}, {} packets sent / {} received", s.machine(), match.ticks(), h, s.packetsSent,
               s.packetsReceived);
     s.hangUp(now());
@@ -1294,8 +1337,7 @@ static bool playHighlightReel(render::Renderer& r, platform::Window& window, con
     return true;
 }
 
-// [game] ball_physics: Jolt contacts only with the enhanced presentation (the original one stays the exe's physics,
-// bit for bit) and never in network games: the recipe does not carry the mode and every machine must simulate alike.
+// Local preference is sampled once. Network setups already carry the host's validated choice.
 static gameplay::MatchSetup withBallPhysics(gameplay::MatchSetup s, bool jolt) {
     s.options.ballPhysics = jolt ? sim::BallPhysics::Jolt : sim::BallPhysics::Original;
     if (jolt) log::info("match: Jolt ball physics (docs/PHYSICS.md)");
@@ -1328,6 +1370,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     gameplay::Game* game = opt.game;
     if (!game) ownGame = std::make_unique<gameplay::Game>(gameplay::Game::load(gameDir)), game = ownGame.get();
     std::unique_ptr<audio::Mixer> mixer; // declared first: the match's audio Player must be destroyed before it
+    audio::match::SessionStatics networkAudio;
     std::unique_ptr<MatchPlay> match;
     PauseHost pause(gameDir, *game, setup, opt.net);
     if (opt.net) pause.fe().setFrameDriven(true); // the in-match screens run on the session's frames
@@ -1345,6 +1388,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
         match.reset();
         match = std::make_unique<MatchPlay>(gameDir, setup, humans, opt.audioRand ? std::optional(*opt.audioRand) : std::nullopt);
         match->setSurface(surface); // before attachRenderer: the scene is built with it
+        if (opt.net) match->setAudioSession(networkAudio);
         match->setReplayEnabled(!opt.net); // replay ticks do not step the sim: lockstep play keeps it off
         match->refereeModel = opt.refereeModel;
         match->attachRenderer(r, opt.camera, opt.radar, opt.numbers, opt.indicators);
@@ -1377,7 +1421,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     // (0x41AED0 installs 0x41B704; its counters start at 0): every machine's clock starts together, so no machine
     // carries the others' load time as a backlog of due ticks.
     loading.reset();
-    if (opt.net && !netBarrier(*opt.net)) {
+    if (opt.net && !netBarrier(*opt.net, match->world())) {
         log::error("net: {}", opt.net->endReason());
         keepRand();
         return std::nullopt;
@@ -1546,8 +1590,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             for (const net::ChatLine& l : opt.net->takeChat())
                 log::info("chat [{}]: {}", std::size_t(l.machine) < opt.net->roster().size() ? opt.net->roster()[std::size_t(l.machine)].name : "?", l.text);
             if (opt.net->state() == net::State::Ended || opt.net->state() == net::State::Desynced) {
-                if (const auto& d = opt.net->desync())
-                    log::error("net: desync at tick {} (machine {} hash {:016x}, host {:016x})", d->tick, d->machine, d->peerHash, d->hostHash);
+                if (const auto& d = opt.net->desync()) logDesync(*d);
                 else log::error("net: {}", opt.net->endReason());
                 return leave(std::nullopt);
             }
@@ -1619,7 +1662,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
 // ------------------------------------------------------------------------------------- offscreen
 
 std::optional<gameplay::MatchResult> runMatchOffscreen(render::Renderer& r, const gameplay::MatchSetup& setupIn, const MatchOffscreen& o) {
-    const gameplay::MatchSetup setup = withBallPhysics(setupIn, o.joltBall && o.enhanced);
+    const gameplay::MatchSetup setup = withBallPhysics(setupIn, o.joltBall);
     // Script: "<tick> <controller> <bits hex>" sets the pad word from that tick on.
     std::multimap<long, std::pair<int, std::uint32_t>> script;
     if (!o.inputScript.empty()) {
@@ -1760,6 +1803,8 @@ bool netLobby(net::Session& s, const MatchSceneRun& run, const std::function<boo
         if (s.isHost() && int(s.roster().size()) >= run.netMachines) {
             gameplay::NetRecipe r;
             r.home = run.home, r.away = run.away, r.halfIndex = run.halfIndex;
+            r.ballPhysics = run.joltBall ? sim::BallPhysics::Jolt : sim::BallPhysics::Original;
+            r.surface = run.surface, r.tieBreak = run.tieBreak;
             r.seed = run.seed ? run.seed : std::uint32_t(SDL_GetTicksNS());
             if (auto o = gameplay::loadOptions()) r.options.assign(o->raw.begin(), o->raw.end());
             s.start(gameplay::encodeNetRecipe(r));
@@ -1772,6 +1817,22 @@ bool netLobby(net::Session& s, const MatchSceneRun& run, const std::function<boo
     }
     log::info("net: match starts as machine {} of {}", s.machine(), s.roster().size());
     return true;
+}
+
+gameplay::MatchSetup netSceneSetup(net::Session& s, const std::filesystem::path& gameDir) {
+    std::string reason;
+    const auto recipe = gameplay::decodeNetRecipe(s.setup(), &reason);
+    if (!recipe || !recipe->userTables.empty()) {
+        s.rejectSetup();
+        throw std::runtime_error("net: " + (recipe ? "Join this host from the multiplayer menu." : reason));
+    }
+    try {
+        SessionService loading(&s);
+        return gameplay::netRecipeSetup(gameplay::Game::load(gameDir), *recipe);
+    } catch (const std::exception&) {
+        s.rejectSetup();
+        throw;
+    }
 }
 
 int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config) {
@@ -1793,6 +1854,7 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     sc.machineName = run.machineName;
     sc.maxMachines = run.netMachines;
     sc.dataHash = gameplay::dataIdentity(run.gameDir);
+    sc.simVersion = gameplay::kNetSimulationVersion;
     sc.key = key;
     const auto id = std::uint32_t(SDL_GetTicksNS() ^ (std::uint64_t(transport.port()) << 16));
     if (run.netHost) log::info("net: hosting on UDP port {}, waiting for {} machine(s)", transport.port(), run.netMachines - 1);
@@ -1800,12 +1862,7 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     if (!run.windowed) {
         net::Session s(transport, sc, parseSides(run.netSides, run.netHost), hostAddr ? &*hostAddr : nullptr, id);
         if (!netLobby(s, run, {})) return 4;
-        const auto recipe = gameplay::decodeNetRecipe(s.setup());
-        if (!recipe) throw std::runtime_error("net: malformed match setup from host");
-        gameplay::MatchSetup setup = [&] {
-            SessionService loading(&s); // the database load must not silence this machine
-            return gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
-        }();
+        auto setup = netSceneSetup(s, run.gameDir);
         setup.controllers = rosterControllers(s.roster());
         std::optional<perf::Report> rep;
         if (!run.perfReport.empty()) rep.emplace(std::format("network headless machine {} (batch lockstep, UDP loopback)", s.machine()));
@@ -1839,8 +1896,6 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     for (const input::Device* d : in.humans()) sides.push_back(d->side == input::Side::Away ? 1 : 0);
     net::Session s(transport, sc, sides, hostAddr ? &*hostAddr : nullptr, id);
     if (!netLobby(s, run, pump)) return 4;
-    const auto recipe = gameplay::decodeNetRecipe(s.setup());
-    if (!recipe) throw std::runtime_error("net: malformed match setup from host");
     MatchPlayOptions mo;
     mo.camera = run.camera;
     mo.enhanced = settings.mode == render::PresentMode::Enhanced;
@@ -1851,17 +1906,16 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
     std::optional<perf::Report> rep;
     if (!run.perfReport.empty()) rep.emplace(std::format("network windowed machine {} {}x{}", s.machine(), run.offscreen.width, run.offscreen.height));
     mo.perf = rep ? &*rep : nullptr;
-    gameplay::MatchSetup setup = [&] {
-        SessionService loading(&s); // the database load must not silence this machine
-        return gameplay::netRecipeSetup(gameplay::Game::load(run.gameDir), *recipe);
-    }();
+    auto setup = netSceneSetup(s, run.gameDir);
     setup.controllers = rosterControllers(s.roster());
     playMatch(*renderer, window, in, run.gameDir, setup, mo);
     if (rep)
         writePerfReport(*rep, run.perfReport, std::format("device {}, seed {:#x}, {} ticks, SDL video driver {}", renderer->deviceName(), setup.seed,
                                                           run.offscreen.maxTicks, SDL_GetCurrentVideoDriver() ? SDL_GetCurrentVideoDriver() : "?"), false);
+    const bool failed = s.desync().has_value() || (s.state() == net::State::Ended && s.lostMachine() < 0 && s.endReason() != "hung up");
     if (s.state() == net::State::Running) s.hangUp(net::nowMs());
     renderer.reset();
+    if (failed) return 4;
     return cfg.validationCounter && *cfg.validationCounter ? 3 : 0;
 }
 

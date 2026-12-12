@@ -33,14 +33,16 @@ void protocol() {
     s.ctl.push_back({7, Ctl::Chat, {1, 'h', 'i'}});
     s.ack = 10, s.first = 12;
     s.ticks = {Frame{{0x20, 0x101}}, Frame{{0x40, 0}}};
-    s.hashes = {{30, 0x0123456789ABCDEFull}};
+    s.ctl.push_back({8, Ctl::Hash, encodeHash({30, 0x0123456789ABCDEFull, {1, 42}})});
     p.body = s;
     const auto bytes = encode(p);
     const auto d = decode(bytes);
     CHECK(d && d->machine == 1 && d->session == 0xDEADBEEF);
     const auto& ds = std::get<Sync>(d->body);
-    CHECK(ds.ctlAck == 7 && ds.ctl.size() == 1 && ds.ctl[0].kind == Ctl::Chat && ds.ctl[0].data.size() == 3);
-    CHECK(ds.ack == 10 && ds.first == 12 && ds.ticks.size() == 2 && ds.ticks[0][0][1] == 0x101 && ds.hashes[0].second == 0x0123456789ABCDEFull);
+    CHECK(ds.ctlAck == 7 && ds.ctl.size() == 2 && ds.ctl[0].kind == Ctl::Chat && ds.ctl[0].data.size() == 3);
+    CHECK(ds.ack == 10 && ds.first == 12 && ds.ticks.size() == 2 && ds.ticks[0][0][1] == 0x101);
+    const auto hash = decodeHash(ds.ctl[1].data);
+    CHECK(hash && hash->tick == 30 && hash->value == 0x0123456789ABCDEFull && hash->groups[1] == 42);
 
     p.body = Hello{42, "Machine Name", {0, 1}, 7, 0xFEDCBA9876543210ull};
     auto h = decode(encode(p));
@@ -69,9 +71,9 @@ void protocol() {
     CHECK(!decode(withTrailing));
     p.body = Hello{1, "x", {0, 1}};
     auto hb = encode(p);
-    hb[hb.size() - 17] = 5; // last side = 5 (the u64 data hash and u64 key follow)
+    hb[hb.size() - 21] = 5; // last side = 5 (data hash, key and simulation version follow)
     CHECK(!decode(hb));
-    p.body = Sync{0, {}, 0, 0, {Frame{Record(kRecordWords + 1, 1)}}, {}}; // longer than a record
+    p.body = Sync{0, {}, 0, 0, {Frame{Record(kRecordWords + 1, 1)}}}; // longer than a record
     CHECK(!decode(encode(p)));
 
     const std::vector<RosterEntry> roster{{"A", {0}}, {"B", {1, 0}}};
@@ -100,7 +102,7 @@ struct Peer {
     Session s;
     Toy toy;
     std::vector<std::uint64_t> hashes;
-    bool corrupt = false; // report a wrong hash at tick 60
+    bool corrupt = false; // disagree for just one tick between the old one-second checks
 };
 
 // Runs every peer until each has executed `ticks` ticks (or `limitMs` passes).
@@ -126,7 +128,8 @@ void run(std::vector<Peer*> peers, std::uint32_t ticks, std::uint64_t limitMs = 
                     for (std::size_t k = 0; k < (*f)[m].size(); ++k) CHECK((*f)[m][k] == padOf(int(m), t, int(k)));
                 p->toy.step(*f);
                 p->hashes.push_back(p->toy.state);
-                p->s.reportHash(t, p->corrupt && t == 60 ? ~p->toy.state : p->toy.state);
+                const bool divergent = p->corrupt && t == 61;
+                p->s.reportHash(t, divergent ? ~p->toy.state : p->toy.state, {0, std::uint32_t(divergent)});
             }
         }
         std::this_thread::sleep_for(std::chrono::microseconds(200));
@@ -233,9 +236,47 @@ void stallAndDesync() {
     CHECK(host.s.submitted() == std::uint32_t(cfg.lead) && !host.s.canSubmit() && !host.s.nextFrame() &&
           host.s.executed() == 0);
     run({&host, &client}, 120);
-    CHECK(host.s.state() == State::Desynced && host.s.desync() && host.s.desync()->tick == 60 && host.s.desync()->machine == 1);
-    CHECK(client.s.state() == State::Desynced && client.s.desync() && client.s.desync()->tick == 60);
+    CHECK(host.s.state() == State::Desynced && host.s.desync() && host.s.desync()->tick == 61 && host.s.desync()->machine == 1);
+    CHECK(client.s.state() == State::Desynced && client.s.desync() && client.s.desync()->tick == 61 && client.s.desync()->group == 1);
     CHECK(client.s.desync()->peerHash == ~client.s.desync()->hostHash);
+}
+
+void interruptedMatch() {
+    UdpTransport ht(0), ct(0);
+    SessionConfig cfg;
+    Peer host{ht, Session(ht, cfg, {0}, nullptr, 9), {}, {}};
+    const Addr ha = loopback(ht);
+    Peer client{ct, Session(ct, cfg, {1}, &ha, 10), {}, {}};
+    connect(host, {&client}, 2);
+    const auto now = ms();
+    host.s.poll(now);
+    host.s.poll(now + cfg.timeoutMs + 1); // the client stops servicing UDP
+    CHECK(host.s.state() == State::Ended && host.s.lostMachine() == 1);
+    CHECK(!host.s.canSubmit() && !host.s.nextFrame());
+}
+
+void incompatibleSetup() {
+    UdpTransport ht(0), ct(0);
+    SessionConfig cfg;
+    Peer host{ht, Session(ht, cfg, {0}, nullptr, 9), {}, {}};
+    const Addr ha = loopback(ht);
+    cfg.key = host.s.key();
+    auto other = cfg;
+    ++other.simVersion;
+    Session incompatible(ct, other, {1}, &ha, 11);
+    for (int i = 0; i < 1000 && incompatible.state() == State::Joining; ++i) incompatible.poll(ms()), host.s.poll(ms());
+    CHECK(incompatible.state() == State::Ended && incompatible.endReason().find("simulation version") != std::string::npos);
+    CHECK(host.s.roster().size() == 1);
+    Peer client{ct, Session(ct, cfg, {1}, &ha, 12), {}, {}};
+    connect(host, {&client}, 2);
+    client.s.enterBarrier(17);
+    client.s.poll(ms());
+    host.s.poll(ms()); // a client can finish loading before the host
+    host.s.enterBarrier(18);
+    for (int i = 0; i < 1000 && client.s.state() == State::Running; ++i) host.s.poll(ms()), client.s.poll(ms());
+    CHECK(host.s.state() == State::Ended && client.s.state() == State::Ended);
+    CHECK(!host.s.barrierPassed() && !client.s.barrierPassed());
+    CHECK(host.s.endReason().find("physics") != std::string::npos && client.s.endReason() == host.s.endReason());
 }
 
 void threeMachinesAndDiscovery() {
@@ -345,7 +386,8 @@ struct Smoothness {
 // Per render frame the shown sim time is executed + alpha; a frame whose step differs from the wall time step by more
 // than a quarter tick is a hitch, one that goes back is a backwards step. paced = net::Pacer, else the 0.8.1 match loop
 // (one record per clock tick, every arrived frame runs at once, alpha from the local clock).
-Smoothness smoothness(double base, double jitter, double loss, bool paced, std::uint32_t ticks, std::uint32_t seed) {
+Smoothness smoothness(double base, double jitter, double loss, bool paced, std::uint32_t ticks, std::uint32_t seed,
+                      bool fastClient = false) {
     std::uint64_t now = ms();
     UdpTransport ht(0), ct(0);
     DelayLink hl(ht, now, base, jitter, loss, seed), cl(ct, now, base, jitter, loss, seed + 1);
@@ -379,7 +421,8 @@ Smoothness smoothness(double base, double jitter, double loss, bool paced, std::
                 continue;
             }
             if (now < m.next) continue;
-            m.next += ++m.frame % 3 ? 17 : 16; // 60 Hz vsync
+            ++m.frame;
+            m.next += fastClient && !m.s.isHost() ? 5 : (m.frame % 3 ? 17 : 16); // 200 vs 60 Hz
             const std::uint64_t dt = now - m.last;
             m.last = now, m.acc += dt * 30;
             const int due = int(m.acc / 1000);
@@ -430,6 +473,8 @@ Smoothness smoothness(double base, double jitter, double loss, bool paced, std::
 }
 
 void pacing() {
+    // The common tick hash is checked inside smoothness, independent of either render clock.
+    CHECK(smoothness(16, 4, 0.02, true, 300, 17, true).backwards == 0);
     for (const auto& [base, jitter, loss] : {std::tuple{1.0, 2.0, 0.0}, std::tuple{60.0, 20.0, 0.02}}) {
         const Smoothness before = smoothness(base, jitter, loss, false, 900, 5);
         const Smoothness after = smoothness(base, jitter, loss, true, 900, 5);
@@ -803,6 +848,8 @@ int main() {
     twoPeers(0, 0, 0);
     twoPeers(0.3, 0.1, 0.2);
     stallAndDesync();
+    incompatibleSetup();
+    interruptedMatch();
     threeMachinesAndDiscovery();
     lobby();
     keys();

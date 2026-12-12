@@ -98,7 +98,7 @@ std::vector<std::uint8_t> encode(const Packet& p) {
                 w.u32(b.nonce), w.u8(b.machines), w.u8(b.maxMachines), w.u8(b.running);
                 w.str(b.gameName), w.str(b.machineName), w.u64(b.key);
             } else if constexpr (std::is_same_v<T, Hello>)
-                w.u32(b.nonce), w.str(b.machineName), w.sides(b.sides), w.u64(b.dataHash), w.u64(b.key);
+                w.u32(b.nonce), w.str(b.machineName), w.sides(b.sides), w.u64(b.dataHash), w.u64(b.key), w.u32(b.simVersion);
             else if constexpr (std::is_same_v<T, Welcome>)
                 w.u32(b.nonce), w.u8(b.machine);
             else if constexpr (std::is_same_v<T, Reject>)
@@ -110,8 +110,6 @@ std::vector<std::uint8_t> encode(const Packet& p) {
                 w.u32(b.ack), w.u32(b.first);
                 w.u8(std::uint8_t(b.ticks.size()));
                 for (const Frame& f : b.ticks) putFrame(w, f);
-                w.u8(std::uint8_t(b.hashes.size()));
-                for (auto [t, h] : b.hashes) w.u32(t), w.u64(h);
             }
         },
         p.body);
@@ -139,6 +137,7 @@ std::optional<Packet> decode(std::span<const std::uint8_t> bytes) {
     case 3: {
         Hello h;
         h.nonce = r.u32(), h.machineName = r.str(), h.sides = r.sides(), h.dataHash = r.u64(), h.key = r.u64();
+        h.simVersion = r.u32();
         p.body = std::move(h);
         break;
     }
@@ -162,8 +161,6 @@ std::optional<Packet> decode(std::span<const std::uint8_t> bytes) {
         s.ack = r.u32(), s.first = r.u32();
         s.ticks.resize(r.u8());
         for (std::size_t i = 0; r.ok && i < s.ticks.size(); ++i) s.ticks[i] = getFrame(r);
-        s.hashes.resize(r.u8());
-        for (auto& [t, h] : s.hashes) t = r.u32(), h = r.u64();
         p.body = std::move(s);
         break;
     }
@@ -188,16 +185,31 @@ std::optional<std::vector<RosterEntry>> decodeRoster(std::span<const std::uint8_
     return out;
 }
 
+std::vector<std::uint8_t> encodeHash(const TickHash& report) {
+    W w;
+    w.b.reserve(12 + 4 * report.groups.size());
+    w.u32(report.tick), w.u64(report.value);
+    for (auto v : report.groups) w.u32(v);
+    return std::move(w.b);
+}
+std::optional<TickHash> decodeHash(std::span<const std::uint8_t> bytes) {
+    R r{bytes};
+    TickHash report{r.u32(), r.u64(), {}};
+    for (auto& v : report.groups) v = r.u32();
+    if (!r.ok || r.p != bytes.size()) return std::nullopt;
+    return report;
+}
+
 std::vector<std::uint8_t> encodeDesync(const DesyncInfo& d) {
     W w;
-    w.u32(d.tick), w.u8(d.machine), w.u64(d.hostHash), w.u64(d.peerHash);
+    w.u32(d.tick), w.u8(d.machine), w.u64(d.hostHash), w.u64(d.peerHash), w.u8(d.group);
     return std::move(w.b);
 }
 std::optional<DesyncInfo> decodeDesync(std::span<const std::uint8_t> b) {
     R r{b};
     DesyncInfo d;
-    d.tick = r.u32(), d.machine = r.u8(), d.hostHash = r.u64(), d.peerHash = r.u64();
-    if (!r.ok || r.p != b.size()) return std::nullopt;
+    d.tick = r.u32(), d.machine = r.u8(), d.hostHash = r.u64(), d.peerHash = r.u64(), d.group = r.u8();
+    if (!r.ok || r.p != b.size() || d.group > HashGroups{}.size()) return std::nullopt;
     return d;
 }
 

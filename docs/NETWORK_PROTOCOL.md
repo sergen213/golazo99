@@ -6,7 +6,7 @@ discovery by broadcast, or direct connection to a host address (IPv4 or IPv6) or
 host maps its port on the router by UPnP, PCP or NAT-PMP and learns its public address by STUN ("Internet play" below).
 
 ```
-fifa99 --scene match --net-host [--net-machines 2..8] [--net-sides h,a] [--net-name NAME] [--net-port 1106]
+fifa99 --scene match --net-host [--ball-physics jolt|original] [--net-machines 2..8] [--net-sides h,a] [--net-name NAME] [--net-port 1106]
 fifa99 --scene match --net-join 192.168.1.20 | [fe80::1%eth0]:1106 | FW0000-DHN2SM-ECFJ83-GB7JY5 | [2001:db8::1]:1106/KEY | lan   [--net-sides a]
        ... --match-ticks N [--match-input pads.txt]     headless lockstep run, logs the final state hash
 ```
@@ -15,6 +15,15 @@ The host starts the match as soon as `--net-machines` machines are in. `--net-si
 sides of this machine's playing devices in device order (`h` home, `a` away; default host `h`,
 client `a`); windowed, they are assigned to the keyboard and connected gamepads in that order.
 Default port **1106 = 0x452**, the original IPX socket number.
+
+The host chooses ball physics in the launcher's **Gameplay physics** group, in `[game] ball_physics`
+or with `--ball-physics jolt|original`. Jolt is the default preference. Kickoff requires agreement on
+the loaded match and, for Jolt, on a post-contact trajectory calculated by every participant. A mismatch
+ends the session; it never silently switches physics. To play the original simulation, explicitly select
+`original` on the host. `--mode original|enhanced` controls local graphics only, including for the host.
+Neither a client's saved preference nor changing presentation mid-match can change the negotiated mode.
+Use the same release on every machine. The startup probe is a compatibility check for these peers, not
+proof that every compiler, CPU or OS produces identical results for every trajectory.
 
 ## Semantics (same as the exe)
 
@@ -28,7 +37,7 @@ Default port **1106 = 0x452**, the original IPX socket number.
 | controller c = c-th table entry with a side, machine-major (0x466600); pad word from `record[machine] + 4 + 2·slot` (0x4664F8) | `MatchSetup::controllers` (`gameplay::ControllerTable::bindings`; `--scene match` uses the roster, `app::rosterControllers`); `app::netAdvance` sets controller c from `frame[machine][kPadWord + slot]` |
 | the whole front end runs on the session after the lobby start (0x460E44(4)): buttons, pointer and key word come from the record of the input owner 0x6605EA (machine 0 = the host; the machine whose F11 / F12 box is up, 0x487283 / 0x4872C0, until it is answered, 0x477DC8 / 0x48730C); only the hotkey word is merged (first non-zero, its machine 0x6605EB, 0x460D58) and F1..F10 act only for the server's key (0x487105); Controller Select reads every machine's slot words (0x465EDA) | `FrontEnd` lockstep: one 1/30 s front-end frame per session frame, `applyFrame` exactly so (`inputOwner_`, `hotkeyMachine_`) |
 | at the start (MLTIPLYR SM_PURGE → 0x477F88(7) = 0x477D00): input seed from the server (0x477988), build version strings compared (0x477AAC: FE / AI / FCDB / tournament; a mismatch shows FCLG 0x42 "You are playing different versions of the game, synchronization may fail."), selection block 0x66C640 (0x98 bytes, 0x477F88(0x13)), options (0x477C20: the client copies +0A..+14, +21..+26, +2C/+2D, +2F/+30), all user tables (0x439FB0(0xFFFF) → 0x439D18) | Start payload = `gameplay::netStartRecipe` (seed, options, selection block, the 0x439B88 user-table container), applied on clients by `gameplay::applyNetStart`; instead of version strings the Hello carries `gameplay::dataIdentity` (FCDB.DBI, speech .OFF / SPEECH.INF / AUDSFX.W / CRWD.BIG / COMO.BIG contents, the speech .STR sizes, chant bank names) and the host refuses a different one (Reject 3; the joiner shows FCLG 0x42): different data cannot stay in lockstep, where the exe only warned |
-| no state check | **added**: state-hash comparison every 30 ticks, desync reported to every machine |
+| no state check | **added**: compare state hashes after every match tick, report the first divergence to every machine |
 | F9 chat blob `[machine] + text` (0x51E5A8) | Chat control message `[machine] + text` (≤ 200 bytes), relayed by the host |
 | hang-up (cmd 6, TAPI lineDrop) | Bye control message; silence for 10 s = connection lost |
 | lobby event word (cmd 0x1A: 0x20000 start, 0x30000\|m eject; MLTIPLYR 0x4FB8B0) | Event control message (u32), host delivers it to every machine, the sender included |
@@ -46,7 +55,7 @@ Little-endian. Every datagram starts with a 12-byte header:
 | Offset | Size | Field |
 |---|---|---|
 | 0 | 4 | magic `F99N` |
-| 4 | 1 | version = `kVersion` (5) |
+| 4 | 1 | version = `kVersion` (6); older packets cannot join |
 | 5 | 1 | type: 1 Discover, 2 Offer, 3 Hello, 4 Welcome, 5 Reject, 6 Sync |
 | 6 | 1 | sender machine id (0xFF = not yet assigned) |
 | 7 | 1 | 0 |
@@ -58,9 +67,9 @@ Strings are u8 length + bytes (≤ 255). `sides` = u8 count (≤ 4) + one byte p
 |---|---|
 | Discover | u32 nonce — broadcast to 255.255.255.255:port and ff02::1:port (every interface), or unicast |
 | Offer | u32 nonce, u8 machines, u8 max machines, u8 running, str game name, str host machine name, u64 game key (0 unless the asker is on this network) |
-| Hello | u32 nonce, str machine name, sides, u64 data identity (`gameplay::dataIdentity`), u64 game key — repeated every 250 ms until answered |
+| Hello | u32 nonce, str machine name, sides, u64 data identity (`gameplay::dataIdentity`), u64 game key, u32 simulation version — repeated every 250 ms until answered |
 | Welcome | u32 nonce, u8 assigned machine id |
-| Reject | u32 nonce, u8 reason (1 full, 2 already running, 3 different game data, 4 wrong or expired game key) |
+| Reject | u32 nonce, u8 reason (1 full, 2 already running, 3 different game data, 4 wrong or expired game key, 5 different simulation version) |
 | Sync | see below |
 
 Sync (the only in-game packet, sent whenever there is new data and at least every 30 ms):
@@ -72,7 +81,6 @@ Sync (the only in-game packet, sent whenever there is new data and at least ever
 | ack | u32 | client: next frame tick it expects; host: next record tick it expects from this client |
 | first | u32 | tick of the first entry below |
 | tick count | u8 | then per tick a frame: u8 machine count, per machine u8 pad count + u32 pad words |
-| hash count | u8 | then per entry: u32 tick, u64 state hash (client → host) |
 
 Client → host: tick entries carry one record (its own), from the host's `ack` up to the newest
 submitted tick. Host → client: complete frames from the client's `ack` up. Everything not yet
@@ -81,8 +89,9 @@ reordering need no extra machinery: receivers keep entries with tick ≥ their `
 `ack` over the contiguous prefix.
 
 Control messages (kind): 1 Roster (u8 count, per machine: str name, sides), 2 Start (opaque match
-setup, see below), 3 Chat (u8 machine, text), 4 Bye, 5 Desync (u32 tick, u8 machine, u64 host hash,
-u64 machine hash), 6 Event (u32 lobby event word), 7 Assign (u8 new machine id, before the Roster that
+setup, see below), 3 Chat (u8 machine, text), 4 Bye (empty = leave; byte 1 = incompatible setup),
+5 Desync (u32 tick, u8 machine, u64 host hash, u64 machine hash, u8 first divergent group),
+6 Event (u32 lobby event word), 7 Assign (u8 new machine id, before the Roster that
 follows a lobby drop), 8 Part (a leading piece of the next message: messages longer than 1000 bytes are
 sent as Parts plus the final piece of their own kind and joined on receipt, at most 4 MiB).
 They are delivered in order per peer: seq starts at 1, a message is taken only
@@ -118,15 +127,22 @@ same Hello from another path.
 
 ## Match setup (Start payload, `gameplay::encodeNetRecipe`)
 
-40-byte header `i32 home, i32 away, i32 home kit, i32 away kit, i32 stadium, i32 time of day, i32
-weather, u32 seed, i32 half-length index (-1 = options), u32 n`, then n bytes options block
+The 68-byte header starts with `i32 home, i32 away, i32 home kit, i32 away kit, i32 stadium, i32
+time of day, i32 weather, u32 seed, i32 half-length index (-1 = options), u32 n`. Then:
+`u32 simulation version (1), u32 ball mode (0 original, 1 Jolt), u32 physics version (1 original,
+0x05060001 Jolt 5.6.0 response revision 1), u32 trajectory frequency (60 Hz), u32 Jolt contact
+limit (0 original, 4 Jolt), i32 surface override, i32 tie-break override`. Both overrides use -1
+for unchanged. This is the ball integrator's frame rate, not the 30 Hz input clock or presentation rate.
+The remainder starts with n bytes of options
 (`gameplay::OptionsBlock::raw`; the match options when the host's game uses them, else options.sav;
 n = 0 → defaults), then the selection block (8 × i32: team 0x66C642[2], league 0x66C646[2], match team
 0x66C64A[2], match league 0x66C64E[2]) and `u32 m` + m bytes user tables (the 0x439B88 container; m = 0 →
-none). Kits must be 0/1 and the half index -1..6, else the payload is rejected. Every
-machine rebuilds the `gameplay::MatchSetup` through the same path (`Game::load` + options +
-`makeMatchSetup`, `gameplay::netRecipeSetup`), so the line-ups and the seed are identical; any
-difference shows up in the first hash comparison (tick 0). `--scene match --net-*` uses it as the
+none), followed by u64 FNV-1a of all preceding bytes. This is an integrity check, not authentication.
+The decoder rejects incompatible versions, modes or integrator parameters, bad checksums, invalid
+rules/weather and inconsistent lengths before applying anything. The Hello also checks formation
+and animation data (GEN4TBLS.T, AISEQS.TBI, MOAI.VIV) alongside FCDB and audio inputs.
+Every machine rebuilds the `gameplay::MatchSetup` through the same path (`Game::load` + options +
+`makeMatchSetup`, `gameplay::netRecipeSetup`). `--scene match --net-*` uses it as the
 Start payload. A front-end game sends the exe's start sync in it (`gameplay::netStartRecipe`: seed,
 options, selection block, user tables; see below) and builds the match setup on every machine from the
 lockstepped front end.
@@ -208,10 +224,21 @@ STUN (tests).
 
 ## Desync detection
 
-After running tick t with t % 30 == 0 every machine reports `sim::stateHash`. Clients repeat their
-last 4 (tick, hash) pairs in each Sync; the host compares each with its own hash of that tick. On a
-mismatch the host enters `Desynced` and sends Desync to all machines; the windowed match ends with
-an error naming the tick and the machine, the headless run returns no hash.
+Control 10 (Barrier) carries a u32 counter and u64 fingerprint. At kickoff every machine hashes
+the **loaded** world (including named gameplay options, pitch geometry, ball state, controller
+bindings and random streams) and Start bytes. Jolt peers also simulate a glancing post shot in
+a separate world on the selected pitch. A missing post hit or unequal fingerprints aborts the
+match before tick one. Batch runs use another barrier to check the final state before returning.
+
+Control 11 (Hash) reports every executed match frame: u32 session tick, u64 `sim::stateHash`,
+then eight u32 prefix checksums in order: options/pitch, random stream/time/territory, ball,
+ball angular velocity (integrator, forecast ring, played), match/teams/formations, players/controllers,
+animation/scripts/triggers, commentary/audio random stream. Group 8 means the trailing script arena
+or a full-hash difference not localized by a prefix. The reliable control stream keeps checks in
+order even with lost packets. The host compares the oldest common tick first and sends Desync on
+the first difference. The log names the tick, first differing group, machine and both hashes.
+The game stops rather than guessing which simulation to resume. Reconnect with matching builds
+and game data; if it repeats, keep the logs from both machines.
 
 ## Code
 
@@ -271,7 +298,8 @@ Tests pick their ports: the in-process tests bind port 0, the two-process script
   over UDP loopback for 600 ticks with a deterministic toy state (identical hashes, every machine
   sees every machine's pads), chat both ways and hang-up; the same with 30 % loss, 10 % duplication,
   20 % reordering; the stall (host stops after `lead` records without the client); desync detection at
-  tick 60; three machines (one with two devices) with LAN discovery and a late joiner rejected; the
+  tick 61, incompatible simulation versions and kickoff fingerprints, connection interruption;
+  three machines (one with two devices) with LAN discovery and a late joiner rejected; the
   lobby: `Browser` finds a game by unicast, an event word reaches all three machines, a machine that
   hangs up in the lobby is dropped and the last one renumbered, the game still starts. Game keys: two hosts draw
   different keys, a joiner with another game's key gets Reject 4, the right key and a keyless loopback joiner (taught
@@ -284,10 +312,11 @@ Tests pick their ports: the in-process tests bind port 0, the two-process script
   shown sim time stepped back or off the wall clock by over a quarter tick and requires none backwards with `Pacer`
   (and hitches under 1 % / 5 %, equal state).
 - `test_net_match` (F99_GAME_DIR): local multiplayer with two virtual SDL gamepads (2v0 and 1v1);
-  two in-process lockstep peers running 300 ticks of a real match with hashes equal to each other
-  and to a local run.
-- `net_two_process`: two `fifa99` processes on 127.0.0.1 play 600 headless ticks with scripted
-  pads; their final state hashes must match.
+  independent in-process lockstep peers running 300 ticks of a real match with each ball mode,
+  comparing hashes with each other and with a local run.
+- `net_two_process` and `net_two_process_original`: two `fifa99` processes on 127.0.0.1 play 600
+  headless ticks with scripted pads, opposing preferences and host-selected weather and tie-break.
+  The logs must show the host's settings on both machines and equal final hashes.
 - `net_frontend_two_process_{direct,lan,internet,code}`: two scripted `fifa99 --scene frontend --fe-start MLTIPLYR`
   processes: host INIT on Network (opened by default), client (`--net-join 127.0.0.1:PORT` or broadcast) clicks
   the game row and JOIN; or both on Internet, the client typing 127.0.0.1:PORT or the join code the host logs into the address

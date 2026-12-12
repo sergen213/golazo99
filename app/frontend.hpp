@@ -77,7 +77,7 @@ struct FrontEndRun {
     // --perf-report (docs/PERFORMANCE.md): windowed per-frame profile written here; `frames` > 0 stops after that many.
     std::string perfReport;
     std::uint32_t frames = 0;
-    bool joltBall = false; // [game] ball_physics = jolt / --ball-physics: Jolt ball contacts in enhanced, non-network matches
+    bool joltBall = true; // [game] ball_physics / --ball-physics: local games and games we host
     bool netPortGiven = false; // --net-port given (else the lobby uses settings.ini [network] port)
     std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
 };

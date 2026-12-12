@@ -4,6 +4,7 @@
 #include "f99/gameplay/tactics.hpp"
 #include "f99/gameplay/team_management.hpp"
 #include "f99/gameplay/team_select.hpp"
+#include "f99/sim/ball.hpp"
 
 #include <algorithm>
 #include <cctype>
@@ -94,29 +95,73 @@ MatchSetup makeMatchSetup(Game& g) {
     return s;
 }
 
+namespace {
+// The original trajectory integrator runs in 60 Hz sim frames, not the 30 Hz input ticks.
+constexpr std::uint32_t kBallFrameHz = 60;
+constexpr std::uint32_t physicsVersion(sim::BallPhysics mode) {
+    return mode == sim::BallPhysics::Jolt ? 0x05060001u : 1u; // Jolt 5.6.0, response revision 1
+}
+constexpr std::uint32_t contactLimit(sim::BallPhysics mode) {
+    return mode == sim::BallPhysics::Jolt ? sim::kJoltContacts : 0u; // zero: original collision routine
+}
+
+std::uint64_t recipeHash(std::span<const std::uint8_t> bytes) {
+    std::uint64_t hash = 0xcbf29ce484222325ull;
+    for (const auto byte : bytes) hash = (hash ^ byte) * 0x100000001b3ull;
+    return hash;
+}
+} // namespace
+
 std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r) {
     std::vector<std::uint8_t> b;
     auto u32 = [&](std::uint32_t v) { for (int i = 0; i < 4; ++i) b.push_back(std::uint8_t(v >> (8 * i))); };
+    b.reserve(112 + r.options.size() + r.userTables.size());
     for (int v : {r.home, r.away, r.kitHome, r.kitAway, r.stadium, r.timeOfDay, r.weather}) u32(std::uint32_t(v));
     u32(r.seed), u32(std::uint32_t(r.halfIndex)), u32(std::uint32_t(r.options.size()));
+    u32(kNetSimulationVersion), u32(std::uint32_t(r.ballPhysics)), u32(physicsVersion(r.ballPhysics));
+    u32(kBallFrameHz), u32(contactLimit(r.ballPhysics)), u32(std::uint32_t(r.surface)), u32(std::uint32_t(r.tieBreak));
     b.insert(b.end(), r.options.begin(), r.options.end());
     for (std::int32_t v : r.picks) u32(std::uint32_t(v));
     u32(std::uint32_t(r.userTables.size()));
     b.insert(b.end(), r.userTables.begin(), r.userTables.end());
+    const auto hash = recipeHash(b);
+    u32(std::uint32_t(hash)), u32(std::uint32_t(hash >> 32));
     return b;
 }
 
-std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b) {
-    constexpr std::size_t kHead = 40;
-    if (b.size() < kHead) return std::nullopt;
+std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b, std::string* reason) {
+    auto reject = [&](const char* text) {
+        if (reason) *reason = text;
+        return std::nullopt;
+    };
+    constexpr std::size_t kHead = 68, kSelections = 36, kChecksum = 8;
+    if (b.size() < kHead + kSelections + kChecksum) return reject("Incomplete match setup. Check game versions.");
     auto u32 = [&](std::size_t o) { return std::uint32_t(b[o] | b[o + 1] << 8 | b[o + 2] << 16 | std::uint32_t(b[o + 3]) << 24); };
     NetRecipe r;
     r.home = int(u32(0)), r.away = int(u32(4)), r.kitHome = int(u32(8)), r.kitAway = int(u32(12));
     r.stadium = int(u32(16)), r.timeOfDay = int(u32(20)), r.weather = int(u32(24)), r.seed = u32(28), r.halfIndex = int(u32(32));
-    const std::size_t opts = kHead + std::size_t(u32(36));
-    if (opts < kHead || b.size() < opts + 36 || r.halfIndex < -1 || r.halfIndex > 6 || (r.kitHome | r.kitAway) & ~1) return std::nullopt;
+    if (u32(40) != kNetSimulationVersion) return reject("Different simulation version. Install the same game build.");
+    r.ballPhysics = sim::BallPhysics(u32(44));
+    if (r.ballPhysics != sim::BallPhysics::Original && r.ballPhysics != sim::BallPhysics::Jolt)
+        return reject("Unsupported host ball physics.");
+    if (u32(48) != physicsVersion(r.ballPhysics) || u32(52) != kBallFrameHz || u32(56) != contactLimit(r.ballPhysics))
+        return reject("Incompatible physics version, frequency or contact limit. Install the same game build.");
+    const auto hash = u32(b.size() - 8) | (std::uint64_t(u32(b.size() - 4)) << 32);
+    b = b.first(b.size() - kChecksum);
+    if (recipeHash(b) != hash) return reject("Match setup checksum failed. Reconnect to the host.");
+    r.surface = int(u32(60)), r.tieBreak = int(u32(64));
+    const auto n = u32(36);
+    if ((n != 0 && n != kOptionsBlockSize) || n > b.size() - kHead - kSelections ||
+        r.halfIndex < -1 || r.halfIndex > 6 || ((r.kitHome | r.kitAway) & ~1) || r.home < 0 || r.away < 0 ||
+        r.surface < -1 || r.surface > 4 || r.tieBreak < -1 || r.tieBreak > 4 ||
+        r.weather < 0 || r.weather > 5 || r.timeOfDay < 0 || r.timeOfDay > 3 || r.stadium < 0 || r.stadium >= 20)
+        return reject("Invalid teams, weather or match rules.");
+    if (n && (b[kHead + opt::Weather] > 5 || b[kHead + opt::HalfLength] > 6 || b[kHead + opt::Difficulty] > 2 ||
+              b[kHead + opt::Language] > 7 || b[kHead + opt::GameSpeed] > 4 || b[kHead + opt::RefereeStrictness] > 100))
+        return reject("Invalid game options in host setup.");
+    const std::size_t opts = kHead + n;
     for (std::size_t i = 0; i < r.picks.size(); ++i) r.picks[i] = std::int32_t(u32(opts + 4 * i));
-    if (b.size() - opts - 36 != std::size_t(u32(opts + 32))) return std::nullopt;
+    if (b.size() - opts - kSelections != u32(opts + 32)) return reject("Invalid team table size.");
     r.options.assign(b.begin() + std::ptrdiff_t(kHead), b.begin() + std::ptrdiff_t(opts));
     r.userTables.assign(b.begin() + std::ptrdiff_t(opts + 36), b.end());
     return r;
@@ -141,6 +186,9 @@ void applyNetStart(Game& g, const NetRecipe& r) {
         const std::int32_t t = r.picks[std::size_t(s)], l = r.picks[std::size_t(2 + s)], mt = r.picks[std::size_t(4 + s)];
         if (t < -1 || t >= teams || l < 0 || l >= leagues || mt < -1 || mt >= teams) throw std::runtime_error("net: selection out of range");
     }
+    // Validate the server's complete table set before mutating this machine's options or language.
+    TeamManagementState tables;
+    if (!r.userTables.empty()) applyUserDbBlob(r.userTables, tables);
     bool rosters = false;
     if (r.options.size() == kOptionsBlockSize) { // 0x477C81..0x477CF6
         if (const std::uint8_t lang = r.options[opt::Language]; lang != g.options[opt::Language]) { // 0x4A8180 (skips an unchanged language)
@@ -151,9 +199,7 @@ void applyNetStart(Game& g, const NetRecipe& r) {
         copy(0x0A, 11), copy(opt::Stadium, 6), copy(opt::Cinemas, 2), copy(0x2F, 2);
     }
     if (!r.userTables.empty()) { // 0x439FB0 client: 0x439D18 on the received container, then the rosters
-        TeamManagementState tm = g.teamManagement;
-        applyUserDbBlob(r.userTables, tm);
-        g.teamManagement = std::move(tm);
+        g.teamManagement = std::move(tables);
         rosters = true;
     }
     if (rosters) syncRosters(g);
@@ -170,7 +216,8 @@ std::uint64_t dataIdentity(const std::filesystem::path& gameDir) {
     auto mix = [&](std::span<const std::uint8_t> d) { for (std::uint8_t c : d) h = (h ^ c) * 0x100000001B3ull; };
     auto mixStr = [&](std::string_view s) { mix({reinterpret_cast<const std::uint8_t*>(s.data()), s.size()}), mix(std::array<std::uint8_t, 1>{}); };
     auto mixU64 = [&](std::uint64_t v) { std::array<std::uint8_t, 8> b; for (int i = 0; i < 8; ++i) b[std::size_t(i)] = std::uint8_t(v >> (8 * i)); mix(b); };
-    for (const char* rel : {"DATA/CMN/FE/FCDB.DBI", "DATA/AUDIO/SPEECH/SPEECH.INF", "DATA/AUDIO/SPEECH/PLAYERS.OFF", "DATA/AUDIO/SPEECH/TEAMS.OFF",
+    for (const char* rel : {"DATA/CMN/FE/FCDB.DBI", "DATA/CMN/AI/GEN4TBLS.T", "DATA/CMN/AI/AISEQS.TBI", "DATA/CMN/AI/MOAI.VIV",
+                            "DATA/AUDIO/SPEECH/SPEECH.INF", "DATA/AUDIO/SPEECH/PLAYERS.OFF", "DATA/AUDIO/SPEECH/TEAMS.OFF",
                             "DATA/AUDIO/SPEECH/STITCHED.OFF", "DATA/CMN/AIAUD/AUDSFX.W", "DATA/AUDIO/CRWD/CRWD.BIG", "DATA/AUDIO/CRWD/COMO.BIG"}) {
         mixStr(rel);
         const auto p = findCaseInsensitive(gameDir, rel);
@@ -208,7 +255,11 @@ MatchSetup netRecipeSetup(Game g, const NetRecipe& r) {
     g.selection.sides[1].team = r.away, g.selection.sides[1].kit = r.kitAway;
     g.selection.stadium = r.stadium, g.selection.timeOfDay = r.timeOfDay, g.selection.weather = r.weather;
     g.seed = r.seed;
-    return makeMatchSetup(g);
+    auto setup = makeMatchSetup(g);
+    setup.options.ballPhysics = r.ballPhysics;
+    if (r.surface >= 0) setup.options.surfaceColumn = r.surface;
+    if (r.tieBreak >= 0) setup.options.tieBreak = r.tieBreak;
+    return setup;
 }
 
 NetRecipe netRecipeFrom(const Game& g, const MatchSetup& s) {
@@ -216,6 +267,8 @@ NetRecipe netRecipeFrom(const Game& g, const MatchSetup& s) {
     r.home = s.teams[0], r.away = s.teams[1], r.kitHome = s.kits[0], r.kitAway = s.kits[1];
     r.stadium = s.stadium, r.timeOfDay = s.timeOfDay, r.weather = s.weather;
     r.seed = s.seed;
+    r.ballPhysics = s.options.ballPhysics;
+    r.surface = s.options.surfaceColumn, r.tieBreak = s.options.tieBreak;
     const OptionsBlock& o = g.useMatchOptions ? g.matchOptions : g.options; // 0x44E908
     r.options.assign(o.raw.begin(), o.raw.end());
     return r;

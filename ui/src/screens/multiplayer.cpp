@@ -327,6 +327,7 @@ net::SessionConfig sessionConfig(FrontEnd& fe) {
     c.gameName = gameName(), c.machineName = machineName();
     c.maxMachines = net::kMaxMachines; // 8 machine slots (0x459814)
     c.dataHash = gameplay::dataIdentity(fe.game().gameDir);
+    c.simVersion = gameplay::kNetSimulationVersion;
     return c;
 }
 std::uint32_t sessionId(FrontEnd& fe) { return std::uint32_t(FrontEnd::NetGame::now() * 2654435761u) ^ fe.netGame->transport->port(); }
@@ -366,9 +367,11 @@ void events(FrontEnd& fe) {
             fe.net.gameRunning = true;
             if (ss->isHost() && ss->state() == net::State::Lobby) { // the session runs from here: the front end goes lockstep
                 // start setup = the host's 0x477D00 sync data: seed, options, selection block, user tables (FrontEnd::beginLockstep)
-                ss->start(gameplay::encodeNetRecipe(gameplay::netStartRecipe(fe.game())));
+                auto recipe = gameplay::netStartRecipe(fe.game());
+                recipe.ballPhysics = fe.netConfig.hostPhysics;
+                ss->start(gameplay::encodeNetRecipe(recipe));
             }
-            fe.gotoScreen("MATCHSEL");
+            // Start may span several packets. Only beginLockstep enters MATCHSEL, after validation.
             return;
         case kEventGone: break; // server: 0x4E5A30(1) [a machine lost its game; nothing for the UDP session to do]
         case kEventEject: {
@@ -638,7 +641,7 @@ bool multiplayer(FrontEnd& fe, const ScreenMsg& m) {
                                                                 "new code: ask the host for the current one."
                         : why.empty() && type() == kInternet ? "No answer from the host. Check the join code; the "
                                                                "host's lobby says whether its router port is open."
-                                                             : std::string());
+                                                             : why);
             }
             networkWidgets(fe);
             if (g.connected) refreshPlayers(fe);

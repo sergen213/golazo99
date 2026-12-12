@@ -19,6 +19,14 @@ std::size_t frameSize(const Frame& f) {
 // Constant time (one xor, no early exit on the first differing byte): a wrong guess learns nothing from the timing.
 bool sameKey(std::uint64_t a, std::uint64_t b) { return (a ^ b) == 0; }
 constexpr const char* kWrongKey = "wrong or expired join code";
+constexpr const char* kIncompatible = "Match setup or physics mismatch. Use the same build and game data.";
+
+std::vector<std::uint8_t> barrierMessage(std::uint32_t counter, std::uint64_t fingerprint) {
+    std::vector<std::uint8_t> data(12);
+    for (int i = 0; i < 4; ++i) data[std::size_t(i)] = std::uint8_t(counter >> (8 * i));
+    for (int i = 0; i < 8; ++i) data[4 + std::size_t(i)] = std::uint8_t(fingerprint >> (8 * i));
+    return data;
+}
 
 } // namespace
 std::uint64_t nowMs() {
@@ -30,7 +38,6 @@ Session::Session(Transport& t, const SessionConfig& cfg, Sides localSides, const
     : t_(t), cfg_(cfg), host_(host == nullptr), state_(host ? State::Joining : State::Lobby), id_(id) {
     cfg_.maxMachines = std::clamp(cfg_.maxMachines, 2, kMaxMachines);
     cfg_.lead = std::max(1, cfg_.lead);
-    cfg_.hashInterval = std::max(1, cfg_.hashInterval);
     localSides.resize(std::min<std::size_t>(localSides.size(), kMaxPads));
     if (host_) {
         session_ = id;
@@ -59,7 +66,8 @@ void Session::sendCtl(Ctl kind, std::vector<std::uint8_t> data) {
         std::size_t o = 0;
         for (; data.size() - o > kCtlChunk; o += kCtlChunk) // leading pieces as Part messages (ordered channel)
             p.out.push_back({p.outSeq++, Ctl::Part, {data.begin() + std::ptrdiff_t(o), data.begin() + std::ptrdiff_t(o + kCtlChunk)}});
-        p.out.push_back({p.outSeq++, kind, {data.begin() + std::ptrdiff_t(o), data.end()}});
+        if (o == 0 && i + 1 == peers_.size()) p.out.push_back({p.outSeq++, kind, std::move(data)});
+        else p.out.push_back({p.outSeq++, kind, {data.begin() + std::ptrdiff_t(o), data.end()}});
         p.dirty = true;
     }
 }
@@ -74,7 +82,7 @@ void Session::start(std::vector<std::uint8_t> setup) {
 }
 
 bool Session::canSubmit() const {
-    return (state_ == State::Running || state_ == State::Desynced) && local_ < nextExec_ + std::uint32_t(cfg_.lead);
+    return state_ == State::Running && local_ < nextExec_ + std::uint32_t(cfg_.lead);
 }
 
 void Session::submit(Record pads) {
@@ -105,6 +113,7 @@ void Session::buildFrames() {
 }
 
 std::optional<Frame> Session::nextFrame() {
+    if (state_ != State::Running) return std::nullopt;
     auto it = frames_.find(nextExec_);
     if (it == frames_.end()) return std::nullopt; // the FUN_0042E618 stall
     Frame f = it->second;
@@ -158,33 +167,37 @@ int Pacer::step(Session& s, int due, std::uint64_t nowMs, const std::function<Re
     return n;
 }
 
-void Session::reportHash(std::uint32_t tick, std::uint64_t hash) {
-    if (tick % std::uint32_t(cfg_.hashInterval) != 0) return;
-    if (host_) {
-        ownHashes_[tick] = hash;
-        for (std::size_t m = 1; m < peers_.size(); ++m) checkHashes(int(m));
-        while (ownHashes_.size() > 64) ownHashes_.erase(ownHashes_.begin());
-    } else {
-        hashOut_.emplace_back(tick, hash);
-        while (hashOut_.size() > 4) hashOut_.pop_front();
-        peers_[0].dirty = true;
-    }
+void Session::reportHash(std::uint32_t tick, std::uint64_t hash, const HashGroups& groups) {
+    if (state_ != State::Running) return;
+    const TickHash report{tick, hash, groups};
+    if (!host_) return sendCtl(Ctl::Hash, encodeHash(report));
+    peers_[0].hashes.push_back(report);
+    checkHashes();
 }
 
-void Session::checkHashes(int m) {
-    Peer& p = peers_[std::size_t(m)];
-    for (auto it = p.hashes.begin(); it != p.hashes.end();) {
-        auto own = ownHashes_.find(it->first);
-        if (own == ownHashes_.end()) {
-            ++it;
-            continue;
+void Session::checkHashes() {
+    // All clients use the ordered control stream. Compare in tick order even if one peer is slower.
+    while (state_ == State::Running) {
+        for (const auto& peer : peers_) {
+            if (peer.hashes.size() > 64) return rejectSetup();
+            if (peer.hashes.empty()) return;
         }
-        if (own->second != it->second && !desync_) {
-            desync_ = DesyncInfo{it->first, std::uint8_t(m), own->second, it->second};
+        const auto& own = peers_[0].hashes.front();
+        for (std::size_t m = 1; m < peers_.size(); ++m) {
+            const auto& remote = peers_[m].hashes.front();
+            if (remote.tick != own.tick) return rejectSetup();
+            if (remote.value == own.value) continue;
+            std::uint8_t group = 0;
+            while (group < own.groups.size() && own.groups[group] == remote.groups[group]) ++group;
+            desync_ = DesyncInfo{own.tick, std::uint8_t(m), own.value, remote.value, group};
             sendCtl(Ctl::Desync, encodeDesync(*desync_));
-            state_ = State::Desynced;
+            end(State::Desynced, "game out of sync at tick " + std::to_string(own.tick));
+            // The game loop may stop polling immediately after reportHash.
+            for (int repeat = 0; repeat < 3; ++repeat)
+                for (std::size_t i = 1; i < peers_.size(); ++i) send(peers_[i], now_);
+            return;
         }
-        it = p.hashes.erase(it);
+        for (auto& peer : peers_) peer.hashes.pop_front();
     }
 }
 
@@ -225,11 +238,11 @@ void Session::shareFile(const std::string& tag, const std::vector<std::uint8_t>&
     sendCtl(Ctl::File, std::move(d));
 }
 
-void Session::enterBarrier() {
+void Session::enterBarrier(std::uint64_t fingerprint) {
     ++barrier_;
-    const std::uint32_t b = barrier_;
-    if (!host_) return sendCtl(Ctl::Barrier, {std::uint8_t(b), std::uint8_t(b >> 8), std::uint8_t(b >> 16), std::uint8_t(b >> 24)});
-    reached_[0] = b;
+    fingerprints_[0] = fingerprint;
+    if (!host_) return sendCtl(Ctl::Barrier, barrierMessage(barrier_, fingerprint));
+    reached_[0] = barrier_;
     checkBarrier();
 }
 
@@ -237,9 +250,11 @@ void Session::checkBarrier() { // host: release the lowest barrier every machine
     std::uint32_t low = reached_[0];
     for (std::size_t m = 1; m < peers_.size() && m < reached_.size(); ++m)
         if (peers_[m].used) low = std::min(low, reached_[m]);
-    if (low <= released_) return;
+    if (low <= released_ || state_ != State::Running) return;
+    for (std::size_t m = 1; m < peers_.size(); ++m)
+        if (fingerprints_[m] != fingerprints_[0]) return rejectSetup();
     released_ = low;
-    sendCtl(Ctl::Barrier, {std::uint8_t(low), std::uint8_t(low >> 8), std::uint8_t(low >> 16), std::uint8_t(low >> 24)});
+    sendCtl(Ctl::Barrier, barrierMessage(low, fingerprints_[0]));
 }
 
 std::optional<std::vector<std::uint8_t>> Session::takeFile(const std::string& tag) {
@@ -262,13 +277,23 @@ void Session::dropMachine(std::size_t m) {
     sendCtl(Ctl::Roster, encodeRoster(roster_));
 }
 
+void Session::rejectSetup() {
+    if (state_ == State::Ended) return;
+    sendBye(now_, {1});
+    end(State::Ended, kIncompatible);
+}
+
 void Session::hangUp(std::uint64_t nowMs) {
     if (state_ == State::Ended) return;
-    sendCtl(Ctl::Bye, {});
+    sendBye(nowMs, {});
+    end(State::Ended, "hung up");
+}
+
+void Session::sendBye(std::uint64_t nowMs, std::vector<std::uint8_t> reason) {
+    sendCtl(Ctl::Bye, std::move(reason));
     for (int k = 0; k < 3; ++k) // nobody acknowledges a Bye once we are gone: repeat it
         for (std::size_t i = host_ ? 1 : 0; i < peers_.size(); ++i)
             if (peers_[i].used && (machine_ != kNoMachine)) send(peers_[i], nowMs);
-    end(State::Ended, "hung up");
 }
 
 void Session::send(Peer& p, std::uint64_t now) {
@@ -299,7 +324,6 @@ void Session::send(Peer& p, std::uint64_t now) {
             size += frameSize(f);
             s.ticks.push_back(f);
         }
-        s.hashes.assign(hashOut_.begin(), hashOut_.end());
     }
     pk.body = std::move(s);
     t_.send(p.addr, encode(pk));
@@ -332,6 +356,12 @@ void Session::handleCtl(int m, const CtlMsg& c) {
         }
         break;
     case Ctl::Bye:
+        if (state_ == State::Desynced) break;
+        if (state_ == State::Running && c.data.size() == 1 && c.data[0] == 1) {
+            if (host_) rejectSetup(); // relay to the other machines
+            else end(State::Ended, kIncompatible);
+            break;
+        }
         if (host_ && state_ == State::Lobby) drops_.push_back(std::size_t(m)); // net_killplayer: the game stays open
         else lostMachine_ = host_ ? m : 0, end(State::Ended, host_ ? "machine " + std::to_string(m) + " hung up" : "host hung up");
         break;
@@ -351,20 +381,42 @@ void Session::handleCtl(int m, const CtlMsg& c) {
         if (!host_)
             if (auto d = decodeDesync(c.data)) {
                 desync_ = *d;
-                if (state_ != State::Ended) state_ = State::Desynced;
+                end(State::Desynced, "game out of sync at tick " + std::to_string(d->tick));
             }
         break;
     case Ctl::File:
         if (!host_ && !c.data.empty() && c.data.size() >= 1u + c.data[0])
             files_[std::string(c.data.begin() + 1, c.data.begin() + 1 + c.data[0])].assign(c.data.begin() + 1 + c.data[0], c.data.end());
         break;
-    case Ctl::Barrier:
-        if (c.data.size() == 4) {
-            const std::uint32_t b = c.data[0] | c.data[1] << 8 | c.data[2] << 16 | std::uint32_t(c.data[3]) << 24;
-            if (!host_) released_ = std::max(released_, b);
-            else if (std::size_t(m) < reached_.size()) reached_[std::size_t(m)] = std::max(reached_[std::size_t(m)], b), checkBarrier();
+    case Ctl::Barrier: {
+        if (state_ != State::Running) break;
+        if (c.data.size() != 12) return rejectSetup();
+        const auto counter = c.data[0] | c.data[1] << 8 | c.data[2] << 16 | std::uint32_t(c.data[3]) << 24;
+        std::uint64_t fingerprint = 0;
+        for (int i = 0; i < 8; ++i) fingerprint |= std::uint64_t(c.data[4 + std::size_t(i)]) << (8 * i);
+        if (counter != released_ + 1) return rejectSetup();
+        if (!host_) {
+            if (counter != barrier_ || fingerprints_[0] != fingerprint) return rejectSetup();
+            released_ = counter;
+        } else {
+            const auto machine = std::size_t(m);
+            if (reached_[machine] >= counter) return rejectSetup();
+            reached_[machine] = counter;
+            fingerprints_[machine] = fingerprint;
+            checkBarrier();
         }
         break;
+    }
+    case Ctl::Hash:
+        if (host_ && state_ == State::Running) {
+            const auto report = decodeHash(c.data);
+            auto& hashes = peers_[std::size_t(m)].hashes;
+            if (!report || hashes.size() >= 64) return rejectSetup();
+            hashes.push_back(*report);
+            checkHashes();
+        }
+        break;
+    case Ctl::Part: break; // reassembled before dispatch
     }
 }
 
@@ -394,6 +446,11 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
         if (m == 0) {
             if (!sameKey(h->key, cfg_.key)) {
                 r.body = Reject{h->nonce, 4};
+                t_.send(from, encode(r));
+                return;
+            }
+            if (state_ == State::Lobby && h->simVersion != cfg_.simVersion) {
+                r.body = Reject{h->nonce, 5};
                 t_.send(from, encode(r));
                 return;
             }
@@ -448,6 +505,7 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
                               : rj->reason == 2 ? "game already started"
                               : rj->reason == 3 ? "different game data"
                               : rj->reason == 4 ? kWrongKey
+                              : rj->reason == 5 ? "different simulation version; install the same build"
                                                 : "rejected");
         return;
     }
@@ -486,10 +544,6 @@ void Session::handle(const Addr& from, const Packet& p, std::uint64_t now) {
         while (peer.records.count(peer.ack)) ++peer.ack;
         if (peer.ack != before) peer.dirty = true;
         buildFrames();
-        for (auto [t, h] : s->hashes)
-            if (!ownHashes_.empty() && t < ownHashes_.begin()->first) continue; // too old to compare
-            else peer.hashes.emplace(t, h);
-        checkHashes(m);
     } else {
         std::erase_if(mine_, [&](const auto& kv) { return kv.first < peer.remoteAck; });
         for (std::size_t i = 0; i < s->ticks.size(); ++i) {
@@ -524,7 +578,7 @@ void Session::poll(std::uint64_t nowMs) {
                 t_.send(peers_[0].addr, discover); // no code: ask for the key, which only a local host gives
             else {
                 Packet h;
-                h.body = Hello{id_, cfg_.machineName, roster_[0].sides, cfg_.dataHash, cfg_.key};
+                h.body = Hello{id_, cfg_.machineName, roster_[0].sides, cfg_.dataHash, cfg_.key, cfg_.simVersion};
                 const auto hello = encode(h);
                 t_.send(peers_[0].addr, hello);
                 for (const Addr& a : lanHosts_) t_.send(a, hello);
@@ -537,7 +591,8 @@ void Session::poll(std::uint64_t nowMs) {
             lastHello_ = nowMs;
             if (peers_[0].lastRecv == 0) peers_[0].lastRecv = nowMs;
         }
-        if (nowMs - peers_[0].lastRecv > cfg_.timeoutMs) end(State::Ended, "no answer from host");
+        if (nowMs - peers_[0].lastRecv > cfg_.timeoutMs)
+            end(State::Ended, "no answer from host; check address, UDP port and protocol version " + std::to_string(kVersion));
         return;
     }
     for (std::size_t i = host_ ? 1 : 0; i < peers_.size(); ++i) {

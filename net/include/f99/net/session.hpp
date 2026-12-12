@@ -8,7 +8,7 @@
 // - controllers are numbered machine-major in table order among devices with a side (0x466600), and
 //   controller c reads its pad word from frame[machine][kPadWord + slot] (Input_readPadBits 0x4664F8);
 // - a front-end network game runs the whole front end on these frames after the lobby start (docs/NETWORK_PROTOCOL.md).
-// Not in the original: every `hashInterval` ticks each machine reports sim::stateHash and the host
+// Not in the original: after every match tick each machine reports sim::stateHash and the host
 // compares them (the exe has no sync check, only CRC-16 on bulk transfers, FUN_004994D0).
 // Loss/reorder: every datagram repeats all unacknowledged records/frames/control messages.
 #include "f99/net/protocol.hpp"
@@ -29,7 +29,7 @@ struct SessionConfig {
     int maxMachines = 2;
     int lead = 8;          // records submitted ahead of the executed tick (command 0x10 threshold 5; the port
                            // allows more so Pacer can hold a larger input delay on a slow link)
-    int hashInterval = 30; // ticks between state-hash comparisons (1 s)
+    std::uint32_t simVersion = 0; // gameplay::kNetSimulationVersion, independent of the packet version
     std::uint64_t timeoutMs = 10'000;
     std::uint64_t resendMs = 30;    // idle repeat interval of a Sync to one peer
     std::uint64_t helloMs = 250;
@@ -85,8 +85,8 @@ public:
     [[nodiscard]] int lead() const { return cfg_.lead; }
     // Frames ready beyond executed() (consecutive ticks that could run now).
     [[nodiscard]] std::uint32_t ready() const;
-    // State hash after running tick `tick` (only ticks % hashInterval == 0 are compared).
-    void reportHash(std::uint32_t tick, std::uint64_t hash);
+    void reportHash(std::uint32_t tick, std::uint64_t hash, const HashGroups& groups = {});
+    void rejectSetup(); // incompatible Start or different loaded state; inform all machines and end
 
     void chat(std::string text);        // F9 chat (blob command 0x1D: machine byte + text, 0x51E5A8)
     std::vector<ChatLine> takeChat();
@@ -106,7 +106,7 @@ public:
     // Barrier (net command 0x14, 0x458D34: counter broadcast, wait until every machine reports the same one): enter
     // the next one, then poll until barrierPassed(). Match_run 0x40A75F passes one after loading the match, before
     // its 30 Hz tick timer starts (0x41AED0).
-    void enterBarrier();
+    void enterBarrier(std::uint64_t fingerprint = 0);
     [[nodiscard]] bool barrierPassed() const { return released_ >= barrier_; }
 
     // Every peer has acknowledged everything we sent (records, frames, control): safe to leave.
@@ -123,7 +123,7 @@ private:
         std::uint32_t ack = 0;            // host: next record tick expected from it; client: next frame tick expected
         std::uint32_t remoteAck = 0;      // its ack of our stream
         std::map<std::uint32_t, Record> records; // host: received, not yet merged
-        std::map<std::uint32_t, std::uint64_t> hashes; // host: reported hashes
+        std::deque<TickHash> hashes; // host: ordered match checks waiting for the other machines
         std::vector<std::uint8_t> partial; // Ctl::Part data received ahead of the message it belongs to
     };
     void send(Peer& p, std::uint64_t now);
@@ -132,8 +132,9 @@ private:
     void handleCtl(int m, const CtlMsg& c);
     void dropMachine(std::size_t m);    // host, lobby: remove machine m, renumber the later ones, resend the roster
     void buildFrames();
-    void checkHashes(int m);
+    void checkHashes();
     void end(State s, std::string why);
+    void sendBye(std::uint64_t nowMs, std::vector<std::uint8_t> reason);
 
     Transport& t_;
     SessionConfig cfg_;
@@ -155,8 +156,7 @@ private:
     std::uint32_t barrier_ = 0, released_ = 0; // barrier entered / released (host: reached by every machine)
     void checkBarrier();
     std::array<std::uint32_t, kMaxMachines> reached_{}; // host: last barrier each machine reported
-    std::map<std::uint32_t, std::uint64_t> ownHashes_;
-    std::deque<std::pair<std::uint32_t, std::uint64_t>> hashOut_; // client: recent hashes, repeated
+    std::array<std::uint64_t, kMaxMachines> fingerprints_{};
     std::vector<ChatLine> chat_;
     std::vector<std::uint32_t> events_;
     std::vector<std::size_t> drops_;    // host: machines that said Bye in the lobby (dropped after the receive loop)

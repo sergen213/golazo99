@@ -1034,16 +1034,24 @@ void FrontEnd::applyFrame() {
 // entered afresh from MLTIPLYR.
 void FrontEnd::beginLockstep() {
     net::Session& s = *netGame->session;
-    netGame->lockstep = netGame->started = true, net.gameRunning = true, netGame->frames = 0;
     try {
-        const auto r = gameplay::decodeNetRecipe(s.setup());
-        if (!r) throw std::runtime_error("malformed start setup from host");
+        std::string reason;
+        const auto r = gameplay::decodeNetRecipe(s.setup(), &reason);
+        if (!r) throw std::runtime_error(reason);
+        if (r->options.empty() || r->userTables.empty()) throw std::runtime_error("Missing front-end options or team tables.");
         if (!s.isHost()) gameplay::applyNetStart(*game_, *r);
+        netGame->ballPhysics = r->ballPhysics;
         game_->useMatchOptions = false;
         game_->seed = r->seed, game_->inputRng_.seed(game_->inputSeed_ = r->seed); // 0x477988 -> 0x466FA0
     } catch (const std::exception& e) {
         log::error("net: {}", e.what());
+        netNotice_ = e.what();
+        s.rejectSetup();
+        endNetGame();
+        gotoScreen("MLTIPLYR");
+        return;
     }
+    netGame->lockstep = netGame->started = true, net.gameRunning = true, netGame->frames = 0;
     game_->selection.controllers.reset();
     clock_ = clockMs_ = lastInput_ = 0;
     held_ = {}, heldWord_ = 0, cap_ = {}, sample3_ = 0, pressed_ = -1, pointerMode_ = false;
@@ -1088,7 +1096,10 @@ void FrontEnd::tick(std::uint32_t ms) {
     if (netGame && netGame->session) {
         net::Session& s = *netGame->session;
         if (netGame->started || netGame->lockstep) s.poll(NetGame::now());
-        if (!netGame->lockstep && s.state() == net::State::Running) beginLockstep();
+        if (!netGame->lockstep && s.state() == net::State::Running) {
+            beginLockstep();
+            if (!netGame) return;
+        }
         if (s.state() == net::State::Ended && (netGame->started || netGame->lockstep) && !netGame->matchRequested) {
             log::info("net: {}", s.endReason());
             endNetGame();
@@ -1126,7 +1137,10 @@ void FrontEnd::logicTick(std::uint32_t ms) {
 std::uint64_t FrontEnd::NetGame::now() { return net::nowMs(); }
 
 void FrontEnd::requestMatch(gameplay::MatchSetup s) {
-    if (lockstep()) netGame->matchRequested = true; // the app continues the session's frames into the match
+    if (lockstep()) {
+        netGame->matchRequested = true; // the app continues the session's frames into the match
+        s.options.ballPhysics = netGame->ballPhysics;
+    }
     match_ = std::move(s);
 }
 
@@ -1157,6 +1171,7 @@ void FrontEnd::endNetGame() {
     if (netGame && netGame->session && netGame->lockstep) {
         const net::Session& s = *netGame->session;
         if (s.state() == net::State::Desynced) netNotice_ = game().data.string(0x418);
+        else if (s.state() == net::State::Ended && s.lostMachine() < 0 && s.endReason() != "hung up") netNotice_ = s.endReason();
         else if (s.state() == net::State::Ended && s.lostMachine() >= 0 && std::size_t(s.lostMachine()) < s.roster().size()) {
             netNotice_ = game().data.string(0x54);
             if (const auto p = netNotice_.find("%s"); p != std::string::npos) netNotice_.replace(p, 2, s.roster()[std::size_t(s.lostMachine())].name);

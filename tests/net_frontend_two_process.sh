@@ -16,7 +16,9 @@ exe=$1 game=$2 mode=${3:-direct}
 dir=$(mktemp -d)
 trap 'kill $hpid 2>/dev/null; rm -rf "$dir"' EXIT
 mkdir -p "$dir/h" "$dir/c"
-common="--scene frontend --fe-start MLTIPLYR --game-dir $game --match-ticks 300 --width 320 --height 240"
+set -- --scene frontend --fe-start MLTIPLYR --game-dir "$game" --match-ticks 300 --width 320 --height 240
+physics=jolt preference=original
+case $mode in lan|code) physics=original preference=jolt ;; esac
 # GAML lists the games found (0x4FB3C4), NAM2 the machines of the joined game (0x4FB598); IC03 is enabled once two
 # machines are in and 0x32 cs passed.
 host='click:INIT;waitrows:NAM2,2,60000;sleep:700;click:IC03;waitscreen:MATCHSEL,10000;sleep:300;click:FRBN;waitscreen:FTEAM,30000;click:IC03;waitscreen:FSTADIUM,30000;click:IC03;waitscreen:FCONTROL,30000;key:FEJ_LEFT;waitpicks:2,30000;click:IC03;waitmatch:60000'
@@ -24,7 +26,7 @@ client='waitrows:GAML,1,60000;clickxy:160,228;wait:2;click:JOIN;waitscreen:MATCH
 # The host binds an ephemeral lobby port (parallel runs never collide); the client browses / asks that port (its
 # own bind to it fails, so it browses from an ephemeral port).
 case $mode in internet|code) host="click:BTR1;wait:2;click:BTR1;wait:2;$host" ;; esac
-XDG_DATA_HOME="$dir/h" F99_CONFIG="$dir/h.ini" F99_NET_P2P=0 "$exe" $common --net-port 0 --fe-script "$host" --screenshot "$dir/host.png" > "$dir/host.log" 2>&1 &
+XDG_DATA_HOME="$dir/h" F99_CONFIG="$dir/h.ini" F99_NET_P2P=0 "$exe" "$@" --mode original --ball-physics "$physics" --net-port 0 --fe-script "$host" --screenshot "$dir/host.png" > "$dir/host.log" 2>&1 &
 hpid=$!
 i=0
 until port=$(grep -o 'mltiplyr: UDP port [0-9]* open' "$dir/host.log" 2>/dev/null | head -1 | grep -o '[0-9][0-9]*'); [ -n "$port" ]; do
@@ -47,7 +49,7 @@ if [ "$mode" = internet ] || [ "$mode" = code ]; then
   fi
   client="click:BTR1;wait:2;click:BTR1;wait:2;click:ENAM;type:$target;key:FEJ_CR;wait:2;click:JOIN;${client#*click:JOIN;}"
 fi
-XDG_DATA_HOME="$dir/c" F99_CONFIG="$dir/c.ini" F99_NET_P2P=0 "$exe" $common --net-port "$port" $join --fe-script "$client" --screenshot "$dir/client.png" > "$dir/client.log" 2>&1
+XDG_DATA_HOME="$dir/c" F99_CONFIG="$dir/c.ini" F99_NET_P2P=0 "$exe" "$@" --mode enhanced --ball-physics "$preference" --net-port "$port" $join --fe-script "$client" --screenshot "$dir/client.png" > "$dir/client.log" 2>&1
 crc=$?
 wait $hpid
 hrc=$?
@@ -59,6 +61,7 @@ echo "$mode: host ($hrc): $h, $hc; client ($crc): $c, $cc"
 if [ "$mode" = internet ] && ! grep -q "^address = $target" "$dir/c.ini"; then echo "address not saved to settings.ini"; cat "$dir/c.ini"; exit 1; fi
 if [ $hrc -ne 0 ] || [ $crc -ne 0 ] || [ -z "$h" ] || [ "$h" != "$c" ] || [ "$hc" != "$cc" ] ||
    ! echo "$hc" | grep -q '^controllers m0s0hk0t1 m1s0ak0t1 seed' ||
+   ! grep -q "net: physics $physics," "$dir/host.log" || ! grep -q "net: physics $physics," "$dir/client.log" ||
    ! grep -q 'ran 300 ticks' "$dir/host.log" || ! grep -q 'ran 300 ticks' "$dir/client.log"; then
   echo "--- host"; cat "$dir/host.log"; echo "--- client"; cat "$dir/client.log"
   exit 1

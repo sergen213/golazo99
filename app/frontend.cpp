@@ -187,7 +187,8 @@ void logMatch(const gameplay::MatchSetup& m, const gameplay::Game& g) {
 } // namespace
 
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings) {
-    FrontEndScene scene(run.gameDir, run.start, {run.netPort, run.netJoin, run.netPortGiven});
+    FrontEndScene scene(run.gameDir, run.start, {run.netPort, run.netJoin, run.netPortGiven,
+                                               run.joltBall ? sim::BallPhysics::Jolt : sim::BallPhysics::Original});
     scene.setOutputSize(run.width, run.height);
     if (!run.screenshot.empty()) {
         auto renderer = render::createVulkanRenderer(cfg, settings);
@@ -209,6 +210,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 while (!ng->session->settled() && net::nowMs() < until) ng->session->poll(net::nowMs()), std::this_thread::sleep_for(std::chrono::milliseconds(2));
                 scene.fe().endNetGame();
                 scene.fe().matchFinished(false);
+                if (!h) return 4;
                 scene.fe().tick(20);
             } else if (run.matchTicks >= 0) { // play the requested match offscreen, then back to the front end
                 MatchOffscreen o;
@@ -336,7 +338,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             mo.radar = ob[gameplay::opt::Radar] != 0, mo.numbers = ob[gameplay::opt::PlayerNumbers] != 0;
             mo.indicators = ob[gameplay::opt::Indicators] != 0;
             mo.enhanced = renderer->settings().mode == render::PresentMode::Enhanced;
-            mo.joltBall = run.joltBall; // playMatch keeps the exe's physics in network games
+            mo.joltBall = run.joltBall;
             mo.refereeModel = run.refereeModel;
             if (feAudio) feAudio->attach(nullptr), mixer.reset(); // the match opens its own Mixer
             net::Session* ns = scene.fe().netGame && scene.fe().netGame->session && scene.fe().netGame->session->state() == net::State::Running

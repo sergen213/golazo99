@@ -84,12 +84,15 @@ void ingestResult(Game& g, const MatchSetup& s, const MatchResult& r);
 
 // Network match setup (the Start payload, docs/NETWORK_PROTOCOL.md): the host's choices, rebuilt on every machine
 // through netRecipeSetup on a freshly loaded Game so the line-ups and the seed are identical everywhere.
+inline constexpr std::uint32_t kNetSimulationVersion = 1; // bump for incompatible gameplay changes
 struct NetRecipe {
     int home = 110, away = 69;
     int kitHome = 0, kitAway = 1;
     int stadium = 0, timeOfDay = 0, weather = 0;
     std::uint32_t seed = 0;
     int halfIndex = -1;                // options +0x23 half length index 0..6 (-1 = the options block's)
+    int surface = -1, tieBreak = -1;   // --weather and --tie-break overrides, -1 keeps the options
+    sim::BallPhysics ballPhysics = sim::BallPhysics::Jolt;
     std::vector<std::uint8_t> options; // options block image (OptionsBlock::raw); empty = defaults
     // Network game sync 0x477D00 (MLTIPLYR start, 0x4FBEA8): the host's selection block 0x66C640 (team 0x66C642[s],
     // league 0x66C646[s], matchTeam 0x66C64A[s], matchLeague 0x66C64E[s]; sent by 0x477F88(0x13), 0x98 bytes) and
@@ -98,7 +101,7 @@ struct NetRecipe {
     std::vector<std::uint8_t> userTables;
 };
 std::vector<std::uint8_t> encodeNetRecipe(const NetRecipe& r);
-std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b); // nullopt when malformed (untrusted)
+std::optional<NetRecipe> decodeNetRecipe(std::span<const std::uint8_t> b, std::string* reason = nullptr);
 // A Friendly from the recipe on `g` (a Game::load result; throws when a team index is out of range).
 MatchSetup netRecipeSetup(Game g, const NetRecipe& r);
 // The recipe of a front-end match request: teams, kits, stadium / time / weather and the options block the match
@@ -111,7 +114,7 @@ NetRecipe netStartRecipe(const Game& g);
 // user tables (0x439D18 + the 0x4ABD90 rosters). Throws std::runtime_error on a malformed table blob.
 void applyNetStart(Game& g, const NetRecipe& r);
 // Identity of the game data the lockstep match depends on beyond what the start recipe carries (the exe compares
-// only its build version strings, 0x477AAC): FCDB.DBI, the speech .OFF / SPEECH.INF / AUDSFX.W / CRWD.BIG /
+// only its build version strings, 0x477AAC): FCDB.DBI, formation and animation data, the speech .OFF / SPEECH.INF / AUDSFX.W / CRWD.BIG /
 // COMO.BIG contents, the four speech .STR sizes and the chant bank names. FNV-1a 64; a missing file hashes as absent.
 std::uint64_t dataIdentity(const std::filesystem::path& gameDir);
 

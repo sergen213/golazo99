@@ -10,6 +10,7 @@
 #include "f99/gameplay/game.hpp"
 #include "f99/input/input.hpp"
 #include "f99/sim/world.hpp"
+#include "f99/ui/frontend.hpp"
 
 #include <SDL3/SDL.h>
 
@@ -49,6 +50,7 @@ SDL_Joystick* attachPad(const char* name, std::uint16_t product) {
 gameplay::MatchSetup setup() {
     gameplay::NetRecipe r;
     r.seed = 7, r.halfIndex = 0;
+    r.ballPhysics = sim::BallPhysics::Original;
     gameplay::MatchSetup s = gameplay::netRecipeSetup(gameplay::Game::load(gGame), r);
     s.options.rules &= ~0x40; // Cinemas off: keeps the kick-off walk-out scene out of the scripted window
     return s;
@@ -157,7 +159,68 @@ std::uint64_t ms() {
     return std::uint64_t(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
 }
 
-void lockstepMatch() {
+void recipeValidation() {
+    gameplay::NetRecipe r;
+    r.ballPhysics = sim::BallPhysics::Jolt;
+    r.surface = 2;
+    r.tieBreak = 1;
+    const auto bytes = gameplay::encodeNetRecipe(r);
+    for (std::size_t i = 0; i < bytes.size(); ++i) {
+        auto bad = bytes;
+        bad[i] ^= 1;
+        CHECK(!gameplay::decodeNetRecipe(bad));
+        CHECK(!gameplay::decodeNetRecipe(std::span(bytes).first(i)));
+    }
+    // Even a valid checksum must not admit unknown physics or invalid options.
+    r.ballPhysics = static_cast<sim::BallPhysics>(2);
+    CHECK(!gameplay::decodeNetRecipe(gameplay::encodeNetRecipe(r)));
+    r.ballPhysics = sim::BallPhysics::Original;
+    r.options.resize(1);
+    CHECK(!gameplay::decodeNetRecipe(gameplay::encodeNetRecipe(r)));
+    r.options.clear();
+    r.surface = 5;
+    CHECK(!gameplay::decodeNetRecipe(gameplay::encodeNetRecipe(r)));
+    sim::World w;
+    const auto original = sim::stateHash(w);
+    w.opt.ballPhysics = sim::BallPhysics::Jolt;
+    auto jolt = sim::stateHash(w);
+    CHECK(jolt != original);
+    w.ball.omegaRing[4].y = 1;
+    CHECK(sim::stateHash(w) != jolt);
+    w.ball.omegaRing[4].y = 0;
+    ++w.pitch.goalHalfWidth;
+    CHECK(sim::stateHash(w) != jolt);
+}
+
+void rejectedFrontendStart() {
+    auto game = gameplay::Game::load(gGame);
+    ui::Resources resources(gGame, ui::Language::English);
+    ui::FrontEnd fe(resources, game);
+    fe.netGame = std::make_unique<ui::FrontEnd::NetGame>();
+    auto& link = *fe.netGame;
+    link.transport = std::make_unique<net::UdpTransport>(0);
+    net::UdpTransport hostTransport(0);
+    const net::Addr address = *net::Addr::parse("127.0.0.1", hostTransport.port());
+    net::SessionConfig cfg;
+    net::Session host(hostTransport, cfg, {0}, nullptr, 9);
+    link.session = std::make_unique<net::Session>(*link.transport, cfg, net::Sides{1}, &address, 10);
+    const auto deadline = ms() + 2000;
+    while (host.roster().size() < 2 && ms() < deadline) link.session->poll(ms()), host.poll(ms());
+    CHECK(host.roster().size() == 2);
+    auto recipe = gameplay::netStartRecipe(game);
+    const auto initial = game.options[gameplay::opt::Difficulty];
+    recipe.options[gameplay::opt::Difficulty] = 2;
+    recipe.userTables[0] = 0; // valid envelope but damaged roster table
+    host.start(gameplay::encodeNetRecipe(recipe));
+    link.started = true;
+    while (fe.netGame && ms() < deadline) host.poll(ms()), fe.tick(0);
+    CHECK(!fe.netGame && !fe.net.gameRunning && !fe.takeMatchRequest());
+    CHECK(game.options[gameplay::opt::Difficulty] == initial);
+    host.poll(ms());
+    CHECK(host.state() == net::State::Ended && host.endReason().find("physics") != std::string::npos);
+}
+
+void lockstepMatch(sim::BallPhysics physics) {
     constexpr std::uint32_t kTicks = 300;
     net::UdpTransport ht(0), ct(0);
     net::SessionConfig cfg;
@@ -171,19 +234,31 @@ void lockstepMatch() {
         for (int i = 0; i < 2000 && c2.state() == net::State::Joining; ++i) h2.poll(ms()), c2.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
         CHECK(c2.state() == net::State::Ended && c2.endReason() == "different game data" && h2.roster().size() == 1);
     }
-    net::Session host(ht, cfg, {0}, nullptr, 1);
+    const bool lossy = physics == sim::BallPhysics::Jolt;
+    net::LossyTransport hostLink(ht, 0.05, 0.10, 0.15, 71), clientLink(ct, 0.05, 0.10, 0.15, 72);
+    net::Session host(lossy ? static_cast<net::Transport&>(hostLink) : ht, cfg, {0}, nullptr, 1);
     const net::Addr ha = *net::Addr::parse("127.0.0.1", ht.port());
-    net::Session client(ct, cfg, {1}, &ha, 2);
-    while (host.roster().size() < 2) host.poll(ms()), client.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    net::Session client(lossy ? static_cast<net::Transport&>(clientLink) : ct, cfg, {1}, &ha, 2);
+    auto pumpUntil = [&](auto ready) {
+        const auto end = ms() + 5000;
+        while (!ready() && ms() < end) {
+            host.poll(ms()), client.poll(ms());
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        CHECK(ready());
+    };
+    pumpUntil([&] { return host.roster().size() == 2; });
     gameplay::Game hostGame = gameplay::Game::load(gGame);
     hostGame.selection.sides[0].team = 5, hostGame.selection.sides[1].matchTeam = 7;
     hostGame.options[gameplay::opt::Difficulty] = 2, hostGame.options[gameplay::opt::MusicVolume] = 3;
     gameplay::NetRecipe r = gameplay::netStartRecipe(hostGame);
     r.seed = 11, r.halfIndex = 0;
+    r.ballPhysics = physics;
+    r.surface = 2, r.tieBreak = 1;
     const std::size_t tables = r.userTables.size();
     r.userTables.resize(tables + 3 * net::kCtlChunk, 0); // forces Ctl::Part pieces
     host.start(gameplay::encodeNetRecipe(r));
-    while (client.state() != net::State::Running) host.poll(ms()), client.poll(ms()), std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    pumpUntil([&] { return client.state() == net::State::Running; });
     auto recipe = gameplay::decodeNetRecipe(client.setup());
     CHECK(recipe && recipe->seed == 11 && recipe->userTables == r.userTables && recipe->picks == r.picks);
     { // 0x477D00 client side: selection block, the 0x477C20 option fields only, the user tables
@@ -198,7 +273,17 @@ void lockstepMatch() {
     const auto humans = netBindings(controllers);
     CHECK(humans.size() == 2 && humans[0].team == 0 && humans[1].team == 1);
     const gameplay::MatchSetup rs = gameplay::netRecipeSetup(gameplay::Game::load(gGame), *recipe);
-    MatchPlay hm(gGame, rs, humans), cm(gGame, rs, humans);
+    auto hostRecipe = gameplay::decodeNetRecipe(host.setup());
+    CHECK(hostRecipe && hostRecipe->ballPhysics == physics && recipe->ballPhysics == physics);
+    const auto hs = gameplay::netRecipeSetup(gameplay::Game::load(gGame), *hostRecipe);
+    CHECK(hs.options.surfaceColumn == 2 && rs.options.tieBreak == 1);
+    MatchPlay hm(gGame, hs, netBindings(rosterControllers(host.roster()))), cm(gGame, rs, humans);
+    CHECK(hm.world().opt.ballPhysics == physics && cm.world().opt.ballPhysics == physics);
+    CHECK(sim::stateHash(hm.world()) == sim::stateHash(cm.world()));
+    host.enterBarrier(sim::stateHash(hm.world()));
+    client.enterBarrier(sim::stateHash(cm.world()));
+    pumpUntil([&] { return client.barrierPassed(); });
+    CHECK(host.barrierPassed() && client.barrierPassed());
     const std::uint64_t end = ms() + 60000;
     while ((host.executed() < kTicks || client.executed() < kTicks) && ms() < end) {
         for (auto [s, m] : {std::pair{&host, &hm}, std::pair{&client, &cm}}) {
@@ -209,6 +294,9 @@ void lockstepMatch() {
         CHECK(host.state() == net::State::Running && client.state() == net::State::Running); // no desync reported
     }
     CHECK(hm.ticks() == kTicks && cm.ticks() == kTicks);
+    pumpUntil([&] { return host.settled() && client.settled(); });
+    CHECK(!host.desync() && !client.desync());
+    if (lossy) CHECK(hostLink.dropped && clientLink.duplicated && clientLink.reordered);
     const std::uint64_t h = sim::stateHash(hm.world());
     CHECK(h == sim::stateHash(cm.world()));
     // Local reference: the same pad words without the network.
@@ -228,7 +316,10 @@ void lockstepMatch() {
 int main() {
     gGame = gameDirOrSkip();
     localMultiplayer();
-    lockstepMatch();
+    recipeValidation();
+    rejectedFrontendStart();
+    lockstepMatch(sim::BallPhysics::Original);
+    lockstepMatch(sim::BallPhysics::Jolt);
     std::puts("test_net_match: ok");
     return 0;
 }

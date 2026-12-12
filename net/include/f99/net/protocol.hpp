@@ -4,6 +4,7 @@
 // tick (net command 0x18, FUN_004583C4), the server merges the records of all machines into one
 // frame (type 3, FUN_00458AE0 / FUN_00458A18) and every machine runs a tick only once that frame is
 // there (FUN_0042E618 stalls MatchLoop_runPendingTicks 0x41B764 otherwise).
+#include <array>
 #include <cstdint>
 #include <optional>
 #include <span>
@@ -15,7 +16,7 @@ namespace f99::net {
 
 inline constexpr std::uint16_t kDefaultPort = 0x452; // the original IPX socket number (Net_ipxBind 0x548330)
 inline constexpr std::uint8_t kVersion =
-    5; // 2: Hello carries the data identity, control Part; 3: control File; 4: Barrier; 5: game keys
+    6; // 6: simulation version, physics recipe, checked barriers and ordered tick hashes
 inline constexpr int kMaxMachines = 8;          // 8 machine slots (FUN_00459814; frame = 8 records, 0x460D58)
 inline constexpr int kMaxPads = 4;              // devices per machine (machine block 0x6648CC + 0x38: 4 x 0xC)
 inline constexpr std::size_t kMaxPacket = 1200; // stays below common path MTUs
@@ -36,9 +37,9 @@ using Frame = std::vector<Record>;         // the records of all machines for on
 // control message (bulk data of net commands 0x1F / 0x21 such as the user tables, 0x439FB0), prefixed on receipt.
 // File: the server's copy of a file the front end loads during the game (0x1F after the server's read, 0x21 on
 // the clients: save list 0x43B67A, game save 0x43A279), u8 tag length + tag + bytes.
-// Barrier: u32 counter (net command 0x14, 0x458D34): a client reports reaching it, the host releases it to every
-// client once all machines have reached it.
-enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5, Event = 6, Assign = 7, Part = 8, File = 9, Barrier = 10 };
+// Barrier: u32 counter (net command 0x14, 0x458D34) plus a u64 fingerprint, released only on agreement.
+// Hash: reliable ordered match tick report. Never skip a divergent tick due to packet loss.
+enum class Ctl : std::uint8_t { Roster = 1, Start = 2, Chat = 3, Bye = 4, Desync = 5, Event = 6, Assign = 7, Part = 8, File = 9, Barrier = 10, Hash = 11 };
 inline constexpr std::size_t kCtlChunk = 1000;        // control data bytes per message (fits kMaxPacket)
 inline constexpr std::size_t kMaxCtlData = 1u << 22;  // reassembled control message cap (untrusted input)
 struct CtlMsg {
@@ -61,6 +62,7 @@ struct Hello {
     std::vector<std::int8_t> sides; // per local device: 0 home, 1 away (devices without a side are not listed)
     std::uint64_t dataHash = 0;     // SessionConfig::dataHash of the joining machine
     std::uint64_t key = 0;          // the game's key from the join code or a local Offer; the host refuses any other
+    std::uint32_t simVersion = 0;
 };
 struct Welcome {
     std::uint32_t nonce = 0;
@@ -69,14 +71,13 @@ struct Welcome {
 struct Reject {
     std::uint32_t nonce = 0;
     std::uint8_t reason = 0;
-}; // 1 full, 2 running, 3 different game data, 4 wrong key
+}; // 1 full, 2 running, 3 different game data, 4 wrong key, 5 simulation version
 struct Sync {
     std::uint32_t ctlAck = 0;            // next control seq the sender expects from the receiver
     std::vector<CtlMsg> ctl;             // unacknowledged control messages
     std::uint32_t ack = 0;               // next tick the sender expects from the receiver (records or frames)
     std::uint32_t first = 0;             // tick of ticks[0]
     std::vector<Frame> ticks;            // client -> server: one record per tick; server -> client: full frames
-    std::vector<std::pair<std::uint32_t, std::uint64_t>> hashes; // (tick, sim state hash) desync check
 };
 
 struct Packet {
@@ -96,10 +97,19 @@ struct RosterEntry {
 };
 std::vector<std::uint8_t> encodeRoster(const std::vector<RosterEntry>& r);
 std::optional<std::vector<RosterEntry>> decodeRoster(std::span<const std::uint8_t> b);
+using HashGroups = std::array<std::uint32_t, 8>;
+struct TickHash {
+    std::uint32_t tick;
+    std::uint64_t value;
+    HashGroups groups;
+};
+std::vector<std::uint8_t> encodeHash(const TickHash& report);
+std::optional<TickHash> decodeHash(std::span<const std::uint8_t> bytes);
 struct DesyncInfo {
     std::uint32_t tick = 0;
     std::uint8_t machine = 0;
     std::uint64_t hostHash = 0, peerHash = 0;
+    std::uint8_t group = 8; // first divergent stateHash prefix; 8 = script arena or full hash only
 };
 std::vector<std::uint8_t> encodeDesync(const DesyncInfo& d);
 std::optional<DesyncInfo> decodeDesync(std::span<const std::uint8_t> b);

@@ -109,7 +109,8 @@ struct World {
     }
 };
 
-// FNV-1a over every hashed state struct (everything except data/events).
-std::uint64_t stateHash(const World& w);
+// FNV-1a over gameplay state. Optional prefix checksums locate the first differing group without a second scan.
+using StateHashGroups = std::array<std::uint32_t, 8>;
+std::uint64_t stateHash(const World& w, StateHashGroups* groups = nullptr);
 
 } // namespace f99::sim

@@ -58,7 +58,7 @@ struct GameSettings {
     std::vector<std::filesystem::path> data; // game trees/ISOs, first usable one wins
     std::filesystem::path patch;             // unpacked official patch 1.1 (optional)
     Language language = Language::En;
-    BallPhysics ballPhysics = BallPhysics::Jolt; // [game] ball_physics; network games always play the exe's
+    BallPhysics ballPhysics = BallPhysics::Jolt; // [game] ball_physics; local games and games we host
 };
 
 struct GraphicsSettings {

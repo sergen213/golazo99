@@ -158,12 +158,14 @@ public:
         bool matchRequested = false; // the session's match was handed to the app
         bool lockstep = false;       // the session runs: the front end steps on its frames (beginLockstep)
         std::uint32_t frames = 0;    // front-end frames run on the session
+        sim::BallPhysics ballPhysics = sim::BallPhysics::Jolt; // validated Start, not this machine's preference
         [[nodiscard]] static std::uint64_t now(); // ms, steady clock (session time-outs run on wall time)
     };
     struct NetConfig {
         std::uint16_t port = net::kDefaultPort;   // the IPX socket 0x452 of Net_ipxBind 0x548330
         std::vector<std::string> direct;          // host addresses also asked by unicast (direct connect)
         bool portGiven = false;                   // --net-port: wins over settings.ini [network] port in the lobby
+        sim::BallPhysics hostPhysics = sim::BallPhysics::Jolt;
     };
     NetConfig netConfig;
     std::unique_ptr<NetGame> netGame;
