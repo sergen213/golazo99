@@ -1,6 +1,7 @@
 #pragma once
 // Interactive front end scene: f99_ui FrontEnd + gameplay::Game, drawn through the SpriteBatch.
 #include "f99/gameplay/game.hpp"
+#include "frontend_art.hpp"
 #include "frontend_preview.hpp"
 #include "menu_cursor.hpp"
 #include "input_map.hpp"
@@ -40,6 +41,7 @@ private:
     std::unique_ptr<ui::Resources> res_;
     std::unique_ptr<ui::FrontEnd> fe_;
     render::SpriteBatch batch_;
+    FrontEndArt art_;
     render::TextureId tex_ = 0;
     std::unique_ptr<PlayerPreviewRenderer> preview_; // PLY1 on TEAMEDIT / PLYREDIT, loaded on first use
     std::unique_ptr<ui::HiResCompositor> hires_;

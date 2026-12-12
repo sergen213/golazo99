@@ -61,6 +61,23 @@
   `renderOffscreen` keeps its output image and readback buffer between calls of one size; the
   buffer is HOST_CACHED (CPU reads of write-combined memory cost ~45 ms per 2560x1440 frame).
 
+## Personal menu artwork
+
+[Install the pack](INSTALL.md) in the user data folder, not in the game files. The English
+front end can use three independent folders under `ui/` in Enhanced mode with high-resolution
+menus enabled and a UI height above 480 pixels. Use straight-alpha PNGs. A missing or invalid
+layer switches that screen back to the normal renderer for the visit.
+
+* `LEGALSCR/BACK-BACK.png`: 3840×2160. The whole image fits inside the selected aspect ratio.
+* `TITLE/BKGD-BACK.png`: 2880×2160 including the copyright line. `TITLE/PRES.png` is the
+  blinking prompt, 603×99 at (2106, 2025) within that image.
+* `MATCHSEL/<object>-<shape>.png`: uppercase LAY object name and FSH tag. Include the background
+  (`BACK-BACK.png`, 2880×2160), button states (for example `QKBN-BTNN.png`, `QKBN-BTNH.png`
+  and `QKBN-BTNP.png`), navigation icons, heading, logo and animation frames. For dimensions,
+  multiply each edge of the original bitmap on the menu by 4.5 and round halves up before
+  subtracting left from right and top from bottom. `HELP-<focused object>.png` is the caption,
+  828×85 at (216, 1967). Leave the side bars out of the images.
+
 ## Presentation modes
 | | original | enhanced, `--aspect 4:3` | enhanced, `--aspect wide` |
 |---|---|---|---|

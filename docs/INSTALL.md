@@ -6,7 +6,7 @@ executed.
 
 ## 1. Install
 
-[Golazo99 0.11.1 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.11.1)
+[Golazo99 0.12.0 on GitHub](https://github.com/sergen213/golazo99/releases/tag/v0.12.0)
 includes the Linux AppImage and portable `.tar.gz`, the Windows installer (`setup.exe`)
 and portable `.zip`, and `SHA256SUMS`.
 
@@ -74,6 +74,19 @@ Start **FIFA 99 Native Launcher** (`fifa99-launcher`) and open **Game files**:
   is intact. Ripped copies usually lack commentary, music and video.
 
 The first folder in the list that exists is the one the game uses (**Move up** to change the order).
+
+### Optional HD UI pack
+
+The artwork is not included. Copy your pack's `LEGALSCR`, `TITLE` and `MATCHSEL` folders
+directly into the following directory, keeping the PNG filenames and subfolders intact:
+
+- Linux: `~/.local/share/fifa99-native/ui/` (or `$XDG_DATA_HOME/fifa99-native/ui/` if set)
+- Windows: `%LOCALAPPDATA%\fifa99-native\ui\`
+
+Restart the game. With **Enhanced** and high-resolution menus and text (`ui_upscale`) on,
+the game detects the pack automatically when the UI is taller than 480 pixels. If a required
+layer is missing or invalid, that screen uses its usual artwork. **Original** mode and menus
+with UI upscaling off are unchanged.
 
 ## 3. Launcher pages
 

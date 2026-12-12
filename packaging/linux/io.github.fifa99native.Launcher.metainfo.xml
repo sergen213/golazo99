@@ -38,6 +38,9 @@
   </categories>
   <content_rating type="oars-1.1"/>
   <releases>
+    <release version="0.12.0" date="2026-12-12">
+      <description><p>Enhanced mode supports an optional local HD UI pack for the legal notice, title and match selection screens. Artwork is not included.</p></description>
+    </release>
     <release version="0.11.1" date="2026-12-12">
       <description><p>The Friendly overlay shows both team names and flags during the walk-out. Teams enter through the stadium opening, Quick Start uses the correct stadium, and restarting a match picks a new camera shot. Scripted camera zooms now play.</p></description>
     </release>

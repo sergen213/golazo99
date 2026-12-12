@@ -12,7 +12,11 @@ Linux and Windows reimplementation (C++26, SDL3, Vulkan) that plays the original
   later** ([LICENSE](LICENSE)). The original FIFA 99 game data and executable are © Electronic Arts,
   are not covered by this licence and are never distributed.
 
-## Features (0.11.1)
+## Features (0.12.0)
+
+* **Optional HD menus**: Enhanced mode can use your own PNG artwork for the legal notice,
+  title and match selection screens. [Install a local UI pack](docs/INSTALL.md#optional-hd-ui-pack)
+  separately; the artwork is not included.
 
 * **Friendly walk-out**: both team names and flags appear as the players enter the stadium.
 
@@ -56,7 +60,7 @@ What is not done yet: [docs/KNOWN_LIMITATIONS.md](docs/KNOWN_LIMITATIONS.md).
 
 ## Install and play
 
-Download [Golazo99 0.11.1](https://github.com/sergen213/golazo99/releases/tag/v0.11.1)
+Download [Golazo99 0.12.0](https://github.com/sergen213/golazo99/releases/tag/v0.12.0)
 for Linux (AppImage or portable `.tar.gz`) or Windows (`setup.exe` or portable `.zip`).
 Check your download against `SHA256SUMS` from the same release before running it.
 

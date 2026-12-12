@@ -32,14 +32,22 @@ render::Image FrontEndScene::compose() {
 }
 
 render::Frame FrontEndScene::frame(render::Renderer& r) {
-    // ponytail: one CPU-composited texture per frame (exact original glyph/blend behaviour of ui::composite);
-    // switch to per-image/glyph sprites if upload cost ever matters.
+    batch_.clear();
+    if (pointerWindow_) pointer_.update(pointerWindow_);
+    render::Frame frame{};
+    frame.ui = &batch_;
     const ui::PlayerPreview* p = ui::playerPreview();
     if (!p && preview_) preview_->close(r);
     const int s = render::uiSupersample(r.settings(), outSize_.first, outSize_.second);
     if (s > 1) { // enhanced: art and text composited at output resolution (ui::HiResCompositor)
+        const float aspect = r.settings().aspect == render::Aspect::Widescreen
+                                 ? float(outSize_.first) / float(outSize_.second)
+                                 : 4.0f / 3;
+        const bool layered = !p && art_.draw(r, batch_, *fe_, aspect);
+        if (layered && !fe_->below()) return frame;
+        // Pop-ups remain live, drawn transparently over the restored menu.
         if (!hires_) hires_ = std::make_unique<ui::HiResCompositor>();
-        const std::vector<std::uint8_t>* px = hires_->compose(fe_->draw(), s);
+        const auto* px = hires_->compose(layered ? fe_->screen().draw() : fe_->draw(), s, layered);
         if (px) hiImg_ = {std::uint32_t(ui::kVirtualWidth * s), std::uint32_t(ui::kVirtualHeight * s), *px};
         if (px || p || !tex_) { // unchanged static screens keep their texture
             if (tex_) r.destroyTexture(tex_);
@@ -60,10 +68,8 @@ render::Frame FrontEndScene::frame(render::Renderer& r) {
         }
         tex_ = r.createTexture(img, render::Wrap::Clamp);
     }
-    batch_.clear();
     batch_.draw(tex_, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
-    if (pointerWindow_) pointer_.update(pointerWindow_);
-    return {{}, {}, &batch_, {0, 0, 0, 1}, {}, nullptr, {}, nullptr, {}};
+    return frame;
 }
 
 void runFrontEndScript(FrontEndScene& s, std::string_view script, const std::function<void(const std::string&)>& onShot) {

@@ -2,6 +2,14 @@
 
 All notable changes. Versions follow `project(fifa99native VERSION …)` in `CMakeLists.txt`.
 
+## 0.12.0 — 2026-12-12
+
+### Added
+
+- Enhanced mode can load a [local HD UI pack](docs/INSTALL.md#optional-hd-ui-pack) for the
+  legal notice, title and match selection screens. Artwork is not included. Screens with
+  missing or invalid required layers keep their usual appearance.
+
 ## 0.11.1 — 2026-12-12
 
 ### Added
