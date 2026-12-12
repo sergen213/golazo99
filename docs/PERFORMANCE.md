@@ -4,6 +4,41 @@ Measured 2026-11-26 on the match scene (`fifa99 --scene match`). Full matches, n
 commentary/audio and the front end were profiled on 2026-11-27: see "Full matches, network, replays,
 audio and front end" at the end.
 
+## Reading current `--perf-report` results
+
+- On the match scene, **RT GPU pass** times acceleration-structure work, shadow/GI ray queries
+  and filtering together, from GPU timestamps read after the normal frame fence. Frames with
+  no ray dispatch have no sample. GPU passes can overlap; do not add this to GPU frame time.
+  **Scene physics** is wall time inside the presentation physics step (including cloth and
+  collider updates), not the authoritative flight model, which runs inside the simulation tick.
+
+- **Average native FPS** counts intervals between the starts of successful renders, divided by their
+  total elapsed seconds. This is the rate of real frames, not an assertion about internal resolution.
+  Initial rendering hitches count. Failed presents and minimized iterations add no frames; their time
+  remains in the gap until rendering resumes. Headless network batches have no rendering FPS.
+- **Average generated FPS** counts only interpolated images produced in those same intervals.
+  The last render has no following start, so neither it nor its extra image enters the rate.
+  `presented images / frame` still counts both queued images on a camera cut or first frame,
+  when the second is a copy, not an interpolation. Neither rate measures what the monitor displayed.
+- **1% and 0.1% lows** are 1000 divided by the mean of the slowest 1% or 0.1% of native intervals
+  in ms, rounding the sample count up. A one-interval low is just the worst frame; collect at least
+  1000 intervals for a 0.1% sample and substantially more for repeatability. The budget table counts
+  intervals strictly longer than 1000 / target FPS, before rounding. These are targets, not caps.
+- Average rates cover the entire timed run. Metric rows, lows, budget misses and histograms use the
+  first 262144 samples per metric. `frames` counts loop iterations including skipped renders.
+  Offscreen match timing includes readback. A queued image, a CPU `present` duration and the network
+  submit-to-execute counter are **not input-to-display latency**. The report has no physical display timestamp.
+
+### 4K baseline (2026-12-12, before these reporting changes)
+
+On the RX 7900 XTX (RADV), Release `6f93c30`, Enhanced 3840×2160, Jolt, seed `0xff27`,
+60 ticks with SDL's offscreen video driver and immediate presentation requested: 343 real frames,
+342 intervals in 2004.3 ms (**170.63 native FPS**), one queued image per render, no generation.
+Mean main-thread CPU was 1.632 ms and GPU was 4.951 ms (341 samples). Even the GPU median
+of 4.843 ms exceeded the 240 FPS budget of 4.167 ms. The worst interval was 281.935 ms;
+command recording peaked at 244.556 ms. This short run includes startup, not physical scanout.
+The historical results below use a different build and are not a before/after comparison with this run.
+
 ## Machine
 
 AMD Ryzen 9 9950X3D (16C/32T), 30 GB RAM, AMD Radeon RX 7900 XTX (RADV NAVI31, Vulkan 1.4.363),

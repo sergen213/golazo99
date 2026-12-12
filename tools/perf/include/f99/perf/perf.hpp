@@ -57,6 +57,8 @@ enum class M : int {
     NetQueue,      // lockstep: records submitted but not yet executed (after the frame's ticks)
     NetStall,      // lockstep: ticks the sim is behind the 30 Hz clock after the frame (waiting for the host's frames)
     Presented,     // swapchain images presented per rendered frame (2 with frame generation)
+    RayTracing,
+    ScenePhysics,
     Count
 };
 
@@ -77,6 +79,8 @@ public:
         c = seen_[std::size_t(m)] ? std::max(c, v) : v;
         seen_[std::size_t(m)] = true;
     }
+    // Successful native renders only. A duplicated reset image is not an interpolated frame.
+    void recordRender(double startMs, bool generated);
     // Pushes this frame's values (only the metrics touched in it) and starts the next frame.
     void endFrame();
     [[nodiscard]] std::size_t frames() const { return frames_; }
@@ -92,6 +96,9 @@ private:
     std::array<double, kN> cur_{};
     std::array<bool, kN> seen_{};
     std::size_t frames_ = 0;
+    std::size_t renders_ = 0, timedGenerated_ = 0;
+    double firstRenderMs_ = 0, lastRenderMs_ = 0;
+    bool lastGenerated_ = false;
 };
 
 // Adds the elapsed wall time to `m` when it goes out of scope (no-op with a null report).

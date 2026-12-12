@@ -23,6 +23,7 @@
 #include <glm/gtc/matrix_transform.hpp>
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdlib>
 #include <cstring>
@@ -2297,7 +2298,8 @@ void MatchScene::setFrameMs(int ms) { impl_->weatherFx.setFrameMs(ms); }
 void MatchScene::setViewAspect(float aspect) { impl_->viewAspect = aspect; }
 void MatchScene::markCut() { impl_->cut = true; }
 
-const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw) {
+const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Camera& cam, bool enhanced, int camYaw16, bool redraw,
+                                       double* physicsMs) {
     Impl& m = *impl_;
     ++m.frameNo;
     const bool wasLit = m.litFrame;
@@ -2306,7 +2308,19 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
     m.prevJoints.clear();
     if (m.litFrame) {
         if (!m.rig) m.rig.emplace(m.setup.pitch, m.night), m.restyle();
-        else if (m.rig->poll()) m.restyle(); // hot reload: at most one stat per second
+        else if (m.rig->poll() || !wasLit) m.restyle(), m.cut = true; // hot reload or returning from Original
+        if (!redraw) {
+            const double delta = s.effectsSeconds - m.physicsTime;
+            const bool switchReplay = s.hud.replay != m.physicsReplay;
+            m.physicsReset |= std::abs(delta) > 0.25;
+            // The pause menu presents alpha=1. On resume a fractional live frame can briefly
+            // trail that sample. This is not a rewind: keep the snow tracks and the ball's spin.
+            holdPhysics = delta < 0 && !s.hud.replay && !switchReplay && !m.physicsReset;
+            const bool reverse = s.hud.replay && delta < 0 && !switchReplay && !m.physicsReset;
+            if (switchReplay || m.physicsReset || (delta != 0 && reverse != m.rewinding)) m.cut = true;
+            if (delta != 0 || switchReplay) m.rewinding = reverse;
+            m.physicsReplay = s.hud.replay;
+        }
         // A camera jump (cut-scene shot change, replay switch the caller did not mark) invalidates history too.
         const glm::vec3 f0 = glm::normalize(m.lastCam.target - m.lastCam.eye), f1 = glm::normalize(cam.target - cam.eye);
         if (m.lastLitFrame + 1 != m.frameNo || glm::length(cam.eye - m.lastCam.eye) > 400.0f || !(glm::dot(f0, f1) > std::cos(glm::radians(30.0f))))
@@ -2384,7 +2398,12 @@ const render::Frame& MatchScene::build(const MatchSnapshot& s, const render::Cam
         m.drawPlayer(*it.p, it.slot, lod, it.metric, s.card);
     }
     if (m.litFrame) { // after the players: their limbs and the ball follow this frame's snapshot, then the step
-        if (!redraw) m.stepPhysics(s);
+        if (!holdPhysics) {
+            using Clock = std::chrono::steady_clock;
+            const auto start = physicsMs ? Clock::now() : Clock::time_point{};
+            m.stepPhysics(s);
+            if (physicsMs) *physicsMs = std::chrono::duration<double, std::milli>(Clock::now() - start).count();
+        }
         m.drawCloth();
     }
     if (s.aim.on) m.drawAim(s.aim, {s.ball.pos.x, s.ball.pos.z}, 0); // 3darrow after the players (0x412CCC)

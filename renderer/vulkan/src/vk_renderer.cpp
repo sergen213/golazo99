@@ -417,7 +417,7 @@ void VulkanRenderer::createObjects() {
     if (props_.limits.timestampComputeAndGraphics) { // GPU frame time (RenderStats::gpuMs)
         VkQueryPoolCreateInfo qci{VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO};
         qci.queryType = VK_QUERY_TYPE_TIMESTAMP;
-        qci.queryCount = 2 * kFramesInFlight;
+        qci.queryCount = kFrameQueries * kFramesInFlight;
         VK(vkCreateQueryPool(device_, &qci, nullptr, &queries_));
     }
     createTexture(Image{1, 1, {255, 255, 255, 255}}, Wrap::Repeat, {}); // TextureId 0 = white
@@ -1282,6 +1282,8 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
     const auto recordStart = std::chrono::steady_clock::now();
     stats_.draws = stats_.pipelineBinds = stats_.descriptorBinds = 0;
     stats_.streamBytes = sizeof(FrameUbo);
+    stats_.rayQueriesDispatched = false;
+    stats_.generatedFrame = false;
     for (const DrawItem& d : f.draws) {
         if (d.mesh == 0 || d.mesh >= meshes_.size() || !meshes_[d.mesh].live) throw std::invalid_argument("draw: invalid mesh id");
         if (d.material.texture >= textures_.size() || !textures_[d.material.texture].live) throw std::invalid_argument("draw: invalid texture id");
@@ -1365,9 +1367,10 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
     bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
     VkCommandBuffer cmd = pf.cmd;
     VK(vkBeginCommandBuffer(cmd, &bi));
-    const std::uint32_t query = std::uint32_t(&pf - frames_.data()) * 2;
+    const std::uint32_t query = std::uint32_t(&pf - frames_.data()) * kFrameQueries;
+    pf.timedRayTracing = false;
     if (queries_) {
-        vkCmdResetQueryPool(cmd, queries_, query, 2);
+        vkCmdResetQueryPool(cmd, queries_, query, profilePasses_ ? kFrameQueries : 2);
         vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_NONE, queries_, query);
     }
     vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_GRAPHICS, pipeLayout_, 0, 1, &pf.uboSet, 0, nullptr);
@@ -1613,12 +1616,17 @@ void VulkanRenderer::recordFrame(PerFrame& pf, const Frame& f, VkImage out, VkFo
     stats_.recordMs = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - recordStart).count();
 }
 void VulkanRenderer::readTimestamps(PerFrame& pf) {
+    stats_.gpuMs = stats_.rayTracingMs = -1;
     if (!queries_ || !pf.timed) return;
     pf.timed = false;
-    std::array<std::uint64_t, 2> t{};
-    const std::uint32_t query = std::uint32_t(&pf - frames_.data()) * 2;
-    if (vkGetQueryPoolResults(device_, queries_, query, 2, sizeof t, t.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS)
-        stats_.gpuMs = double(t[1] - t[0]) * double(props_.limits.timestampPeriod) / 1e6;
+    std::array<std::uint64_t, kFrameQueries> t{};
+    const std::uint32_t query = std::uint32_t(&pf - frames_.data()) * kFrameQueries;
+    const std::uint32_t count = pf.timedRayTracing ? kFrameQueries : 2;
+    if (vkGetQueryPoolResults(device_, queries_, query, count, sizeof t, t.data(), sizeof(std::uint64_t), VK_QUERY_RESULT_64_BIT) == VK_SUCCESS) {
+        const double periodMs = double(props_.limits.timestampPeriod) / 1e6;
+        stats_.gpuMs = double(t[1] - t[0]) * periodMs;
+        if (pf.timedRayTracing) stats_.rayTracingMs = double(t[3] - t[2]) * periodMs;
+    }
 }
 
 // Frame generation presentation, after IKV's present thread (src/renderer_vk.cpp present_loop): the frame renders its
@@ -1816,6 +1824,7 @@ VulkanRenderer::VulkanRenderer(const VulkanConfig& cfg, const RenderSettings& s)
     : settings_(s), drawableSize_(cfg.drawableSize), presentMode_(cfg.presentMode), pacer_(cfg.frameLimit),
       validationCount_(cfg.validationCounter ? cfg.validationCounter : std::make_shared<std::atomic<std::uint32_t>>(0)) {
     try {
+        profilePasses_ = cfg.profilePasses;
         createInstance(cfg);
         if (cfg.createSurface) {
             surface_ = cfg.createSurface(instance_);

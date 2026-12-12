@@ -338,10 +338,13 @@ struct RenderStats {
     std::uint32_t draws = 0, pipelineBinds = 0, descriptorBinds = 0;
     double recordMs = 0;            // CPU time spent recording the last frame's command buffer
     double gpuMs = -1;              // GPU time of the latest completed frame (timestamp queries); < 0 unknown
+    double rayTracingMs = -1;       // RT pass including acceleration structures and filtering
     std::uint64_t streamBytes = 0;  // host -> device bytes streamed for the last frame (vertices, joints, UBO)
     std::uint64_t imageBytes = 0, bufferBytes = 0; // live device memory of images (textures + targets) / buffers
     std::uint32_t textures = 0, meshes = 0;
     std::uint32_t presented = 0;    // swapchain images queued by the last present(): 2 with frame generation, else 1
+    bool rayQueriesDispatched = false; // shadow or GI ray-query dispatch recorded, not just requested
+    bool generatedFrame = false;     // second image interpolated, not a first-frame or camera-cut copy
 };
 
 // Optional device capabilities (UI greys out what is missing; the renderer falls back on its own).

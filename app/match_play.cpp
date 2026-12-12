@@ -884,8 +884,10 @@ const render::Frame& MatchPlay::frame(float alpha, bool enhanced) {
     render::Camera cam = cur;
     cam.eye = glm::mix(prevCam_.eye, cur.eye, u), cam.target = glm::mix(prevCam_.target, cur.target, u);
     cam.verticalFovDeg = glm::mix(prevCam_.verticalFovDeg, cur.verticalFovDeg, u);
-    const render::Frame& f = scene_->build(s, cam, enhanced, scriptView() ? scriptCam_.yaw() : camera.yaw());
+    double physicsMs = -1;
+    const render::Frame& f = scene_->build(s, cam, enhanced, scriptView() ? scriptCam_.yaw() : camera.yaw(), false, perf ? &physicsMs : nullptr);
     if (perf) {
+        if (physicsMs >= 0) perf->add(perf::M::ScenePhysics, physicsMs);
         const double ms = perf::nowMs() - t0;
         perf->add(perf::M::Scene, ms);
         if (ms > 20) log::warn("perf: scene build hitch {:.1f} ms at frame {} (tick {})", ms, perf->frames(), ticks_);
@@ -1137,20 +1139,24 @@ double openAlLatencyMs() {
 // Frame-level profile values shared by the windowed and offscreen loops.
 struct PerfFrame {
     perf::Report* p;
-    double cpu0 = perf::threadCpuMs();
+    double startMs = perf::nowMs(), cpu0 = perf::threadCpuMs();
     std::uint64_t allocs0 = perf::threadAllocations(), bytes0 = perf::threadAllocatedBytes();
-    void end(const render::Renderer& r) {
+    void end(const render::Renderer& r, bool rendered) {
         using perf::M;
-        const render::RenderStats s = r.stats();
         p->set(M::FrameCpu, perf::threadCpuMs() - cpu0);
         p->set(M::Allocs, double(perf::threadAllocations() - allocs0));
         p->set(M::AllocKB, double(perf::threadAllocatedBytes() - bytes0) / 1024.0);
-        p->set(M::Draws, s.draws), p->set(M::PipelineBinds, s.pipelineBinds), p->set(M::DescriptorBinds, s.descriptorBinds);
-        p->set(M::Record, s.recordMs);
-        if (s.gpuMs >= 0) p->set(M::Gpu, s.gpuMs);
-        if (s.presented) p->set(M::Presented, s.presented);
-        p->set(M::StreamKB, double(s.streamBytes) / 1024.0);
-        p->set(M::ImageMB, double(s.imageBytes) / 1048576.0), p->set(M::BufferMB, double(s.bufferBytes) / 1048576.0);
+        if (rendered) {
+            const render::RenderStats s = r.stats();
+            p->recordRender(startMs, s.generatedFrame);
+            p->set(M::Draws, s.draws), p->set(M::PipelineBinds, s.pipelineBinds), p->set(M::DescriptorBinds, s.descriptorBinds);
+            p->set(M::Record, s.recordMs);
+            if (s.gpuMs >= 0) p->set(M::Gpu, s.gpuMs);
+            if (s.rayTracingMs >= 0) p->set(M::RayTracing, s.rayTracingMs);
+            if (s.presented) p->set(M::Presented, s.presented);
+            p->set(M::StreamKB, double(s.streamBytes) / 1024.0);
+            p->set(M::ImageMB, double(s.imageBytes) / 1048576.0), p->set(M::BufferMB, double(s.bufferBytes) / 1048576.0);
+        }
         if (const double l = openAlLatencyMs(); l >= 0) p->set(M::AudioLatency, l);
         p->set(M::RssMB, perf::rssMB());
         p->endFrame();
@@ -1484,7 +1490,6 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     bool periodMenuShown = false; // status 8 / 0x10 with the end-of-period sequence done (0x20): menu opened once
     bool audioHeld = false;       // the match's voices paused while an in-match menu is up
     log::info("match: kick-off, {} human controller(s)", match->humans().size());
-    double prevFrameStart = 0;
     net::Pacer pacer; // network game: ticks on this clock, a few records of input delay, the picture held while late
     auto toVirtualXY = [&](float x, float y) {
         const auto [w, h] = window.pixelSize();
@@ -1500,12 +1505,7 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
     };
     while (opt.maxTicks <= 0 || match->ticks() < opt.maxTicks) {
         std::optional<PerfFrame> pf;
-        if (opt.perf) {
-            const double t0 = perf::nowMs();
-            if (prevFrameStart > 0) opt.perf->set(perf::M::FrameInterval, t0 - prevFrameStart);
-            prevFrameStart = t0;
-            pf.emplace(PerfFrame{opt.perf});
-        }
+        if (opt.perf) pf.emplace(PerfFrame{opt.perf});
         SDL_Event e;
         auto [w, h] = window.pixelSize();
         const float scale = SDL_GetWindowPixelDensity(window.sdl());
@@ -1726,12 +1726,14 @@ std::optional<gameplay::MatchResult> playMatch(render::Renderer& r, platform::Wi
             overlay.draw(pauseTex, {0, 0, render::SpriteBatch::kWidth, render::SpriteBatch::kHeight});
             f.ui = &overlay;
         }
+        bool rendered;
         {
             perf::Scope t(opt.perf, perf::M::Present);
             perf::AllocScope a(opt.perf, perf::M::PresentAllocs);
-            if (window.minimized() || !r.present(f)) SDL_Delay(16);
+            rendered = !window.minimized() && r.present(f);
+            if (!rendered) SDL_Delay(16);
         }
-        if (pf) pf->end(r);
+        if (pf) pf->end(r, rendered);
     }
     const auto& score = match->world().match.score;
     log::info("match: {} {}-{} after {} ticks, {} sim events, state hash {:016x}", match->finished() ? "full time" : "stopped (tick limit)", score[0],
@@ -1806,15 +1808,9 @@ std::optional<gameplay::MatchResult> runMatchOffscreen(render::Renderer& r, cons
     };
     std::size_t nextShot = 0;
     while (nextShot < shots.size() && shots[nextShot] <= 0) shoot(0), ++nextShot;
-    double prevFrameStart = 0;
     while (!match.finished() && (o.maxTicks <= 0 || match.ticks() < o.maxTicks)) {
         std::optional<PerfFrame> pf;
-        if (o.perf) {
-            const double t0 = perf::nowMs();
-            if (prevFrameStart > 0) o.perf->set(perf::M::FrameInterval, t0 - prevFrameStart);
-            prevFrameStart = t0;
-            pf.emplace(PerfFrame{o.perf});
-        }
+        if (o.perf) pf.emplace(PerfFrame{o.perf});
         for (auto [it, end] = script.equal_range(match.ticks()); it != end; ++it) match.setPad(it->second.first, it->second.second);
         match.tick();
         if (pf) { // one rendered frame per tick, read back like a screenshot
@@ -1823,7 +1819,7 @@ std::optional<gameplay::MatchResult> runMatchOffscreen(render::Renderer& r, cons
             perf::AllocScope a(o.perf, perf::M::PresentAllocs);
             (void)r.renderOffscreen(f, o.width, o.height);
         }
-        if (pf) pf->end(r);
+        if (pf) pf->end(r, true);
         while (nextShot < shots.size() && shots[nextShot] <= match.ticks()) shoot(match.ticks()), ++nextShot;
     }
     if (match.finished() && nextShot < shots.size()) shoot(match.ticks()); // shots past full time: one final frame
@@ -2004,6 +2000,7 @@ int runNetMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const r
 // ------------------------------------------------------------------------------------- --scene match
 
 int runMatchScene(const MatchSceneRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings, const config::Settings& config) {
+    cfg.profilePasses = !run.perfReport.empty();
     if (run.netHost || !run.netJoin.empty()) return runNetMatchScene(run, cfg, settings, config);
     gameplay::Game g = gameplay::Game::load(run.gameDir);
     if (auto o = gameplay::loadOptions()) g.options = *o;

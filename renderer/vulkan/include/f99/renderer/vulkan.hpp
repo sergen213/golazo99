@@ -33,6 +33,7 @@ struct VulkanConfig {
     VkPresentModeKHR presentMode = VK_PRESENT_MODE_FIFO_KHR;
     // present() paces itself to this many frames per second (render::FramePacer); 0 = unlimited.
     double frameLimit = 0;
+    bool profilePasses = false; // additional GPU timestamps for --perf-report
 };
 
 [[nodiscard]] bool validationRequestedByEnv();

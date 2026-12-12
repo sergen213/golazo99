@@ -30,6 +30,7 @@ inline void check(VkResult r, const char* what) {
 #define VK(x) check((x), #x)
 
 constexpr std::uint32_t kFramesInFlight = 2;
+constexpr std::uint32_t kFrameQueries = 4; // frame start/end, optional RT start/end
 constexpr VkFormat kColorFormat = VK_FORMAT_R8G8B8A8_UNORM;
 // Original mode renders into a 16-bit target like the THRASH D3D path (an RGB565 primary surface; the
 // reference captures have exactly 32/64/32 levels). R5G6B5 colour attachments with blending are mandatory.
@@ -80,6 +81,7 @@ struct PerFrame {
     Buffer ubo, ui, world, background, joints;
     VkDescriptorSet uboSet = VK_NULL_HANDLE;
     bool timed = false; // timestamp queries of this slot were written and not read yet
+    bool timedRayTracing = false;
 };
 
 struct FrameUbo {
@@ -277,7 +279,8 @@ public:
     std::function<std::pair<std::uint32_t, std::uint32_t>()> drawableSize_;
     VkPresentModeKHR presentMode_ = VK_PRESENT_MODE_FIFO_KHR;
     FramePacer pacer_;
-    VkQueryPool queries_ = VK_NULL_HANDLE; // 2 timestamps per frame in flight (null: unsupported)
+    VkQueryPool queries_ = VK_NULL_HANDLE;
+    bool profilePasses_ = false;
     RenderStats stats_;
     std::shared_ptr<std::atomic<std::uint32_t>> validationCount_;
 

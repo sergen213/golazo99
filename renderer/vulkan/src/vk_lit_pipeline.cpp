@@ -430,7 +430,15 @@ struct LitPipeline::Impl {
         ao->record(lf);
         b.endLabel(cmd);
         b.beginLabel(cmd, "rt");
+        const bool timeRt = b.profilePasses_ && b.queries_ && b.caps_.rayQuery &&
+                            (st.rtShadows || st.gi == GlobalIllumination::RayTraced);
+        const auto rayStart = slot * kFrameQueries + 2;
+        if (timeRt) vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, b.queries_, rayStart);
         rt->record(lf);
+        if (timeRt && stats.rayQueriesDispatched) {
+            vkCmdWriteTimestamp2(cmd, VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT, b.queries_, rayStart + 1);
+            pf.timedRayTracing = true;
+        }
         b.endLabel(cmd);
         for (Target* t : {&lf.shadowMask, &lf.ao, &lf.gi})
             if (t->layout != RO) transition(cmd, *t, RO, FS, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT);

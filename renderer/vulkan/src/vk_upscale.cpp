@@ -185,6 +185,7 @@ public:
             copy.extent = {display.width, display.height, 1};
             vkCmdCopyImage(cmd, lf.output.image, lf.output.layout, gen.image, gen.layout, 1, &copy);
         }
+        b_.stats_.generatedFrame = !reset;
         lf.generated = gen;
     }
 

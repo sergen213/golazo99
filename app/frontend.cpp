@@ -278,15 +278,10 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         report.emplace(std::format("front end {} windowed {}x{} {}", run.start, run.width, run.height,
                                    settings.mode == render::PresentMode::Enhanced ? "enhanced" : "original"));
     perf::Report* const rep = report ? &*report : nullptr;
-    double prevFrameStart = 0;
     while (!scene.fe().quitRequested() && !(run.frames && rep && rep->frames() >= run.frames)) {
-        double cpu0 = 0;
-        std::uint64_t allocs0 = 0;
-        if (rep) {
-            const double t0 = perf::nowMs();
-            if (prevFrameStart > 0) rep->set(perf::M::FrameInterval, t0 - prevFrameStart);
-            prevFrameStart = t0, cpu0 = perf::threadCpuMs(), allocs0 = perf::threadAllocations();
-        }
+        const double startMs = rep ? perf::nowMs() : 0;
+        const double cpu0 = rep ? perf::threadCpuMs() : 0;
+        const std::uint64_t allocs0 = rep ? perf::threadAllocations() : 0;
         // Read input once the last frame is on screen, not right after queueing it: vsync otherwise shows a hover or
         // key 4 refreshes later (measured 67 ms at 60 Hz) while the hardware cursor moves at once.
         renderer->waitPresented();
@@ -362,6 +357,7 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
             scene.finishMatch(*m, r);
             last = SDL_GetTicks();
         }
+        bool shown = false;
         if (window.minimized()) SDL_Delay(16);
         else {
             const render::Frame f = [&] {
@@ -369,7 +365,6 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
                 perf::AllocScope a(rep, perf::M::SceneAllocs);
                 return scene.frame(*renderer);
             }();
-            bool shown;
             {
                 perf::Scope t(rep, perf::M::Present);
                 perf::AllocScope a(rep, perf::M::PresentAllocs);
@@ -379,11 +374,16 @@ int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::
         }
         if (rep) {
             using perf::M;
-            const render::RenderStats s = renderer->stats();
             rep->set(M::FrameCpu, perf::threadCpuMs() - cpu0), rep->set(M::Allocs, double(perf::threadAllocations() - allocs0));
-            rep->set(M::Draws, s.draws), rep->set(M::Record, s.recordMs), rep->set(M::StreamKB, double(s.streamBytes) / 1024.0);
-            if (s.gpuMs >= 0) rep->set(M::Gpu, s.gpuMs);
-            rep->set(M::ImageMB, double(s.imageBytes) / 1048576.0), rep->set(M::RssMB, perf::rssMB());
+            if (shown) {
+                const render::RenderStats s = renderer->stats();
+                rep->recordRender(startMs, s.generatedFrame);
+                rep->set(M::Draws, s.draws), rep->set(M::Record, s.recordMs), rep->set(M::StreamKB, double(s.streamBytes) / 1024.0);
+                if (s.gpuMs >= 0) rep->set(M::Gpu, s.gpuMs);
+                if (s.presented) rep->set(M::Presented, s.presented);
+                rep->set(M::ImageMB, double(s.imageBytes) / 1048576.0), rep->set(M::BufferMB, double(s.bufferBytes) / 1048576.0);
+            }
+            rep->set(M::RssMB, perf::rssMB());
             rep->endFrame();
         }
     }

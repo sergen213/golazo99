@@ -120,16 +120,21 @@ double threadCpuMs() {
 }
 
 double rssMB() {
-    const int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return -1;
+    // Sample every frame without reopening procfs or sharing a mutable file offset.
+    struct Statm {
+        int fd = ::open("/proc/self/statm", O_RDONLY | O_CLOEXEC);
+        ~Statm() { if (fd >= 0) ::close(fd); }
+    };
+    static const Statm statm;
+    static const double pageMB = double(::sysconf(_SC_PAGESIZE)) / 1048576.0;
+    if (statm.fd < 0) return -1;
     char buf[128];
-    const ssize_t n = ::read(fd, buf, sizeof buf - 1);
-    ::close(fd);
+    const ssize_t n = ::pread(statm.fd, buf, sizeof buf - 1, 0);
     if (n <= 0) return -1;
     buf[n] = 0;
     unsigned long size = 0, resident = 0;
     if (std::sscanf(buf, "%lu %lu", &size, &resident) != 2) return -1;
-    return double(resident) * double(::sysconf(_SC_PAGESIZE)) / 1048576.0;
+    return double(resident) * pageMB;
 }
 #endif
 
@@ -209,7 +214,8 @@ constexpr const char* kNames[] = {"frame interval (ms)", "frame CPU (ms)",     "
                                   "  allocs in scene build", "  allocs in present",
                                   "streamed KB / frame", "image memory (MB)",  "buffer memory (MB)", "audio latency (ms)",
                                   "  commentary in sim tick (ms)", "  audio player (ms)", "replay record (ms)", "replay step (ms)", "resident memory (MB)",
-                                  "net latency submit->exec (ms)", "net queued records", "net stalled ticks", "presented images / frame"};
+                                  "net latency submit->exec (ms)", "net queued records", "net stalled ticks", "presented images / frame",
+                                  "RT GPU pass (ms)", "scene physics (ms)"};
 static_assert(std::size(kNames) == std::size_t(M::Count));
 
 double pct(const std::vector<double>& sorted, double p) {
@@ -218,11 +224,44 @@ double pct(const std::vector<double>& sorted, double p) {
     return sorted[i];
 }
 
+std::string pacingSummary(const std::vector<double>& sortedMs, std::size_t intervals) {
+    std::string out;
+    if (sortedMs.size() < intervals)
+        out += std::format("\nLows and budgets cover the first {} of {} native intervals.\n", sortedMs.size(), intervals);
+    for (const std::size_t divisor : {100, 1000}) {
+        const auto count = (sortedMs.size() + divisor - 1) / divisor;
+        double elapsed = 0;
+        for (std::size_t i = 0; i < count; ++i) elapsed += sortedMs[sortedMs.size() - 1 - i];
+        if (elapsed > 0)
+            out += std::format("\n{} low: {:.2f} FPS ({} interval{})\n", divisor == 100 ? "1%" : "0.1%", 1000.0 * double(count) / elapsed,
+                               count, count == 1 ? "" : "s");
+    }
+    out += "\n| native target FPS | budget (ms) | over budget | over (%) |\n|---:|---:|---:|---:|\n";
+    for (const int fps : {60, 120, 144, 165, 240, 360, 500, 1000}) {
+        const double budget = 1000.0 / fps;
+        const auto misses = sortedMs.end() - std::ranges::upper_bound(sortedMs, budget);
+        out += std::format("| {} | {:.3f} | {} | {:.2f} |\n", fps, budget, misses, 100.0 * double(misses) / double(sortedMs.size()));
+    }
+    return out;
+}
+
 } // namespace
 
 Report::Report(std::string l, std::size_t reserveFrames) : label(std::move(l)) {
     // resize + clear: the pages are touched now, so recording does not grow the resident memory it measures
     for (auto& s : series_) s.resize(reserveFrames), s.clear();
+}
+
+void Report::recordRender(double startMs, bool generated) {
+    if (renders_ == 0) firstRenderMs_ = startMs;
+    else {
+        set(M::FrameInterval, startMs - lastRenderMs_);
+        // This start closes the preceding frame's interval, not the current one.
+        timedGenerated_ += lastGenerated_;
+    }
+    ++renders_;
+    lastRenderMs_ = startMs;
+    lastGenerated_ = generated;
 }
 
 void Report::endFrame() {
@@ -236,14 +275,33 @@ void Report::endFrame() {
 std::string Report::markdown() const {
     std::string out = std::format("### {}\n\n{}{}frames: {}\n\n| metric | n | sum | mean | p50 | p95 | p99 | max |\n|---|---:|---:|---:|---:|---:|---:|---:|\n",
                                   label, notes, notes.empty() ? "" : "\n\n", frames_);
+    std::vector<double> s;
+    std::string pacing, spikes;
     for (std::size_t i = 0; i < kN; ++i) {
         if (series_[i].empty()) continue;
-        std::vector<double> s = series_[i];
+        s = series_[i];
         std::ranges::sort(s);
         double sum = 0;
         for (double v : s) sum += v;
         out += std::format("| {} | {} | {:.1f} | {:.3f} | {:.3f} | {:.3f} | {:.3f} | {:.3f} |\n", kNames[i], s.size(), sum, sum / double(s.size()), pct(s, 50),
                            pct(s, 95), pct(s, 99), s.back());
+        const M metric = M(i);
+        if (metric == M::FrameInterval && renders_ > 1 && sum > 0) pacing = pacingSummary(s, renders_ - 1);
+        if (s.size() >= 100 && (metric == M::Sim || metric == M::Audio || metric == M::AudioPlayer || metric == M::Scene || metric == M::FrameCpu)) {
+            spikes += std::format("\nlargest {}:", kNames[i]);
+            for (std::size_t k = 1; k <= 8; ++k) spikes += std::format(" {:.2f}", s[s.size() - k]);
+            spikes += "\n";
+        }
+    }
+    if (renders_) {
+        const double elapsed = lastRenderMs_ - firstRenderMs_;
+        if (elapsed > 0) {
+            out += std::format("\nAverage native FPS: {:.2f} ({} intervals in {:.3f} ms)\n", 1000.0 * double(renders_ - 1) / elapsed, renders_ - 1, elapsed);
+            out += std::format("\nAverage generated FPS: {:.2f} ({} interpolated images, excluding reset copies)\n",
+                               1000.0 * double(timedGenerated_) / elapsed, timedGenerated_);
+            out += pacing;
+        } else out += "\nAverage native FPS: unavailable; generated FPS: unavailable (need two distinct render starts).\n";
+        out += "\nRender throughput, not scanout. Real input-to-display latency: unavailable (no display timestamp).\n";
     }
     // Memory over the run (leaks / growth): resident MB at every tenth of the recorded frames.
     if (const auto& rss = series_[std::size_t(M::RssMB)]; !rss.empty()) {
@@ -251,15 +309,7 @@ std::string Report::markdown() const {
         for (int k = 0; k <= 10; ++k) out += std::format(" {:.1f}", rss[(rss.size() - 1) * std::size_t(k) / 10]);
         out += "\n";
     }
-    // Spikes the percentiles hide: the eight largest samples of the per-tick work.
-    for (const M m : {M::Sim, M::Audio, M::AudioPlayer, M::Scene, M::FrameCpu}) {
-        std::vector<double> s = series_[std::size_t(m)];
-        if (s.size() < 100) continue;
-        std::ranges::sort(s, std::greater{});
-        out += std::format("\nlargest {}:", kNames[std::size_t(m)]);
-        for (std::size_t k = 0; k < 8; ++k) out += std::format(" {:.2f}", s[k]);
-        out += "\n";
-    }
+    out += spikes;
     // Pacing: frame intervals bucketed around common refresh periods.
     const auto& fi = series_[std::size_t(M::FrameInterval)];
     if (!fi.empty()) {

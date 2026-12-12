@@ -79,7 +79,7 @@ struct FrontEndRun {
     std::uint32_t frames = 0;
     bool joltBall = true; // [game] ball_physics / --ball-physics: local games and games we host
     bool netPortGiven = false; // --net-port given (else the lobby uses settings.ini [network] port)
-    std::string refereeModel; // [graphics] referee_model: model pack id for the referee and linesmen, empty = FIFA 99 (docs/MODELS.md)
+    std::string refereeModel; // [graphics] referee_model: model pack id for the referee, empty = FIFA 99 (docs/MODELS.md)
 };
 // `fifa99 --scene frontend`: windowed interactive front end, or scripted offscreen screenshots.
 int runFrontEnd(const FrontEndRun& run, render::VulkanConfig cfg, const render::RenderSettings& settings);

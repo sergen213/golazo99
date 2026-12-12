@@ -22,7 +22,7 @@ struct MatchSetup {
     Pitch pitch = Pitch::C;
     std::uint8_t pitchSize = 2;
     std::array<int, 2> teamIndex{110, 69}; // FCDB team table indices: Manchester Utd v AC Milan
-    std::string refereeModel; // model pack id for the referee and linesmen ([graphics] referee_model, docs/MODELS.md); empty = FIFA 99
+    std::string refereeModel; // model pack id for the referee ([graphics] referee_model, docs/MODELS.md); empty = FIFA 99
 };
 
 class MatchScene {
@@ -36,7 +36,8 @@ public:
     // `redraw`: the frame stands for a captured picture shown again (transition 0x4051B4), so per-frame
     // effects (weather particles) are not stepped. The returned frame references storage owned by the
     // scene and stays valid until the next build().
-    const render::Frame& build(const MatchSnapshot& s, const render::Camera& camera, bool enhanced, int cameraYaw16, bool redraw = false);
+    const render::Frame& build(const MatchSnapshot& s, const render::Camera& camera, bool enhanced, int cameraYaw16,
+                               bool redraw = false, double* physicsMs = nullptr);
     // Frame milliseconds for the per-frame effects (0x422148 -> 0x57D4E0); kept until set again.
     void setFrameMs(int ms);
     // Output width / height; enhanced widescreen (Hor+) culls and clamps the off-screen arrows to the

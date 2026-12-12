@@ -422,7 +422,10 @@ public:
             memoryBarrier(cmd, CS, VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT, CS, VK_ACCESS_2_SHADER_SAMPLED_READ_BIT | VK_ACCESS_2_SHADER_STORAGE_READ_BIT);
         };
         for (std::uint32_t i = 0; i < 2; ++i)
-            if (sigs[i].on) dispatch(i == 0 ? 1 : 2, {{sigs[i].scale, sigs[i].base + kRaw, sigs[i].spp}}, img_[sigs[i].base + kRaw].extent);
+            if (sigs[i].on) {
+                dispatch(i == 0 ? 1 : 2, {{sigs[i].scale, sigs[i].base + kRaw, sigs[i].spp}}, img_[sigs[i].base + kRaw].extent);
+                b_.stats_.rayQueriesDispatched = true;
+            }
         step();
         for (const Sig& g : sigs)
             if (g.on)
