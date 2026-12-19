@@ -1,5 +1,7 @@
 # Golazo99 — FIFA 99 Native
 
+[![ko-fi](https://ko-fi.com/img/githubbutton_sm.svg)](https://ko-fi.com/X4J02COYWB)
+
 Source: <https://github.com/sergen213/golazo99>
 
 Preservation project: reverse engineering of **EA Sports FIFA 99 (1998, Windows)** and a native
